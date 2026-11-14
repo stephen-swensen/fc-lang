@@ -98,11 +98,11 @@ module art =
     // ============================================================
 
     // Scales a colour channel to `pct` percent — the shading primitive.
-    let shade = (v: u8, pct: i32) -> (u8) ((i32) v * pct / 100)
+    let shade = (v: u8, pct: i32) -> (u8) (v * pct / 100)
 
     // Scales an alpha by a percentage — keeps highlights translucent when the
     // whole bubble is fading.
-    let amul = (a: u8, pct: i32) -> (u8) ((i32) a * pct / 100)
+    let amul = (a: u8, pct: i32) -> (u8) (a * pct / 100)
 
     // A 5x5 mark stamped on each bubble so the colours stay distinguishable
     // without relying on hue alone. Packed as five 5-bit rows, MSB leftmost.
@@ -160,8 +160,8 @@ module art =
     // vertex at angle 0. Used to light the stone's facet edges, so it has to
     // agree with whatever the backend draws — both of them do.
     let hex_vertex = (cx: i32, cy: i32, rad: i32, i: i32) ->
-        let a = (f64) i * 1.0471976
-        { (f64) cx + math.cos(a) * (f64) rad, (f64) cy + math.sin(a) * (f64) rad }
+        let a = i * 1.0471976
+        { cx + math.cos(a) * rad, cy + math.sin(a) * rad }
 
     // The specials are told apart by shape, not by decoration: a star wears a
     // star across its whole face and a stone is not a sphere at all. That says
@@ -250,7 +250,7 @@ module art =
     let draw_particles = (w: world*) ->
         for i in 0..max_particles do
             if w.particles[i].life > 0 then
-                let t = (f64) w.particles[i].life / (f64) w.particles[i].max_life
+                let t = (f64) w.particles[i].life / w.particles[i].max_life
                 let alpha = (u8) (t * 255.0)
                 let size = if t > 0.6 then 5 else if t > 0.3 then 3 else 2
                 gfx.fill((i32) w.particles[i].x - size / 2,
@@ -284,7 +284,7 @@ module art =
             let y = field_y0 + band * h
             let v = (u8) (10 + band / 2)
             gfx.fill(field_x0, y, field_x1 - field_x0, h + 1,
-                     v, (u8) (v + 8u8), (u8) (v + 26u8), 255u8)
+                     v, v + 8u8, v + 26u8, 255u8)
 
         // Faint column guides through the raft zone — a nod to the grid the
         // bubbles snap to, and a sighting aid for long bank shots.
@@ -317,7 +317,7 @@ module art =
     let draw_danger_line = (w: world*, frame: i32) ->
         let deep = deepest_row(w)
         let close = deep >= death_row - 2
-        let pulse = if close then (i32) (math.sin((f64) frame * 0.16) * 60.0 + 130.0)
+        let pulse = if close then (i32) (math.sin(frame * 0.16) * 60.0 + 130.0)
                     else 60
         let a = (u8) imax(imin(pulse, 255), 0)
         // Dashed warning line
@@ -351,7 +351,7 @@ module art =
         gfx.disc(shooter_x, shooter_y, 30, 62u8, 74u8, 108u8, 255u8)
         // Rotating trim so the launcher never looks frozen
         for i in 0..8 do
-            let t = (f64) i * 0.7853981 + (f64) frame * 0.01
+            let t = i * 0.7853981 + frame * 0.01
             let px = fx + math.cos(t) * 32.0
             let py = fy + math.sin(t) * 32.0
             gfx.fill((i32) px - 2, (i32) py - 2, 4, 4, 140u8, 170u8, 220u8, 200u8)
@@ -377,12 +377,12 @@ module art =
         let right = (f64) (field_x1 - bubble_r)
         for i in 0..sight_dots do
             let d = (f64) (sight_from + i * sight_gap)
-            let x = (f64) shooter_x + dx * d
+            let x = shooter_x + dx * d
             // The one thing a straight line must not do is carry on through a
             // wall, because that is the one place it stops being the truth.
             if x < left || x > right then
                 break
-            gfx.disc((i32) x, (i32) ((f64) shooter_y + dy * d), 3,
+            gfx.disc((i32) x, (i32) (shooter_y + dy * d), 3,
                      150u8, 175u8, 215u8, (u8) (150 - i * 12))
 
     // Walks the shot's path — bounces and all — and dots it out. Reuses the
@@ -396,7 +396,7 @@ module art =
         if w.shot.active then
             return
         let a = deg2rad(w.game.angle)
-        let per_step = shot_speed / (f64) shot_substeps
+        let per_step = shot_speed / shot_substeps
         let mut x = (f64) shooter_x
         let mut y = (f64) shooter_y
         let mut vx = math.sin(a) * per_step
@@ -415,7 +415,7 @@ module art =
             if x > right then
                 x = right - (x - right)
                 vx = -vx
-            if y - (f64) bubble_r <= (f64) ceiling_y then
+            if y - bubble_r <= ceiling_y then
                 break
             if !plough && hits_bubble(w, x, y) then
                 break
@@ -531,7 +531,7 @@ module art =
 
         // An arc of bubbles bobbing above the title
         for i in 0..6 do
-            let t = (f64) frame * 0.04 + (f64) i * 0.9
+            let t = frame * 0.04 + i * 0.9
             let x = field_x0 + 74 + i * 86
             let y = 190 + (i32) (math.sin(t) * 14.0)
             draw_bubble(x, y, i, 255u8, true)
@@ -628,7 +628,7 @@ module art =
         // line is the reward, and there is nothing to reward with when the
         // whole run is one minuet.
         if w.next_tune.len > 0i64 then
-            draw_text_centered((const str) w.next_tune, 640, 438, 2,
+            draw_text_centered(w.next_tune, 640, 438, 2,
                                150u8, 190u8, 240u8)
         // Losing the guide without warning reads as a glitch rather than a rule.
         if w.game.level == guide_levels then

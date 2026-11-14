@@ -89,7 +89,7 @@ let main = (args: str[]) ->
                 let secs = now - asked_at
                 asked_at = -1.0
                 if now >= hush_until then opl_audio.play(s, snd.sfx_return)
-                game.answer(g, p, (const str) answer[0i64..(i64) n], secs)
+                game.answer(g, p, (const str) answer[0i64..n], secs)
         else
             asked_at = -1.0
 

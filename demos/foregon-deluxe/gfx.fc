@@ -111,10 +111,10 @@ module gfx =
         raylib.end_texture_mode()
         let sw = raylib.screen_width()
         let sh = raylib.screen_height()
-        let scale = math.min((f64) sw / (f64) logical_w,
-                             (f64) sh / (f64) logical_h)
-        let dw = (f32) (scale * (f64) logical_w)
-        let dh = (f32) (scale * (f64) logical_h)
+        let scale = math.min((f64) sw / logical_w,
+                             (f64) sh / logical_h)
+        let dw = (f32) (scale * logical_w)
+        let dh = (f32) (scale * logical_h)
         raylib.begin_drawing()
         raylib.clear_background(rgba(0u8, 0u8, 0u8, 255u8))
         raylib.begin_blend_mode(raylib.blend_premultiplied)

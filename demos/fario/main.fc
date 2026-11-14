@@ -178,7 +178,7 @@ let main = (args: str[]) ->
             if ms > stat_max then stat_max = ms
             stat_n = stat_n + 1
             if stat_n >= 300 then
-                io.write("stats: avg %.2f{stat_acc / (f64) stat_n} ms, worst %.2f{stat_max} ms over %d{stat_n} frames\n",
+                io.write("stats: avg %.2f{stat_acc / stat_n} ms, worst %.2f{stat_max} ms over %d{stat_n} frames\n",
                          stdout)
                 stat_acc = 0.0
                 stat_max = 0.0

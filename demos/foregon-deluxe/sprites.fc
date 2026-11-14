@@ -35,13 +35,13 @@ module sprites =
             let mut i = 0
             loop
                 if i >= w then break
-                let ch = row[(i64) i]
+                let ch = row[i]
                 if ch == '.' then
                     i = i + 1
                 else
                     let mut j = i + 1
                     loop
-                        if j >= w || row[(i64) j] != ch then break
+                        if j >= w || row[j] != ch then break
                         j = j + 1
                     let c = color(ch)
                     let px = if flip then x + w - j else x + i
@@ -66,7 +66,7 @@ module sprites =
             let row = rows[n - 1i64 - r]
             let w = (i32) row.len
             for i in 0..w do
-                if row[(i64) i] != '.' then
+                if row[i] != '.' then
                     let px = if flip then x + w - 1 - i else x + i
                     gfx.fill(px, y + (i32) r, 1, 1, c.r, c.g, c.b, 255u8)
 

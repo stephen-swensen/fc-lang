@@ -120,10 +120,10 @@ module font =
     // One character, `dot` logical pixels to a dot.
     let draw_char = (ch: u8, x: i32, y: i32, dot: i32, c: rgb) ->
         if ch <= ' ' || ch > '~' then return
-        let src = glyphs[(i64) (ch - ' ')]
+        let src = glyphs[ch - ' ']
         for row in 0..8 do
             for col in 0..5 do
-                if src[(i64) (row * 6 + col)] == '#' then
+                if src[row * 6 + col] == '#' then
                     gfx.fill(x + col * dot, y + row * dot, dot, dot, c.r, c.g, c.b, 255u8)
 
     let width = (s: const str, dot: i32) ->
@@ -147,7 +147,7 @@ module font =
     // following line begins (spaces after a break are dropped). A `\n`
     // always breaks.
     let wrap_at = (s: const str, start: i64, cols: i32) ->
-        let limit = start + (i64) cols
+        let limit = start + cols
         let mut i = start
         let mut last_space = -1i64
         loop

@@ -83,21 +83,21 @@ module tty =
 
     // Line n, as printed so far (the whole line once the head is past it).
     let line = (p: const printout*, n: i64) ->
-        let slot = n % (i64) keep
-        let base = slot * (i64) cols
+        let slot = n % keep
+        let base = slot * cols
         let full = (i64) p.lens[slot]
         let shown = if n < p.head_line then full
                     else if n == p.head_line then math_min(p.head_col, full)
                     else 0i64
-        (const str) p.rows[base..base + shown]
+        p.rows[base..base + shown]
 
     private let math_min = (a: i64, b: i64) -> if a < b then a else b
 
     // One raw row, at most `cols` bytes, no wrapping.
     private let push_row = (p: printout*, s: const str) ->
-        let slot = p.total % (i64) keep
-        let base = slot * (i64) cols
-        let n = math_min(s.len, (i64) cols)
+        let slot = p.total % keep
+        let base = slot * cols
+        let n = math_min(s.len, cols)
         for i in 0i64..n do
             p.rows[base + i] = s[i]
         p.lens[slot] = (i32) n
@@ -106,7 +106,7 @@ module tty =
         p.total = p.total + 1i64
         // A line scrolled off the top before the head reached it is simply
         // gone; the head skips to the oldest line still on the paper.
-        let oldest = p.total - (i64) keep
+        let oldest = p.total - keep
         if p.head_line < oldest then
             p.head_line = oldest
             p.head_col = 0i64
@@ -117,16 +117,16 @@ module tty =
         let mut start = 0i64
         loop
             let left = s.len - start
-            if left <= (i64) cols then
+            if left <= cols then
                 push_row(p, s[start..s.len])
                 break
             // The last space that keeps the row within the paper.
-            let mut cut = start + (i64) cols
+            let mut cut = start + cols
             loop
                 if cut <= start then break
                 if s[cut] == ' ' then break
                 cut = cut - 1i64
-            if cut <= start then cut = start + (i64) cols
+            if cut <= start then cut = start + cols
             push_row(p, s[start..cut])
             start = cut
             loop
@@ -156,11 +156,11 @@ module tty =
 
     // The answer typed so far.
     let answer = (p: const printout*) ->
-        (const str) p.entry[0i64..(i64) p.entry_len]
+        p.entry[0i64..p.entry_len]
 
     // How many characters of the question line are left for the answer.
     let room = (p: const printout*) ->
-        let last = (p.total - 1i64) % (i64) keep
+        let last = (p.total - 1i64) % keep
         let used = p.lens[last] + 2          // "? "
         let r = cols - used
         if r > entry_cap then entry_cap else r
@@ -168,7 +168,7 @@ module tty =
     let type_char = (p: printout*, ch: u8) ->
         if !ready(p) then return
         if p.entry_len >= room(p) then return
-        p.entry[(i64) p.entry_len] = ch
+        p.entry[p.entry_len] = ch
         p.entry_len = p.entry_len + 1
 
     let rubout = (p: printout*) ->
@@ -180,19 +180,19 @@ module tty =
     // for good (so the paper reads back as a transcript) and copied into
     // `out`; the result is how many bytes that took.
     let submit = (p: printout*, out: u8[]) ->
-        let slot = (p.total - 1i64) % (i64) keep
-        let base = slot * (i64) cols
+        let slot = (p.total - 1i64) % keep
+        let base = slot * cols
         let mut n = (i64) p.lens[slot]
         let put = (at: i64, ch: u8) ->
-            if at < (i64) cols then p.rows[base + at] = ch
+            if at < cols then p.rows[base + at] = ch
         put(n, '?')
         put(n + 1i64, ' ')
         n = n + 2i64
-        for i in 0i64..(i64) p.entry_len do
+        for i in 0i64..p.entry_len do
             put(n + i, p.entry[i])
             if i < out.len then out[i] = p.entry[i]
-        n = n + (i64) p.entry_len
-        p.lens[slot] = (i32) math_min(n, (i64) cols)
+        n = n + p.entry_len
+        p.lens[slot] = (i32) math_min(n, cols)
         // The head has already passed this line, so the answer shows whole.
         let len = (i64) p.entry_len
         p.asking = false
@@ -211,15 +211,15 @@ module tty =
         loop
             if p.owed < 1.0 then break
             if !printing(p) then break
-            let slot = p.head_line % (i64) keep
+            let slot = p.head_line % keep
             if p.head_col == 0i64 && p.cues[slot] != 0 then
-                if (i64) p.nfired < p.fired.len then
-                    p.fired[(i64) p.nfired] = p.cues[slot]
+                if p.nfired < p.fired.len then
+                    p.fired[p.nfired] = p.cues[slot]
                     p.nfired = p.nfired + 1
                 p.cues[slot] = 0
             let full = (i64) p.lens[slot]
             if p.head_col < full then
-                let base = slot * (i64) cols
+                let base = slot * cols
                 if p.rows[base + p.head_col] != ' ' then
                     p.clacks = p.clacks + 1
                 p.head_col = p.head_col + 1i64

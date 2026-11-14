@@ -220,8 +220,8 @@ module opl_audio =
             // i64 for the product only: `over * range` overflows i32 past
             // |s| ~ 245k, while the quotient is bounded by range.
             let over = mag - clip_knee
-            let out = clip_knee + (i32) ((i64) over * (i64) clip_range
-                                          / (i64) (clip_range + over))
+            let out = clip_knee + (i32) ((i64) over * clip_range
+                                          / (clip_range + over))
             if s < 0 then 0 - out else out
 
     // ============================================================
@@ -335,12 +335,12 @@ module opl_audio =
                 music_gain: f64, sfx_gain: f64) ->
         let a = alloc(audio)!
         a.rate = sample_rate
-        a.sfx_chip = opl2.init((f64) sample_rate)
+        a.sfx_chip = opl2.init(sample_rate)
         a.fx = fx
         a.music = music
         a.music_gain = music_gain
         a.sfx_gain = sfx_gain
-        a.sfx_period = (f64) sample_rate / (f64) fx.tick_rate
+        a.sfx_period = (f64) sample_rate / fx.tick_rate
         a
 
     // ============================================================
@@ -364,7 +364,7 @@ module opl_audio =
 
     // Fire an effect on the next voice by rotation.
     private let trigger = (a: audio*, id: i32) ->
-        if id < 0 || (i64) id >= a.fx.sounds.len then return
+        if id < 0 || id >= a.fx.sounds.len then return
         let sd = a.fx.sounds[id]
         if sd.steps <= 0 then return
         let v = a.next_voice
@@ -435,7 +435,7 @@ module opl_audio =
         // counted its levels past the end of its own list, and the tune that
         // is already playing is a better answer than none.
         | music_select ->
-            if c.arg >= 0 && (i64) c.arg < a.playlist.len then
+            if c.arg >= 0 && c.arg < a.playlist.len then
                 opl_midi.set_song(a.music, a.playlist[c.arg])
                 // The same rule music_start follows: the new song plays if
                 // the music is live, and waits at its first event if it is
@@ -462,8 +462,8 @@ module opl_audio =
             if a.music_live then
                 opl_midi.advance(a.music)
                 mus_out = opl2.sample(a.music.chip)
-            let sum = (i32) ((f64) mus_out * a.music_gain)
-                    + (i32) ((f64) fx_out * a.sfx_gain)
+            let sum = (i32) (mus_out * a.music_gain)
+                    + (i32) (fx_out * a.sfx_gain)
             out[i] = (i16) soft_clip(sum)
 
     // ============================================================

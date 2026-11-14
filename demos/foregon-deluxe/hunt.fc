@@ -98,7 +98,7 @@ module hunt =
         let base = h.region * 6
         let mut total = 0
         for i in 0..6 do total = total + habitat[base + i]
-        let mut r = (i32) (rnd(h) * (f64) total)
+        let mut r = (i32) (rnd(h) * total)
         let mut k = 0
         loop
             if k >= 5 || r < habitat[base + k] then break
@@ -121,7 +121,7 @@ module hunt =
         let c = &h.critters[slot]
         c.kind = kind
         c.x = if from_left then -12.0 else 332.0
-        c.y = (f64) (top + 16) + rnd(h) * (f64) (180 - top - 30)
+        c.y = (top + 16) + rnd(h) * (180 - top - 30)
         c.vx = if from_left then sp else -sp
         c.vy = (rnd(h) - 0.5) * sp * 0.4
         c.live = true
@@ -145,12 +145,12 @@ module hunt =
             h.fx = dx
             h.fy = dy
             let norm = if dx != 0 && dy != 0 then 0.7071 else 1.0
-            h.hx = h.hx + (f64) dx * 36.0 * norm * dt
-            h.hy = h.hy + (f64) dy * 36.0 * norm * dt
+            h.hx = h.hx + dx * 36.0 * norm * dt
+            h.hy = h.hy + dy * 36.0 * norm * dt
             h.step_t = h.step_t + dt
             if h.hx < 8.0 then h.hx = 8.0
             if h.hx > 312.0 then h.hx = 312.0
-            if h.hy < (f64) (top + 10) then h.hy = (f64) (top + 10)
+            if h.hy < (top + 10) then h.hy = (top + 10)
             if h.hy > 172.0 then h.hy = 172.0
 
         // Fire.
@@ -161,10 +161,10 @@ module hunt =
             if slot >= 0 then
                 let norm = if h.fx != 0 && h.fy != 0 then 0.7071 else 1.0
                 let b = &h.balls[slot]
-                b.x = h.hx + (f64) h.fx * 6.0
-                b.y = h.hy + (f64) h.fy * 6.0
-                b.vx = (f64) h.fx * 230.0 * norm
-                b.vy = (f64) h.fy * 230.0 * norm
+                b.x = h.hx + h.fx * 6.0
+                b.y = h.hy + h.fy * 6.0
+                b.vx = h.fx * 230.0 * norm
+                b.vy = h.fy * 230.0 * norm
                 b.live = true
                 h.bullets = h.bullets - 1
                 h.flash = 0.08
@@ -194,15 +194,15 @@ module hunt =
             if b.live then
                 b.x = b.x + b.vx * dt
                 b.y = b.y + b.vy * dt
-                if b.x < 0.0 || b.x > 320.0 || b.y < (f64) top || b.y > 180.0 then
+                if b.x < 0.0 || b.x > 320.0 || b.y < top || b.y > 180.0 then
                     b.live = false
                 else
                     for j in 0..10 do
                         let c = &h.critters[j]
                         if b.live && c.live && !c.shot then
                             let k = (i32) c.kind
-                            let near_x = math.abs(b.x - c.x) <= (f64) half_w[k]
-                            if near_x && math.abs(b.y - c.y) <= (f64) half_h[k] then
+                            let near_x = math.abs(b.x - c.x) <= half_w[k]
+                            if near_x && math.abs(b.y - c.y) <= half_h[k] then
                                 c.shot = true
                                 b.live = false
                                 h.meat = h.meat + meats[k]

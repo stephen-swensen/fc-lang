@@ -107,10 +107,10 @@ module art =
     // nothing and still take their cell.
     let draw_char = (ch: u8, x: i32, y: i32, dot: i32, c: rgb, a: u8) ->
         if ch <= ' ' || ch > '_' then return
-        let src = font[(i64) (ch - ' ')]
+        let src = font[ch - ' ']
         for row in 0..7 do
             for col in 0..5 do
-                if src[(i64) (row * 6 + col)] == '#' then
+                if src[row * 6 + col] == '#' then
                     gfx.fill(x + col * dot, y + row * dot, dot, dot, c.r, c.g, c.b, a)
 
     // A cell is six dots wide: five for the character, one for the gap.
@@ -143,7 +143,7 @@ module art =
         gfx.fill(x, y, w, h, c.r, c.g, c.b, a)
 
     private let mix = (a: rgb, b: rgb, t: f64) ->
-        let f = (x: u8, y: u8) -> (u8) ((f64) x + ((f64) y - (f64) x) * t)
+        let f = (x: u8, y: u8) -> (u8) (x + ((f64) y - x) * t)
         rgb { r = f(a.r, b.r), g = f(a.g, b.g), b = f(a.b, b.b) }
 
     // ============================================================
@@ -210,7 +210,7 @@ module art =
             let mile = peaks[i * 3]
             let h = peaks[i * 3 + 1]
             let w = (peaks[i * 3 + 2] * 1192) / 2040 + 8
-            let x = trail_x((f64) mile)
+            let x = trail_x(mile)
             gfx.tri(x - w, horizon, x + w, horizon, x, horizon - h,
                     far.r, far.g, far.b, 255u8)
             // Snow on the tall ones; all of them once winter comes.
@@ -226,8 +226,8 @@ module art =
 
     private let draw_rivers = () ->
         for i in 0..3 do
-            let a = trail_x((f64) rivers[i * 2])
-            let b = trail_x((f64) rivers[i * 2 + 1])
+            let a = trail_x(rivers[i * 2])
+            let b = trail_x(rivers[i * 2 + 1])
             gfx.fill(b, track_y + 10, a - b, 5, 86u8, 132u8, 190u8, 255u8)
             gfx.fill(b, track_y + 11, a - b, 1, 160u8, 196u8, 230u8, 255u8)
 
@@ -236,7 +236,7 @@ module art =
         let top = mix(sky, rgb { r = 40u8, g = 70u8, b = 130u8 }, 0.35)
         // A sky in eight bands, darker overhead.
         for i in 0..8 do
-            let c = mix(top, sky, (f64) i / 7.0)
+            let c = mix(top, sky, i / 7.0)
             gfx.fill(0, i * (horizon / 8), logical_w, horizon / 8 + 1, c.r, c.g, c.b, 255u8)
         draw_peaks(day)
         // The land, in strips keyed to the trail, so the desert is where the
@@ -244,7 +244,7 @@ module art =
         let mut x = 0
         loop
             if x >= logical_w then break
-            let miles = (1236.0 - (f64) x) / 1192.0 * game.trail_miles
+            let miles = (1236.0 - x) / 1192.0 * game.trail_miles
             let c = grass_for(day, miles)
             gfx.fill(x, horizon, 16, pano_h - horizon, c.r, c.g, c.b, 255u8)
             x = x + 16
@@ -299,10 +299,10 @@ module art =
         gfx.disc(cx, cy, r, 62u8, 42u8, 28u8, 255u8)
         gfx.disc(cx, cy, r - 2, 150u8, 118u8, 80u8, 255u8)
         for s in 0..4 do
-            let a = angle + (f64) s * math.pi / 4.0
-            let dx = math.cos(a) * (f64) (r - 2)
-            let dy = math.sin(a) * (f64) (r - 2)
-            gfx.thick_line((f64) cx - dx, (f64) cy - dy, (f64) cx + dx, (f64) cy + dy,
+            let a = angle + s * math.pi / 4.0
+            let dx = math.cos(a) * (r - 2)
+            let dy = math.sin(a) * (r - 2)
+            gfx.thick_line(cx - dx, cy - dy, cx + dx, cy + dy,
                            2, 62u8, 42u8, 28u8, 255u8)
         gfx.disc(cx, cy, 2, 40u8, 28u8, 20u8, 255u8)
 
@@ -421,8 +421,8 @@ module art =
         let passed = rgb { r = 150u8, g = 128u8, b = 100u8 }
         for i in 0..15 do
             let m = landmark_miles[i]
-            let x = trail_x((f64) m)
-            let reached = (f64) m <= shown_miles
+            let x = trail_x(m)
+            let reached = m <= shown_miles
             let c = if reached then passed else label
             gfx.fill(x, ruler_y + 2, 1, 5, c.r, c.g, c.b, 255u8)
             let name = landmark_names[i]
@@ -453,9 +453,9 @@ module art =
         // The last `visible` lines, the newest at the bottom. While the head
         // is still behind, the paper scrolls only as far as the head.
         let last = if p.head_line < p.total then p.head_line else p.total - 1i64
-        let first0 = last - (i64) visible + 1i64
+        let first0 = last - visible + 1i64
         let first = if first0 < 0i64 then 0i64 else first0
-        let oldest = p.total - (i64) tty.keep
+        let oldest = p.total - tty.keep
         let tx = paper_x + margin
         for n in first..(last + 1i64) do
             if n >= 0i64 && n >= oldest then
@@ -486,7 +486,7 @@ module art =
     private let bar = (x: i32, y: i32, w: i32, frac: f64, c: rgb) ->
         let f = if frac < 0.0 then 0.0 else if frac > 1.0 then 1.0 else frac
         gfx.fill(x, y, w, 8, 0u8, 0u8, 0u8, 50u8)
-        fillc(x, y, (i32) ((f64) w * f), 8, c, 255u8)
+        fillc(x, y, (i32) (w * f), 8, c, 255u8)
 
     private let ledger_row = (label: const str, value: i64, x: i32, y: i32, frac: f64, c: rgb) ->
         draw_text(label, x, y, 2, ink, 255u8)

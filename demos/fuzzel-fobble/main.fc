@@ -202,7 +202,7 @@ let load_notebook = (dir: const str, first: opl_midi.song, first_title: const st
 let tune_for_level = (pl: playlist, level: i32) ->
     if pl.songs.len <= 1i64 then 0i64
     else
-        let i = (i64) level - 1i64
+        let i = level - 1i64
         1i64 + (if i < 0i64 then 0i64 else i % (pl.songs.len - 1i64))
 
 // And which entry should be sounding *now* — the same thing everywhere

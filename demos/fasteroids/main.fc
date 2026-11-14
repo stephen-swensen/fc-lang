@@ -279,8 +279,8 @@ let wrap_dist = (a: f64, b: f64, span: f64) ->
 
 let init_stars = (w: world*, rng: pcg_random*) ->
     for i in 0..max_stars do
-        w.stars[i].x = pcg_random.next_f64(rng) * (f64) logical_w
-        w.stars[i].y = pcg_random.next_f64(rng) * (f64) logical_h
+        w.stars[i].x = pcg_random.next_f64(rng) * logical_w
+        w.stars[i].y = pcg_random.next_f64(rng) * logical_h
         let t = pcg_random.next_f64(rng)
         w.stars[i].speed = 0.1 + t * 1.2
         let b = 60.0 + pcg_random.next_f64(rng) * 180.0
@@ -289,7 +289,7 @@ let init_stars = (w: world*, rng: pcg_random*) ->
 let update_stars = (w: world*) ->
     for i in 0..max_stars do
         w.stars[i].y = w.stars[i].y + w.stars[i].speed
-        if w.stars[i].y >= (f64) logical_h then
+        if w.stars[i].y >= logical_h then
             w.stars[i].y = 0.0
 
 let draw_stars = (w: world*, r: any*) ->
@@ -338,7 +338,7 @@ let update_particles = (w: world*) ->
 let draw_particles = (w: world*, r: any*) ->
     for i in 0..max_particles do
         if w.particles[i].life > 0 then
-            let t = (f64) w.particles[i].life / (f64) w.particles[i].max_life
+            let t = (f64) w.particles[i].life / w.particles[i].max_life
             let alpha = (u8) (t * 255.0)
             let size = if t > 0.5 then 3 else 2
             fill(r, (i32) w.particles[i].x - size / 2,
@@ -391,7 +391,7 @@ let draw_asteroid = (w: world*, r: any*, idx: i32) ->
     let mut first_sy = 0
 
     for i in 0..asteroid_vert_count do
-        let theta = a.angle + two_pi * (f64) i / (f64) asteroid_vert_count
+        let theta = a.angle + two_pi * i / asteroid_vert_count
         let vr = a.verts[i]
         let sx = (i32) (a.x + math.cos(theta) * vr)
         let sy = (i32) (a.y + math.sin(theta) * vr)
@@ -410,10 +410,10 @@ let spawn_wave_asteroids = (w: world*, rng: pcg_random*, count: i32) ->
         if idx >= 0 then
             let angle = pcg_random.next_f64(rng) * two_pi
             let speed = 0.8 + pcg_random.next_f64(rng) * 1.5
-            let mut px = pcg_random.next_f64(rng) * (f64) logical_w
-            let mut py = pcg_random.next_f64(rng) * (f64) logical_h
-            let dx = wrap_dist(px, w.game.ship_x, (f64) logical_w)
-            let dy = wrap_dist(py, w.game.ship_y, (f64) logical_h)
+            let mut px = pcg_random.next_f64(rng) * logical_w
+            let mut py = pcg_random.next_f64(rng) * logical_h
+            let dx = wrap_dist(px, w.game.ship_x, logical_w)
+            let dy = wrap_dist(py, w.game.ship_y, logical_h)
             let dist = math.sqrt(dx * dx + dy * dy)
             if dist < 180.0 then
                 px = wrap_x(px + 200.0)
@@ -502,11 +502,11 @@ let draw_ship = (w: world*, r: any*, blink: bool, frame_count: i32) ->
         let sb = 255u8
         let thickness = w.game.shield * 2
         for layer in 0..thickness do
-            let lr = shield_r + (f64) layer - (f64) thickness * 0.5 + 0.5
+            let lr = shield_r + layer - thickness * 0.5 + 0.5
             let mut prev_hx = 0
             let mut prev_hy = 0
             for i in 0..segments + 1 do
-                let theta = two_pi * (f64) i / (f64) segments
+                let theta = two_pi * i / segments
                 let hx = (i32) (cx + math.cos(theta) * lr)
                 let hy = (i32) (cy + math.sin(theta) * lr)
                 if i > 0 then
@@ -574,15 +574,15 @@ let spawn_ufo = (w: world*, rng: pcg_random*) ->
         w.ufo.x = -40.0
         w.ufo.vx = ufo_speed
     else
-        w.ufo.x = (f64) (logical_w + 40)
+        w.ufo.x = (logical_w + 40)
         w.ufo.vx = 0.0 - ufo_speed
 
 let fire_ufo_bullet = (w: world*, rng: pcg_random*) ->
     for i in 0..max_bullets do
         if !w.bullets[i].alive then
             let aim_angle = if w.ufo.is_small then
-                let dx = wrap_dist(w.game.ship_x, w.ufo.x, (f64) logical_w)
-                let dy = wrap_dist(w.game.ship_y, w.ufo.y, (f64) logical_h)
+                let dx = wrap_dist(w.game.ship_x, w.ufo.x, logical_w)
+                let dy = wrap_dist(w.game.ship_y, w.ufo.y, logical_h)
                 let spread = (pcg_random.next_f64(rng) - 0.5) * 0.25
                 math.atan2(dy, dx) + spread
             else
@@ -600,7 +600,7 @@ let update_ufo = (w: world*, rng: pcg_random*) ->
     if w.ufo.alive then
         w.ufo.x = w.ufo.x + w.ufo.vx
         w.ufo.y = w.ufo.y + w.ufo.vy
-        if w.ufo.x < -80.0 || w.ufo.x > (f64) (logical_w + 80) then
+        if w.ufo.x < -80.0 || w.ufo.x > (logical_w + 80) then
             schedule_next_ufo(w, rng)
         else
             w.ufo.fire_timer = w.ufo.fire_timer - 1
@@ -637,8 +637,8 @@ let draw_ufo = (w: world*, r: any*) ->
 
 let circle_overlap = (x1: f64, y1: f64, r1: f64,
                       x2: f64, y2: f64, r2: f64) ->
-    let dx = wrap_dist(x1, x2, (f64) logical_w)
-    let dy = wrap_dist(y1, y2, (f64) logical_h)
+    let dx = wrap_dist(x1, x2, logical_w)
+    let dy = wrap_dist(y1, y2, logical_h)
     let dist_sq = dx * dx + dy * dy
     let sum_r = r1 + r2
     dist_sq < sum_r * sum_r
@@ -927,13 +927,13 @@ let draw_hud = (w: world*, r: any*) ->
     let bar_y = 28
     draw_text(r, "AMMO", 240, bar_y, 3, 255u8, 200u8, 80u8)
     fill(r, 310, bar_y, bar_w, bar_h, 40u8, 40u8, 60u8, 180u8)
-    let ammo_fill = (i32) (w.game.ammo_energy / bar_max * (f64) bar_w)
+    let ammo_fill = (i32) (w.game.ammo_energy / bar_max * bar_w)
     fill(r, 310, bar_y, ammo_fill, bar_h, 255u8, 200u8, 60u8, 220u8)
 
     // Boost bar — between HI (center) and WAVE (right)
     draw_text(r, "BOOST", 760, bar_y, 3, 100u8, 180u8, 255u8)
     fill(r, 840, bar_y, bar_w, bar_h, 40u8, 40u8, 60u8, 180u8)
-    let boost_fill = (i32) (w.game.boost_energy / bar_max * (f64) bar_w)
+    let boost_fill = (i32) (w.game.boost_energy / bar_max * bar_w)
     fill(r, 840, bar_y, boost_fill, bar_h, 80u8, 160u8, 255u8, 220u8)
 
 let draw_splash = (w: world*, r: any*) ->

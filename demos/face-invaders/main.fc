@@ -468,8 +468,8 @@ let draw_bullet = (r: any*, b: bullet*) ->
 
 let init_stars = (w: world*, rng: pcg_random*) ->
     for i in 0..120 do
-        w.stars[i].x = pcg_random.next_f64(rng) * (f64) logical_w
-        w.stars[i].y = pcg_random.next_f64(rng) * (f64) logical_h
+        w.stars[i].x = pcg_random.next_f64(rng) * logical_w
+        w.stars[i].y = pcg_random.next_f64(rng) * logical_h
         let t = pcg_random.next_f64(rng)
         w.stars[i].speed = 0.3 + t * 2.5
         let b = 80.0 + pcg_random.next_f64(rng) * 175.0
@@ -478,7 +478,7 @@ let init_stars = (w: world*, rng: pcg_random*) ->
 let update_stars = (w: world*) ->
     for i in 0..120 do
         w.stars[i].y = w.stars[i].y + w.stars[i].speed
-        if w.stars[i].y >= (f64) logical_h then
+        if w.stars[i].y >= logical_h then
             w.stars[i].y = 0.0
             // x stays the same — looks like streaks, which is fine
 
@@ -531,7 +531,7 @@ let update_particles = (w: world*) ->
 let draw_particles = (w: world*, r: any*) ->
     for i in 0..256 do
         if w.particles[i].life > 0 then
-            let t = (f64) w.particles[i].life / (f64) w.particles[i].max_life
+            let t = (f64) w.particles[i].life / w.particles[i].max_life
             let alpha = (u8) (t * 255.0)
             let size = if t > 0.6 then 4 else if t > 0.3 then 3 else 2
             fill(r, (i32) w.particles[i].x - size / 2,
@@ -556,11 +556,11 @@ let enemy_points = (kind: i32) ->
 
 let enemy_screen_x = (w: world*, idx: i32) ->
     let col = w.enemies[idx].col
-    w.game.formation_x + (f64) (col * (enemy_w + enemy_gap_x))
+    w.game.formation_x + (col * (enemy_w + enemy_gap_x))
 
 let enemy_screen_y = (w: world*, idx: i32) ->
     let row = w.enemies[idx].row
-    w.game.formation_y + (f64) (row * (enemy_h + enemy_gap_y))
+    w.game.formation_y + (row * (enemy_h + enemy_gap_y))
 
 let reset_formation = (w: world*) ->
     let mut i = 0
@@ -572,7 +572,7 @@ let reset_formation = (w: world*) ->
             w.enemies[i].flash = 0
             i = i + 1
     w.game.formation_x = 70.0
-    w.game.formation_y = (f64) enemy_start_y + (f64) ((w.game.wave - 1) * 20)
+    w.game.formation_y = (f64) enemy_start_y + ((w.game.wave - 1) * 20)
     if w.game.formation_y > 260.0 then
         w.game.formation_y = 260.0
     w.game.formation_dir = 1
@@ -697,18 +697,18 @@ let spawn_ufo = (w: world*, rng: pcg_random*) ->
     w.game.ufo_active = true
     let from_right = (i32) pcg_random.next_bounded_u32(rng, 2u32)
     if from_right == 0 then
-        w.game.ufo_x = (f64) (-ufo_w)
-        w.game.ufo_vx = (f64) ufo_speed_int
+        w.game.ufo_x = (-ufo_w)
+        w.game.ufo_vx = ufo_speed_int
     else
-        w.game.ufo_x = (f64) (logical_w + 10)
+        w.game.ufo_x = (logical_w + 10)
         w.game.ufo_vx = -(f64) ufo_speed_int
 
 let update_ufo = (w: world*, rng: pcg_random*) ->
     if w.game.ufo_active then
         w.game.ufo_x = w.game.ufo_x + w.game.ufo_vx
-        if w.game.ufo_vx < 0.0 && w.game.ufo_x < (f64) -(ufo_w + 20) then
+        if w.game.ufo_vx < 0.0 && w.game.ufo_x < -(ufo_w + 20) then
             schedule_next_ufo(w, rng)
-        else if w.game.ufo_vx > 0.0 && w.game.ufo_x > (f64) (logical_w + 20) then
+        else if w.game.ufo_vx > 0.0 && w.game.ufo_x > (logical_w + 20) then
             schedule_next_ufo(w, rng)
     else
         w.game.ufo_spawn_timer = w.game.ufo_spawn_timer + 1
@@ -724,8 +724,8 @@ let bullet_hits_ufo = (w: world*, bi: i32) ->
         return false
     let bx = w.bullets[bi].x
     let by = w.bullets[bi].y
-    let in_x = bx >= w.game.ufo_x && bx < w.game.ufo_x + (f64) ufo_w
-    let in_y = by >= (f64) ufo_y && by < (f64) (ufo_y + ufo_h)
+    let in_x = bx >= w.game.ufo_x && bx < w.game.ufo_x + ufo_w
+    let in_y = by >= ufo_y && by < (ufo_y + ufo_h)
     in_x && in_y
 
 // Classic arcade-style mystery scores: 50, 100, 150, 200, 300.
@@ -784,8 +784,8 @@ let fire_player_bullet = (w: world*) ->
     for i in 0..64 do
         if !w.bullets[i].alive then
             w.bullets[i].x = w.game.player_x + (f64) (player_w / 2)
-            w.bullets[i].y = (f64) (player_y - 4)
-            w.bullets[i].vy = (f64) player_bullet_vy
+            w.bullets[i].y = (player_y - 4)
+            w.bullets[i].vy = player_bullet_vy
             w.bullets[i].alive = true
             w.bullets[i].from_player = true
             w.game.cooldown = 14
@@ -804,8 +804,8 @@ let fire_enemy_bullet = (w: world*, rng: pcg_random*) ->
     for bi in 0..64 do
         if !w.bullets[bi].alive then
             w.bullets[bi].x = enemy_screen_x(w, chosen) + (f64) (enemy_w / 2)
-            w.bullets[bi].y = enemy_screen_y(w, chosen) + (f64) enemy_h
-            w.bullets[bi].vy = (f64) enemy_bullet_vy
+            w.bullets[bi].y = enemy_screen_y(w, chosen) + enemy_h
+            w.bullets[bi].vy = enemy_bullet_vy
             w.bullets[bi].alive = true
             w.bullets[bi].from_player = false
             return
@@ -818,7 +818,7 @@ let update_bullets = (w: world*) ->
     for i in 0..64 do
         if w.bullets[i].alive then
             w.bullets[i].y = w.bullets[i].y + w.bullets[i].vy
-            if w.bullets[i].y < -20.0 || w.bullets[i].y > (f64) (logical_h + 20) then
+            if w.bullets[i].y < -20.0 || w.bullets[i].y > (logical_h + 20) then
                 w.bullets[i].alive = false
 
 let formation_bounds = (w: world*) ->
@@ -844,11 +844,11 @@ let advance_formation = (w: world*, audio_dev: u32, step_snd: sound, step2_snd: 
     let max_row = (i32) ((packed >> 32) & 0xFFFF)
     if max_col < 0 then return
 
-    let left_x = w.game.formation_x + (f64) (min_col * (enemy_w + enemy_gap_x))
-    let right_x = w.game.formation_x + (f64) (max_col * (enemy_w + enemy_gap_x) + enemy_w)
+    let left_x = w.game.formation_x + (min_col * (enemy_w + enemy_gap_x))
+    let right_x = w.game.formation_x + (max_col * (enemy_w + enemy_gap_x) + enemy_w)
 
     let mut descend = false
-    if w.game.formation_dir > 0 && right_x + 12.0 >= (f64) logical_w then
+    if w.game.formation_dir > 0 && right_x + 12.0 >= logical_w then
         descend = true
         w.game.formation_dir = -1
     else if w.game.formation_dir < 0 && left_x - 12.0 <= 0.0 then
@@ -859,7 +859,7 @@ let advance_formation = (w: world*, audio_dev: u32, step_snd: sound, step2_snd: 
         w.game.formation_y = w.game.formation_y + 16.0
         erode_bunkers_by_formation(w)
     else
-        w.game.formation_x = w.game.formation_x + (f64) (w.game.formation_dir * 10)
+        w.game.formation_x = w.game.formation_x + (w.game.formation_dir * 10)
 
     // Play alternating "step" sound
     if audio_dev > 0u32 then
@@ -872,8 +872,8 @@ let advance_formation = (w: world*, audio_dev: u32, step_snd: sound, step2_snd: 
         w.game.step_sound_toggle = 1 - w.game.step_sound_toggle
 
     // Check if formation has reached the player line — instant loss
-    let bottom_y = w.game.formation_y + (f64) (max_row * (enemy_h + enemy_gap_y) + enemy_h)
-    if bottom_y >= (f64) player_y then
+    let bottom_y = w.game.formation_y + (max_row * (enemy_h + enemy_gap_y) + enemy_h)
+    if bottom_y >= player_y then
         w.game.phase = game_phase.game_over
         w.game.phase_timer = 0
 
@@ -885,8 +885,8 @@ let bullet_hits_enemy = (w: world*, bi: i32) ->
         if w.enemies[ei].alive && hit < 0 then
             let ex = enemy_screen_x(w, ei)
             let ey = enemy_screen_y(w, ei)
-            if bx >= ex && bx < ex + (f64) enemy_w &&
-               by >= ey && by < ey + (f64) enemy_h then
+            if bx >= ex && bx < ex + enemy_w &&
+               by >= ey && by < ey + enemy_h then
                 hit = ei
     hit
 
@@ -895,8 +895,8 @@ let bullet_hits_player = (w: world*, bi: i32) ->
     let by = w.bullets[bi].y
     let px = w.game.player_x
     let py = (f64) player_y
-    let in_x = bx >= px && bx < px + (f64) player_w
-    let in_y = by >= py && by < py + (f64) player_h
+    let in_x = bx >= px && bx < px + player_w
+    let in_y = by >= py && by < py + player_h
     in_x && in_y
 
 let process_collisions = (w: world*, rng: pcg_random*, audio_dev: u32,
@@ -1177,7 +1177,7 @@ let render = (w: world*, r: any*, frame_count: i32) ->
         let y = band * (logical_h / 16)
         let h = logical_h / 16
         let v = (u8) (4 + band)
-        fill(r, 0, y, logical_w, h, v, (u8) (v + 2u8), (u8) (v + 14u8), 255u8)
+        fill(r, 0, y, logical_w, h, v, v + 2u8, v + 14u8, 255u8)
 
     sdl2.set_blend_mode(r, sdl2.blend_alpha)
     draw_stars(w, r)
@@ -1427,9 +1427,9 @@ let main = (args: str[]) ->
         | playing ->
             // Player movement
             if w.game.move_left then
-                w.game.player_x = w.game.player_x - (f64) player_speed
+                w.game.player_x = w.game.player_x - player_speed
             if w.game.move_right then
-                w.game.player_x = w.game.player_x + (f64) player_speed
+                w.game.player_x = w.game.player_x + player_speed
             if w.game.player_x < 20.0 then w.game.player_x = 20.0
             let max_x = (f64) (logical_w - player_w - 20)
             if w.game.player_x > max_x then w.game.player_x = max_x

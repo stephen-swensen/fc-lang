@@ -35,7 +35,7 @@ module art =
         gfx.fill(x, y, rw, rh, c.r, c.g, c.b, a)
 
     private let mix = (a: rgb, b: rgb, t: f64) ->
-        let f = (x: u8, y: u8) -> (u8) ((f64) x + ((f64) y - (f64) x) * t)
+        let f = (x: u8, y: u8) -> (u8) (x + ((f64) y - x) * t)
         rgb { r = f(a.r, b.r), g = f(a.g, b.g), b = f(a.b, b.b) }
 
     private let text = (s: const str, x: i32, y: i32, c: rgb) -> font.draw(s, x, y, 1, c)
@@ -46,7 +46,7 @@ module art =
         let top = if y1 < y2 then (if y1 < y3 then y1 else y3) else (if y2 < y3 then y2 else y3)
         let bot = if y1 > y2 then (if y1 > y3 then y1 else y3) else (if y2 > y3 then y2 else y3)
         for y in top..(bot + 1) do
-            let fy = (f64) y + 0.5
+            let fy = y + 0.5
             let mut lo = 100000.0
             let mut hi = -100000.0
             let edge = (ax: i32, ay: i32, bx: i32, by: i32) ->
@@ -56,7 +56,7 @@ module art =
                     if ay == by then { (f64) (if ax < bx then ax else bx), (f64) (if ax > bx then ax else bx) }
                     else
                         let t = (fy - a_y) / (b_y - a_y)
-                        let x = (f64) ax + t * (f64) (bx - ax)
+                        let x = ax + t * (bx - ax)
                         { x, x }
                 else { 100000.0, -100000.0 }
             let { a0, a1 } = edge(x1, y1, x2, y2)
@@ -122,7 +122,7 @@ module art =
         let top = mix(sky, rgb { r = 30u8, g = 50u8, b = 110u8 }, 0.4)
         let bands = 6
         for i in 0..bands do
-            let c = mix(top, sky, (f64) i / (f64) (bands - 1))
+            let c = mix(top, sky, (f64) i / (bands - 1))
             rect(0, i * hy / bands, w, hy / bands + 1, c)
         let gr = ground_for(g)
         rect(0, hy, w, sh - hy, gr)
@@ -136,7 +136,7 @@ module art =
                 rect(x, y, 1, 3, rgb { r = 200u8, g = 210u8, b = 230u8 })
         if g.snow then
             for i in 0..50 do
-                let x = (i * 41 + (i32) (math.sin(t + (f64) i) * 4.0)) % w
+                let x = (i * 41 + (i32) (math.sin(t + i) * 4.0)) % w
                 let y = (i * 29 + (i32) (t * 22.0)) % sh
                 rect(x, y, 1, 1, white)
 
@@ -187,7 +187,7 @@ module art =
     private let pic_dome = (x: i32, gy: i32) ->
         let rock = rgb { r = 160u8, g = 144u8, b = 130u8 }
         for i in 0..24 do
-            let half = (i32) (math.sqrt((f64) (24 * 24 - i * i)) * 2.4)
+            let half = (i32) (math.sqrt((24 * 24 - i * i)) * 2.4)
             rect(x + 60 - half, gy - i, half * 2, 1, rock)
         rect(x + 30, gy - 10, 20, 1, dim)
         rect(x + 58, gy - 16, 24, 1, dim)
@@ -459,7 +459,7 @@ module art =
         for i in 0..5 do
             let p = &g.people[i]
             if p.alive then
-                let tag = if p.ill >= 0 then lore.ills[p.ill] else (const str) game.health_word(p.health)
+                let tag = if p.ill >= 0 then lore.ills[p.ill] else game.health_word(p.health)
                 text("%.12s{game.name_of(p)}: %.16s{tag}", 14 + (i % 3) * 102, y + (i / 3) * 10,
                      if p.ill >= 0 then red else dim)
         prompt("Press RETURN")
@@ -500,8 +500,8 @@ module art =
         let tx = if g.next >= 0 && g.leg_len > 0.0 then lore.map_xy[g.next * 2] else fx
         let ty = if g.next >= 0 && g.leg_len > 0.0 then lore.map_xy[g.next * 2 + 1] else fy
         let f = if g.leg_len > 0.0 then 1.0 - g.leg_left / g.leg_len else 0.0
-        let wx = fx + (i32) ((f64) (tx - fx) * f)
-        let wy = fy + (i32) ((f64) (ty - fy) * f)
+        let wx = fx + (i32) ((tx - fx) * f)
+        let wy = fy + (i32) ((ty - fy) * f)
         rect(wx - 2, wy - 2, 5, 5, path)
         rect(wx - 1, wy - 1, 3, 3, white)
         text("Last: %.20s{lore.short_names[g.place]}", 8, 130, ink)
@@ -649,7 +649,7 @@ module art =
         let water = rgb { r = 50u8, g = 94u8, b = 160u8 }
         let bank = rgb { r = 96u8, g = 84u8, b = 70u8 }
         for y in 0..h do
-            let d = raft.river_at(r, (f64) y)
+            let d = raft.river_at(r, y)
             let l = (i32) raft.left_bank(d)
             let rt = (i32) raft.right_bank(d)
             rect(0, y, l, 1, bank)

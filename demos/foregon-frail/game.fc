@@ -707,7 +707,7 @@ module game =
         // Only part of the last fortnight was needed. The food that part
         // didn't eat comes back, and the day of arrival is counted from it.
         let frac = (trail_miles - g.miles_before) / (g.miles - g.miles_before)
-        g.food = g.food + (1.0 - frac) * (8.0 + 5.0 * (f64) g.meal)
+        g.food = g.food + (1.0 - frac) * (8.0 + 5.0 * g.meal)
         let days = (i32) whole(frac * 14.0)
         g.ending = ending.arrived
         g.miles = trail_miles
@@ -843,7 +843,7 @@ module game =
                 if v < 1.0 || v > 3.0 then supper(g, p)
                 else
                     let e = (i32) whole(v)
-                    let cost = 8.0 + 5.0 * (f64) e
+                    let cost = 8.0 + 5.0 * e
                     if g.food - cost < 0.0 then
                         tty.say(p, "THERE ISN'T FOOD ENOUGH FOR THAT.")
                         supper(g, p)

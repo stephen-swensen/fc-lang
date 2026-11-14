@@ -654,7 +654,7 @@ module game =
                 w.fallers[i].vy = w.fallers[i].vy + 0.55
                 w.fallers[i].x = w.fallers[i].x + w.fallers[i].vx
                 w.fallers[i].y = w.fallers[i].y + w.fallers[i].vy
-                if w.fallers[i].y > (f64) (logical_h + 60) then
+                if w.fallers[i].y > (logical_h + 60) then
                     w.fallers[i].alive = false
 
     let clear_fallers = (w: world*) ->
@@ -667,10 +667,10 @@ module game =
 
     let init_drifters = (w: world*, rng: pcg_random*) ->
         for i in 0..max_drifters do
-            w.drifters[i].x = (f64) (field_x0 + 24) +
-                              pcg_random.next_f64(rng) * (f64) (field_x1 - field_x0 - 48)
-            w.drifters[i].y = (f64) field_y0 +
-                              pcg_random.next_f64(rng) * (f64) (field_y1 - field_y0)
+            w.drifters[i].x = (field_x0 + 24) +
+                              pcg_random.next_f64(rng) * (field_x1 - field_x0 - 48)
+            w.drifters[i].y = field_y0 +
+                              pcg_random.next_f64(rng) * (field_y1 - field_y0)
             w.drifters[i].speed = 0.25 + pcg_random.next_f64(rng) * 0.85
             w.drifters[i].rad = 4 + (i32) (pcg_random.next_f64(rng) * 13.0)
             w.drifters[i].alpha = (u8) (16.0 + pcg_random.next_f64(rng) * 26.0)
@@ -678,10 +678,10 @@ module game =
     let update_drifters = (w: world*, rng: pcg_random*) ->
         for i in 0..max_drifters do
             w.drifters[i].y = w.drifters[i].y - w.drifters[i].speed
-            if w.drifters[i].y < (f64) (field_y0 - 24) then
-                w.drifters[i].y = (f64) (field_y1 + 24)
-                w.drifters[i].x = (f64) (field_x0 + 24) +
-                                  pcg_random.next_f64(rng) * (f64) (field_x1 - field_x0 - 48)
+            if w.drifters[i].y < (field_y0 - 24) then
+                w.drifters[i].y = (field_y1 + 24)
+                w.drifters[i].x = (field_x0 + 24) +
+                                  pcg_random.next_f64(rng) * (field_x1 - field_x0 - 48)
 
     // ============================================================
     // Flood fills
@@ -890,7 +890,7 @@ module game =
     // rows that could possibly reach are scanned — the raft is 14 rows deep and
     // this runs 5 times a frame for the shot plus ~90 times for the aim guide.
     let hits_bubble = (w: world*, x: f64, y: f64) ->
-        let approx = (i32) ((y - (f64) (ceiling_y + bubble_r)) / (f64) row_h)
+        let approx = (i32) ((y - (ceiling_y + bubble_r)) / row_h)
         let lo = imax(approx - 2, 0)
         let hi = imin(approx + 2, grid_rows - 1)
         let mut hit = false
@@ -1119,12 +1119,12 @@ module game =
             if w.shot.x < left then
                 w.shot.x = left + (left - w.shot.x)
                 w.shot.vx = -w.shot.vx
-                spawn_burst(w, rng, (f64) field_x0, w.shot.y, 3, 220u8, 240u8, 255u8, 1.0)
+                spawn_burst(w, rng, field_x0, w.shot.y, 3, 220u8, 240u8, 255u8, 1.0)
                 opl_audio.play(s, snd.sfx_bounce)
             if w.shot.x > right then
                 w.shot.x = right - (w.shot.x - right)
                 w.shot.vx = -w.shot.vx
-                spawn_burst(w, rng, (f64) field_x1, w.shot.y, 3, 220u8, 240u8, 255u8, 1.0)
+                spawn_burst(w, rng, field_x1, w.shot.y, 3, 220u8, 240u8, 255u8, 1.0)
                 opl_audio.play(s, snd.sfx_bounce)
 
             let popped = metal_smash(w, rng, s, prev_y, w.shot.x, w.shot.y)
@@ -1132,7 +1132,7 @@ module game =
                 gained = gained + popped * 10
                 opl_audio.play(s, snd.sfx_pop)
 
-            if w.shot.y - (f64) bubble_r <= (f64) ceiling_y then
+            if w.shot.y - bubble_r <= ceiling_y then
                 w.shot.active = false
 
         if !w.shot.active then
@@ -1166,20 +1166,20 @@ module game =
             if w.shot.x < left then
                 w.shot.x = left + (left - w.shot.x)
                 w.shot.vx = -w.shot.vx
-                spawn_burst(w, rng, (f64) field_x0, w.shot.y, 3, 220u8, 240u8, 255u8, 1.0)
+                spawn_burst(w, rng, field_x0, w.shot.y, 3, 220u8, 240u8, 255u8, 1.0)
                 opl_audio.play(s, snd.sfx_bounce)
             if w.shot.x > right then
                 w.shot.x = right - (w.shot.x - right)
                 w.shot.vx = -w.shot.vx
-                spawn_burst(w, rng, (f64) field_x1, w.shot.y, 3, 220u8, 240u8, 255u8, 1.0)
+                spawn_burst(w, rng, field_x1, w.shot.y, 3, 220u8, 240u8, 255u8, 1.0)
                 opl_audio.play(s, snd.sfx_bounce)
 
-            if w.shot.y - (f64) bubble_r <= (f64) ceiling_y then
-                w.shot.y = (f64) (ceiling_y + bubble_r)
+            if w.shot.y - bubble_r <= ceiling_y then
+                w.shot.y = (ceiling_y + bubble_r)
                 land_shot(w, rng, s)
             else if hits_bubble(w, w.shot.x, w.shot.y) then
                 land_shot(w, rng, s)
-            else if w.shot.y > (f64) (field_y1 + 40) then
+            else if w.shot.y > (field_y1 + 40) then
                 // Belt and braces: a shot can only travel upward, but never let
                 // one escape the field and hang the turn.
                 w.shot.active = false
@@ -1201,7 +1201,7 @@ module game =
         if held < aim_delay then
             0.0
         else
-            let raw = (f64) (held - aim_delay) / (f64) aim_ramp
+            let raw = (f64) (held - aim_delay) / aim_ramp
             let t = if raw >= 1.0 then 1.0 else raw
             aim_creep + (aim_fast - aim_creep) * t * t * (3.0 - 2.0 * t)
 
@@ -1222,9 +1222,9 @@ module game =
         if w.shot.active then
             return
         let a = deg2rad(w.game.angle)
-        let per_step = shot_speed / (f64) shot_substeps
-        w.shot.x = (f64) shooter_x
-        w.shot.y = (f64) shooter_y
+        let per_step = shot_speed / shot_substeps
+        w.shot.x = shooter_x
+        w.shot.y = shooter_y
         w.shot.vx = math.sin(a) * per_step
         w.shot.vy = -math.cos(a) * per_step
         w.shot.color = w.game.cur_color
@@ -1563,7 +1563,7 @@ module game =
                     bad = true
                 else
                     for col in 0..grid_cols do
-                        g[cell_index(rows, col)] = int_at(f, n, (i64) col + 1i64, &bad)
+                        g[cell_index(rows, col)] = int_at(f, n, col + 1i64, &bad)
                     rows = rows + 1
             else
                 // A key this build does not know. Within one format version
@@ -1861,7 +1861,7 @@ module game =
                     w.game.angle = aim_snap(w.game.angle, w.game.aim_dir)
                 w.game.aim_dir = press
                 w.game.aim_hold = 0
-                w.game.angle = w.game.angle + (f64) press * aim_step
+                w.game.angle = w.game.angle + press * aim_step
             else if dir != w.game.aim_dir then
                 // Released, or the other key took the direction over without
                 // an edge of its own. Either way the press that was running
@@ -1881,7 +1881,7 @@ module game =
                 if w.game.aim_hold < aim_delay + aim_ramp then
                     w.game.aim_hold = w.game.aim_hold + 1
                 w.game.angle = w.game.angle
-                             + (f64) w.game.aim_dir * aim_sweep(w.game.aim_hold)
+                             + w.game.aim_dir * aim_sweep(w.game.aim_hold)
 
             // Back to the datum. Latched on the press rather than run off the
             // held key, because "go to vertical" is one instruction and not a

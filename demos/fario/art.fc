@@ -637,13 +637,13 @@ module art =
 
     private let draw_block_face = (x: i32, y: i32, br: u8, bg: u8, bb: u8) ->
         gfx.fill(x, y, 48, 48, br, bg, bb, 255u8)
-        gfx.fill(x, y, 48, 4, (u8) ((i32) br * 130 / 100 + 20),
-                 (u8) ((i32) bg * 130 / 100 + 20),
-                 (u8) ((i32) bb * 130 / 100 + 20), 255u8)
-        gfx.fill(x, y + 44, 48, 4, (u8) ((i32) br * 55 / 100),
-                 (u8) ((i32) bg * 55 / 100), (u8) ((i32) bb * 55 / 100), 255u8)
-        gfx.fill(x + 44, y, 4, 48, (u8) ((i32) br * 55 / 100),
-                 (u8) ((i32) bg * 55 / 100), (u8) ((i32) bb * 55 / 100), 255u8)
+        gfx.fill(x, y, 48, 4, (u8) (br * 130 / 100 + 20),
+                 (u8) (bg * 130 / 100 + 20),
+                 (u8) (bb * 130 / 100 + 20), 255u8)
+        gfx.fill(x, y + 44, 48, 4, (u8) (br * 55 / 100),
+                 (u8) (bg * 55 / 100), (u8) (bb * 55 / 100), 255u8)
+        gfx.fill(x + 44, y, 4, 48, (u8) (br * 55 / 100),
+                 (u8) (bg * 55 / 100), (u8) (bb * 55 / 100), 255u8)
 
     private let draw_qblock = (x: i32, y: i32, frame: i32, spent: bool) ->
         if spent then
@@ -671,16 +671,16 @@ module art =
                              | _ -> { 200u8, 108u8, 48u8 }
         gfx.fill(x, y, 48, 48, br, bg, bb, 255u8)
         // Mortar: two courses, staggered.
-        let mr = (u8) ((i32) br * 45 / 100)
-        let mg = (u8) ((i32) bg * 45 / 100)
-        let mb = (u8) ((i32) bb * 45 / 100)
+        let mr = (u8) (br * 45 / 100)
+        let mg = (u8) (bg * 45 / 100)
+        let mb = (u8) (bb * 45 / 100)
         gfx.fill(x, y + 22, 48, 4, mr, mg, mb, 255u8)
         gfx.fill(x, y + 44, 48, 4, mr, mg, mb, 255u8)
         gfx.fill(x + 22, y, 4, 22, mr, mg, mb, 255u8)
         gfx.fill(x + 10, y + 26, 4, 18, mr, mg, mb, 255u8)
         gfx.fill(x + 34, y + 26, 4, 18, mr, mg, mb, 255u8)
-        gfx.fill(x, y, 48, 3, (u8) imin((i32) br + 40, 255),
-                 (u8) imin((i32) bg + 40, 255), (u8) imin((i32) bb + 40, 255), 255u8)
+        gfx.fill(x, y, 48, 3, (u8) imin(br + 40, 255),
+                 (u8) imin(bg + 40, 255), (u8) imin(bb + 40, 255), 255u8)
 
     private let draw_pipe_tile = (x: i32, y: i32, ch: u8) ->
         // Body columns, with the cap tiles lipped 6 px outward.
@@ -714,7 +714,7 @@ module art =
         gfx.fill(x, y, 48, 48, 216u8, 60u8, 0u8, 255u8)
         // The surface row gets a moving crest and a glow.
         if row_is_lava_surface(wx, row) then
-            let bob = (i32) (math.sin((f64) frame * 0.08 + (f64) wx * 0.9) * 4.0)
+            let bob = (i32) (math.sin(frame * 0.08 + wx * 0.9) * 4.0)
             gfx.fill(x, y, 48, 8 + bob, 255u8, 168u8, 40u8, 255u8)
             gfx.fill(x, y + 8 + bob, 48, 4, 255u8, 220u8, 120u8, 255u8)
 
@@ -770,13 +770,13 @@ module art =
             // Grass (or crust) only where the sky shows above.
             if !solid(tile_at(w, wx, row - 1)) then
                 gfx.fill(x, y, 48, 10, tr, tg, tb, 255u8)
-                gfx.fill(x, y + 10, 48, 3, (u8) ((i32) tr * 60 / 100),
-                         (u8) ((i32) tg * 60 / 100), (u8) ((i32) tb * 60 / 100), 255u8)
+                gfx.fill(x, y + 10, 48, 3, (u8) (tr * 60 / 100),
+                         (u8) (tg * 60 / 100), (u8) (tb * 60 / 100), 255u8)
             // Speckle, keyed off the column so it does not shimmer.
             let h = (wx * 73 + row * 151) % 37
             gfx.fill(x + 8 + h % 24, y + 20 + (h * 5) % 20, 5, 5,
-                     (u8) ((i32) br * 70 / 100), (u8) ((i32) bg * 70 / 100),
-                     (u8) ((i32) bb * 70 / 100), 255u8)
+                     (u8) (br * 70 / 100), (u8) (bg * 70 / 100),
+                     (u8) (bb * 70 / 100), 255u8)
         else if ch == 'x' then
             let { xr, xg, xb } = match k with
                                  | castle -> { 128u8, 128u8, 138u8 }
@@ -854,8 +854,8 @@ module art =
     private let draw_sea = (w: world*, frame: i32) ->
         // Light shafts, slanting with a slow sway.
         for i in 0..5 do
-            let sway = math.sin((f64) frame * 0.01 + (f64) i * 1.3) * 40.0
-            let x0 = (f64) (i * 300 + 60) - w.cam_x * 0.2 + sway
+            let sway = math.sin(frame * 0.01 + i * 1.3) * 40.0
+            let x0 = (i * 300 + 60) - w.cam_x * 0.2 + sway
             gfx.thick_line(x0, 0.0, x0 - 120.0, 720.0, 46,
                            190u8, 220u8, 255u8, 14u8)
         // Bubbles on their way up, placed by hash, lifted by the clock.
@@ -882,7 +882,7 @@ module art =
             let x = ((base - par) % 2640 + 2640) % 2640 - 100
             let y = 120 + hash(i * 43) % 220
             gfx.fill(x, y, 22, 64, 8u8, 6u8, 8u8, 255u8)
-            let breathe = (u8) (120 + (i32) (math.sin((f64) frame * 0.06 + (f64) i) * 60.0))
+            let breathe = (u8) (120 + (i32) (math.sin(frame * 0.06 + i) * 60.0))
             gfx.fill(x + 5, y + 40, 12, 18, 255u8, 150u8, 40u8, breathe)
 
     private let draw_backdrop = (w: world*, frame: i32) ->
@@ -936,10 +936,10 @@ module art =
                 gfx.fill(x + (i32) (e.w * 0.5) - 4, y + 52,
                          8, out, 72u8, 200u8, 72u8, 255u8)
         | firebar ->
-            let a = (f64) e.timer * 0.045
+            let a = e.timer * 0.045
             for kk in 1..6 do
-                let fx = e.x + math.cos(a) * (f64) (kk * 22) - w.cam_x
-                let fy = e.y + math.sin(a) * (f64) (kk * 22)
+                let fx = e.x + math.cos(a) * (kk * 22) - w.cam_x
+                let fy = e.y + math.sin(a) * (kk * 22)
                 gfx.disc((i32) fx, (i32) fy, 9, 255u8, 150u8, 30u8, 255u8)
                 gfx.disc((i32) fx - 2, (i32) fy - 2, 5, 255u8, 230u8, 120u8, 255u8)
         | boss ->
@@ -1009,7 +1009,7 @@ module art =
             if w.fireballs[i].alive then
                 let x = (i32) (w.fireballs[i].x - w.cam_x) + 7
                 let y = (i32) w.fireballs[i].y + 7
-                let spin = (f64) frame * 0.4
+                let spin = frame * 0.4
                 gfx.disc(x, y, 9, 255u8, 130u8, 20u8, 255u8)
                 gfx.disc(x + (i32) (math.cos(spin) * 4.0),
                          y + (i32) (math.sin(spin) * 4.0), 5,
@@ -1018,7 +1018,7 @@ module art =
     private let draw_particles = (w: world*) ->
         for i in 0..max_particles do
             if w.particles[i].life > 0 then
-                let t = (f64) w.particles[i].life / (f64) w.particles[i].max_life
+                let t = (f64) w.particles[i].life / w.particles[i].max_life
                 let alpha = (u8) (t * 255.0)
                 let size = w.particles[i].size
                 gfx.fill((i32) (w.particles[i].x - w.cam_x) - size / 2,
@@ -1037,7 +1037,7 @@ module art =
     private let draw_popups = (w: world*) ->
         for i in 0..max_popups do
             if w.popups[i].timer > 0 then
-                let x = (i32) ((f64) w.popups[i].x - w.cam_x)
+                let x = (i32) (w.popups[i].x - w.cam_x)
                 let a = if w.popups[i].timer > 20 then 255 else w.popups[i].timer * 12
                 if w.popups[i].val < 0 then
                     draw_text_centered("1UP", x, w.popups[i].y, 3,
@@ -1121,7 +1121,7 @@ module art =
                     if bumping(w, col, row) then
                         let t = 12 - w.game.bump_timer
                         y = y - (t * (12 - t)) / 3
-                    draw_tile(w, ch, (i32) ((f64) (col * tile) - w.cam_x), y,
+                    draw_tile(w, ch, (i32) ((col * tile) - w.cam_x), y,
                               col, row, frame)
 
     // ============================================================
@@ -1172,7 +1172,7 @@ module art =
         // The name in blocks, with the hero standing on it.
         draw_text_centered("FARIO", 640, 150, 22, 255u8, 200u8, 60u8)
         draw_text_centered("FARIO", 636, 146, 22, 255u8, 255u8, 255u8)
-        let bob = (i32) (math.sin((f64) frame * 0.05) * 8.0)
+        let bob = (i32) (math.sin(frame * 0.05) * 8.0)
         stamp(hero_walk1, 880, 60 + bob, 5, false, suit_normal)
 
         draw_text_centered("EIGHT WORLDS. ONE AXE.", 640, 300, 4, 220u8, 230u8, 255u8)
@@ -1217,9 +1217,9 @@ module art =
                 let r = t * 3
                 let a = (u8) imax(0, 255 - t * 4)
                 for kk in 0..8 do
-                    let ang = (f64) kk * 0.7853982
-                    gfx.disc(cx + (i32) (math.cos(ang) * (f64) r),
-                             cy + (i32) (math.sin(ang) * (f64) r), 5,
+                    let ang = kk * 0.7853982
+                    gfx.disc(cx + (i32) (math.cos(ang) * r),
+                             cy + (i32) (math.sin(ang) * r), 5,
                              (u8) (200 + hash(i) % 55), (u8) (150 + hash(kk) % 100),
                              80u8, a)
         draw_text_centered("THE AXE IS TAKEN", 640, 300, 8, 255u8, 230u8, 110u8)

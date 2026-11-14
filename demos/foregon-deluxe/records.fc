@@ -45,9 +45,9 @@ module records =
         for i in 0i64..n do dst[i] = s[i]
         (i32) n
 
-    let top_name = (e: const score_entry*) -> (const str) e.name[0i64..(i64) e.name_len]
-    let grave_name = (g: const grave*) -> (const str) g.name[0i64..(i64) g.name_len]
-    let grave_epitaph = (g: const grave*) -> (const str) g.epitaph[0i64..(i64) g.epitaph_len]
+    let top_name = (e: const score_entry*) -> e.name[0i64..e.name_len]
+    let grave_name = (g: const grave*) -> g.name[0i64..g.name_len]
+    let grave_epitaph = (g: const grave*) -> g.epitaph[0i64..g.epitaph_len]
 
     // The best scores so far start as the legends' — until someone beats
     // them.
@@ -107,7 +107,7 @@ module records =
                         let gr = &a.graves[a.ngraves]
                         gr.origin = f
                         gr.to = t
-                        gr.at = (f64) m
+                        gr.at = m
                         gr.name_len = copy_into(gr.name, parts[3])
                         gr.epitaph_len = copy_into(gr.epitaph, parts[4])
                         a.ngraves = a.ngraves + 1

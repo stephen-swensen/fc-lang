@@ -175,9 +175,9 @@ module game =
     let rnd = (w: world*) -> pcg_random.next_f64(&w.rng)
     let pick = (w: world*, n: i32) -> (i32) pcg_random.next_bounded_u32(&w.rng, (u32) n)
 
-    let name_of = (p: const person*) -> (const str) p.name[0i64..(i64) p.name_len]
+    let name_of = (p: const person*) -> p.name[0i64..p.name_len]
     let leader = (w: const world*) -> name_of(&w.people[0])
-    let entry = (w: const world*) -> (const str) w.entry[0i64..(i64) w.entry_len]
+    let entry = (w: const world*) -> w.entry[0i64..w.entry_len]
 
     private let name_used = (w: const world*, s: const str) ->
         let mut used = false
@@ -198,15 +198,15 @@ module game =
     // Queue a message; the screen shows them all until RETURN.
     let say = (w: world*, s: const str) ->
         if w.nmsgs >= max_msgs then return
-        let base = (i64) w.nmsgs * (i64) msg_cap
-        let n = if s.len > (i64) msg_cap then (i64) msg_cap else s.len
+        let base = (i64) w.nmsgs * msg_cap
+        let n = if s.len > msg_cap then (i64) msg_cap else s.len
         for i in 0i64..n do w.msg[base + i] = s[i]
         w.msg_len[w.nmsgs] = (i32) n
         w.nmsgs = w.nmsgs + 1
 
     let message = (w: const world*, i: i32) ->
-        let base = (i64) i * (i64) msg_cap
-        (const str) w.msg[base..base + (i64) w.msg_len[i]]
+        let base = (i64) i * msg_cap
+        w.msg[base..base + w.msg_len[i]]
 
     // After the messages are read, go here.
     private let then_go = (w: world*, s: screen) ->
@@ -225,7 +225,7 @@ module game =
             if w.people[i].alive then
                 sum = sum + w.people[i].health
                 n = n + 1
-        if n == 0 then 0.0 else sum / (f64) n
+        if n == 0 then 0.0 else sum / n
 
     let health_word = (h: f64) ->
         if h >= 75.0 then "good" else if h >= 50.0 then "fair"
@@ -313,7 +313,7 @@ module game =
             w.day = w.day + lore.month_days[m]
         w.place = lore.independence
         w.next = 1
-        w.leg_len = (f64) lore.places[0].dist
+        w.leg_len = lore.places[0].dist
         w.leg_left = w.leg_len
         w.pace = 1
         w.rations = 1
@@ -352,7 +352,7 @@ module game =
 
     // How many miles today, as things stand.
     let day_miles = (w: const world*) ->
-        let ox = if w.oxen >= 6 then 1.0 else 0.4 + 0.1 * (f64) w.oxen
+        let ox = if w.oxen >= 6 then 1.0 else 0.4 + 0.1 * w.oxen
         let h = avg_health(w)
         let hf = if h >= 50.0 then 1.0 else 0.6 + h / 125.0
         let terrain = if region(w) == 2 then 0.8 else 1.0
@@ -384,7 +384,7 @@ module game =
     private let tend = (w: world*, resting: bool, starving: bool) ->
         let need = 2 * living(w)
         let lack = if w.clothing >= need then 0.0
-                   else (f64) (need - w.clothing) / (f64) need
+                   else (f64) (need - w.clothing) / need
         for i in 0..5 do
             let p = &w.people[i]
             if p.alive then
@@ -423,7 +423,7 @@ module game =
     // Eat for a day. Returns whether there was nothing to eat.
     private let eat = (w: world*) ->
         let per = if w.rations == 1 then 2.0 else if w.rations == 2 then 1.5 else 1.0
-        let need = per * (f64) living(w)
+        let need = per * living(w)
         if w.food >= need then
             w.food = w.food - need
             false
@@ -521,7 +521,7 @@ module game =
             let what = pick(w, 3)
             if what == 0 && w.food > 10.0 then
                 let lost = (i32) (w.food * (0.1 + 0.2 * rnd(w)))
-                w.food = w.food - (f64) lost
+                w.food = w.food - lost
                 say(w, "A thief comes in the night and steals %d{lost} pounds of food.")
             else if what == 1 && w.bullets > 0 then
                 let lost = w.bullets / 2
@@ -559,7 +559,7 @@ module game =
                 say(w, "One of the oxen weakens and dies.")
         else if r < 64 && summer then
             let n = 20 + pick(w, 40)
-            w.food = w.food + (f64) n
+            w.food = w.food + n
             let fruit = (const str)[] { "wild currants", "chokecherries", "wild plums" }
             say(w, "You find %.14s{fruit[pick(w, 3)]} and gather %d{n} pounds.")
             sound(w, snd.sfx_good)
@@ -567,7 +567,7 @@ module game =
             let what = pick(w, 4)
             if what == 0 then
                 let n = 20 + pick(w, 60)
-                w.food = w.food + (f64) n
+                w.food = w.food + n
                 say(w, "You find an abandoned wagon. Inside: %d{n} pounds of food.")
             else if what == 1 then
                 let n = 10 + pick(w, 30)
@@ -660,7 +660,7 @@ module game =
 
     private let set_leg = (w: world*, to: i32, dist: i32) ->
         w.next = to
-        w.leg_len = (f64) dist
+        w.leg_len = dist
         w.leg_left = w.leg_len
 
     // After the landmark picture: what that kind of place asks of you.
@@ -699,9 +699,9 @@ module game =
     // A river takes a share of the load.
     private let river_takes = (w: world*, frac: f64) ->
         let f = (i32) (w.food * frac)
-        let c = (i32) ((f64) w.clothing * frac)
-        let b = (i32) ((f64) w.bullets * frac)
-        w.food = w.food - (f64) f
+        let c = (i32) (w.clothing * frac)
+        let b = (i32) (w.bullets * frac)
+        w.food = w.food - f
         w.clothing = w.clothing - c
         w.bullets = w.bullets - b
         say(w, "Lost to the river: %d{f} pounds of food, %d{c} sets of clothing and %d{b} bullets.")
@@ -744,7 +744,7 @@ module game =
             if w.depth < 1.5 then
                 say(w, "The river is too shallow to float in. The wagon grounds, and you lose a day working it over.")
                 lose_days(w, 1)
-            else if rnd(w) < 0.06 + (f64) w.width / 9000.0 + (if w.depth > 6.0 then (w.depth - 6.0) * 0.05 else 0.0) then
+            else if rnd(w) < 0.06 + w.width / 9000.0 + (if w.depth > 6.0 then (w.depth - 6.0) * 0.05 else 0.0) then
                 tip_over(w)
             else say(w, "The caulked wagon floats across safely.")
         | 3 ->
@@ -765,12 +765,12 @@ module game =
         if k == 1 then start_crossing(w, 1)
         else if k == 2 then start_crossing(w, 2)
         else if k == 3 && pl.ferry > 0 then
-            if w.cash < (f64) pl.ferry then
+            if w.cash < pl.ferry then
                 say(w, "You don't have $%d{pl.ferry} for the ferry.")
                 then_go(w, screen.river)
             else
                 let wait = 1 + pick(w, 3)
-                w.cash = w.cash - (f64) pl.ferry
+                w.cash = w.cash - pl.ferry
                 say(w, "The ferry is busy. You wait %d{wait} days for your turn.")
                 lose_days(w, wait)
                 start_crossing(w, 3)
@@ -805,7 +805,7 @@ module game =
             w.screen = screen.travel
         else if k == 3 then w.screen = screen.map
 
-    let barlow_toll = (w: const world*) -> 5.0 + 0.1 * (f64) w.oxen
+    let barlow_toll = (w: const world*) -> 5.0 + 0.1 * w.oxen
 
     private let dalles_choice = (w: world*, k: i32) ->
         if k == 1 then
@@ -857,7 +857,7 @@ module game =
         if have + n > item_cap[item] then
             say(w, "Your wagon can't carry that much.")
             return
-        let cost = item_cost(w, item) * (f64) n
+        let cost = item_cost(w, item) * n
         if cost > w.cash + 0.001 then
             say(w, "You don't have enough money for that.")
             return
@@ -865,7 +865,7 @@ module game =
         sound(w, snd.sfx_coin)
         match item with
         | 0 -> w.oxen = w.oxen + 2 * n
-        | 1 -> w.food = w.food + (f64) n
+        | 1 -> w.food = w.food + n
         | 2 -> w.clothing = w.clothing + n
         | 3 -> w.bullets = w.bullets + 20 * n
         | 4 -> w.wheels = w.wheels + n
@@ -904,7 +904,7 @@ module game =
     private let add_trade = (w: world*, item: i32, n: i32) ->
         match item with
         | 0 -> w.oxen = w.oxen + n
-        | 1 -> w.food = w.food + (f64) n
+        | 1 -> w.food = w.food + n
         | 2 -> w.clothing = w.clothing + n
         | 3 -> w.bullets = w.bullets + n
         | 4 -> w.wheels = w.wheels + n
@@ -926,7 +926,7 @@ module game =
             say(w, "You shot %d{h.meat} pounds of meat, but you can carry only 100 pounds back to the wagon.")
         else
             say(w, "You bring %d{h.meat} pounds of meat back to the wagon.")
-        w.food = w.food + (f64) carried
+        w.food = w.food + carried
         w.scarcity = w.scarcity + 1.0
         ignore pass_day(w, false, false)
         if !check_death(w) then then_go(w, screen.menu)
@@ -956,7 +956,7 @@ module game =
         let mut d = -1
         for i in 0..inp.ntyped do
             let ch = inp.typed[i]
-            if ch >= '0' && ch <= '9' then d = (i32) (ch - '0')
+            if ch >= '0' && ch <= '9' then d = (ch - '0')
         d
 
     private let yes_no = (inp: const input*) ->

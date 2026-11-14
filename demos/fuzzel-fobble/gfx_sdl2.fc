@@ -246,7 +246,7 @@ module gfx =
         let mut y = -rad
         loop
             if y >= rad then break
-            let mid = (f64) y + (f64) step * 0.5
+            let mid = y + step * 0.5
             let inside = fr * fr - mid * mid
             if inside > 0.0 then
                 let hw = (i32) math.sqrt(inside)

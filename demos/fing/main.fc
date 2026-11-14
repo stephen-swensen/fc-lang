@@ -36,7 +36,7 @@ let icmp_checksum = (buf: u8[]) ->
     let mut i = 0
     loop
         if i + 1 >= len then break
-        sum = sum + (((u32) buf[i] << 8u32) | (u32) buf[i + 1])
+        sum = sum + (((u32) buf[i] << 8u32) | buf[i + 1])
         i = i + 2
     if len % 2 == 1 then
         sum = sum + ((u32) buf[len - 1] << 8u32)
@@ -127,8 +127,8 @@ let main = (args: str[]) ->
                              -1i64
             let elapsed = now_usec() - start
             // SOCK_RAW: reply has IP header + ICMP packet
-            let ihl = (i32) (reply[0] & 0x0Fu8) * 4
-            if n_recv >= (i64) (ihl + 8) then
+            let ihl = (reply[0] & 0x0Fu8) * 4
+            if n_recv >= (ihl + 8) then
                 let ttl = (i32) reply[8]
                 let icmp_type = reply[ihl]
                 if icmp_type == 0u8 then
@@ -152,7 +152,7 @@ let main = (args: str[]) ->
     let loss = if sent > 0 then (sent - received) * 100 / sent else 0
     io.write("%d{sent} packets transmitted, %d{received} received, %d{loss}%% packet loss\n", stdout)
     if received > 0 then
-        let avg_us = total_us / (i64) received
+        let avg_us = total_us / received
         io.write("rtt min/avg/max = %d{min_us / 1000}.%d{(min_us % 1000) / 100}/%d{avg_us / 1000}.%d{(avg_us % 1000) / 100}/%d{max_us / 1000}.%d{(max_us % 1000) / 100} ms\n", stdout)
 
     if received == 0 then 1 else 0

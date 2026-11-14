@@ -65,8 +65,8 @@ module raft =
 
         // The banks push back.
         let d = river_at(r, raft_y)
-        let lo = left_bank(d) + (f64) raft_half
-        let hi = right_bank(d) - (f64) raft_half
+        let lo = left_bank(d) + raft_half
+        let hi = right_bank(d) - raft_half
         if r.x < lo then
             r.x = lo + 2.0
             if r.bump > 0.6 then sound(r, snd.sfx_bump)
@@ -89,7 +89,7 @@ module raft =
                 let w = right_bank(dd) - l
                 let k = &r.rocks[slot]
                 k.r = 4 + (i32) (rnd(r) * 5.0)
-                k.x = l + (f64) k.r + rnd(r) * (w - 2.0 * (f64) k.r)
+                k.x = l + k.r + rnd(r) * (w - 2.0 * k.r)
                 k.y = -10.0
                 k.live = true
         for i in 0..14 do
@@ -98,8 +98,8 @@ module raft =
                 k.y = k.y + flow * dt
                 if k.y > 196.0 then k.live = false
                 else if r.bump > 1.2 then
-                    let hit_x = math.abs(k.x - r.x) < (f64) (k.r + raft_half)
-                    if hit_x && math.abs(k.y - raft_y) < (f64) (k.r + 5) then
+                    let hit_x = math.abs(k.x - r.x) < (k.r + raft_half)
+                    if hit_x && math.abs(k.y - raft_y) < (k.r + 5) then
                         r.hits = r.hits + 1
                         r.bump = 0.0
                         r.x = r.x + (if k.x < r.x then 8.0 else -8.0)

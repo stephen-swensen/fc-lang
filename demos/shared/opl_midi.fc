@@ -617,12 +617,12 @@ module opl_midi =
     //     char char scale scale atk atk sus sus wave wave conn
     private let patch_interleaved = (r: reader*, v: i64) ->
         patch {
-            m_char  = (i32) r.data[v],        c_char  = (i32) r.data[v + 1i64],
-            m_scale = (i32) r.data[v + 2i64], c_scale = (i32) r.data[v + 3i64],
-            m_atk   = (i32) r.data[v + 4i64], c_atk   = (i32) r.data[v + 5i64],
-            m_sus   = (i32) r.data[v + 6i64], c_sus   = (i32) r.data[v + 7i64],
-            m_wave  = (i32) r.data[v + 8i64], c_wave  = (i32) r.data[v + 9i64],
-            n_conn  = (i32) r.data[v + 10i64],
+            m_char  = r.data[v],        c_char  = r.data[v + 1i64],
+            m_scale = r.data[v + 2i64], c_scale = r.data[v + 3i64],
+            m_atk   = r.data[v + 4i64], c_atk   = r.data[v + 5i64],
+            m_sus   = r.data[v + 6i64], c_sus   = r.data[v + 7i64],
+            m_wave  = r.data[v + 8i64], c_wave  = r.data[v + 9i64],
+            n_conn  = r.data[v + 10i64],
             transpose = 0, fixed_note = 0 }
 
     // GENMIDI groups instead — six bytes per operator with the shared byte
@@ -632,25 +632,25 @@ module opl_midi =
     //
     //     char atk sus wave scale level | conn | (the same six for the carrier)
     private let genmidi_op40 = (r: reader*, o: i64) ->
-        ((i32) r.data[o + 4i64] & 0xC0) | ((i32) r.data[o + 5i64] & 0x3F)
+        (r.data[o + 4i64] & 0xC0) | (r.data[o + 5i64] & 0x3F)
 
     private let patch_genmidi = (r: reader*, v: i64) ->
         let c = v + 7i64
         patch {
-            m_char  = (i32) r.data[v],
-            m_atk   = (i32) r.data[v + 1i64], m_sus = (i32) r.data[v + 2i64],
-            m_wave  = (i32) r.data[v + 3i64], m_scale = genmidi_op40(r, v),
-            c_char  = (i32) r.data[c],
-            c_atk   = (i32) r.data[c + 1i64], c_sus = (i32) r.data[c + 2i64],
-            c_wave  = (i32) r.data[c + 3i64], c_scale = genmidi_op40(r, c),
-            n_conn  = (i32) r.data[v + 6i64],
+            m_char  = r.data[v],
+            m_atk   = r.data[v + 1i64], m_sus = r.data[v + 2i64],
+            m_wave  = r.data[v + 3i64], m_scale = genmidi_op40(r, v),
+            c_char  = r.data[c],
+            c_atk   = r.data[c + 1i64], c_sus = r.data[c + 2i64],
+            c_wave  = r.data[c + 3i64], c_scale = genmidi_op40(r, c),
+            n_conn  = r.data[v + 6i64],
             transpose = 0, fixed_note = 0 }
 
     // Note offsets are the one thing in these formats that can be negative,
     // and the two that carry one disagree about its width: GENMIDI stores a
     // signed 16-bit little-endian, IBK a signed byte.
     private let s16_at = (bytes: const u8[], off: i64) ->
-        let raw = (i32) bytes[off] | ((i32) bytes[off + 1i64] << 8)
+        let raw = bytes[off] | ((i32) bytes[off + 1i64] << 8)
         if raw >= 32768 then raw - 65536 else raw
 
     private let s8_at = (bytes: const u8[], off: i64) ->
@@ -661,7 +661,7 @@ module opl_midi =
     // formats — it was written long after the DOS-era ones and did not
     // inherit their habits.
     private let u16be_at = (bytes: const u8[], off: i64) ->
-        ((i32) bytes[off] << 8) | (i32) bytes[off + 1i64]
+        ((i32) bytes[off] << 8) | bytes[off + 1i64]
 
     private let s16be_at = (bytes: const u8[], off: i64) ->
         let raw = u16be_at(bytes, off)
@@ -718,15 +718,15 @@ module opl_midi =
             // Count the double voices first so the array can be sized once.
             let mut extra = 0
             for i in 0..175 do
-                if ((i32) bytes[8i64 + (i64) i * 36i64] & 4) != 0 then
+                if (bytes[8i64 + i * 36i64] & 4) != 0 then
                     extra = extra + 1
             let ps = alloc(patch[] { len = 175i64 + (i64) extra })!
             let mel = alloc(i32[] { len = 128 })!
             let drm = alloc(i32[] { len = 128 })!
             let mut nx = 175
             for i in 0..175 do
-                let rec = 8i64 + (i64) i * 36i64
-                let flags = (i32) bytes[rec] | ((i32) bytes[rec + 1i64] << 8)
+                let rec = 8i64 + i * 36i64
+                let flags = bytes[rec] | ((i32) bytes[rec + 1i64] << 8)
                 // The note byte carries the pitch of a fixed-pitch voice —
                 // every percussion entry, and the odd melodic sound effect.
                 let note = (i32) bytes[rec + 3i64]
@@ -745,7 +745,7 @@ module opl_midi =
                     if (flags & 1) == 0 then
                         p2.transpose = s16_at(bytes, v2 + 14i64)
                     // Fine tuning is unsigned with 128 for "no detune".
-                    p2.detune = detune_units((i32) bytes[rec + 2i64] - 128)
+                    p2.detune = detune_units(bytes[rec + 2i64] - 128)
                     ps[nx] = p2
                     pt.second = nx
                     nx = nx + 1
@@ -773,7 +773,7 @@ module opl_midi =
             let mel = alloc(i32[] { len = 128 })!
             let drm = alloc(i32[] { len = 128 })!
             for i in 0..128 do
-                let v = 4i64 + (i64) i * 16i64
+                let v = 4i64 + i * 16i64
                 let mut pt = patch_interleaved(&r, v)
                 pt.transpose = s8_at(bytes, v + 12i64)
                 ps[i] = pt
@@ -831,13 +831,13 @@ module opl_midi =
         let car = o + 42i64 + (if second then 10i64 else 0i64)
         let mo = car + 5i64
         patch {
-            m_char  = (i32) bytes[mo],        m_scale = (i32) bytes[mo + 1i64],
-            m_atk   = (i32) bytes[mo + 2i64], m_sus   = (i32) bytes[mo + 3i64],
-            m_wave  = (i32) bytes[mo + 4i64],
-            c_char  = (i32) bytes[car],       c_scale = (i32) bytes[car + 1i64],
-            c_atk   = (i32) bytes[car + 2i64], c_sus  = (i32) bytes[car + 3i64],
-            c_wave  = (i32) bytes[car + 4i64],
-            n_conn  = (i32) bytes[o + 40i64 + (if second then 1i64 else 0i64)],
+            m_char  = bytes[mo],        m_scale = bytes[mo + 1i64],
+            m_atk   = bytes[mo + 2i64], m_sus   = bytes[mo + 3i64],
+            m_wave  = bytes[mo + 4i64],
+            c_char  = bytes[car],       c_scale = bytes[car + 1i64],
+            c_atk   = bytes[car + 2i64], c_sus  = bytes[car + 3i64],
+            c_wave  = bytes[car + 4i64],
+            n_conn  = bytes[o + 40i64 + (if second then 1i64 else 0i64)],
             transpose = 0, fixed_note = 0, second = 0, detune = 0 }
 
     // Which of the bank's five rhythm slots an instrument claims, or -1 for a
@@ -865,7 +865,7 @@ module opl_midi =
             pt.m_atk = pt.c_atk
             pt.m_sus = pt.c_sus
             pt.m_wave = pt.c_wave
-        pt.fixed_note = (i32) bytes[o + 38i64]
+        pt.fixed_note = bytes[o + 38i64]
         pt.transpose = s16be_at(bytes, o + 32i64)
         pt
 
@@ -884,14 +884,14 @@ module opl_midi =
         if bytes.len < 19i64 then err(bank, smf.bad_bank)
         else
             // Version is the one little-endian field in the file.
-            let version = (i32) bytes[11i64] | ((i32) bytes[12i64] << 8)
+            let version = bytes[11i64] | ((i32) bytes[12i64] << 8)
             let mbanks = u16be_at(bytes, 13i64)
             let pbanks = u16be_at(bytes, 15i64)
             let ins_size = if version >= 3 then 66i64 else 62i64
-            let meta = if version >= 2 then 34i64 * (i64) (mbanks + pbanks)
+            let meta = if version >= 2 then 34i64 * (mbanks + pbanks)
                        else 0i64
             let data = 19i64 + meta
-            let banks = (i64) mbanks + (i64) pbanks
+            let banks = (i64) mbanks + pbanks
             // A version past the last one known is refused rather than
             // guessed at: every revision so far has changed the size of an
             // instrument, so reading a newer file with these offsets would
@@ -899,7 +899,7 @@ module opl_midi =
             if version > 3 || mbanks < 1 || pbanks < 1
                     || bytes.len < data + ins_size * 128i64 * banks then
                 err(bank, smf.bad_bank)
-            else ok(bank_from_wopl(bytes, data, ins_size, (i64) mbanks))
+            else ok(bank_from_wopl(bytes, data, ins_size, mbanks))
 
     // Both banks are 128 entries, so a patch index is the melodic program
     // itself, or 128 plus the percussion note. Second voices come after.
@@ -907,11 +907,11 @@ module opl_midi =
                                   mbanks: i64) ->
         let per_base = data + ins_size * 128i64 * mbanks
         let entry = (i: i32) ->
-            if i < 128 then data + (i64) i * ins_size
-            else per_base + (i64) (i - 128) * ins_size
+            if i < 128 then data + i * ins_size
+            else per_base + (i - 128) * ins_size
         let mut extra = 0
         for i in 0..256 do
-            if wopl_is_dual((i32) bytes[entry(i) + 39i64]) then
+            if wopl_is_dual(bytes[entry(i) + 39i64]) then
                 extra = extra + 1
         let ps = alloc(patch[] { len = 256i64 + (i64) extra })!
         let mel = alloc(i32[] { len = 128 })!
@@ -1229,13 +1229,13 @@ module opl_midi =
     // so there is one place that decides.
     private let retime = (p: player*) ->
         if p.tune.division > 0 then
-            p.per_tick = (f64) p.us_quarter * (f64) p.rate
-                / (1000000.0 * (f64) p.tune.division)
+            p.per_tick = (f64) p.us_quarter * p.rate
+                / (1000000.0 * p.tune.division)
         else
             let fps = 0 - (p.tune.division >> 8)
             let tpf = p.tune.division & 255
-            let d = (f64) fps * (f64) tpf
-            p.per_tick = if d > 0.0 then (f64) p.rate / d else (f64) p.rate / 1000.0
+            let d = (f64) fps * tpf
+            p.per_tick = if d > 0.0 then p.rate / d else p.rate / 1000.0
 
     private let set_tempo = (p: player*, us: i32) ->
         if us > 0 then
@@ -1267,7 +1267,7 @@ module opl_midi =
     // the table leaves alone. Everything else moves relative to it.
     private let freq_of = (t: temperament, note: i32, extra: f64) ->
         let pc = ((note % 12) + 12) % 12
-        et_freq(t.a4, (f64) note + extra + (t.cents[pc] - t.cents[9]) / 100.0)
+        et_freq(t.a4, note + extra + (t.cents[pc] - t.cents[9]) / 100.0)
 
     // Frequency to the chip's (block, F-number) pair, per
     //     f = fnum * 2^(block-1) * 49716 / 2^19.
@@ -1296,7 +1296,7 @@ module opl_midi =
         let ins = p.kit.patches[vc.patch]
         // Zero on every voice but the second of a dual-voice pair, where it is
         // the whole point: the two sound the same note a few cents apart.
-        let det = (f64) ins.detune / 32.0
+        let det = ins.detune / 32.0
         // A fixed-pitch patch is percussion (or a bank pretending to be), and
         // a drum is not on the keyboard: it takes the pitch standard, since
         // tuning the ensemble down should take the whole ensemble, but not
@@ -1304,10 +1304,10 @@ module opl_midi =
         // none of.
         if ins.fixed_note > 0 then
             block_fnum(et_freq(p.tuning.a4,
-                               (f64) (ins.fixed_note + ins.transpose) + det))
+                               (ins.fixed_note + ins.transpose) + det))
         else
             let ch = p.channels[vc.midi_ch]
-            let semis = (f64) ch.bend * (f64) ch.bend_range / 8192.0
+            let semis = (f64) ch.bend * ch.bend_range / 8192.0
             // Transpose is part of the written note — a patch that transposes
             // by anything but an octave sounds a different pitch class, and
             // the temperament has to see the one that sounds.
@@ -1358,10 +1358,10 @@ module opl_midi =
         let table = if ch == 9 then p.kit.drums else p.kit.melodic
         let key = if ch == 9 then note
                   else clamp(p.channels[ch].program, 0, 127)
-        if (i64) key >= table.len then -1
+        if key >= table.len then -1
         else
             let idx = table[key]
-            if idx < 0 || (i64) idx >= p.kit.patches.len then -1 else idx
+            if idx < 0 || idx >= p.kit.patches.len then -1 else idx
 
     // Hand out one of the nine voices, in three tiers of increasing rudeness:
     // one the chip says has finished sounding, then the longest-released one
@@ -1442,10 +1442,10 @@ module opl_midi =
     // five" — which means the note falls through to a melodic voice.
     private let rhythm_for = (p: player*, note: i32) ->
         if !p.use_rhythm || note < 0 then -1
-        else if (i64) note >= p.kit.rhythm_map.len then -1
+        else if note >= p.kit.rhythm_map.len then -1
         else
             let v = p.kit.rhythm_map[note]
-            if v < 0 || (i64) v >= p.kit.rhythm.len then -1 else v
+            if v < 0 || v >= p.kit.rhythm.len then -1 else v
 
     // Entry 5 is the open hi-hat, and it deliberately lands on the same
     // operator as entry 4: rhythm mode has one hi-hat, so open and closed are
@@ -1488,11 +1488,11 @@ module opl_midi =
                    else 84
         let tt_n = if p.kit.rhythm[2].fixed_note > 0 then p.kit.rhythm[2].fixed_note
                    else 48
-        let { bblk, bfn } = block_fnum(et_freq(p.tuning.a4, (f64) bd_n))
+        let { bblk, bfn } = block_fnum(et_freq(p.tuning.a4, bd_n))
         opl2.set_pitch(p.chip, 6, bblk, bfn)
-        let { hblk, hfn } = block_fnum(et_freq(p.tuning.a4, (f64) hh_n))
+        let { hblk, hfn } = block_fnum(et_freq(p.tuning.a4, hh_n))
         opl2.set_pitch(p.chip, 7, hblk, hfn)
-        let { tblk, tfn } = block_fnum(et_freq(p.tuning.a4, (f64) tt_n))
+        let { tblk, tfn } = block_fnum(et_freq(p.tuning.a4, tt_n))
         opl2.set_pitch(p.chip, 8, tblk, tfn)
 
     // Strike one drum: level it for the note's velocity, tune it if it is the
@@ -1522,7 +1522,7 @@ module opl_midi =
         // because what the cymbal plays is mostly noise.
         if rv == 2 then
             let { blk, fnv } = block_fnum(
-                et_freq(p.tuning.a4, (f64) (note + ins.transpose)))
+                et_freq(p.tuning.a4, (note + ins.transpose)))
             opl2.set_pitch(p.chip, 8, blk, fnv)
         opl2.rhythm_strike(p.chip, rhythm_voice_of(rv))
 
@@ -1587,7 +1587,7 @@ module opl_midi =
         // note, which is all it takes for note-off, pedal, bend and volume to
         // find them both — they walk the voices by (channel, note) already.
         let pi2 = p.kit.patches[pi].second
-        if pi2 > 0 && (i64) pi2 < p.kit.patches.len then
+        if pi2 > 0 && pi2 < p.kit.patches.len then
             let v2 = alloc_voice_free(p, v)
             if v2 >= 0 then key_voice(p, v2, ch, note, pi2, vel, true)
 
@@ -1741,7 +1741,7 @@ module opl_midi =
         p.at_end = false
         set_tempo(p, 500000)        // 120 bpm, until the song says otherwise
         let first = if p.tune.events.len > 0i64 then p.tune.events[0].tick else 0
-        p.to_next = p.to_next + (f64) first * p.per_tick
+        p.to_next = p.to_next + first * p.per_tick
 
     // Move the clock on by one output sample and dispatch everything that
     // becomes due. Call this once per sample, before pulling audio out of
@@ -1757,7 +1757,7 @@ module opl_midi =
         let mut wrapped = false
         loop
             if p.to_next > 0.0 then break
-            if (i64) p.pos >= p.tune.events.len then
+            if p.pos >= p.tune.events.len then
                 if !p.looping || wrapped then
                     p.playing = false
                     p.at_end = true
@@ -1770,10 +1770,10 @@ module opl_midi =
                 p.tick = e.tick
                 p.pos = p.pos + 1
                 dispatch(p, e.m)
-                let nxt = if (i64) p.pos >= p.tune.events.len then p.tune.length
+                let nxt = if p.pos >= p.tune.events.len then p.tune.length
                           else p.tune.events[p.pos].tick
                 let d = nxt - e.tick
-                p.to_next = p.to_next + (f64) (if d < 0 then 0 else d) * p.per_tick
+                p.to_next = p.to_next + (if d < 0 then 0 else d) * p.per_tick
 
     // ============================================================
     // The caller's API
@@ -1815,7 +1815,7 @@ module opl_midi =
     // it is created here and reachable as `p.chip` for sampling.
     let init = (rate: i32, tune: song, kit: bank) ->
         let p = alloc(player)!
-        p.chip = opl2.init((f64) rate)
+        p.chip = opl2.init(rate)
         p.rate = rate
         p.kit = kit
         p.us_quarter = 500000
@@ -1828,7 +1828,7 @@ module opl_midi =
         for i in 0..128 do
             if i == 0 then p.vel_tl[i] = 63
             else
-                let db = 0.0 - 20.0 * math.log10((f64) i / 127.0)
+                let db = 0.0 - 20.0 * math.log10(i / 127.0)
                 p.vel_tl[i] = clamp((i32) (db / 0.75 + 0.5), 0, 63)
         // Last, because it is the step that touches the chip: the table above
         // is what a note-on reads, and binding a song is what makes note-ons

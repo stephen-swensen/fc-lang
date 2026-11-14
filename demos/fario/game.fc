@@ -438,8 +438,8 @@ module game =
                  | chomper -> 66.0
                  | boss -> 88.0
                  | _ -> 40.0
-        let x = (f64) (col * tile) + ((f64) tile - cw) * 0.5
-        let y = (f64) ((row + 1) * tile) - ch
+        let x = (col * tile) + (tile - cw) * 0.5
+        let y = ((row + 1) * tile) - ch
         add_ent(w, k, x, y, cw, ch)
         let i = w.n_ents - 1
         if i < 0 then return
@@ -447,15 +447,15 @@ module game =
         | chomper ->
             // Anchored over the pipe mouth: the marker sits above the left
             // cap, so the pipe's centre is one tile-width to the right.
-            w.ents[i].x = (f64) (col * tile) + 48.0 - cw * 0.5
-            w.ents[i].base_y = (f64) ((row + 1) * tile)
+            w.ents[i].x = (col * tile) + 48.0 - cw * 0.5
+            w.ents[i].base_y = ((row + 1) * tile)
             w.ents[i].y = w.ents[i].base_y
             w.ents[i].state = 0
             w.ents[i].timer = 40
         | firebar ->
             // The anchor block's centre; the flames orbit it.
-            w.ents[i].x = (f64) (col * tile) + 24.0
-            w.ents[i].y = (f64) (row * tile) + 24.0
+            w.ents[i].x = (col * tile) + 24.0
+            w.ents[i].y = (row * tile) + 24.0
         | boss ->
             w.ents[i].hp = boss_hp
         | _ -> void()
@@ -479,18 +479,18 @@ module game =
         let mut lw = 0i64
         for r in 0i64..d.rows.len do
             if d.rows[r].len > lw then lw = d.rows[r].len
-        if lw > (i64) max_level_w then lw = (i64) max_level_w
+        if lw > max_level_w then lw = max_level_w
         w.game.lw = (i32) lw
 
         w.n_ents = 0
         w.game.marker_x = 0.0
         w.game.checkpoint_x = 2.0 * 48.0
-        w.game.door_x = (f64) ((w.game.lw - 2) * tile)
+        w.game.door_x = ((w.game.lw - 2) * tile)
 
         for row in 0..rows do
             let src = d.rows[row]
             for col in 0..w.game.lw do
-                let raw = if (i64) col < src.len then src[col] else '.'
+                let raw = if col < src.len then src[col] else '.'
                 let mut ch = raw
                 if ch == ' ' then ch = '.'
                 if ch == 'g' then
@@ -518,10 +518,10 @@ module game =
                     spawn_at(w, ent_kind.firebar, col, row)
                     ch = 'x'
                 else if ch == '*' then
-                    w.game.marker_x = (f64) (col * tile)
+                    w.game.marker_x = (col * tile)
                     ch = '.'
                 else if ch == 'D' then
-                    w.game.door_x = (f64) (col * tile)
+                    w.game.door_x = (col * tile)
                 w.tiles[row * w.game.lw + col] = ch
         w.bg_all = true
 
@@ -543,10 +543,10 @@ module game =
         let ht = p_h(w)
         let nx = w.p.x + dx
         if dx > 0.0 && rect_solid(w, nx + p_w - 0.01, w.p.y, 0.01, ht) then
-            w.p.x = (f64) (tcol(nx + p_w - 0.01) * tile) - p_w - 0.01
+            w.p.x = (tcol(nx + p_w - 0.01) * tile) - p_w - 0.01
             w.p.vx = 0.0
         else if dx < 0.0 && rect_solid(w, nx, w.p.y, 0.01, ht) then
-            w.p.x = (f64) ((tcol(nx) + 1) * tile) + 0.01
+            w.p.x = ((tcol(nx) + 1) * tile) + 0.01
             w.p.vx = 0.0
         else
             w.p.x = nx
@@ -566,7 +566,7 @@ module game =
         let mut best_d = 1.0e18
         for c in c0..(c1 + 1) do
             if solid(tile_at(w, c, row)) then
-                let d = fabs((f64) (c * tile) + 24.0 - mid)
+                let d = fabs((c * tile) + 24.0 - mid)
                 if d < best_d then
                     best_d = d
                     best = c
@@ -578,12 +578,12 @@ module game =
         let ny = w.p.y + dy
         w.p.on_ground = false
         if dy > 0.0 && rect_solid(w, w.p.x, ny + ht - 0.01, p_w, 0.01) then
-            w.p.y = (f64) (trow(ny + ht - 0.01) * tile) - ht - 0.01
+            w.p.y = (trow(ny + ht - 0.01) * tile) - ht - 0.01
             w.p.vy = 0.0
             w.p.on_ground = true
         else if dy < 0.0 && rect_solid(w, w.p.x, ny, p_w, 0.01) then
             let { bc, br } = head_block(w, ny)
-            w.p.y = (f64) ((trow(ny) + 1) * tile) + 0.01
+            w.p.y = ((trow(ny) + 1) * tile) + 0.01
             w.p.vy = 0.0
             if bc >= 0 then
                 hit_block(w, rng, s, bc, br)
@@ -604,8 +604,8 @@ module game =
                 let e = &w.ents[i]
                 let feet = e.y + e.h
                 if feet > top - 6.0 && feet < top + 6.0 then
-                    if e.x + e.w > (f64) (col * tile) &&
-                       e.x < (f64) ((col + 1) * tile) then
+                    if e.x + e.w > (col * tile) &&
+                       e.x < ((col + 1) * tile) then
                         flip_ent(w, s, i, 200)
 
     private let start_bump = (w: world*, col: i32, row: i32) ->
@@ -620,7 +620,7 @@ module game =
     private let hit_block = (w: world*, rng: pcg_random*, s: opl_audio.audio*,
                              col: i32, row: i32) ->
         let ch = tile_at(w, col, row)
-        let cx = (f64) (col * tile) + 24.0
+        let cx = (col * tile) + 24.0
         let top = (f64) (row * tile)
         if ch == '?' then
             set_tile(w, col, row, 'U')
@@ -677,8 +677,8 @@ module game =
 
     // A powerup rises out of its block, then lives by its kind.
     private let spawn_powerup = (w: world*, k: ent_kind, col: i32, row: i32) ->
-        let x = (f64) (col * tile) + 4.0
-        let y = (f64) (row * tile) - 40.0
+        let x = (col * tile) + 4.0
+        let y = (row * tile) - 40.0
         add_ent(w, k, x, y, 40.0, 40.0)
         let i = w.n_ents - 1
         if i >= 0 then
@@ -693,11 +693,11 @@ module game =
         let e = &w.ents[i]
         let nx = e.x + dx
         if dx > 0.0 && rect_solid(w, nx + e.w - 0.01, e.y, 0.01, e.h) then
-            e.x = (f64) (tcol(nx + e.w - 0.01) * tile) - e.w - 0.01
+            e.x = (tcol(nx + e.w - 0.01) * tile) - e.w - 0.01
             e.dir = -e.dir
             e.vx = 0.0 - e.vx
         else if dx < 0.0 && rect_solid(w, nx, e.y, 0.01, e.h) then
-            e.x = (f64) ((tcol(nx) + 1) * tile) + 0.01
+            e.x = ((tcol(nx) + 1) * tile) + 0.01
             e.dir = -e.dir
             e.vx = 0.0 - e.vx
         else
@@ -708,11 +708,11 @@ module game =
         let ny = e.y + dy
         let mut grounded = false
         if dy > 0.0 && rect_solid(w, e.x, ny + e.h - 0.01, e.w, 0.01) then
-            e.y = (f64) (trow(ny + e.h - 0.01) * tile) - e.h - 0.01
+            e.y = (trow(ny + e.h - 0.01) * tile) - e.h - 0.01
             e.vy = 0.0
             grounded = true
         else if dy < 0.0 && rect_solid(w, e.x, ny, e.w, 0.01) then
-            e.y = (f64) ((trow(ny) + 1) * tile) + 0.01
+            e.y = ((trow(ny) + 1) * tile) + 0.01
             e.vy = 0.0
         else
             e.y = ny
@@ -731,7 +731,7 @@ module game =
         let e = &w.ents[i]
         e.state = 2
         e.vy = -7.0
-        e.vx = (f64) e.dir * 2.0
+        e.vx = e.dir * 2.0
         if pts > 0 then
             award(w, e.x + e.w * 0.5, e.y, pts)
         opl_audio.play(s, snd.sfx_kick)
@@ -749,7 +749,7 @@ module game =
             e.vy = e.vy + 0.6
             e.x = e.x + e.vx
             e.y = e.y + e.vy
-            if e.y > (f64) (logical_h + 100) then e.alive = false
+            if e.y > (logical_h + 100) then e.alive = false
             return
         // The squashed lie where they were flattened, briefly.
         if e.state == 1 then
@@ -760,33 +760,33 @@ module game =
         match e.kind with
         | grumble ->
             e.vy = fclamp(e.vy + 1.0, -20.0, 10.0)
-            ent_move_x(w, i, (f64) e.dir * grumble_speed)
+            ent_move_x(w, i, e.dir * grumble_speed)
             ignore ent_move_y(w, i, e.vy)
-            if e.y > (f64) (logical_h + 100) then e.alive = false
+            if e.y > (logical_h + 100) then e.alive = false
         | snapper ->
             e.vy = fclamp(e.vy + 1.0, -20.0, 10.0)
             let grounded = rect_solid(w, e.x, e.y + e.h + 1.0, e.w, 0.01)
             if grounded && ledge_ahead(w, i) then
                 e.dir = -e.dir
-            ent_move_x(w, i, (f64) e.dir * snapper_speed)
+            ent_move_x(w, i, e.dir * snapper_speed)
             ignore ent_move_y(w, i, e.vy)
-            if e.y > (f64) (logical_h + 100) then e.alive = false
+            if e.y > (logical_h + 100) then e.alive = false
         | prickle ->
             e.vy = fclamp(e.vy + 1.0, -20.0, 10.0)
             let grounded = rect_solid(w, e.x, e.y + e.h + 1.0, e.w, 0.01)
             if grounded && ledge_ahead(w, i) then
                 e.dir = -e.dir
-            ent_move_x(w, i, (f64) e.dir * prickle_speed)
+            ent_move_x(w, i, e.dir * prickle_speed)
             ignore ent_move_y(w, i, e.vy)
-            if e.y > (f64) (logical_h + 100) then e.alive = false
+            if e.y > (logical_h + 100) then e.alive = false
         | shell ->
             if e.state == 3 then
                 // Sliding. hp counts the kill chain.
-                ent_move_x(w, i, (f64) e.dir * shell_speed)
+                ent_move_x(w, i, e.dir * shell_speed)
                 e.vy = fclamp(e.vy + 1.0, -20.0, 12.0)
                 ignore ent_move_y(w, i, e.vy)
                 e.timer = e.timer + 1
-                if e.y > (f64) (logical_h + 100) then e.alive = false
+                if e.y > (logical_h + 100) then e.alive = false
             else
                 // Waiting. Too long and the snapper crawls back out.
                 e.vy = fclamp(e.vy + 1.0, -20.0, 10.0)
@@ -799,14 +799,14 @@ module game =
         | finn ->
             // A patrol on a slow sine, turning at walls.
             e.timer = e.timer + 1
-            ent_move_x(w, i, (f64) e.dir * 1.3)
-            e.y = e.y + math.sin((f64) e.timer * 0.05) * 1.1
+            ent_move_x(w, i, e.dir * 1.3)
+            e.y = e.y + math.sin(e.timer * 0.05) * 1.1
             if e.y < 40.0 then e.y = 40.0
-            if e.y > (f64) (logical_h - 120) then e.y = (f64) (logical_h - 120)
+            if e.y > (logical_h - 120) then e.y = (logical_h - 120)
         | jelly ->
             e.timer = e.timer + 1
-            e.y = e.y + math.sin((f64) e.timer * 0.03) * 1.4
-            e.x = e.x + math.cos((f64) e.timer * 0.017) * 0.4
+            e.y = e.y + math.sin(e.timer * 0.03) * 1.4
+            e.x = e.x + math.cos(e.timer * 0.017) * 0.4
         | chomper ->
             // Out of the pipe, hold, back in, wait — unless the hero is
             // standing at the mouth, in which case stay hidden: emerging
@@ -826,7 +826,7 @@ module game =
                     else
                         e.timer = 24
             else if e.state == 6 then
-                e.y = e.base_y - reach * (1.0 - (f64) e.timer / 48.0)
+                e.y = e.base_y - reach * (1.0 - e.timer / 48.0)
                 if e.timer <= 0 then
                     e.state = 4
                     e.timer = 60
@@ -836,7 +836,7 @@ module game =
                     e.state = 5
                     e.timer = 48
             else if e.state == 5 then
-                e.y = e.base_y - reach * ((f64) e.timer / 48.0)
+                e.y = e.base_y - reach * (e.timer / 48.0)
                 if e.timer <= 0 then
                     e.state = 0
                     e.timer = 70
@@ -847,7 +847,7 @@ module game =
             let grounded = rect_solid(w, e.x, e.y + e.h + 1.0, e.w, 0.01)
             if grounded && ledge_ahead(w, i) then
                 e.dir = -e.dir
-            ent_move_x(w, i, (f64) e.dir * boss_speed)
+            ent_move_x(w, i, e.dir * boss_speed)
             let landed = ent_move_y(w, i, e.vy)
             e.timer = e.timer + 1
             if landed && e.timer > 130 then
@@ -855,29 +855,29 @@ module game =
                 e.vy = -9.5
                 // Face the hero when he leaps — a king defends his bridge.
                 e.dir = if w.p.x > e.x then 1 else -1
-            if e.y > (f64) (logical_h + 100) then e.alive = false
+            if e.y > (logical_h + 100) then e.alive = false
         | shroom ->
             e.vy = fclamp(e.vy + 0.7, -20.0, 8.0)
-            ent_move_x(w, i, (f64) e.dir * shroom_speed)
+            ent_move_x(w, i, e.dir * shroom_speed)
             ignore ent_move_y(w, i, e.vy)
-            if e.y > (f64) (logical_h + 100) then e.alive = false
+            if e.y > (logical_h + 100) then e.alive = false
         | oneup ->
             e.vy = fclamp(e.vy + 0.7, -20.0, 8.0)
-            ent_move_x(w, i, (f64) e.dir * shroom_speed)
+            ent_move_x(w, i, e.dir * shroom_speed)
             ignore ent_move_y(w, i, e.vy)
-            if e.y > (f64) (logical_h + 100) then e.alive = false
+            if e.y > (logical_h + 100) then e.alive = false
         | star_pow ->
             e.vy = e.vy + 0.5
-            ent_move_x(w, i, (f64) e.dir * 2.6)
+            ent_move_x(w, i, e.dir * 2.6)
             if ent_move_y(w, i, e.vy) then
                 e.vy = star_bounce
-            if e.y > (f64) (logical_h + 100) then e.alive = false
+            if e.y > (logical_h + 100) then e.alive = false
         | flower -> void()
         | none_k -> void()
 
     // The camera wakes what it approaches; nothing sleeps again.
     private let wake_ents = (w: world*) ->
-        let edge = w.cam_x + (f64) logical_w + 96.0
+        let edge = w.cam_x + logical_w + 96.0
         for i in 0..w.n_ents do
             if !w.ents[i].active && w.ents[i].x < edge then
                 w.ents[i].active = true
@@ -893,11 +893,11 @@ module game =
     // The firebar is five flames on an arm; contact is per flame.
     private let firebar_hits = (e: const ent*, px: f64, py: f64,
                                 pw: f64, ph: f64) ->
-        let a = (f64) e.timer * 0.045
+        let a = e.timer * 0.045
         let mut hit = false
         for k in 1..6 do
-            let fx = e.x + math.cos(a) * (f64) (k * 22)
-            let fy = e.y + math.sin(a) * (f64) (k * 22)
+            let fx = e.x + math.cos(a) * (k * 22)
+            let fy = e.y + math.sin(a) * (k * 22)
             if fx > px - 10.0 && fx < px + pw + 10.0 &&
                fy > py - 10.0 && fy < py + ph + 10.0 then
                 hit = true
@@ -1061,7 +1061,7 @@ module game =
                 w.fireballs[i].alive = true
                 w.fireballs[i].x = w.p.x + (if w.p.dir > 0 then p_w else -14.0)
                 w.fireballs[i].y = w.p.y + 20.0
-                w.fireballs[i].vx = (f64) w.p.dir * 10.0
+                w.fireballs[i].vx = w.p.dir * 10.0
                 w.fireballs[i].vy = 3.0
                 w.fireballs[i].timer = 0
                 w.p.fire_cool = fire_cooldown
@@ -1084,15 +1084,15 @@ module game =
                     f.x = nx
                 let ny = f.y + f.vy
                 if f.vy > 0.0 && rect_solid(w, f.x, ny + 14.0, 14.0, 0.01) then
-                    f.y = (f64) (trow(ny + 14.0) * tile) - 14.01
+                    f.y = (trow(ny + 14.0) * tile) - 14.01
                     f.vy = -6.8
                 else if f.vy < 0.0 && rect_solid(w, f.x, ny, 14.0, 0.01) then
                     f.alive = false
                 else
                     f.y = ny
                 if f.x < w.cam_x - 40.0 ||
-                   f.x > w.cam_x + (f64) logical_w + 40.0 ||
-                   f.y > (f64) (logical_h + 40) || f.timer > 240 then
+                   f.x > w.cam_x + logical_w + 40.0 ||
+                   f.y > (logical_h + 40) || f.timer > 240 then
                     f.alive = false
 
                 // Against the creatures.
@@ -1167,7 +1167,7 @@ module game =
                 let ch = tile_at(w, c, r)
                 if ch == 'C' then
                     set_tile(w, c, r, '.')
-                    add_coin(w, s, (f64) (c * tile) + 24.0, (f64) (r * tile))
+                    add_coin(w, s, (c * tile) + 24.0, (r * tile))
                 else if ch == 'L' then
                     kill_player(w, s)
                 else if ch == '^' then
@@ -1182,7 +1182,7 @@ module game =
             w.game.checkpoint_x = w.game.marker_x
 
         // The pit.
-        if w.p.y > (f64) (logical_h + 60) then
+        if w.p.y > (logical_h + 60) then
             kill_player(w, s)
 
     // ============================================================
@@ -1199,7 +1199,7 @@ module game =
         w.game.clear_stage = 0
         w.game.phase_timer = 0
         // Snap to the pole and start the slide.
-        w.p.x = (f64) (tcol(w.p.x + p_w * 0.5) * tile) + 4.0
+        w.p.x = (tcol(w.p.x + p_w * 0.5) * tile) + 4.0
         w.p.vx = 0.0
         w.p.vy = 0.0
         opl_audio.music_end(s)
@@ -1207,7 +1207,7 @@ module game =
 
     private let begin_axe = (w: world*, s: opl_audio.audio*, c: i32, r: i32) ->
         set_tile(w, c, r, '.')
-        award(w, (f64) (c * tile), (f64) (r * tile), 5000)
+        award(w, (c * tile), (r * tile), 5000)
         w.game.phase = game_phase.clearing
         w.game.clear_stage = 10
         w.game.phase_timer = 0
@@ -1233,7 +1233,7 @@ module game =
             let ht = p_h(w)
             let ny = w.p.y + 5.0
             if rect_solid(w, w.p.x, ny + ht - 0.01, p_w, 0.01) then
-                w.p.y = (f64) (trow(ny + ht - 0.01) * tile) - ht - 0.01
+                w.p.y = (trow(ny + ht - 0.01) * tile) - ht - 0.01
                 w.game.clear_stage = 1
                 w.game.phase_timer = 0
                 opl_audio.play(s, snd.sfx_clear)
@@ -1274,8 +1274,8 @@ module game =
                     for row in 0..rows do
                         if tile_at(w, col, row) == '_' then
                             set_tile(w, col, row, '.')
-                            spawn_burst(w, rng, (f64) (col * tile) + 24.0,
-                                        (f64) (row * tile) + 12.0, 4, 6,
+                            spawn_burst(w, rng, (col * tile) + 24.0,
+                                        (row * tile) + 12.0, 4, 6,
                                         150u8, 110u8, 70u8, 1.8)
                 else
                     w.game.clear_stage = 11
@@ -1326,7 +1326,7 @@ module game =
 
         if in_water(w) then
             // Swimming: soft accelerations everywhere, A is a stroke.
-            let target = (f64) dir * swim_max
+            let target = dir * swim_max
             if w.p.vx < target then
                 w.p.vx = fclamp(w.p.vx + swim_accel, -swim_max, target)
             else if w.p.vx > target then
@@ -1340,7 +1340,7 @@ module game =
             // toward a stop, and the skid is just friction fighting a
             // reversed target.
             let max = if plat.down(inp, plat.run) then run_max else walk_max
-            let target = (f64) dir * max
+            let target = dir * max
             let acc = if w.p.on_ground then accel_ground else accel_air
             if dir != 0 then
                 if w.p.vx < target then
@@ -1387,7 +1387,7 @@ module game =
         if fresh_checkpoint then
             w.game.checkpoint_x = 2.0 * 48.0
         w.p.x = w.game.checkpoint_x
-        w.p.y = (f64) (11 * tile) - p_h(w)
+        w.p.y = (11 * tile) - p_h(w)
         w.p.vx = 0.0
         w.p.vy = 0.0
         w.p.dir = 1
@@ -1395,8 +1395,8 @@ module game =
         w.p.star = 0
         w.p.invuln = 60
         w.p.fire_cool = 0
-        w.cam_x = fclamp(w.p.x + p_w * 0.5 - (f64) logical_w * 0.4,
-                         0.0, (f64) (w.game.lw * tile - logical_w))
+        w.cam_x = fclamp(w.p.x + p_w * 0.5 - logical_w * 0.4,
+                         0.0, (w.game.lw * tile - logical_w))
         for i in 0..max_fire do
             w.fireballs[i].alive = false
         clear_particles(w)
@@ -1688,7 +1688,7 @@ module game =
                     bad = true
                 else
                     let cells = f[1]
-                    if cells.len != (i64) lw then
+                    if cells.len != lw then
                         bad = true
                     else
                         for col in 0..lw do
@@ -1732,7 +1732,7 @@ module game =
             return slot_msg.broken
         if pl.power < 0 || pl.power > 2 then
             return slot_msg.broken
-        if pl.x < 0.0 || pl.x > (f64) (lw * tile) then
+        if pl.x < 0.0 || pl.x > (lw * tile) then
             return slot_msg.broken
         if rs.inc % 2u64 == 0u64 then
             return slot_msg.broken
@@ -1763,7 +1763,7 @@ module game =
         w.p = pl
         w.p.anim = 0
         w.p.fire_cool = 0
-        w.cam_x = fclamp(cam, 0.0, (f64) (w.game.lw * tile - logical_w))
+        w.cam_x = fclamp(cam, 0.0, (w.game.lw * tile - logical_w))
         for i in 0..max_fire do
             w.fireballs[i].alive = false
         clear_particles(w)
@@ -1829,7 +1829,7 @@ module game =
         // A real level behind the splash: the screen opens on Green Meadows.
         load_level(w, 1)
         w.p.x = 96.0
-        w.p.y = (f64) (13 * tile) - p_h_small
+        w.p.y = (13 * tile) - p_h_small
         w.p.dir = 1
         w.cam_x = 0.0
         wake_ents(w)
@@ -1937,8 +1937,8 @@ module game =
             update_timer(w, s)
 
             // The camera follows; the level's ends stop it.
-            let want = w.p.x + p_w * 0.5 - (f64) logical_w * 0.4
-            w.cam_x = fclamp(want, 0.0, (f64) (w.game.lw * tile - logical_w))
+            let want = w.p.x + p_w * 0.5 - logical_w * 0.4
+            w.cam_x = fclamp(want, 0.0, (w.game.lw * tile - logical_w))
         | dying ->
             w.game.phase_timer = w.game.phase_timer + 1
             w.p.vy = w.p.vy + 0.7
