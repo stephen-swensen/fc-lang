@@ -1,0 +1,4 @@
+// usize has a target-defined width, so it widens to nothing, floats included.
+let main = (args: str[]) ->
+    let n = (usize) 3
+    (i32) (n + 0.5)

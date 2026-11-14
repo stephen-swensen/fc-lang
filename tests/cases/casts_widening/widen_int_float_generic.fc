@@ -1,0 +1,11 @@
+// A generic instance widens as the same concrete call would: an i32 bound to
+// 'a passes to an f64 parameter.
+let scale = (x: f64) -> x * 1.5
+
+let scaled = (n: 'a) -> scale(n)
+
+let main = (args: str[]) ->
+    assert(scaled(4) == 6.0)
+    assert(scaled(2u16) == 3.0)
+    assert(scaled(1.0) == 1.5)
+    0

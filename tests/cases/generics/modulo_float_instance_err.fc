@@ -1,0 +1,5 @@
+// A generic body may use % on a numeric type variable; a float instance is refused.
+let rem = (a: 'a, b: 'a) -> a % b
+
+let main = (args: str[]) ->
+    (i32) rem(5.5, 2.0)

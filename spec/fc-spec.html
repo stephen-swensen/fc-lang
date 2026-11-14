@@ -471,7 +471,7 @@ This works because of four mutually reinforcing design decisions:
 - **No implicit coercions beyond safe widening** means an expression's type is never context-dependent. The type flows up; context never changes it.
 - **Monomorphized generics** means type variables are pinned at call sites by concrete arguments, not resolved by global unification. A call to `map` with a `(i32) -> f64` function argument immediately determines both type variables — no constraint propagation required.
 
-**A note on numeric operators** — `+`, `*`, and friends work across all numeric types, which might appear to be a form of overloading. It is not. When the compiler encounters `a + b`, both `a` and `b` are already fully typed by their own bottom-up inference before the operator is consulted. Operator resolution is a post-inference step — a type-indexed dispatch table, not a constraint to be solved. The implicit widening rule (`i32 + i64` widens the narrower operand) is the one bounded exception: it is applied after both operands are independently typed, flows only in one direction (narrow to wide), and never reinterprets a literal. The type of `42` is always `i32` regardless of what it is added to. This is why integer-to-float conversion is always an explicit cast in FC — allowing `42` to silently become `f64` based on context would be a genuine violation of the directional model.
+**A note on numeric operators** — `+`, `*`, and friends work across all numeric types, which might appear to be a form of overloading. It is not. When the compiler encounters `a + b`, both `a` and `b` are already fully typed by their own bottom-up inference before the operator is consulted. Operator resolution is a post-inference step — a type-indexed dispatch table, not a constraint to be solved. The implicit widening rule (`i32 + i64` widens the narrower operand) is the one bounded exception: it is applied after both operands are independently typed, flows only in one direction (narrow to wide), and never reinterprets a literal. The type of `42` is always `i32` regardless of what it is added to. In `x * 2` with `x: f64`, the `2` is an `i32` that widens to `f64` exactly as any `i32` value would; beside an `f32` it does not widen at all, because an `i32` can round in `f32`, so `y * 2.0f32` takes a float literal. Whether a literal widens is decided by its type, never by its value.
 
 The only other place the model bends is the propagation operator `x?` (§Propagation: `x?`), whose failure exit constructs the enclosing function's `err`/`none` — a value whose type is spelled not at the site but on the same function's explicit success paths. Widening adjusts a representation after types are known; `?` is the language's one sanctioned non-local *construction*, and §Propagation states the two grounds on which it is sanctioned.
 
@@ -1721,15 +1721,15 @@ FC allows implicit widening conversions in binary expressions and comparisons wh
 
 | From | To |
 |------|----|
-| `i8` | `i16`, `i32`, `i64` |
-| `i16` | `i32`, `i64` |
-| `i32` | `i64` |
-| `u8` | `u16`, `u32`, `u64`, `i16`, `i32`, `i64` |
-| `u16` | `u32`, `u64`, `i32`, `i64` |
-| `u32` | `u64`, `i64` |
+| `i8` | `i16`, `i32`, `i64`, `f32`, `f64` |
+| `i16` | `i32`, `i64`, `f32`, `f64` |
+| `i32` | `i64`, `f64` |
+| `u8` | `u16`, `u32`, `u64`, `i16`, `i32`, `i64`, `f32`, `f64` |
+| `u16` | `u32`, `u64`, `i32`, `i64`, `f32`, `f64` |
+| `u32` | `u64`, `i64`, `f64` |
 | `f32` | `f64` |
 
-All other mixed-type expressions require an explicit cast. Integer-to-float conversions are always explicit — `i32` to `f64` is safe in range but can lose precision for large values. Float-to-integer conversions are likewise explicit and **saturate** rather than invoking undefined behavior at the range edges (see §Casting).
+All other mixed-type expressions require an explicit cast. An integer widens to a float type only when the float's significand holds every value of the integer type exactly: `f64`, with a 53-bit significand, takes every integer type up to 32 bits, and `f32`, with 24 bits, takes the 8- and 16-bit ones. `i32` and `u32` to `f32`, and `i64` and `u64` to `f64`, can round, so they require a cast, as does any conversion to or from `isize`/`usize` (§Platform-width types). Float-to-integer conversions are always explicit and **saturate** rather than invoking undefined behavior at the range edges (see §Casting).
 
 ```fc
 let x = 42i32
@@ -1740,10 +1740,30 @@ let a = 10u8
 let b = 200i32
 let c = a + b           // a widened to i32, c is i32
 
-let p = 1000000i32
+let n = 7
+let w = n * 0.5         // n widened to f64, w is 3.5
+
+let p = 1000000i64
 let q = 3.14f64
-let r = p + q           // compile error — explicit cast required
+let r = p + q           // compile error: i64 to f64 can round; cast explicitly
 ```
+
+#### An integer quotient does not widen to a float
+
+`/` is the one operator whose integer and float readings give different answers for the same operands: `7 / 2` is `3`, while `7.0 / 2.0` is `3.5`. Where an integer quotient meets a float, the source does not say which the programmer meant, so an implicit integer-to-float widening is a compile error when the value being widened contains an integer `/`. The search looks through arithmetic operators, unary minus, `checked`/`guarded` markers and the widenings these rules insert; it stops at anything else, such as a call, an index, a cast or a name. A cast names the intent:
+
+```fc
+let hits = 7
+let shots = 2
+let x = 0.5
+let bad = hits / shots + x           // compile error: integer or float division?
+let ratio = (f64) hits / shots       // 3.5: divides as f64 (shots widens)
+let whole = (f64) (hits / shots)     // 3.0: the truncated quotient, widened
+let q = hits / shots
+let ok = q + x                       // 3.5: a named quotient widens as any i32 does
+```
+
+The rule applies at every anchored position below: `s.ratio = hits / shots` into an `f64` field and `half(total / count)` into an `f64` parameter are errors in the same way. `%` needs no such rule, because it is defined only on integers. An integer `*` that wraps before widening to a float is not caught; it is the same choice as an `i32` product widening to `i64`.
 
 #### Where widening applies
 

@@ -247,10 +247,15 @@ is thinly populated.
 
 ### Where it reads worse
 
-- **Casts in grid indexing.** 776 code lines contain a cast (about 6%), 168 of them
-  with `(i64)` inside brackets. `lv.tile_areas[(i64) ((i32) g.pos_x) * 64 + (i64)
-  ((i32) g.pos_y)]` is the worst-reading line in the game. It is the deliberate price
-  of no implicit conversion plus `i64` indices, and the first place a C++ reader winces.
+- **Casts.** Most of wolf-fc's casts turned out not to be required. Indexes already
+  widened from any integer, and FC demanded casts for int→float conversions that lose
+  nothing. FC then adopted lossless int→float widening, keeping a cast where an integer
+  quotient meets a float, and the redundant casts came out (2026-11-14). wolf-fc went
+  from 1,068 casts on 776 lines to 553 on 492 lines (about 4% of its 12,370 code
+  lines), and from 168 `(i64)`s inside brackets to 18. What remains is mostly
+  float→int (153), narrowing (101) and casts that set a `let`'s type. F# writes that
+  last kind the same way (`let t = int x`); it is still the first friction a C
+  programmer meets, since C's declaration does the conversion.
 - **Long qualified calls.** `random.pcg_random.next_u32(&g.rng_enemy)` is no longer
   than C's `pcg_random_next_u32(&g->rng_enemy)`, so nothing is lost against C. It is
   the one place C++'s `g.rng_enemy.next_u32()` reads better, and what that crowd would

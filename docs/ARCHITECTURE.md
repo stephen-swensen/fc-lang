@@ -164,7 +164,10 @@ cascade.
 Besides typing, pass2 does:
 
 - **Widening and casts.** Implicit widening only where lossless; everything
-  else needs a cast.
+  else needs a cast. Every implicit widen in concrete code goes through
+  `wrap_widen`, which is also where an integer quotient widening to a float
+  is refused (generic instances check call arguments in
+  `check_generic_call_args`).
 - **Exhaustiveness** of `match`, with a Maranget-style usefulness check that
   names a missing case.
 - **Provenance.** Pointer and slice expressions carry where they point

@@ -1,0 +1,6 @@
+// An integer quotient meeting a float: integer or float division? A cast says.
+let main = (args: str[]) ->
+    let hits = 7
+    let shots = 2
+    let x = 0.5
+    (i32) (hits / shots + x)

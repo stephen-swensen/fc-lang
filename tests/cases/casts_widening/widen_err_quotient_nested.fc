@@ -1,0 +1,7 @@
+// The search looks through arithmetic, unary minus, checked markers and the
+// checker's own widens: the i8 quotient here widens to i32 first, then to f64.
+let main = (args: str[]) ->
+    let a = 7i8
+    let b = 2i8
+    let x = 0.5
+    (i32) (checked -(a / b) * 2 + x)

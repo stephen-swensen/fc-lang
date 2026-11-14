@@ -2960,6 +2960,57 @@ static bool check_float_literal_range(Type *type, bool out_of_range, bool underf
     return true;
 }
 
+/* The integer quotient an integer-to-float widening would carry, or NULL.
+ * `/` is the one operator whose integer and float readings differ for the
+ * same operands, so an integer quotient that meets a float must say which
+ * it means with a cast. The search looks through the arithmetic operators,
+ * unary minus, checked/guarded markers and widenings the checker inserted;
+ * anything else (a call, an index, a spelled cast, a name) ends it, so a
+ * quotient bound with `let` first widens like any other integer. `is_int`
+ * judges a node's type, so a generic instance can substitute first. */
+static const Expr *widened_int_quotient(const Expr *e, bool (*is_int)(Type *, void *),
+                                        void *ud) {
+    while (e) {
+        switch (e->kind) {
+        case EXPR_GUARD:
+            e = e->guard.body;
+            continue;
+        case EXPR_CAST:
+            if (!e->cast.implicit) return NULL;
+            e = e->cast.operand;
+            continue;
+        case EXPR_UNARY_PREFIX:
+            if (e->unary_prefix.op != TOK_MINUS) return NULL;
+            e = e->unary_prefix.operand;
+            continue;
+        case EXPR_BINARY: {
+            TokenKind op = e->binary.op;
+            if (op == TOK_SLASH && e->type && is_int(e->type, ud)) return e;
+            if (op != TOK_PLUS && op != TOK_MINUS && op != TOK_STAR &&
+                op != TOK_SLASH && op != TOK_PERCENT)
+                return NULL;
+            const Expr *q = widened_int_quotient(e->binary.left, is_int, ud);
+            if (q) return q;
+            e = e->binary.right;
+            continue;
+        }
+        default:
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
+/* The diagnostic for widened_int_quotient's find; `quotient` is its type. */
+#define WIDENED_QUOTIENT_MSG \
+    "%s division does not widen to %s implicitly; write (%s) a / b to divide " \
+    "as %s, or (%s) (a / b) to keep the truncated quotient"
+
+static bool concrete_is_int(Type *t, void *ud) {
+    (void)ud;
+    return type_is_integer(t);
+}
+
 /* Wrap an expression in an implicit widening cast.
  *
  * Provenance must carry through: a widen either produces a fresh scalar
@@ -2970,14 +3021,25 @@ static bool check_float_literal_range(Type *type, bool out_of_range, bool underf
  * default (PROV_UNKNOWN) and every escape sink reading the widened value
  * (return, global store, heap-field store, option payload, struct-literal
  * field) would miss it; e.g. assigning a stack `c"%.Ns{s}"` to a `const cstr`
- * global widens cstr to const cstr. */
+ * global widens cstr to const cstr.
+ *
+ * Every implicit widening in concrete code passes through here, which makes
+ * it the place an integer quotient widening to a float is refused. */
 static Expr *wrap_widen(Arena *a, Expr *e, Type *target) {
+    if (e->type && type_is_integer(e->type) && type_is_float(target)) {
+        const Expr *q = widened_int_quotient(e, concrete_is_int, NULL);
+        if (q) {
+            const char *to = type_name(target);
+            diag_error(q->loc, WIDENED_QUOTIENT_MSG, type_name(q->type), to, to, to, to);
+        }
+    }
     Expr *cast = arena_alloc(a, sizeof(Expr));
     cast->kind = EXPR_CAST;
     cast->loc = e->loc;
     cast->type = target;
     cast->cast.target = target;
     cast->cast.operand = e;
+    cast->cast.implicit = true;
     inherit_prov(cast, e);
     return cast;
 }
@@ -4304,6 +4366,13 @@ typedef struct {
 
 static void validate_generic_expr(Expr *e, void *check);
 
+/* widened_int_quotient's type test for a generic instance: `ud` is the
+ * GenericCheck whose bindings give the node's type. */
+static bool generic_is_int(Type *t, void *ud) {
+    GenericCheck *gc = ud;
+    return type_is_integer(type_substitute(gc->arena, t, gc->type_params, gc->bindings, gc->ntp));
+}
+
 /* The operand rule for a binary operator, shared by the type checker and the
  * per-instance check of generic bodies. Pointer arithmetic (`p + n`, `p - q`)
  * is the type checker's own addition: arithmetic in a generic body is
@@ -4327,6 +4396,9 @@ static char *binary_operand_error(TokenKind op, Type *lt, Type *rt) {
     if (arith) {
         if (!type_is_numeric(lt) || !type_is_numeric(rt))
             return str_sprintf("arithmetic requires numeric operands, got %s and %s",
+                               type_name(lt), type_name(rt));
+        if (op == TOK_PERCENT && (type_is_float(lt) || type_is_float(rt)))
+            return str_sprintf("%% requires integer operands, got %s and %s",
                                type_name(lt), type_name(rt));
         return mismatch ? str_sprintf("type mismatch: %s vs %s", type_name(lt), type_name(rt))
                         : NULL;
@@ -4772,7 +4844,22 @@ static void check_generic_call_args(Expr *e, GenericCheck *gc) {
         if (!type_contains_type_var(at_raw) && !type_contains_type_var(pt_raw)) continue;
         Type *at = type_substitute(gc->arena, at_raw, gc->type_params, gc->bindings, gc->ntp);
         Type *pt = type_substitute(gc->arena, pt_raw, gc->type_params, gc->bindings, gc->ntp);
-        if (type_eq(at, pt) || type_can_widen(at, pt)) continue;
+        if (type_eq(at, pt)) continue;
+        if (type_can_widen(at, pt)) {
+            /* The instance widens here, so it refuses an integer quotient
+             * as wrap_widen does for the concrete call. */
+            const Expr *q = type_is_integer(at) && type_is_float(pt)
+                ? widened_int_quotient(e->call.args[i], generic_is_int, gc) : NULL;
+            if (q) {
+                const char *to = type_name(pt);
+                Type *qt = type_substitute(gc->arena, q->type, gc->type_params,
+                                           gc->bindings, gc->ntp);
+                gen_inst_diag(gc->frame, q->loc, WIDENED_QUOTIENT_MSG,
+                              type_name(qt), to, to, to, to);
+                gc->ok = false;
+            }
+            continue;
+        }
         gen_inst_diag(gc->frame, e->call.args[i]->loc, "argument %d: expected %s, got %s",
                       i + 1, type_name(pt), type_name(at));
         gc->ok = false;

@@ -1,0 +1,9 @@
+struct stats =
+    ratio: f64
+
+let main = (args: str[]) ->
+    let hits = 7
+    let shots = 2
+    let mut s = stats { ratio = 0.0 }
+    s.ratio = hits / shots
+    (i32) s.ratio

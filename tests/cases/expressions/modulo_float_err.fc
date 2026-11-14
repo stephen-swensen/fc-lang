@@ -1,0 +1,4 @@
+// % is integer-only; a float operand is refused at the checker, never handed to C.
+let main = (args: str[]) ->
+    let a = 5.5
+    (i32) (a % 2.0)

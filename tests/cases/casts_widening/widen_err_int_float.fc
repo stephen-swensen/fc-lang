@@ -1,4 +1,5 @@
+// i64 to f64 can round (f64 has a 53-bit significand), so it stays explicit.
 let main = (args: str[]) ->
-    let a = 10
+    let a = 10i64
     let b = 2.5
-    a + b
+    (i32) (a + b)

@@ -1,0 +1,14 @@
+// A lossless integer-to-float widen inside module constants and a constant
+// slice: the C initializers stay constant expressions.
+module geometry =
+    let pi = 3.14159265358979
+    let sides = 6
+    let tau = 2 * pi
+    let half_turns = sides * 0.5
+    let weights = f64[] { 1, 2, sides }
+
+let main = (args: str[]) ->
+    assert(geometry.tau == 2.0 * geometry.pi)
+    assert(geometry.half_turns == 3.0)
+    assert(geometry.weights[2] == 6.0)
+    0

@@ -253,6 +253,8 @@ struct Expr {
                                  That allows an otherwise illegal (cstr) str-to-cstr
                                  cast, since the wrapping alloc/alloca gives it a home (heap or
                                  dynamic stack). */
+            bool implicit;    /* true for a widening the checker inserted (wrap_widen),
+                                 false for a cast the source spells. */
         } cast;
 
         /* EXPR_GUARD: two independent lexical axes sharing one node:

@@ -1,1 +1,1 @@
-slice literal element type mismatch: expected f64, got i32
+slice literal element type mismatch: expected f64, got i64

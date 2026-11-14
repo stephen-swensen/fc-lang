@@ -1,0 +1,4 @@
+// u64 to f64 can round, so it stays explicit.
+let main = (args: str[]) ->
+    let a = 10u64
+    (i32) (a * 0.5)

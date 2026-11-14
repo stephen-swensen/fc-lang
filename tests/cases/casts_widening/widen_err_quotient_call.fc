@@ -1,0 +1,6 @@
+let half = (x: f64) -> x / 2.0
+
+let main = (args: str[]) ->
+    let total = 9
+    let count = 2
+    (i32) half(total / count)

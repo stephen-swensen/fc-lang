@@ -1,0 +1,7 @@
+// A generic instance refuses the quotient as the same concrete call does.
+let half = (x: f64) -> x / 2.0
+
+let halved_ratio = (a: 'a, b: 'a) -> half(a / b)
+
+let main = (args: str[]) ->
+    (i32) halved_ratio(9, 2)

@@ -1,6 +1,6 @@
-// Integer-to-float is always an explicit cast — a slice literal's element
-// anchor does not make it implicit.
+// A slice literal element widens only where the widen is lossless: i32 to f64
+// is (f64[] { 1, 2 } is fine), i64 to f64 can round.
 let main = (args: str[]) ->
-    let xs = f64[] { 1, 2 }
+    let xs = f64[] { 1i64, 2i64 }
     assert(xs.len == 2)
     0

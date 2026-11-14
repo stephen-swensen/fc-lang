@@ -1,0 +1,4 @@
+// An i32 widens to f64 under +, but % still refuses the float operand.
+let main = (args: str[]) ->
+    let n = 7
+    (i32) (n % 2.5)

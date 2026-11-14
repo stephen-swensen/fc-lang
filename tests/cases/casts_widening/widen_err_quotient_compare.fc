@@ -1,0 +1,4 @@
+let main = (args: str[]) ->
+    let hits = 7
+    let shots = 2
+    if hits / shots < 0.5 then 1 else 0

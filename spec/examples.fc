@@ -265,9 +265,15 @@ let main = (args: str[]) ->
     assert(1 < 2 && 2 < 3)
     assert(!(1 > 2))
 
-    // Implicit widening (lossless only, never int→float)
+    // Implicit widening (lossless only)
     let wide = 1i8 + 1000i32   // i8 widens to i32
     assert(wide == 1001)
+    let scaled = 7 * 0.5       // i32 widens to f64: f64 holds every i32 exactly
+    assert(scaled == 3.5)      // (i64 to f64 can round, so that one needs a cast)
+    // An integer quotient never widens to a float: `7 / 2 * 0.5` is an error.
+    // Say which division you mean.
+    assert((f64) 7 / 2 == 3.5)     // float division
+    assert((f64) (7 / 2) == 3.0)   // the truncated quotient, widened
 
     // Explicit casts
     let fi = (i32) 3.7       // float→int truncates: 3 (saturating, defined for all inputs)

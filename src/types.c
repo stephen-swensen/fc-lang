@@ -755,6 +755,17 @@ bool type_can_widen(Type *from, Type *to) {
 
     TypeKind f = from->kind, t = to->kind;
 
+    /* Integer -> float, where the float's significand holds every value of
+     * the integer type exactly: f64 (53 bits) takes the integers up to 32
+     * bits, f32 (24 bits) those up to 16. i64/u64 -> f64 and i32/u32 -> f32
+     * can round, so they stay explicit. */
+    if (t == TYPE_FLOAT64 && (f == TYPE_INT8 || f == TYPE_INT16 || f == TYPE_INT32 ||
+                              f == TYPE_UINT8 || f == TYPE_UINT16 || f == TYPE_UINT32))
+        return true;
+    if (t == TYPE_FLOAT32 && (f == TYPE_INT8 || f == TYPE_INT16 ||
+                              f == TYPE_UINT8 || f == TYPE_UINT16))
+        return true;
+
     /* i8 -> i16, i32, i64 */
     if (f == TYPE_INT8)   return t == TYPE_INT16 || t == TYPE_INT32 || t == TYPE_INT64;
     /* i16 -> i32, i64 */

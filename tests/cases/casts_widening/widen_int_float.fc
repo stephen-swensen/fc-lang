@@ -1,0 +1,68 @@
+// An integer widens to a float type implicitly when the float's significand
+// holds every value of the integer type: i8-i32 and u8-u32 to f64, i8/i16 and
+// u8/u16 to f32. Every anchored position that widens numbers takes it.
+
+struct sample =
+    value: f64
+    weight: f32
+
+union reading =
+    | level(f64)
+    | missing
+
+let half = (x: f64) -> x / 2.0
+let narrow = (x: f32) -> x * 2.0f32
+let level_of = (r: reading) ->
+    match r with
+    | level(v) -> v
+    | missing -> -1.0
+
+let main = (args: str[]) ->
+    let n = 7
+    let x = 1.5
+    // binary operators and comparisons, either operand order
+    assert(x * n == 10.5)
+    assert(n + x == 8.5)
+    assert(n - x == 5.5)
+    assert(x / n * n == x)
+    assert(n > x && x < n && n != x)
+    assert(x * 2 == 3.0)                     // an i32 literal widens like any i32
+    assert(7u32 * 0.5 == 3.5)
+    assert(-3i8 + 0.5 == -2.5)
+    assert(4000000000u32 + 0.5 == 4000000000.5)
+    assert(2147483647 + 0.0 == 2147483647.0) // exact: the significand holds i32
+    // the f32 rows
+    assert(3u8 + 0.25f32 == 3.25f32)
+    assert(-300i16 * 1.5f32 == -450.0f32)
+    assert(60000u16 + 0.5f32 == 60000.5f32)
+    // a call argument
+    assert(half(n) == 3.5)
+    assert(narrow(3i16) == 6.0f32)
+    // assignment: a variable, a field, a slice element, a pointer's target
+    let mut acc = 0.0
+    acc = n
+    assert(acc == 7.0)
+    let mut s = sample { value = n, weight = 2u8 }
+    assert(s.value == 7.0 && s.weight == 2.0f32)
+    s.value = 9u16
+    assert(s.value == 9.0)
+    let xs = f64[] { 1, 2, n }
+    xs[0] = 5
+    assert(xs[0] == 5.0 && xs[2] == 7.0)
+    let p = &acc
+    *p = 11
+    assert(acc == 11.0)
+    // a variant payload (an option payload widens only without changing
+    // its representation, so a numeric one does not)
+    assert(level_of(reading.level(n)) == 7.0)
+    // the spellings that settle an integer quotient
+    let hits = 7
+    let shots = 2
+    assert((f64) hits / shots == 3.5)       // divides as f64
+    assert((f64) (hits / shots) == 3.0)     // keeps the truncated quotient
+    let q = hits / shots
+    assert(q + 0.5 == 3.5)                  // a named quotient widens as any i32
+    assert(hits % shots + 0.5 == 1.5)       // % has no float reading
+    assert(x / 3 == 0.5)                    // float division by a widened i32
+    assert(half(hits % shots) == 0.5)
+    0

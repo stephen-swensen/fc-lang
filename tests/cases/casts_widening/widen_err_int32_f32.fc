@@ -1,0 +1,5 @@
+// i32 to f32 can round (f32 has a 24-bit significand), so it stays explicit;
+// the i32 literal does not widen to f32 either.
+let main = (args: str[]) ->
+    let y = 1.5f32
+    (i32) (y * 2)
