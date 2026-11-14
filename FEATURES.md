@@ -94,12 +94,14 @@ Eight modules, written in FC ([`stdlib/`](stdlib/)):
 ## Tooling
 
 - **`fcc`** — the compiler: multiple inputs, `-o`, `--flag name[=value]`, `--no-auto-detect`, `--version`/`-V`
+- **`fcc --native`** — a second backend for the edit-build-run loop. It writes x86-64 machine code straight into an ELF object and links the executable with fcc's own linker, so no C compiler, assembler or linker runs over the FC code. `cc` is consulted, through a cache, only for what extern declarations' headers define. wolf-fc builds in about 0.15 s, against about 2.5 s through C at `-O0`. The program means exactly what its C build means, down to every runtime check, abort message, `--backtraces` trace and `--len-repr` width. Only its speed differs: the code is unoptimized and runs between `-O0` and `-O1` speed, with tail calls kept. `-c` writes an object for `cc` to link, and `-I`/`-l`/`-L` work as in cc. Experimental
+- **`fcc --interactive`** — a session at a prompt, built on the native backend. Declarations and statements are compiled and run as they are entered, and the VSCode extension sends a selection with Shift+Enter
 - **Response files** — `fcc @project.rsp` with recursive includes, comments, globs, and file-relative path resolution, so a project file is relocatable
 - **Diagnostics with exactly one severity: error** — no warnings, no `-W…` family. Errors accumulate (a poison type suppresses cascading noise) so one run reports as many as it can
 - **`--backtraces`** — opt-in FC-level stack traces on abort, with no linker flags and zero cost when off
 - **`.errcodes`** — a name/code map for `error` declarations emitted alongside every build
-- **`fcc --lsp`** — an in-process language server: project-wide live diagnostics, hover with doc comments, go-to-definition, scope-aware completion, and inferred-type inlay hints or CodeLens. A project pins its own compilation unit with an `lsp.rsp` file
-- **Editor support** — a VSCode extension in [`editors/vscode/`](editors/vscode/) (`make install-vscode`) and a Vim syntax file at [`editors/vim/fc.vim`](editors/vim/fc.vim)
+- **`fcc --lsp`** — an in-process language server, fairly robust on Linux. It runs the compiler's own passes (through monomorphization) on every edit, so the editor reports what the command line reports. It provides project-wide live diagnostics, including stdlib errors that the user's code causes, plus hover with doc comments, go-to-definition, scope-aware completion, and inferred-type inlay hints or CodeLens. A project pins its own compilation unit with an `lsp.rsp` file. The known gaps are listed in [`spec/TODO.md`](spec/TODO.md)
+- **Editor support** — a VSCode extension in [`editors/vscode/`](editors/vscode/) (`make install-vscode`, Linux only for now) and a Vim syntax file at [`editors/vim/fc.vim`](editors/vim/fc.vim)
 - **`run.sh`** — compile, link with the stdlib, run, and report the exit code in one shot
 - **Test runner** — `make check` builds every case with both gcc and clang under `-Wall -Werror`; the emitted C is warning-clean by contract
 
@@ -108,3 +110,4 @@ Eight modules, written in FC ([`stdlib/`](stdlib/)):
 - **Requires a GCC-compatible C11 compiler** (GCC, Clang with the GNU driver, MinGW-w64, or a GCC-derived cross-compiler). MSVC is not supported
 - **Runtime dependency is a handful of libc functions** — `malloc`, `calloc`, `free`, `abort`, `memcmp`, `memcpy`, `memset`, `strlen`, `snprintf`, and `fprintf` to stderr for runtime-failure messages (plus `strcmp` under `--backtraces`) — which covers desktop, mobile, and libc-bearing embedded targets (Cortex-M, RISC-V, ESP32, AVR)
 - **Emitted C is int-width-agnostic**, so 16-bit-`int` targets are in scope
+- **`--native` is a host-only development backend** — it runs only where fcc itself runs on Linux x86-64, and always produces a Linux x86-64 glibc program. It does not cross-compile; every other target goes through C

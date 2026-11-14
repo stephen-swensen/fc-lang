@@ -485,6 +485,8 @@ The one nuance is mutually recursive top-level functions: since the first compil
 
 Targeting C is a deliberate design choice. Most platforms already have a C compiler — GCC, Clang, and cross-compilation toolchains for embedded targets — and by targeting C, FC inherits all of these backends, including niche embedded toolchains that have no LLVM backend. The generated C is human-readable and debuggable with standard C tools, and can be submitted directly to platforms that only accept C source.
 
+C is the route for release builds and for every target. The edit-build-run loop has a shorter one: on Linux x86-64, a native backend compiles the same program straight to machine code and links it in a fraction of a second, with exactly the meaning of its C build (§Native backend).
+
 FC targets **C11** specifically, plus a small set of GNU extensions supported by GCC and Clang. Key C features used by the compiler: `_Alignof`, `<stdint.h>` fixed-width types, compound literals, and designated initializers. (The compiler emits `_Static_assert` only to reject a target where an atomic operation would not be lock-free — see §Atomics & Memory Model; otherwise it appears only in programmer-authored extern C headers — see §C Interop.)
 
 #### GNU extensions required

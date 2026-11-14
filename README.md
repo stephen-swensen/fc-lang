@@ -1,6 +1,6 @@
 # FC
 
-FC is a systems and embedded programming language that transpiles to C11. Its syntax and feature set are drawn from the ML family — lexical scoping, option types, tuples, tagged unions, pattern matching, structural equality, type inference, generics, and first-class functions — but deliberately pared to fit C's low-level execution model: manual memory management, unrestricted side effects, zero runtime, and no garbage collector or borrow checker. C is the grounding constraint, not a foundation to escape. Where that model carries footguns, FC smooths the sharpest ones — bounds-checked access, no undefined behavior, deterministic left-to-right evaluation, fat-pointer strings — keeping ML's ergonomics while staying close to the machine.
+FC is a systems and embedded programming language that transpiles to C11. Its syntax and feature set are drawn from the ML family — lexical scoping, option types, tuples, tagged unions, pattern matching, structural equality, type inference, generics, and first-class functions — but deliberately pared to fit C's low-level execution model: manual memory management, unrestricted side effects, zero runtime, and no garbage collector or borrow checker. C is the grounding constraint, not a foundation to escape. Where that model carries footguns, FC smooths the sharpest ones — bounds-checked access, no undefined behavior, deterministic left-to-right evaluation, fat-pointer strings — keeping ML's ergonomics while staying close to the machine. The development loop is quick too. On Linux x86-64, `fcc --native` skips C entirely: it writes x86-64 machine code and links the executable itself, so [wolf-fc](https://github.com/stephen-swensen/wolf-fc) builds in about 0.15 s, against about 2.5 s through a C compiler at `-O0`. Release builds and other targets still go through C. The language server, `fcc --lsp`, comes with a VS Code extension and is fairly robust on Linux. It runs the compiler's own front end, so the editor reports the same errors as the command line.
 
 https://fc-lang.dev
 
@@ -21,7 +21,8 @@ This is disclosed up front because FC is also intended as a demonstration of wha
 - **Expressions everywhere** — `if`, `match`, and `loop` produce values; `match` is exhaustive
 - **Defined behavior by default** — bounds checks, wrapping signed overflow, masked shifts, left-to-right evaluation, with `unguarded`/`checked` to opt out or in per region
 - **Real C interop** — `extern` functions, structs, unions, and constants bound to actual headers, plus variadics and opaque handles
-- **Batteries and tooling** — eight stdlib modules, an in-process language server (`fcc --lsp`) with a VSCode extension, and opt-in FC-level backtraces
+- **Fast development loop** — `fcc --native` compiles straight to x86-64 machine code and links the executable itself, in a fraction of a second (experimental; Linux x86-64), with `fcc --interactive` sessions built on it
+- **Batteries and tooling** — eight stdlib modules, an in-process language server (`fcc --lsp`) with a VSCode extension that is fairly robust on Linux, and opt-in FC-level backtraces
 
 See [FEATURES.md](FEATURES.md) for the complete inventory.
 
