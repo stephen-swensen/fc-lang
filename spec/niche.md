@@ -152,6 +152,114 @@ Everything the DOS port forces — int-width agnosticism, runtime-free codegen, 
 layering, target profiles — is exactly the discipline the (deferred) embedded wedge
 needs later. Investing in retro doesn't foreclose embedded; it quietly builds it.
 
+## The practitioner's view: what FC is to write in (2026-11-14)
+
+Everything above is about adoption. This section answers a different question: what
+the language is like to *write in*, judged from real code (wolf-fc, ~20k lines). It
+does not revise the adoption analysis. A language can serve its users well and still
+lose on ecosystem; the two questions are separate.
+
+> **FC is what you'd get if the C-with-a-little-C++ crowd had taken their little from
+> ML instead of C++.**
+
+### Readable at C's level
+
+Most languages that read well get there by working at a higher level: a GC, hidden
+allocation, method dispatch. FC reads well at C's own level. The readability comes
+from dropping punctuation and turning conventions into types, not from hiding cost.
+From wolf-fc's use-key handler:
+
+```fc
+let push_dx = if face_horiz then (if g.dir_x >= 0.0 then 1 else -1) else 0
+match pushwall.try_push(lv, fx, fy, push_dx, push_dy) with
+| pushed -> ...
+| blocked -> ...
+| not_pushable -> void()
+```
+
+The same thing in C:
+
+```c
+int push_dx;  /* assigned in every branch, by hand */
+if (face_horiz) push_dx = g->dir_x >= 0.0 ? 1 : -1; else push_dx = 0;
+switch (pushwall_try_push(lv, fx, fy, push_dx, push_dy)) {  /* 0 pushed, 1 blocked, 2 not pushable */
+case 0: ...; break;
+case 1: ...; break;
+}
+```
+
+Every FC line maps to obvious C, so you can still see the machine. That was the
+original promise of "C with a little C++". C++ broke it as it grew; FC keeps it by
+policy (no overloading, no implicit conversions, no invisible destructors).
+
+### Why the ML "little" is better chosen than the C++ one
+
+The C-with-a-little-C++ crowd (game studios, embedded shops, "orthodox C++") usually
+bans exceptions, RTTI and most of the STL. What remains is namespaces, `enum class`, a
+few templates, scope guards and overloading. That subset leaves most of C's error-prone
+conventions unaddressed:
+
+| C convention | What that C++ subset offers | FC |
+|---|---|---|
+| State as an int, then `switch` | `enum class`, not exhaustive | `enum`/union, exhaustive `match` that yields a value |
+| NULL as a "nothing here" value | raw pointers (`std::optional` is clumsy) | `option` + `match` |
+| Ignored errno or return codes | exceptions banned, `[[nodiscard]]` opt-in | `T!`; discarding a result is an error |
+| Declare, then assign in each branch | unchanged | `if`/`match`/`loop` are expressions; `let` |
+| `goto cleanup` | RAII, which runs invisibly | `defer`, which is written at the site |
+| Overruns, signed-overflow UB | unchanged | bounds checks, defined overflow |
+
+The ML half fills exactly the gaps that crowd's C++ subset leaves open. The mix is
+coherent rather than a mashup for one reason: FC took only the ML features that cost
+nothing at run time (sum types, options, expression-oriented code) and left out the
+ones that need a runtime (GC, boxing, implicit capture). From C++ it left out what
+hides work (destructors, overloading, implicit conversions). Both halves are filtered
+by the same rule.
+
+wolf-fc leans on this half. Counted over `wolf-fc/src` on 2026-11-14 (12,370 non-blank,
+non-comment lines): 299 `match` expressions, 128 `ok`/`err` arms, 76 `defer`s. The
+code's own comment on `damage_source` states the benefit: "Add a variant here and the
+match inside damage_player flags the gap at compile time."
+
+### Neighbours
+
+The right-hand column of the table is not unique to FC. Zig and Odin cover most of it
+(optionals, error unions or `or_return`, exhaustive switches over tagged unions,
+`defer`, bounds checks); it is the modern-C consensus. What FC adds on top of that
+consensus is the ML surface:
+
+- **Expressions throughout.** `if`, `match`, `loop` and blocks all yield values. Zig
+  has `if` and `switch` expressions, but a block yields a value only through a labeled
+  `break :blk`. Odin is statement-oriented apart from its ternary.
+- **Patterns that nest**, with exhaustiveness checked through the nesting
+  (`| some(circle(r))`). Zig and Odin switches capture one payload level.
+- **Offside layout and `let`/`let mut`**, so blocks carry shape without braces.
+- **Generics under a closed constraint model** (built-in numeric/ordering constraints,
+  passed functions, no member access on a type parameter), where Zig uses comptime
+  duck typing and Odin parametric procedures with `where` clauses.
+- **Overflow defined in every build.** In Zig it is illegal behavior, trapped in safe
+  builds and undefined in `ReleaseFast`.
+
+Rust has the expression language and nested patterns too, but adds ownership and
+traits. wolf-fc passes `g: game*` through nearly everything, which is the shape a
+borrow checker fights. So the cell FC occupies is: Rust's expression language and
+pattern matching, Zig's and Odin's C-level semantics, no ownership system, no GC. It
+is thinly populated.
+
+### Where it reads worse
+
+- **Casts in grid indexing.** 776 code lines contain a cast (about 6%), 168 of them
+  with `(i64)` inside brackets. `lv.tile_areas[(i64) ((i32) g.pos_x) * 64 + (i64)
+  ((i32) g.pos_y)]` is the worst-reading line in the game. It is the deliberate price
+  of no implicit conversion plus `i64` indices, and the first place a C++ reader winces.
+- **Long qualified calls.** `random.pcg_random.next_u32(&g.rng_enemy)` is no longer
+  than C's `pcg_random_next_u32(&g->rng_enemy)`, so nothing is lost against C. It is
+  the one place C++'s `g.rng_enemy.next_u32()` reads better, and what that crowd would
+  miss most.
+- **Some of the readability is authorial.** wolf-fc is heavily commented and carefully
+  named. With the comments stripped the structure still holds, because indented
+  `match`/`if` blocks carry the shape, but a fair comparison against C should use
+  equally careful C.
+
 ---
 
 ## Addendum: what the emitted C actually requires (audit, 2026-07-18)
