@@ -1,5 +1,6 @@
 import sys from std::
 
 let main = (args: str[]) ->
-    sys.sleep(1i64)
+    sys.sleep_ms(1i64)
+    sys.sleep_ns(1i64)
     0

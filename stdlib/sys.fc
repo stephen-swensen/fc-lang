@@ -1,9 +1,18 @@
 namespace std::
 
 // Process and platform services: environment variables (env), process exit
-// (exit), wall-clock time as milliseconds since the Unix epoch (time),
-// sleeping (sleep), the process id (get_pid), and the conventional temporary
-// and home directories (temp_dir, home_dir).
+// (exit), clocks (time_ms, time_ns, monotonic_ms, monotonic_ns), sleeping
+// (sleep_ms, sleep_ns), the process id (get_pid), and the conventional
+// temporary and home directories (temp_dir, home_dir).
+//
+// There are two clocks, each read as an i64 in milliseconds (_ms) or
+// nanoseconds (_ns). The suffix names the unit, not the resolution, which is
+// the platform's. The wall clock (time_*) counts from the Unix epoch, and it
+// jumps when the system time is set. The monotonic clock (monotonic_*) never
+// goes backwards, but it counts from an unspecified point, typically boot, so
+// only the difference between two readings in the same process means
+// anything; it is the clock for measuring elapsed time. Whether it advances
+// while the machine is suspended depends on the platform.
 //
 // Each name presents one FC signature over per-platform implementations —
 // Win32 on Windows, POSIX elsewhere — so calling code needs no conditional
@@ -19,12 +28,17 @@ module sys =
 #if os == "windows"
     // FILETIME is a 64-bit count of 100-nanosecond ticks since 1601-01-01 UTC,
     // split across two DWORDs (little-endian). Sleep/GetCurrentProcessId take
-    // and return DWORDs (u32).
+    // and return DWORDs (u32). The performance counter functions write a
+    // LARGE_INTEGER, a union whose QuadPart is the whole 64-bit value.
     private module w from "windows.h" define "WIN32_LEAN_AND_MEAN" "1" =
         extern struct _FILETIME as FILETIME =
             dwLowDateTime: u32
             dwHighDateTime: u32
         extern GetSystemTimeAsFileTime as get_system_time: (FILETIME*) -> void
+        extern union _LARGE_INTEGER as LARGE_INTEGER =
+            QuadPart: i64
+        extern QueryPerformanceCounter as query_perf_counter: (LARGE_INTEGER*) -> i32
+        extern QueryPerformanceFrequency as query_perf_frequency: (LARGE_INTEGER*) -> i32
         extern Sleep as win_sleep: (u32) -> void
         extern GetCurrentProcessId as get_current_pid: () -> u32
 #else
@@ -32,11 +46,17 @@ module sys =
         extern getpid: () -> i32
 
     private module t from "time.h" define "_POSIX_C_SOURCE" "200809L" =
+        extern TIME_UTC as time_utc: i32
+        extern CLOCK_MONOTONIC as clock_monotonic: i32
         extern timespec_get: (timespec*, i32) -> i32
-        extern nanosleep: (timespec*, timespec*?) -> i32
+        extern clock_gettime: (i32, timespec*) -> i32
+        extern nanosleep: (timespec*, timespec*) -> void! from errno(-1)
         extern struct timespec =
             tv_sec: i64
             tv_nsec: i64
+
+    private module e from "errno.h" =
+        extern EINTR as interrupted: i32
 #end
 
     // Looks up an environment variable by name.
@@ -54,23 +74,89 @@ module sys =
     let exit = (code: i32) ->
         c.exit(code)
 
-    // Returns the current wall-clock time as milliseconds since the Unix epoch.
-    // returns: i64 — milliseconds since 1970-01-01 00:00:00 UTC.
 #if os == "windows"
     // Win32 GetSystemTimeAsFileTime returns 100ns ticks since 1601-01-01 UTC.
     // 116444736000000000 ticks separate 1601-01-01 from 1970-01-01.
-    let time = () ->
+    private let unix_ticks = () ->
         let mut ft = default(w.FILETIME)
         w.get_system_time(&ft)
         let hi = (i64) ft.dwHighDateTime << 32
         let lo = (i64) ft.dwLowDateTime
-        ((hi | lo) - 116444736000000000i64) / 10000i64
+        (hi | lo) - 116444736000000000i64
+
+    // Reads the performance counter, which counts from boot.
+    private let perf_counter = () ->
+        let mut c = default(w.LARGE_INTEGER)
+        w.query_perf_counter(&c)
+        c.QuadPart
+
+    // Reads the performance counter's ticks per second, fixed at boot.
+    private let perf_frequency = () ->
+        let mut f = default(w.LARGE_INTEGER)
+        w.query_perf_frequency(&f)
+        f.QuadPart
 #else
-    // Uses C11 timespec_get (portable, no POSIX dependency).
-    let time = () ->
+    // Reads the wall clock with C11 timespec_get.
+    private let wall_clock = () ->
         let mut ts = default(t.timespec)
-        t.timespec_get(&ts, 1)
-        ts.tv_sec * 1000 + ts.tv_nsec / 1000000
+        t.timespec_get(&ts, t.time_utc)
+        ts
+
+    // Reads the monotonic clock with POSIX clock_gettime.
+    private let monotonic_clock = () ->
+        let mut ts = default(t.timespec)
+        t.clock_gettime(t.clock_monotonic, &ts)
+        ts
+#end
+
+    // Returns the wall-clock time in milliseconds since the Unix epoch.
+    // returns: i64 — milliseconds since 1970-01-01 00:00:00 UTC.
+    let time_ms = () ->
+#if os == "windows"
+        unix_ticks() / 10000i64
+#else
+        let ts = wall_clock()
+        ts.tv_sec * 1000i64 + ts.tv_nsec / 1000000i64
+#end
+
+    // Returns the wall-clock time in nanoseconds since the Unix epoch. An i64
+    // of nanoseconds covers the years 1677 to 2262.
+    // returns: i64 — nanoseconds since 1970-01-01 00:00:00 UTC.
+    let time_ns = () ->
+#if os == "windows"
+        unix_ticks() * 100i64
+#else
+        let ts = wall_clock()
+        ts.tv_sec * 1000000000i64 + ts.tv_nsec
+#end
+
+    // Returns the monotonic clock in milliseconds. Only the difference between
+    // two readings in the same process is meaningful.
+    // returns: i64 — milliseconds since an unspecified starting point.
+    let monotonic_ms = () ->
+#if os == "windows"
+        // Split at whole seconds so the scaling can't overflow.
+        let c = perf_counter()
+        let f = perf_frequency()
+        (c / f) * 1000i64 + (c % f) * 1000i64 / f
+#else
+        let ts = monotonic_clock()
+        ts.tv_sec * 1000i64 + ts.tv_nsec / 1000000i64
+#end
+
+    // Returns the monotonic clock in nanoseconds. Only the difference between
+    // two readings in the same process is meaningful.
+    // returns: i64 — nanoseconds since an unspecified starting point.
+    let monotonic_ns = () ->
+#if os == "windows"
+        // Split at whole seconds: c * 1000000000 would overflow an i64 after
+        // about 15 minutes of a 10 MHz counter.
+        let c = perf_counter()
+        let f = perf_frequency()
+        (c / f) * 1000000000i64 + (c % f) * 1000000000i64 / f
+#else
+        let ts = monotonic_clock()
+        ts.tv_sec * 1000000000i64 + ts.tv_nsec
 #end
 
     // Returns the platform temp directory path.
@@ -103,19 +189,56 @@ module sys =
             | some(cs) -> some((const str) cs)
             | none -> default(const str?)
 
-    // Suspends the calling thread for at least ms milliseconds.
-    // ms: i64 — duration to sleep in milliseconds.
-    // returns: void.
 #if os == "windows"
-    // Win32 Sleep takes a DWORD (u32); ms above ~49.7 days wraps.
-    let sleep = (ms: i64) ->
-        w.win_sleep((u32) ms)
+    // Sleeps for ms milliseconds. Win32 Sleep takes a DWORD, and 0xFFFFFFFF
+    // means forever, so a long sleep goes in chunks below that.
+    private let sleep_whole_ms = (ms: i64) ->
+        let mut left = ms
+        loop
+            if left <= 0i64 then break
+            let chunk = if left > 0x7FFFFFFFi64 then 0x7FFFFFFFi64 else left
+            w.win_sleep((u32) chunk)
+            left = left - chunk
         return
 #else
-    let sleep = (ms: i64) ->
-        let mut req = t.timespec { tv_sec = ms / 1000, tv_nsec = (ms % 1000) * 1000000 }
-        t.nanosleep(&req, default(t.timespec*?))
+    // Sleeps for sec seconds plus nsec nanoseconds. A signal handler
+    // interrupts nanosleep, which then reports the time left, and sleeping
+    // resumes with that; any other failure (a negative duration) returns at
+    // once.
+    private let sleep_timespec = (sec: i64, nsec: i64) ->
+        let mut req = t.timespec { tv_sec = sec, tv_nsec = nsec }
+        let mut rem = default(t.timespec)
+        loop
+            match t.nanosleep(&req, &rem) with
+            | ok -> break
+            | err(code) ->
+                if code != e.interrupted then break
+                req = rem
         return
+#end
+
+    // Suspends the calling thread for at least ms milliseconds. A duration of
+    // zero or less returns at once.
+    // ms: i64 — duration to sleep in milliseconds.
+    // returns: void.
+    let sleep_ms = (ms: i64) ->
+#if os == "windows"
+        sleep_whole_ms(ms)
+#else
+        sleep_timespec(ms / 1000i64, (ms % 1000i64) * 1000000i64)
+#end
+
+    // Suspends the calling thread for at least ns nanoseconds. A duration of
+    // zero or less returns at once.
+    // ns: i64 — duration to sleep in nanoseconds.
+    // returns: void.
+    let sleep_ns = (ns: i64) ->
+#if os == "windows"
+        // Rounded up to whole milliseconds, Sleep's unit.
+        let ms = ns / 1000000i64
+        sleep_whole_ms(if ns % 1000000i64 > 0i64 then ms + 1i64 else ms)
+#else
+        sleep_timespec(ns / 1000000000i64, ns % 1000000000i64)
 #end
 
     // Returns the current process ID.

@@ -1062,7 +1062,7 @@ let main = (args: str[]) ->
     io.write("Renderer backing: %d{out_w}x%d{out_h} (logical %d{logical_w}x%d{logical_h})\n",
              stdout)
 
-    let mut rng = pcg_random.make((u64) sys.time())
+    let mut rng = pcg_random.make((u64) sys.time_ns())
 
     let w = alloc(world)!
     w.asteroids = alloc(asteroid[] { len = 64 })!

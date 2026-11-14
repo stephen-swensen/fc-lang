@@ -89,6 +89,22 @@ Full record in the archive's std::wideint entry.
   O(bits) iterations — correct and simple. A Knuth-D core could replace it without
   touching any caller if wide division ever becomes hot.
 
+## std::sys clocks: follow-ups
+
+The clocks are `time_ms`/`time_ns` (wall) and `monotonic_ms`/`monotonic_ns`, each an
+`i64` (spec §std::sys).
+
+- **Run the Windows branch on Windows.** It was only compiled, with gcc and clang
+  `-Wall -Werror`, against a stub `windows.h` carrying the real prototypes. Nothing
+  has run on MSYS2 yet.
+- **Precise wall clock on Windows**: `GetSystemTimeAsFileTime` updates only every
+  1–15.6 ms, so `time_ns` there is no finer than `time_ms`. `GetSystemTimePreciseAsFileTime`
+  (Windows 8+) is under a microsecond, but MinGW declares it only for
+  `_WIN32_WINNT >= 0x0602`.
+- **A seconds + nanoseconds type**, with named fields rather than a tuple, waits for a
+  consumer: nanosecond wall time outside 1677–2262, or a `timespec` passed to C. File
+  timestamps from `stat` would be the likely first.
+
 ## Enums: follow-ups
 
 Enums are done (spec §Enums). Full record in the archive's enum declarations entry.

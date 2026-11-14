@@ -42,7 +42,7 @@ let main = (args: str[]) ->
 
     gfx.open(game.screen_w, game.screen_h, c"Foregon Deluxe")
 
-    let w = game.make((u64) sys.time())
+    let w = game.make((u64) sys.time_ns())
     w.screen = screen.title
 
     let music = opl_midi.init(44100, silent_song(), opl_bank_gm.make())

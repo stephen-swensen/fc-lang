@@ -645,7 +645,7 @@ let main = (args: str[]) ->
 
     gfx.open(game.logical_w, game.logical_h, c"Fuzzel Fobble")
 
-    let mut rng = pcg_random.make((u64) sys.time())
+    let mut rng = pcg_random.make((u64) sys.time_ns())
     let w = game.create(&rng)
 
     // Audio. The engine generates samples on the host's own audio thread, in

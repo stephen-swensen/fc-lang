@@ -120,7 +120,7 @@ let main = (args: str[]) ->
 
     gfx.open(game.logical_w, game.logical_h, c"Fario")
 
-    let mut rng = pcg_random.make((u64) sys.time())
+    let mut rng = pcg_random.make((u64) sys.time_ns())
     let w = game.create(&rng)
 
     // A practice start, if asked for.

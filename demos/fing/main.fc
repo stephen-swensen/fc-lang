@@ -145,7 +145,7 @@ let main = (args: str[]) ->
             else
                 io.write("Request timeout for icmp_seq=%d{seq}\n", stdout)
 
-        if seq < count - 1 then sys.sleep(1000)
+        if seq < count - 1 then sys.sleep_ms(1000)
 
     // Summary
     io.write(alloca("\n--- %s{host} fing statistics ---\n"), stdout)

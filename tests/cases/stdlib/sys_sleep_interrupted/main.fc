@@ -1,0 +1,23 @@
+// A signal handler interrupts a sleep in progress; sleep_ms and sleep_ns
+// resume with the time left, so each still sleeps its whole duration.
+import sys from std::
+
+module intr from "interrupter.h" =
+    extern interrupter_start as start: () -> void
+    extern interrupter_stop as stop: () -> void
+    extern interrupter_signals as signals: () -> i32
+
+let main = (args: str[]) ->
+    intr.start()
+    let m0 = sys.monotonic_ms()
+    sys.sleep_ms(100i64)
+    let slept_ms = sys.monotonic_ms() - m0
+    let n0 = sys.monotonic_ns()
+    sys.sleep_ns(100000000i64)
+    let slept_ns = sys.monotonic_ns() - n0
+    intr.stop()
+    assert(slept_ms >= 100i64)
+    assert(slept_ns >= 100000000i64)
+    // The signals did arrive, every 5 ms through 200 ms of sleep.
+    assert(intr.signals() > 4)
+    0

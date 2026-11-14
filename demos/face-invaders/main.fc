@@ -1283,7 +1283,7 @@ let main = (args: str[]) ->
     io.write("Renderer backing: %d{out_w}x%d{out_h} (logical %d{logical_w}x%d{logical_h})\n",
              stdout)
 
-    let mut rng = pcg_random.make((u64) sys.time())
+    let mut rng = pcg_random.make((u64) sys.time_ns())
 
     // Allocate the world and populate its heap-backed slices.
     // The game_state field lives inline inside the world struct

@@ -1,19 +1,57 @@
 import sys from std::
 
 let main = (args: str[]) ->
-    let t0 = sys.time()
-    // Time should be a positive ms-since-epoch value (well past 1970).
-    assert(t0 > 0i64)
+    // The wall clock's two units read one clock: a nanosecond reading taken
+    // between two millisecond readings lands between them.
+    let w0 = sys.time_ms()
+    let wn = sys.time_ns()
+    let w1 = sys.time_ms()
+    assert(w0 > 0i64)
+    assert(wn / 1000000i64 >= w0)
+    assert(wn / 1000000i64 <= w1)
 
-    // Sleep at least 50ms, then re-check the clock.
-    sys.sleep(50i64)
-    let t1 = sys.time()
+    // So do the monotonic clock's.
+    let m0 = sys.monotonic_ms()
+    let mn = sys.monotonic_ns()
+    let m1 = sys.monotonic_ms()
+    assert(mn / 1000000i64 >= m0)
+    assert(mn / 1000000i64 <= m1)
 
-    let delta = t1 - t0
-    // Clock granularity differs by platform (Win32 Sleep is ~15.6ms by default,
-    // POSIX nanosleep is ms-accurate). 30ms is the floor that won't false-fail;
-    // 10s is a generous ceiling that catches a hung sleep.
-    assert(delta >= 30i64)
-    assert(delta < 10000i64)
+    // The monotonic clock never goes backwards.
+    let mut prev = sys.monotonic_ns()
+    for i in 0..1000 do
+        let now = sys.monotonic_ns()
+        assert(now >= prev)
+        prev = now
+
+    // Sleeping 50 ms advances the monotonic clock by about that much. Win32
+    // Sleep is only as fine as the scheduler tick (~15.6 ms by default), so
+    // 30 ms is the floor that won't false-fail; 10 s catches a hung sleep.
+    let s0 = sys.monotonic_ms()
+    sys.sleep_ms(50i64)
+    let slept_ms = sys.monotonic_ms() - s0
+    assert(slept_ms >= 30i64)
+    assert(slept_ms < 10000i64)
+
+    let n0 = sys.monotonic_ns()
+    sys.sleep_ns(50000000i64)
+    let slept_ns = sys.monotonic_ns() - n0
+    assert(slept_ns >= 30000000i64)
+    assert(slept_ns < 10000000000i64)
+
+    // A sleep shorter than a millisecond still returns.
+    let u0 = sys.monotonic_ns()
+    sys.sleep_ns(1000i64)
+    assert(sys.monotonic_ns() - u0 < 10000000000i64)
+
+    // A duration of zero or less returns at once.
+    let z0 = sys.monotonic_ms()
+    sys.sleep_ms(0i64)
+    sys.sleep_ms(-1i64)
+    sys.sleep_ms(-1000i64)
+    sys.sleep_ns(0i64)
+    sys.sleep_ns(-1i64)
+    sys.sleep_ns(-1000000000i64)
+    assert(sys.monotonic_ms() - z0 < 1000i64)
 
     0

@@ -6355,7 +6355,11 @@ Operations report failure as results: `open` returns `any*!`, `read_all` returns
 
 ## std::sys
 
-Environment variables, process control, wall-clock time, and sleep. Mostly pure C11; `sleep` uses POSIX `nanosleep` (works on Linux, macOS, and Windows via MinGW).
+Environment variables, process control, clocks, sleeping, the process id, and the temporary and home directories. See `stdlib/sys.fc` for the full API.
+
+**Clocks.** There are two clocks, each read as an `i64` in milliseconds or in nanoseconds; the suffix names the unit, not the resolution, which is the platform's. The **wall clock**, `time_ms` and `time_ns`, counts from the Unix epoch (1970-01-01 00:00:00 UTC) and jumps when the system time is set. In nanoseconds it covers the years 1677 to 2262; in milliseconds, about 292 million years either side of 1970. The **monotonic clock**, `monotonic_ms` and `monotonic_ns`, never goes backwards, but it counts from an unspecified point, typically when the machine started, so a single reading means nothing: only the difference between two readings in the same process does. It is the clock for measuring elapsed time. Whether it advances while the machine is suspended depends on the platform. A reading is one integer rather than a seconds-and-nanoseconds pair so that elapsed time is plain subtraction, `t1 - t0`, which a pair could only offer through a function call. The wall clock is C11 `timespec_get` and the monotonic clock POSIX `clock_gettime(CLOCK_MONOTONIC)`; on Windows they are `GetSystemTimeAsFileTime` and `QueryPerformanceCounter`.
+
+**Sleeping.** `sleep_ms` and `sleep_ns` suspend the calling thread for at least the given duration, and a duration of zero or less returns at once. A signal handler that interrupts the sleep doesn't cut it short; the sleep resumes for the time left. Windows sleeps in whole milliseconds, so there `sleep_ns` rounds up.
 
 ## std::math
 

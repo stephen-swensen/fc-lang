@@ -38,7 +38,7 @@ let main = (args: str[]) ->
 
     gfx.open(art.logical_w, art.logical_h, c"Foregon Frail")
 
-    let g = game.make((u64) sys.time())
+    let g = game.make((u64) sys.time_ns())
     let p = tty.make()
     let v = art.make_view()
 

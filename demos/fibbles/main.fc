@@ -356,7 +356,7 @@ let main = (args: str[]) ->
     let ren = sdl2.create_renderer(win, -1,
         sdl2.renderer_accel | sdl2.renderer_vsync)
     sdl2.set_logical_size(ren, grid_w * cell, grid_h * cell)
-    let mut pcg_state = pcg_random.make((u64) sys.time())
+    let mut pcg_state = pcg_random.make((u64) sys.time_ns())
 
     // Init audio (square wave sound effects)
     let desired = default(audio_spec)
