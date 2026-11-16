@@ -1,0 +1,10 @@
+// A guarded arm is judged like any other: after a catch-all it is
+// unreachable whatever its guard says.
+let main = (args: str[]) ->
+    let b = true
+    let v =
+        match 5 with
+        | _ -> 1
+        | 5 when b -> 2
+    assert(v == 1)
+    0

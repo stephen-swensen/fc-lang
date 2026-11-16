@@ -1,0 +1,13 @@
+// A struct pattern of wildcards tests nothing, so it is a catch-all.
+struct pt =
+    x: i32
+    y: i32
+
+let main = (args: str[]) ->
+    let p = pt { x = 1, y = 2 }
+    let d =
+        match p with
+        | { x = _, y = _ } -> 1
+        | { x = 1, y = 2 } -> 2
+    assert(d == 1)
+    0

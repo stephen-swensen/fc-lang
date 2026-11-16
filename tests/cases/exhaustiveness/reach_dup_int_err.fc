@@ -1,0 +1,10 @@
+// A literal arm repeated: the second can never be selected.
+let main = (args: str[]) ->
+    let x = 1
+    let y =
+        match x with
+        | 1 -> 1
+        | 1 -> 2
+        | _ -> 3
+    assert(y == 1)
+    0

@@ -1,0 +1,15 @@
+// `some(_)` after both variants under `some` covers nothing new.
+union shape =
+    | circle(i32)
+    | square(i32)
+
+let check = (s: shape?) ->
+    match s with
+    | some(circle(r)) -> r
+    | some(square(s)) -> s
+    | some(_) -> 0
+    | none -> 0
+
+let main = (args: str[]) ->
+    assert(check(some(shape.circle(7))) == 7)
+    0

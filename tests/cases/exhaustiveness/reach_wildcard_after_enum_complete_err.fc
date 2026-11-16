@@ -1,0 +1,15 @@
+// A trailing `_` after every enum variant: enums are closed (enum_of is the
+// only way in), so it can never be selected.
+enum dir =
+    | north
+    | south
+
+let main = (args: str[]) ->
+    let d = dir.north
+    let r =
+        match d with
+        | north -> 1
+        | south -> 2
+        | _ -> 3
+    assert(r == 1)
+    0

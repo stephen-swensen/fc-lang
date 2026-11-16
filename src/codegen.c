@@ -3413,10 +3413,10 @@ static void emit_match(Expr *e, FILE *out) {
             emit_pat_bindings(pat, subj_expr, e->match_expr.subject->type, out);
             /* An unguarded catch-all (`_`, a binding, an all-wildcard
              * struct/tuple) tests nothing, so it emits a bare block and
-             * every later arm is unreachable under first-match-wins. FC
-             * permits such redundant arms; they must be dropped, not
-             * emitted, because an `else` after a block with no `if` is not
-             * C. */
+             * every later arm is unreachable under first-match-wins. pass2
+             * rejects such arms; were one to get through, it must be
+             * dropped, not emitted, because an `else` after a block with no
+             * `if` is not C. */
             last_arm_unconditional = !has_cond;
         }
 

@@ -1,0 +1,10 @@
+// An or-pattern nested in a constructor.
+let main = (args: str[]) ->
+    let o = some(2)
+    let r =
+        match o with
+        | some(1 | 2 | 1) -> 1
+        | some(_) -> 2
+        | none -> 3
+    assert(r == 1)
+    0

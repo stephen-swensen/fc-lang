@@ -1,0 +1,8 @@
+// The rule holds for a void match too.
+let main = (args: str[]) ->
+    let mut r = 0
+    match 5 with
+    | _ -> r = 1
+    | 5 -> r = 2
+    assert(r == 1)
+    0

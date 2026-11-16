@@ -1,0 +1,11 @@
+// A repeated string arm.
+let main = (args: str[]) ->
+    let s = "b"
+    let r =
+        match s with
+        | "a" -> 1
+        | "b" -> 2
+        | "a" -> 3
+        | _ -> 4
+    assert(r == 2)
+    0

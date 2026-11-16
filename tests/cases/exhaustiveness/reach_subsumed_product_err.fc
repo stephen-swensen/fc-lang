@@ -1,0 +1,13 @@
+// No single earlier arm covers `{2, _}`, but together they do:
+// `{_, true}` takes every true, `{_, false}` every false.
+let main = (args: str[]) ->
+    let x = 2
+    let b = false
+    let r =
+        match {x, b} with
+        | {_, true} -> 1
+        | {1, false} -> 2
+        | {_, false} -> 3
+        | {2, _} -> 4
+    assert(r == 3)
+    0

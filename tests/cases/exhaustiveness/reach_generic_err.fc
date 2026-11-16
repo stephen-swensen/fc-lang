@@ -1,0 +1,10 @@
+// A generic body is judged too.
+let pick = (o: 'a?) ->
+    match o with
+    | some(_) -> 1
+    | none -> 0
+    | _ -> 2
+
+let main = (args: str[]) ->
+    assert(pick(some(1)) == 1)
+    0

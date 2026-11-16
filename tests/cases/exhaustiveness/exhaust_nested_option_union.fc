@@ -7,7 +7,6 @@ let check = (s: shape?) ->
     match s with
     | some(circle(r)) -> r
     | some(square(s)) -> s
-    | some(_) -> 0
     | none -> 0
 
 let main = (args: str[]) ->

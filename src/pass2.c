@@ -9288,7 +9288,8 @@ typedef struct {
     int arity;          /* number of sub-patterns */
     uint64_t int_val;   /* for CTOR_INT_LIT */
     uint8_t char_val;   /* for CTOR_CHAR_LIT */
-    const char *str_val; /* for CTOR_STRING_LIT */
+    const unsigned char *str_val; /* for CTOR_STRING_LIT: the decoded bytes */
+    int str_len;
 } Ctor;
 
 typedef struct MatPat MatPat;
@@ -9298,7 +9299,7 @@ struct MatPat {
     MatPat *sub;        /* array of arity sub-patterns */
 };
 
-typedef struct { MatPat *elems; int len; } PatRow;
+typedef struct { MatPat *elems; int len; int id; } PatRow;   /* id: the row's source, kept through specialization */
 typedef struct { PatRow *rows; int row_count; int col_count; } PatMatrix;
 typedef struct { Type **elems; int len; } TypeRow;
 
@@ -9308,7 +9309,9 @@ static bool ctor_eq(Ctor *a, Ctor *b) {
     case CTOR_VARIANT: return a->name == b->name;
     case CTOR_INT_LIT: return a->int_val == b->int_val;
     case CTOR_CHAR_LIT: return a->char_val == b->char_val;
-    case CTOR_STRING_LIT: return strcmp(a->str_val, b->str_val) == 0;
+    case CTOR_STRING_LIT:
+        return a->str_len == b->str_len &&
+               memcmp(a->str_val, b->str_val, (size_t)a->str_len) == 0;
     default: return true;
     }
 }
@@ -9432,7 +9435,11 @@ static MatPat pat_to_matpat(CheckCtx *ctx, Pattern *pat, Type *type) {
         return m;
     case PAT_STRING_LIT:
         m.ctor.kind = CTOR_STRING_LIT;
-        m.ctor.str_val = pat->string_lit.value;
+        /* Compared by value: "a" and "\x61" are the same constructor. */
+        m.ctor.str_len = decode_str_lit(pat->string_lit.value, pat->string_lit.length, NULL);
+        m.ctor.str_val = arena_alloc(a, (size_t)m.ctor.str_len + 1);
+        decode_str_lit(pat->string_lit.value, pat->string_lit.length,
+                       (unsigned char *)m.ctor.str_val);
         m.ctor.arity = 0;
         return m;
     case PAT_OR:
@@ -9464,23 +9471,55 @@ static MatPat pat_to_matpat(CheckCtx *ctx, Pattern *pat, Type *type) {
 
 #define MAX_OR_EXPANSION 1024
 
-static int flatten_or_pattern(CheckCtx *ctx, Pattern *pat, Pattern ***out, SrcLoc match_loc);
+/* An or-pattern alternative, at any depth of an arm's pattern, numbered in
+ * the order flattening reaches it. */
+typedef struct {
+    Pattern *pat;
+    int parent;   /* the alternative this one sits inside, or -1 */
+} OrAlt;
+
+/* The or-pattern alternatives one flattened pattern was built from. */
+typedef struct { int *ids; int count; } AltSet;
+
+/* Flattening state. When `track` is set, every alternative reached is
+ * appended to `alts` (malloc'd; the caller frees it), and each flattened
+ * pattern comes with the AltSet of the alternatives it chose. */
+typedef struct {
+    CheckCtx *ctx;
+    SrcLoc match_loc;
+    bool track;
+    OrAlt *alts;
+    int alt_count, alt_cap;
+    int parent;   /* the alternative being flattened, -1 outside any */
+} Flattener;
+
+static int flatten_or_pattern(Flattener *f, Pattern *pat, Pattern ***out, AltSet **sets);
+
+static AltSet altset_union(Arena *a, AltSet x, AltSet y) {
+    if (y.count == 0) return x;
+    if (x.count == 0) return y;
+    AltSet r = { arena_alloc(a, sizeof(int) * (size_t)(x.count + y.count)), x.count + y.count };
+    memcpy(r.ids, x.ids, sizeof(int) * (size_t)x.count);
+    memcpy(r.ids + x.count, y.ids, sizeof(int) * (size_t)y.count);
+    return r;
+}
 
 /* Flatten the or-patterns inside the `n` sub-patterns of a struct or tuple
  * pattern into every combination, as a flat array: sub-pattern i of
  * combination k is (*combos)[k * n + i], in the order the sub-patterns' own
  * alternatives appear. Returns the number of combinations, 0 when no
  * sub-pattern holds an or-pattern (the caller keeps its pattern), or -1 after
- * reporting too many. */
-static int flatten_product(CheckCtx *ctx, Pattern **subs, int n, Pattern ***combos,
-                           SrcLoc match_loc) {
-    Arena *a = ctx->arena;
+ * reporting too many. When tracking, (*sets)[k] is combination k's AltSet. */
+static int flatten_product(Flattener *f, Pattern **subs, int n, Pattern ***combos,
+                           AltSet **sets) {
+    Arena *a = f->ctx->arena;
     int slots = n > 0 ? n : 1;
     Pattern ***alts = arena_alloc(a, sizeof(Pattern **) * (size_t)slots);
+    AltSet **alt_sets = arena_alloc(a, sizeof(AltSet *) * (size_t)slots);
     int *counts = arena_alloc(a, sizeof(int) * (size_t)slots);
     bool any_expanded = false;
     for (int i = 0; i < n; i++) {
-        counts[i] = flatten_or_pattern(ctx, subs[i], &alts[i], match_loc);
+        counts[i] = flatten_or_pattern(f, subs[i], &alts[i], sets ? &alt_sets[i] : NULL);
         if (counts[i] < 0) return -1;
         if (counts[i] > 1 || alts[i][0] != subs[i]) any_expanded = true;
     }
@@ -9489,15 +9528,21 @@ static int flatten_product(CheckCtx *ctx, Pattern **subs, int n, Pattern ***comb
     for (int i = 0; i < n; i++) {
         total *= counts[i];
         if (total > MAX_OR_EXPANSION) {
-            diag_error(match_loc,
+            diag_error(f->match_loc,
                 "or-pattern expands to too many combinations; simplify the pattern");
             return -1;
         }
     }
     *combos = arena_alloc(a, sizeof(Pattern *) * (size_t)(total * slots));
+    if (sets) *sets = arena_alloc(a, sizeof(AltSet) * (size_t)total);
     int *idx = arena_alloc(a, sizeof(int) * (size_t)slots);   /* zero-filled */
     for (long long k = 0; k < total; k++) {
-        for (int i = 0; i < n; i++) (*combos)[k * n + i] = alts[i][idx[i]];
+        AltSet s = {0};
+        for (int i = 0; i < n; i++) {
+            (*combos)[k * n + i] = alts[i][idx[i]];
+            if (sets) s = altset_union(a, s, alt_sets[i][idx[i]]);
+        }
+        if (sets) (*sets)[k] = s;
         for (int i = n - 1; i >= 0; i--) {   /* odometer: last sub-pattern fastest */
             if (++idx[i] < counts[i]) break;
             idx[i] = 0;
@@ -9509,9 +9554,10 @@ static int flatten_product(CheckCtx *ctx, Pattern **subs, int n, Pattern ***comb
 /* Flatten a pattern into an array of or-free Pattern* via cartesian product over
    all PAT_OR positions. Leaf and or-free subtrees are shared with the input.
    Returns the number of flattened patterns (>=1) and sets *out, or returns -1
-   and emits a diagnostic if the expansion exceeds MAX_OR_EXPANSION. */
-static int flatten_or_pattern(CheckCtx *ctx, Pattern *pat, Pattern ***out, SrcLoc match_loc) {
-    Arena *a = ctx->arena;
+   and emits a diagnostic if the expansion exceeds MAX_OR_EXPANSION. `sets` is
+   non-NULL exactly when f->track is set; it receives each result's AltSet. */
+static int flatten_or_pattern(Flattener *f, Pattern *pat, Pattern ***out, AltSet **sets) {
+    Arena *a = f->ctx->arena;
 
     switch (pat->kind) {
     case PAT_WILDCARD:
@@ -9523,46 +9569,53 @@ static int flatten_or_pattern(CheckCtx *ctx, Pattern *pat, Pattern ***out, SrcLo
     case PAT_NONE:
     case PAT_ERROR:      /* malformed pattern: an or-free leaf (wildcard-like) */
     case PAT_CONST_PATH: /* or-free leaf (rewritten to PAT_INT_LIT during checking) */
-        *out = arena_alloc(a, sizeof(Pattern *));
-        (*out)[0] = pat;
-        return 1;
+        break;
     case PAT_OR: {
         Pattern **tmp = NULL;
-        int count = 0, cap = 0;
+        AltSet *tmp_sets = NULL;
+        int count = 0, cap = 0, set_count = 0, set_cap = 0;
+        int outer = f->parent;
         for (int i = 0; i < pat->or_pat.alt_count; i++) {
+            AltSet own = {0};
+            if (f->track) {
+                OrAlt alt = { pat->or_pat.alts[i], outer };
+                own.ids = arena_alloc(a, sizeof(int));
+                own.ids[0] = f->alt_count;
+                own.count = 1;
+                f->parent = f->alt_count;
+                DA_APPEND(f->alts, f->alt_count, f->alt_cap, alt);
+            }
             Pattern **sub;
-            int sc = flatten_or_pattern(ctx, pat->or_pat.alts[i], &sub, match_loc);
-            if (sc < 0) { free(tmp); return -1; }
+            AltSet *sub_sets = NULL;
+            int sc = flatten_or_pattern(f, pat->or_pat.alts[i], &sub, sets ? &sub_sets : NULL);
+            f->parent = outer;
+            if (sc < 0) { free(tmp); free(tmp_sets); return -1; }
             for (int j = 0; j < sc; j++) {
                 if (count >= MAX_OR_EXPANSION) {
-                    diag_error(match_loc,
+                    diag_error(f->match_loc,
                         "or-pattern expands to too many combinations; simplify the pattern");
                     free(tmp);
+                    free(tmp_sets);
                     return -1;
                 }
                 DA_APPEND(tmp, count, cap, sub[j]);
+                if (sets) DA_APPEND(tmp_sets, set_count, set_cap, altset_union(a, own, sub_sets[j]));
             }
         }
         *out = arena_dup(a, tmp, count, sizeof(Pattern *));
+        if (sets) *sets = arena_dup(a, tmp_sets, count, sizeof(AltSet));
         free(tmp);
+        free(tmp_sets);
         return count;
     }
     case PAT_SOME:
     case PAT_OK:
     case PAT_ERR: {   /* all single-inner (some_pat) shapes flatten alike */
-        if (!pat->some_pat.inner) {
-            *out = arena_alloc(a, sizeof(Pattern *));
-            (*out)[0] = pat;
-            return 1;
-        }
+        if (!pat->some_pat.inner) break;
         Pattern **inners;
-        int ic = flatten_or_pattern(ctx, pat->some_pat.inner, &inners, match_loc);
+        int ic = flatten_or_pattern(f, pat->some_pat.inner, &inners, sets);
         if (ic < 0) return -1;
-        if (ic == 1 && inners[0] == pat->some_pat.inner) {
-            *out = arena_alloc(a, sizeof(Pattern *));
-            (*out)[0] = pat;
-            return 1;
-        }
+        if (ic == 1 && inners[0] == pat->some_pat.inner) break;
         *out = arena_alloc(a, sizeof(Pattern *) * (size_t)ic);
         for (int i = 0; i < ic; i++) {
             Pattern *np = arena_alloc(a, sizeof(Pattern));
@@ -9571,22 +9624,14 @@ static int flatten_or_pattern(CheckCtx *ctx, Pattern *pat, Pattern ***out, SrcLo
             np->some_pat.inner = inners[i];
             (*out)[i] = np;
         }
-        return ic;
+        return ic;   /* *sets: the inner's, one per result */
     }
     case PAT_VARIANT: {
-        if (!pat->variant.payload) {
-            *out = arena_alloc(a, sizeof(Pattern *));
-            (*out)[0] = pat;
-            return 1;
-        }
+        if (!pat->variant.payload) break;
         Pattern **inners;
-        int ic = flatten_or_pattern(ctx, pat->variant.payload, &inners, match_loc);
+        int ic = flatten_or_pattern(f, pat->variant.payload, &inners, sets);
         if (ic < 0) return -1;
-        if (ic == 1 && inners[0] == pat->variant.payload) {
-            *out = arena_alloc(a, sizeof(Pattern *));
-            (*out)[0] = pat;
-            return 1;
-        }
+        if (ic == 1 && inners[0] == pat->variant.payload) break;
         *out = arena_alloc(a, sizeof(Pattern *) * (size_t)ic);
         for (int i = 0; i < ic; i++) {
             Pattern *np = arena_alloc(a, sizeof(Pattern));
@@ -9603,7 +9648,7 @@ static int flatten_or_pattern(CheckCtx *ctx, Pattern *pat, Pattern ***out, SrcLo
         Pattern **subs = arena_alloc(a, sizeof(Pattern *) * (size_t)(nf > 0 ? nf : 1));
         for (int i = 0; i < nf; i++) subs[i] = pat->struc.fields[i].pattern;
         Pattern **combos;
-        int total = flatten_product(ctx, subs, nf, &combos, match_loc);
+        int total = flatten_product(f, subs, nf, &combos, sets);
         if (total < 0) return -1;
         if (total == 0) break;
         Pattern **result = arena_alloc(a, sizeof(Pattern *) * (size_t)total);
@@ -9626,7 +9671,7 @@ static int flatten_or_pattern(CheckCtx *ctx, Pattern *pat, Pattern ***out, SrcLo
     case PAT_TUPLE: {
         int nf = pat->tuple_pat.pattern_count;
         Pattern **combos;
-        int total = flatten_product(ctx, pat->tuple_pat.patterns, nf, &combos, match_loc);
+        int total = flatten_product(f, pat->tuple_pat.patterns, nf, &combos, sets);
         if (total < 0) return -1;
         if (total == 0) break;
         Pattern **result = arena_alloc(a, sizeof(Pattern *) * (size_t)total);
@@ -9643,8 +9688,10 @@ static int flatten_or_pattern(CheckCtx *ctx, Pattern *pat, Pattern ***out, SrcLo
         return total;
     }
     }
+    /* Or-free: the pattern itself, built from no alternatives. */
     *out = arena_alloc(a, sizeof(Pattern *));
     (*out)[0] = pat;
+    if (sets) *sets = arena_alloc(a, sizeof(AltSet));
     return 1;
 }
 
@@ -9784,61 +9831,56 @@ static TypeRow types_specialize(CheckCtx *ctx, TypeRow *types, Ctor *ctor, Type 
 }
 
 /* Specialize the matrix by constructor c */
+/* Whether a row's head is matched by constructor c (a wildcard always is). */
+static bool row_head_admits(PatRow *row, Ctor *c) {
+    MatPat *first = &row->elems[0];
+    return first->is_wildcard || ctor_eq(&first->ctor, c);
+}
+
 static PatMatrix specialize(Arena *a, PatMatrix *mat, Ctor *c) {
-    /* Each input row yields at most one output row */
-    int cap = mat->row_count;
-    PatRow *rows = arena_alloc(a, cap * sizeof(PatRow));
+    /* Each input row yields at most one output row; count them first so a
+       selective specialization allocates only what it keeps. */
     int count = 0;
+    for (int r = 0; r < mat->row_count; r++)
+        if (row_head_admits(&mat->rows[r], c)) count++;
+    PatRow *rows = arena_alloc(a, (size_t)count * sizeof(PatRow));
     int new_cols = c->arity + mat->col_count - 1;
 
+    int out = 0;
     for (int r = 0; r < mat->row_count; r++) {
+        if (!row_head_admits(&mat->rows[r], c)) continue;
         MatPat *first = &mat->rows[r].elems[0];
-        bool match = false;
-        MatPat *subs = NULL;
-        int sub_count = 0;
-
-        if (first->is_wildcard) {
-            match = true;
-            /* Expand wildcard into arity wildcards */
-            sub_count = c->arity;
-            subs = arena_alloc(a, sub_count * sizeof(MatPat));
-            for (int i = 0; i < sub_count; i++)
-                subs[i] = matpat_wild();
-        } else if (ctor_eq(&first->ctor, c)) {
-            match = true;
-            sub_count = first->ctor.arity;
-            subs = first->sub;
+        PatRow *row = &rows[out++];
+        row->id = mat->rows[r].id;
+        row->len = new_cols;
+        row->elems = arena_alloc(a, (size_t)new_cols * sizeof(MatPat));
+        /* A wildcard head expands into arity wildcards (zero-filled
+           MatPats, so only the flag needs setting). */
+        for (int i = 0; i < c->arity; i++) {
+            if (first->is_wildcard) row->elems[i] = matpat_wild();
+            else row->elems[i] = first->sub[i];
         }
-
-        if (match) {
-            PatRow *row = &rows[count++];
-            row->len = new_cols;
-            row->elems = arena_alloc(a, new_cols * sizeof(MatPat));
-            for (int i = 0; i < sub_count; i++)
-                row->elems[i] = subs[i];
-            for (int i = 1; i < mat->col_count; i++)
-                row->elems[sub_count + i - 1] = mat->rows[r].elems[i];
-        }
+        for (int i = 1; i < mat->col_count; i++)
+            row->elems[c->arity + i - 1] = mat->rows[r].elems[i];
     }
 
     return (PatMatrix){ .rows = rows, .row_count = count, .col_count = new_cols };
 }
 
-/* Default matrix: rows with wildcard in first column, minus first column */
 static PatMatrix default_matrix(Arena *a, PatMatrix *mat) {
-    int cap = mat->row_count;
-    PatRow *rows = arena_alloc(a, cap * sizeof(PatRow));
     int count = 0;
+    for (int r = 0; r < mat->row_count; r++)
+        if (mat->rows[r].elems[0].is_wildcard) count++;
+    PatRow *rows = arena_alloc(a, (size_t)count * sizeof(PatRow));
     int new_cols = mat->col_count - 1;
 
+    int out = 0;
     for (int r = 0; r < mat->row_count; r++) {
-        if (mat->rows[r].elems[0].is_wildcard) {
-            PatRow *row = &rows[count++];
-            row->len = new_cols;
-            row->elems = arena_alloc(a, new_cols * sizeof(MatPat));
-            for (int i = 0; i < new_cols; i++)
-                row->elems[i] = mat->rows[r].elems[i + 1];
-        }
+        if (!mat->rows[r].elems[0].is_wildcard) continue;
+        PatRow *row = &rows[out++];
+        row->id = mat->rows[r].id;
+        row->len = new_cols;
+        row->elems = mat->rows[r].elems + 1;   /* rows are never written after building */
     }
 
     return (PatMatrix){ .rows = rows, .row_count = count, .col_count = new_cols };
@@ -10074,39 +10116,205 @@ static void report_witness(CheckCtx *ctx, SrcLoc loc, MatPat *witness, Type *sub
     }
 }
 
-static void check_match_exhaustiveness(CheckCtx *ctx, Expr *e, Type *subj_type) {
-    /* Build the pattern matrix. An arm whose pattern contains a PAT_OR
-       contributes one row per or-free pattern in flatten_or_pattern's
-       cartesian product.
+/* Reachability over a whole match in one pass. The matrix holds every arm's
+ * rows in source order; arm_of and guarded describe each row id. */
+typedef struct {
+    bool *reached;          /* per row id */
+    const int *arm_of;      /* per row id */
+    const bool *guarded;    /* per arm */
+} ReachState;
 
-       An arm with a `when` guard does not cover its shape, since the guard
-       may be false at runtime; skipping guarded arms makes the unguarded arms
-       (or a wildcard) exhaustive on their own. */
+/* Mark the rows some value selects. Specializing by every constructor of the
+ * column (and, when the column's constructors are not all present, taking
+ * the default matrix for the rest) partitions the values; once the rows
+ * left are all wildcards, each matches every value of its part, so the first
+ * is selected there. A guarded row can fall through to the rows after it, but
+ * not to its own arm's other rows, which share the guard. The dual of
+ * find_witness, which stops at the first part no row matches. */
+static void mark_reached_rows(CheckCtx *ctx, ReachState *rs, PatMatrix *mat, TypeRow *types) {
+    Arena *a = ctx->arena;
+    /* The first unguarded row of wildcards takes every value of this part,
+     * so no row after it is selected here; when every row up to it is
+     * wildcards, no column needs splitting. */
+    int end = mat->row_count;
+    bool all_wild = true, all_reached = true;
+    for (int r = 0; r < mat->row_count; r++) {
+        bool wild = true;
+        for (int c = 0; c < mat->rows[r].len && wild; c++)
+            wild = mat->rows[r].elems[c].is_wildcard;
+        all_wild = all_wild && wild;
+        all_reached = all_reached && rs->reached[mat->rows[r].id];
+        if (wild && !rs->guarded[rs->arm_of[mat->rows[r].id]]) { end = r + 1; break; }
+    }
+    if (end == 0 || all_reached) return;
+    PatMatrix live = *mat;
+    live.row_count = end;
+    mat = &live;
+    if (all_wild || mat->col_count == 0 || types->len == 0) {
+        int fell_from = -1;   /* the guarded arm that fell through */
+        for (int r = 0; r < mat->row_count; r++) {
+            int id = mat->rows[r].id, arm = rs->arm_of[id];
+            if (arm == fell_from) continue;
+            rs->reached[id] = true;
+            if (!rs->guarded[arm]) return;
+            fell_from = arm;
+        }
+        return;
+    }
+    Type *col_type = types->elems[0];
+    Ctor *head_ctors = NULL;
+    int head_count = collect_head_ctors(a, mat, &head_ctors);
+    Ctor *all_ctors = NULL;
+    int all_count = type_ctors_list(ctx, col_type, &all_ctors);
+    bool complete = all_count >= 0;
+    for (int i = 0; complete && i < all_count; i++) {
+        bool found = false;
+        for (int j = 0; j < head_count && !found; j++)
+            found = ctor_eq(&all_ctors[i], &head_ctors[j]);
+        complete = found;
+    }
+    Ctor *split = complete ? all_ctors : head_ctors;
+    int split_count = complete ? all_count : head_count;
+    for (int i = 0; i < split_count; i++) {
+        PatMatrix sm = specialize(a, mat, &split[i]);
+        TypeRow st = types_specialize(ctx, types, &split[i], col_type);
+        mark_reached_rows(ctx, rs, &sm, &st);
+    }
+    if (!complete) {
+        PatMatrix dm = default_matrix(a, mat);
+        TypeRow dt = { .elems = types->elems + 1, .len = types->len - 1 };
+        mark_reached_rows(ctx, rs, &dm, &dt);
+    }
+}
+
+/* Whether a pattern holds a parse-error or unresolved placeholder. Each stands
+ * in as a wildcard, so judging reachability against it would only cascade
+ * from the error already reported. */
+static bool pattern_has_placeholder(Pattern *p) {
+    if (!p) return false;
+    switch (p->kind) {
+    case PAT_ERROR:
+    case PAT_CONST_PATH:
+        return true;
+    case PAT_SOME:
+    case PAT_OK:
+    case PAT_ERR:
+        return pattern_has_placeholder(p->some_pat.inner);
+    case PAT_VARIANT:
+        return pattern_has_placeholder(p->variant.payload);
+    case PAT_STRUCT:
+        for (int i = 0; i < p->struc.field_count; i++)
+            if (pattern_has_placeholder(p->struc.fields[i].pattern)) return true;
+        return false;
+    case PAT_TUPLE:
+        for (int i = 0; i < p->tuple_pat.pattern_count; i++)
+            if (pattern_has_placeholder(p->tuple_pat.patterns[i])) return true;
+        return false;
+    case PAT_OR:
+        for (int i = 0; i < p->or_pat.alt_count; i++)
+            if (pattern_has_placeholder(p->or_pat.alts[i])) return true;
+        return false;
+    default:
+        return false;
+    }
+}
+
+/* Check a match's arms as a whole: every arm, and every or-pattern
+   alternative at any depth, must be reachable, and the unguarded arms must be
+   exhaustive. `judge_reachability` is false when an arm's pattern reported an
+   error, which would make the reachability verdicts cascades.
+
+   Each arm contributes one row per or-free pattern in flatten_or_pattern's
+   cartesian product, in order. An arm is unreachable when no value selects
+   any of its rows; an alternative, when no selected row was built from it
+   (reported only for the outermost such alternative, since everything inside
+   one is unreachable with it).
+
+   An arm with a `when` guard does not cover its shape, since the guard may be
+   false at runtime: values fall through it (mark_reached_rows), and the
+   exhaustiveness matrix holds only the unguarded arms' rows. */
+static void check_match_patterns(CheckCtx *ctx, Expr *e, Type *subj_type,
+                                 bool judge_reachability) {
+    Arena *a = ctx->arena;
     int arm_count = e->match_expr.arm_count;
-    PatRow *tmp_rows = NULL;
-    int row_count = 0, row_cap = 0;
+    for (int i = 0; judge_reachability && i < arm_count; i++)
+        if (pattern_has_placeholder(e->match_expr.arms[i].pattern)) judge_reachability = false;
+
+    /* Flatten every arm; row ids index rows, arm_of and the per-arm tables. */
+    PatRow *rows = NULL;
+    int *arm_of = NULL;
+    int row_count = 0, row_cap = 0, arm_of_cap = 0, arm_of_count = 0;
+    int *first_row = arena_alloc(a, sizeof(int) * (size_t)(arm_count + 1));
+    AltSet **arm_sets = arena_alloc(a, sizeof(AltSet *) * (size_t)arm_count);
+    OrAlt **arm_alts = arena_alloc(a, sizeof(OrAlt *) * (size_t)arm_count);
+    int *arm_alt_count = arena_alloc(a, sizeof(int) * (size_t)arm_count);
+    bool *guarded = arena_alloc(a, sizeof(bool) * (size_t)arm_count);
     for (int i = 0; i < arm_count; i++) {
-        if (e->match_expr.arms[i].guard) continue;
+        MatchArm *arm = &e->match_expr.arms[i];
+        guarded[i] = arm->guard != NULL;
+        first_row[i] = row_count;
+        Flattener f = { .ctx = ctx, .match_loc = e->loc, .track = judge_reachability,
+                        .parent = -1 };
         Pattern **flats;
-        int fc = flatten_or_pattern(ctx, e->match_expr.arms[i].pattern, &flats, e->loc);
-        if (fc < 0) { free(tmp_rows); return; }
+        int fc = flatten_or_pattern(&f, arm->pattern, &flats,
+                                    f.track ? &arm_sets[i] : NULL);
+        if (fc < 0) {
+            for (int k = 0; k < i; k++) free(arm_alts[k]);
+            free(f.alts);
+            free(rows);
+            free(arm_of);
+            return;
+        }
+        arm_alts[i] = f.alts;
+        arm_alt_count[i] = f.alt_count;
         for (int j = 0; j < fc; j++) {
-            PatRow row;
-            row.len = 1;
-            row.elems = arena_alloc(ctx->arena, sizeof(MatPat));
+            PatRow row = { .len = 1, .elems = arena_alloc(a, sizeof(MatPat)), .id = row_count };
             row.elems[0] = pat_to_matpat(ctx, flats[j], subj_type);
-            DA_APPEND(tmp_rows, row_count, row_cap, row);
+            DA_APPEND(rows, row_count, row_cap, row);
+            DA_APPEND(arm_of, arm_of_count, arm_of_cap, i);
         }
     }
-    PatRow *rows = arena_dup(ctx->arena, tmp_rows, row_count, sizeof(PatRow));
-    free(tmp_rows);
-    PatMatrix mat = { .rows = rows, .row_count = row_count, .col_count = 1 };
+    first_row[arm_count] = row_count;
 
-    TypeRow types;
-    types.len = 1;
-    types.elems = arena_alloc(ctx->arena, sizeof(Type*));
+    TypeRow types = { .len = 1, .elems = arena_alloc(a, sizeof(Type *)) };
     types.elems[0] = subj_type;
 
+    if (judge_reachability) {
+        ReachState rs = { .reached = arena_alloc(a, sizeof(bool) * (size_t)(row_count + 1)),
+                          .arm_of = arm_of, .guarded = guarded };
+        PatMatrix all = { .rows = rows, .row_count = row_count, .col_count = 1 };
+        mark_reached_rows(ctx, &rs, &all, &types);
+        for (int i = 0; i < arm_count; i++) {
+            MatchArm *arm = &e->match_expr.arms[i];
+            int n_alts = arm_alt_count[i];
+            bool *alt_reached = arena_alloc(a, sizeof(bool) * (size_t)(n_alts + 1));
+            bool arm_reached = false;
+            for (int r = first_row[i]; r < first_row[i + 1]; r++) {
+                if (!rs.reached[r]) continue;
+                arm_reached = true;
+                AltSet *set = &arm_sets[i][r - first_row[i]];
+                for (int k = 0; k < set->count; k++) alt_reached[set->ids[k]] = true;
+            }
+            if (!arm_reached) {
+                diag_error(arm->pattern->loc,
+                    "unreachable match arm: the arms before it match every value it matches");
+                continue;
+            }
+            for (int k = 0; k < n_alts; k++) {
+                int outer = arm_alts[i][k].parent;
+                if (!alt_reached[k] && (outer < 0 || alt_reached[outer]))
+                    diag_error(arm_alts[i][k].pat->loc,
+                        "unreachable or-pattern alternative: the alternatives and arms "
+                        "before it match every value it matches");
+            }
+        }
+    }
+
+    /* Exhaustiveness: the unguarded arms' rows alone. */
+    int unguarded = 0;
+    for (int r = 0; r < row_count; r++)
+        if (!guarded[arm_of[r]]) rows[unguarded++] = rows[r];
+    PatMatrix mat = { .rows = rows, .row_count = unguarded, .col_count = 1 };
     PatRow *witness = find_witness(ctx, &mat, &types);
     if (witness && witness->len > 0) {
         report_witness(ctx, e->loc, &witness->elems[0], subj_type);
@@ -10115,6 +10323,9 @@ static void check_match_exhaustiveness(CheckCtx *ctx, Expr *e, Type *subj_type) 
         diag_error(e->loc,
             "non-exhaustive match: add a wildcard '_' pattern or binding to cover all cases");
     }
+    for (int i = 0; i < arm_count; i++) free(arm_alts[i]);
+    free(rows);
+    free(arm_of);
 }
 
 static Type *check_match(CheckCtx *ctx, Expr *e) {
@@ -10161,6 +10372,7 @@ static Type *check_match(CheckCtx *ctx, Expr *e) {
         for (int i = 0; i < arm_count; i++) order[i] = i;
     }
 
+    bool patterns_clean = true;   /* no arm's pattern reported an error */
     for (int k = 0; k < arm_count; k++) {
         int i = order[k];
         MatchArm *arm = &e->match_expr.arms[i];
@@ -10185,6 +10397,7 @@ static Type *check_match(CheckCtx *ctx, Expr *e) {
         int errs = diag_error_count();
         check_match_pattern(ctx, pat, subj_type, /*reject_bindings=*/false);
         bind_unbound_after_error(ctx, pat, errs);
+        if (diag_error_count() > errs) patterns_clean = false;
         ctx->bind_prov = saved_bind;
         ctx->bind_readonly = saved_ro;
         ctx->bind_owner = saved_owner;
@@ -10242,9 +10455,9 @@ static Type *check_match(CheckCtx *ctx, Expr *e) {
         maybe_anchor_recursive(ctx, result_type);
     }
 
-    /* ---- Exhaustiveness check ---- */
+    /* ---- Reachability and exhaustiveness ---- */
     if (!type_is_error(subj_type)) {
-        check_match_exhaustiveness(ctx, e, subj_type);
+        check_match_patterns(ctx, e, subj_type, patterns_clean);
     }
 
     e->type = result_type ? result_type : type_error();

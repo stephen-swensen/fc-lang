@@ -1,0 +1,12 @@
+// Only the outermost unreachable alternative is reported: `some(1 | 3)`
+// is unreachable as a whole, so its own alternatives are not reported
+// again.
+let main = (args: str[]) ->
+    let o = some(1)
+    let r =
+        match o with
+        | some(1) | some(3) -> 1
+        | none | some(1 | 3) -> 2
+        | some(_) -> 3
+    assert(r == 1)
+    0

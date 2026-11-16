@@ -1,16 +1,16 @@
-// Duplicate variant arms should still be exhaustive if all variants covered
+// A union variant arm repeated after the variants are already covered.
 union color =
     | red
     | green
     | blue
 
 let main = (args: str[]) ->
-    let _result =
-        let c = color.red
+    let c = color.red
+    let r =
         match c with
         | red -> 1
         | green -> 2
         | blue -> 3
         | red -> 4
-    assert(_result == 1)
+    assert(r == 1)
     0

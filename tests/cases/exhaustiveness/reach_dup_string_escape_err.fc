@@ -1,0 +1,10 @@
+// Strings compare by value, not spelling: "\x61" is "a".
+let main = (args: str[]) ->
+    let s = "a"
+    let r =
+        match s with
+        | "a" -> 1
+        | "\x61" -> 2
+        | _ -> 3
+    assert(r == 1)
+    0

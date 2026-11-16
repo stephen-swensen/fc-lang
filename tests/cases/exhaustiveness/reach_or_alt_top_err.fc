@@ -1,0 +1,10 @@
+// A repeated alternative in an or-pattern is unreachable even though the
+// arm itself is reachable through the first one.
+let main = (args: str[]) ->
+    let x = 1
+    let r =
+        match x with
+        | 1 | 1 -> 1
+        | _ -> 2
+    assert(r == 1)
+    0

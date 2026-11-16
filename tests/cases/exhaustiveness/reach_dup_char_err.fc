@@ -1,0 +1,10 @@
+// Chars compare by value: '\x41' is 'A'.
+let main = (args: str[]) ->
+    let c = 'A'
+    let r =
+        match c with
+        | 'A' -> 1
+        | '\x41' -> 2
+        | _ -> 3
+    assert(r == 1)
+    0

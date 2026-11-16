@@ -80,7 +80,7 @@ step 8 only when pass2 reported nothing, as here; see
 | `parser.c/h` | Pratt parser with error recovery. Produces the AST, including desugared forms (an `error` group becomes a module of constants). |
 | `types.c/h` | The `Type` representation, equality, printing (`type_name`), substitution, the context-free const-expression evaluator used by const generics, and type-name mangling (`instance_base_name` is the one rule for the template an instance is named from). Also the rules pass2 and codegen share about types: the constant operators (`const_binary_op`, `const_unary_op`, `const_cast_value`), what a type embeds by value (`type_byval_aggregate`), and which options are null-sentinel pointers (`option_inner_is_null_sentinel`). `str` and `cstr` are true aliases of `u8[]` and `u8*`: the `Type` keeps the alias spelling for messages only. |
 | `pass1.c/h` | Symbol tables. Collects every top-level and module-level name, type layout and function signature so declarations can refer to each other in any order; resolves imports; assigns C names; numbers error codes; checks that no two declarations claim one C name. |
-| `pass2.c/h` | The type checker: inference, name resolution, widening, casts, match exhaustiveness, provenance (escape) analysis, constant folding, generic validation, and registration of generic instances. `front_end_free` tears down what the front end built, for both fcc and the language server. |
+| `pass2.c/h` | The type checker: inference, name resolution, widening, casts, match exhaustiveness and reachability, provenance (escape) analysis, constant folding, generic validation, and registration of generic instances. `front_end_free` tears down what the front end built, for both fcc and the language server. |
 | `facts.c/h` | Facts about expressions that pass2 judges by and codegen emits by, so the two agree: which operations `checked` and `unguarded` govern, which functions are static (`fn_static_target`: constants, and the only functions that cross to C), whether a pointer or integer is provably null/non-zero, error-constant values, and how interpolated-string segments are sized. |
 | `monomorph.c/h` | The instance table (`mono_register`), transitive discovery, and the finalize step that resolves instance type names. |
 | `codegen.c/h` | The C emitter. |
@@ -170,8 +170,13 @@ Besides typing, pass2 does:
   `wrap_widen`, which is also where an integer quotient widening to a float
   is refused (generic instances check call arguments in
   `check_generic_call_args`).
-- **Exhaustiveness** of `match`, with a Maranget-style usefulness check that
-  names a missing case.
+- **Exhaustiveness and reachability** of `match`, with a Maranget-style
+  pattern matrix: `find_witness` names a missing case, and
+  `mark_reached_rows` partitions the values in one pass to find which rows
+  any value selects, rejecting an arm, or an or-pattern alternative at any
+  depth, that none does. Flattening an arm's or-patterns records which
+  alternatives each row was built from, so an alternative is unreachable
+  when no reached row used it.
 - **Provenance.** Pointer and slice expressions carry where they point
   (stack, heap, static, unknown), which rejects returning a pointer to the
   stack, freeing non-heap memory, and storing stack pointers in heap objects.

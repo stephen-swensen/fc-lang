@@ -1,0 +1,10 @@
+// An alternative an earlier arm already covers.
+let main = (args: str[]) ->
+    let x = 2
+    let r =
+        match x with
+        | 1 -> 1
+        | 2 | 1 -> 2
+        | _ -> 3
+    assert(r == 2)
+    0

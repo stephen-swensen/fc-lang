@@ -1,0 +1,8 @@
+// Alternatives are tried in order, so one after `_` is unreachable.
+let main = (args: str[]) ->
+    let x = 2
+    let r =
+        match x with
+        | _ | 2 -> 1
+    assert(r == 1)
+    0

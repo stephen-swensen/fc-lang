@@ -1,0 +1,9 @@
+// `true | false` already covers bool, so a `_` after it is unreachable.
+let main = (args: str[]) ->
+    let b = true
+    let r =
+        match b with
+        | true | false -> 1
+        | _ -> 2
+    assert(r == 1)
+    0

@@ -1,0 +1,10 @@
+// The alternatives of a guarded arm share its guard, so a repeat is still
+// unreachable.
+let main = (args: str[]) ->
+    let b = true
+    let r =
+        match 1 with
+        | 1 | 1 when b -> 1
+        | _ -> 2
+    assert(r == 1)
+    0

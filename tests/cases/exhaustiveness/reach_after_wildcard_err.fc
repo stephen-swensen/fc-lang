@@ -1,0 +1,8 @@
+// Every arm after an unguarded `_` is unreachable.
+let main = (args: str[]) ->
+    let v =
+        match 5 with
+        | _ -> 1
+        | 5 -> 2
+    assert(v == 1)
+    0

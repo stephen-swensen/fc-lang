@@ -1,0 +1,20 @@
+// Depth does not matter: an alternative inside a variant payload inside an
+// option inside a struct field.
+union shape =
+    | circle(i32)
+    | square(i32)
+
+struct holder =
+    tag: i32
+    s: shape?
+
+let main = (args: str[]) ->
+    let h = holder { tag = 0, s = some(shape.circle(2)) }
+    let r =
+        match h with
+        | { s = some(circle(1 | 2)) } -> 1
+        | { s = some(square(3)) } -> 2
+        | { tag = 0, s = some(circle(4 | 2 | 5)) } -> 3
+        | _ -> 4
+    assert(r == 1)
+    0

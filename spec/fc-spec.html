@@ -2000,7 +2000,7 @@ if condition then
 
 ## Match Expressions
 
-`match` is an expression. The compiler enforces exhaustiveness — all variants must be covered. Inside a match, variant names may be used unqualified since the type is known from the match subject. All arms must return the same type. Match arms are canonically aligned at the same column as the `match` keyword — the lexer treats `|` as a same-level delimiter; indenting the arms deeper than `match` is also accepted.
+`match` is an expression. The compiler enforces exhaustiveness — all variants must be covered — and reachability — every arm must be selectable (§Unreachable arms). Inside a match, variant names may be used unqualified since the type is known from the match subject. All arms must return the same type. Match arms are canonically aligned at the same column as the `match` keyword — the lexer treats `|` as a same-level delimiter; indenting the arms deeper than `match` is also accepted.
 
 > **Each arm starts its own line — by design, not by accident.** There is no inline (single-line) match form, because `|` already carries two other meanings: infix bitwise OR in expressions and the or-pattern combinator in patterns. The line-start position is what marks a `|` as an arm delimiter; mid-line, `v | 1` in an arm body is unambiguously bitwise OR. An F#-style inline `match … with | a -> x | b -> y` is only unambiguous in languages where `|` is not an operator (F# spells bitwise OR `|||`, OCaml `lor`); FC keeps C's `|`, so it keeps the layout rule.
 
@@ -2208,6 +2208,42 @@ match command with
 | "version" -> show_version()
 | _         -> unknown_command()
 ```
+
+### Unreachable arms
+
+Arms are tried in order and the first that matches is selected. An arm that can never be selected — every value its pattern matches is matched by an arm before it — is a compile error. So is an or-pattern alternative, at any nesting depth, whose every value is matched by the arms before it or by the alternatives before it in its own pattern:
+
+```fc
+match x with
+| 1 -> "one"
+| 1 -> "uno"              // ERROR: unreachable match arm
+| _ -> "other"
+
+match opt with
+| some(1 | 2 | 1) -> "small"   // ERROR: the second `1` is an unreachable alternative
+| some(_)         -> "large"
+| none            -> "nothing"
+```
+
+Coverage is judged over the earlier arms together, not one at a time. Below, neither `{_, true}` nor `{_, false}` covers `{2, _}` alone, but between them they match every value it does:
+
+```fc
+match {n, b} with
+| {_, true}  -> 1
+| {1, false} -> 2
+| {_, false} -> 3
+| {2, _}     -> 4         // ERROR: unreachable match arm
+```
+
+An alternative is judged over every combination it takes part in: in `{1 | 2, 3 | 4}` after arms `{1, _}` and `{_, 3}`, the alternative `1` is unreachable (both `{1, 3}` and `{1, 4}` are taken) while `2` and `4` are not. When a whole alternative is unreachable, the alternatives nested inside it are not reported again.
+
+Literal patterns compare by value, not spelling: `"\x61"` repeats `"a"`, `'\x41'` repeats `'A'`, and a second `err(io.eof)` arm repeats the first.
+
+A guarded arm is judged like any other — after a catch-all it is unreachable whatever its guard — but a guard can evaluate false, so a guarded arm covers nothing for the arms after it (as for exhaustiveness, §When guards): `| 1 when b -> … | 1 -> …` is fine. The alternatives of one arm share its guard, so a repeated alternative is unreachable in a guarded arm too.
+
+The rule covers a defensive catch-all: a `_` after arms that already match every value is unreachable, and an error. Exhaustiveness is sound — an enum value is always a declared variant (§Enums) — so such an arm could never run, and leaving it out is what lets a newly added variant surface as a non-exhaustive match instead of falling silently into `_`.
+
+> Precedent: C rejects a duplicate `case` value; Zig rejects a duplicate switch value and an `else` prong once every enum value is handled. Rust, OCaml, F# and Haskell diagnose unreachable arms and redundant alternatives as warnings. FC has no warning severity (§Diagnostics), so an arm that cannot run is an error.
 
 ---
 

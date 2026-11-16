@@ -1,0 +1,16 @@
+// An enum variant arm repeated before the rest are covered.
+enum color =
+    | red
+    | green
+    | blue
+
+let main = (args: str[]) ->
+    let c = color.red
+    let r =
+        match c with
+        | red -> 1
+        | red -> 2
+        | green -> 3
+        | blue -> 4
+    assert(r == 1)
+    0
