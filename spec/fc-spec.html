@@ -673,6 +673,14 @@ FC supports two forms of comments:
 
 Nesting is useful for commenting out regions of code that already contain block comments. Unterminated block comments are a compile error.
 
+A first line that begins with `#!`, at the very start of the source, is a comment through the end of that line. This is the shebang line Unix systems read to run a file as a program, so a script (§Interactive sessions) can be made executable. `#!` anywhere else is an error, as any other unknown `#` directive is.
+
+```fc
+#!/usr/bin/env -S fcc --interactive
+let n = 6
+n * 7
+```
+
 ### Identifiers
 
 An identifier begins with a letter (`a`–`z`, `A`–`Z`) or underscore (`_`), followed by zero or more letters, digits (`0`–`9`), or underscores. Identifiers are ASCII-only — non-ASCII characters are not permitted in identifier positions. Double underscores (`__`) are **not permitted** within identifiers — they are reserved for the compiler's internal name mangling of namespace and module hierarchies.
@@ -4572,7 +4580,7 @@ Link inputs, `-l` and `-L` apply only when fcc writes the executable. With `-c`,
 
 ### Language server
 
-`fcc --lsp` runs a Language Server Protocol server on stdin/stdout for editors, and ignores every other argument. It reports the compiler's errors as files are edited (nothing else; see §Diagnostics) and answers hover, go-to-definition and completion requests, with inlay hints and code lenses. An open file's program is described by the nearest `lsp.rsp` in the file's directory or an ancestor, read exactly as `fcc @lsp.rsp` would read it. A file that no `lsp.rsp` lists is analyzed with the `.fc` files in its own directory and the standard library (from `FCC_STDLIB_DIR`, else the installed copy). `lsp.rsp` discovery is not available on Windows.
+`fcc --lsp` runs a Language Server Protocol server on stdin/stdout for editors, and ignores every other argument. It reports the compiler's errors as files are edited (nothing else; see §Diagnostics) and answers hover, go-to-definition and completion requests, with inlay hints and code lenses. An open file's program is described by the nearest `lsp.rsp` in the file's directory or an ancestor, read exactly as `fcc @lsp.rsp` would read it. A file that no `lsp.rsp` lists is analyzed with the `.fc` files in its own directory and the standard library (from `FCC_STDLIB_DIR`, else the installed copy). A script (`.fcx`) is analyzed as an interactive session enters it, after loading the program of the nearest `lsp.rsp`, else the `.fc` files in the script's directory, and the standard library: its items in order, each against the loaded files and the items before it (§Interactive sessions). Every item is checked, though a session stops at an input's first error, and when the loaded files have errors the script reports that the session would not start. `lsp.rsp` discovery is not available on Windows.
 
 ### Interactive sessions
 
@@ -4629,7 +4637,7 @@ val it: i32 = 10
 prog.fc:3:25: error: 'helper' is not defined in this session yet (prog.fc declares it at line 10)
 ```
 
-**Files.** The `.fc` inputs on the command line are loaded before the first prompt, with the standard library. They are one program, compiled together under the file rules (forward references, and top-level `let`s in any file), and their file-level initializers run before the first prompt. A `main` among them is an ordinary function and does not run. The `.fcx` inputs (FC scripts) then follow in order, each one input, shown at the prompt as if typed. `-l`, `-L` and `-I` are as for `--native`, except that only shared libraries can be loaded into a session: an object file or an archive named on the command line or found for a `-l` is an error, unless the archive is empty, as glibc's `libpthread.a` is. One that a linker script names, as `libc.so` names `libc_nonshared.a`, is left out, and a symbol that only it defines stays undefined.
+**Files.** The `.fc` inputs on the command line are loaded before the first prompt, with the standard library. They are one program, compiled together under the file rules (forward references, and top-level `let`s in any file), and their file-level initializers run before the first prompt. A `main` among them is an ordinary function and does not run. The `.fcx` inputs (FC scripts) then follow in order, each one input, shown at the prompt as if typed. A script whose first line is `#!/usr/bin/env -S fcc --interactive` can be run as a program: the system runs `fcc --interactive` with the script's path, and the `#!` line is a comment (§Comments). `-l`, `-L` and `-I` are as for `--native`, except that only shared libraries can be loaded into a session: an object file or an archive named on the command line or found for a `-l` is an error, unless the archive is empty, as glibc's `libpthread.a` is. One that a linker script names, as `libc.so` names `libc_nonshared.a`, is left out, and a symbol that only it defines stays undefined.
 
 **Without a terminal.** When stdin is not a terminal (a pipe, or a redirected file), there is no prompt and the input is not shown. The `.fcx` inputs run, then all of stdin as one input, and the session ends. Its exit status tells how:
 

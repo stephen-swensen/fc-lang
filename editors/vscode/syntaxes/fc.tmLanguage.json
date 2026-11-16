@@ -18,6 +18,10 @@
     "comments": {
       "patterns": [
         {
+          "name": "comment.line.shebang.fc",
+          "match": "\\A#!.*$"
+        },
+        {
           "name": "comment.line.double-slash.fc",
           "match": "//.*$",
           "captures": { "0": { "patterns": [ { "include": "#todo" } ] } }

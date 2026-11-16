@@ -704,6 +704,24 @@ script(".fcx inputs are entered before stdin", "v.x\n", """\
     val it: f64 = 3.0
     """, args=(PROG, SETUP))
 
+# A script's `#!` line is a comment, so the system can run the script, and the
+# lines after it keep their numbers.
+RUN = write("run.fcx", """\
+    #!%s --interactive
+    let k = 5
+    k * 2
+    nope
+    """ % BIN)
+os.chmod(RUN, 0o755)
+p = subprocess.run([RUN], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT, timeout=60)
+check("an .fcx with a #! line runs as a program", p.returncode == 1 and
+      p.stdout.decode() == "%s:4:1: error: undefined name 'nope'\n" % RUN, p.stdout.decode())
+script("the #! line of an .fcx input is a comment", "", """\
+    val k: i32 = 5
+    val it: i32 = 10
+    """, args=(write("bang.fcx", "#!/usr/bin/env -S fcc --interactive\nlet k = 5\nk * 2\n"),))
+
 BLANKS = write("blanks.fc", """\
     let _ = 5
     let _ = () -> 3

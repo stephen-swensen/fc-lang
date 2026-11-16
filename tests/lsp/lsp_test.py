@@ -2845,6 +2845,122 @@ check("lexical error in a stdlib file: only the note that names it, not the erro
       len(alast) == 1 and alast[0]["message"].startswith("analysis incomplete")
       and "broken.fc" in alast[0]["message"], json.dumps(alast)[:300])
 
+# --- scripts (.fcx): a script is analyzed as `fcc --interactive` enters it,
+# after the .fc files beside it and the standard library: its items in order,
+# each against the ones before it. ---
+SC_LIB = "let double = (n: i32) -> n * 2\n"
+SC_SCRIPT = (
+    "#!/usr/bin/env -S fcc --interactive\n"   # 0: a shebang line is a comment
+    "let n = double(3)\n"                     # 1: 'n' col 4, a loaded file's function
+    "n * 7\n"                                 # 2: a statement
+    "let n = \"text\"\n"                      # 3: declared again: shadows, no error
+    "let {a, b} = {1, n}\n"                   # 4: destructuring: 'a' col 5, 'b' col 8
+    "let f = (k: i32) -> k + a\n"             # 5
+    "b\n"                                     # 6: the newest n, through b
+    "f(2)\n"                                  # 7
+)
+scd = tmpdir("fc_lsp_script_")
+rwrite(os.path.join(scd, "lib.fc"), SC_LIB)
+sc_uri = "file://" + os.path.join(scd, "s.fcx")
+lib_uri = "file://" + os.path.join(scd, "lib.fc")
+def sc_open(uri_, text): return note("textDocument/didOpen", {"textDocument": {
+    "uri": uri_, "languageId": "fc", "version": 1, "text": text}})
+def sc_req(i, method, l=None, c=None, uri_=None):
+    params = {"textDocument": {"uri": uri_ or sc_uri}}
+    if l is not None: params["position"] = {"line": l, "character": c}
+    if method == "textDocument/inlayHint":
+        params["range"] = {"start": {"line": 0, "character": 0}, "end": {"line": 99, "character": 0}}
+    return req(i, method, params)
+def sc_result(rs, i): return rs.get(i, {}).get("result")
+sr, _, _, _, _ = run_session([req(1, "initialize", {"capabilities": {}}), note("initialized", {}),
+    sc_open(sc_uri, SC_SCRIPT),
+    sc_req(2, "textDocument/hover", 1, 4),
+    sc_req(3, "textDocument/hover", 3, 4),
+    sc_req(4, "textDocument/hover", 6, 0),
+    sc_req(5, "textDocument/definition", 6, 0),
+    sc_req(6, "textDocument/completion", 7, 0),
+    sc_req(7, "textDocument/completion", 3, 0),
+    sc_req(8, "textDocument/inlayHint"),
+    sc_req(10, "textDocument/hover", 5, 24),
+    req(9, "shutdown", None), note("exit", None)])
+sc_pubs = last_pubs()
+check("script: session rules (shadowing, statements, shebang) give no diagnostics",
+      sc_pubs.get(sc_uri) == [], json.dumps(sc_pubs)[:300])
+check("script: hover on the first n is i32", "n: i32" in json.dumps(sc_result(sr, 2)),
+      json.dumps(sc_result(sr, 2)))
+check("script: hover on the n declared again is const str",
+      "n: const str" in json.dumps(sc_result(sr, 3)), json.dumps(sc_result(sr, 3)))
+check("script: a destructured name has the type of its part",
+      "b: const str" in json.dumps(sc_result(sr, 4)), json.dumps(sc_result(sr, 4)))
+check("script: hover in a function sees an earlier item's name",
+      "a: i32" in json.dumps(sc_result(sr, 10)), json.dumps(sc_result(sr, 10)))
+sc_def = sc_result(sr, 5) or {}
+check("script: definition of a destructured name is its place in the pattern",
+      sc_def.get("uri") == sc_uri and sc_def.get("range", {}).get("start") == {"line": 4, "character": 8},
+      json.dumps(sc_def))
+def sc_labels(rs, i):
+    r = sc_result(rs, i) or {}
+    return [x["label"] for x in (r.get("items") if isinstance(r, dict) else r) or []]
+sl7, sl3 = sc_labels(sr, 6), sc_labels(sr, 7)
+check("script: completion offers the items before the cursor and the loaded files' names",
+      all(x in sl7 for x in ("n", "a", "b", "f", "it", "double", "io")), str(sl7[-30:]))
+check("script: completion never offers the hidden destructuring binding",
+      not any("__" in x for x in sl7), str([x for x in sl7 if "__" in x]))
+check("script: completion offers only the items entered before the cursor",
+      "n" in sl3 and "f" not in sl3 and "b" not in sl3, str(sl3[-30:]))
+sc_hints = sorted((h["position"]["line"], h["label"]) for h in sc_result(sr, 8) or [])
+check("script: inlay hints for the bindings, none for a statement",
+      sc_hints == [(1, ": i32"), (3, ": const str"), (5, ": -> i32")], str(sc_hints))
+
+# Every item is checked, though the session stops at the first error; an item
+# with an error still declares its name for the items after it.
+SC_ERRS = ("let x = 1 + true\n"        # 0: an error
+           "let y = x\n"               # 1: x has an error: nothing more said
+           "defer io.println(\"z\")\n" # 2: not allowed at the prompt
+           "let z = nope\n")           # 3: undefined
+run_session([req(1, "initialize", {"capabilities": {}}), note("initialized", {}),
+    sc_open(sc_uri, SC_ERRS), req(9, "shutdown", None), note("exit", None)])
+sc_err = last_pubs().get(sc_uri, [])
+check("script: every item's errors are reported, the later ones too",
+      len(sc_err) == 3 and "arithmetic" in sc_err[0] and "defer is not allowed" in sc_err[1]
+      and "nope" in sc_err[2], str(sc_err))
+
+# A loaded file with an error: the script says once that the session would not
+# start, and the file's error is left to its own analysis.
+bsd = tmpdir("fc_lsp_script_bad_")
+rwrite(os.path.join(bsd, "lib.fc"), "let double = (n: i32) -> n * true\n")
+bs_uri = "file://" + os.path.join(bsd, "s.fcx")
+run_session([req(1, "initialize", {"capabilities": {}}), note("initialized", {}),
+    sc_open(bs_uri, "let n = double(3)\n"), req(9, "shutdown", None), note("exit", None)])
+bs_pubs = {u: m for u, m in last_pubs().items() if m}
+check("script: a loaded file's errors are one note on the script, not the file's errors",
+      list(bs_pubs) == [bs_uri] and len(bs_pubs[bs_uri]) == 1
+      and "would not start" in bs_pubs[bs_uri][0] and "lib.fc:1:" in bs_pubs[bs_uri][0],
+      json.dumps(bs_pubs)[:300])
+
+# Editing a loaded file that is open re-checks the script against it.
+run_session([req(1, "initialize", {"capabilities": {}}), note("initialized", {}),
+    sc_open(sc_uri, "let n = double(3)\n"), sc_open(lib_uri, SC_LIB),
+    sc_req(2, "textDocument/hover", 0, 4),
+    note("textDocument/didChange", {"textDocument": {"uri": lib_uri, "version": 2},
+         "contentChanges": [{"text": "let triple = (n: i32) -> n * 3\n"}]}),
+    sc_req(3, "textDocument/hover", 0, 4),
+    req(9, "shutdown", None), note("exit", None)])
+check("script: editing a loaded file re-checks the script",
+      any("double" in m for m in last_pubs().get(sc_uri, [])), json.dumps(last_pubs())[:300])
+
+# With an lsp.rsp above it, the session loads the rsp's program (a script it
+# lists is not one of the program's files) and the standard library.
+rsd = tmpdir("fc_lsp_script_rsp_")
+rwrite(os.path.join(rsd, "lib", "util.fc"), UTIL)
+rwrite(os.path.join(rsd, "lsp.rsp"), "lib/*.fc\nrun.fcx\n")
+rs_uri = "file://" + os.path.join(rsd, "run.fcx")
+run_session([req(1, "initialize", {"capabilities": {}}), note("initialized", {}),
+    sc_open(rs_uri, "import io from std::\nimport helper from acme::util\nhelper(21)\n"),
+    req(9, "shutdown", None), note("exit", None)])
+check("script: under an lsp.rsp, its program and the standard library are loaded",
+      last_pubs().get(rs_uri) == [], json.dumps(last_pubs())[:300])
+
 check("no session crashed or reported a sanitizer error",
       not CRASHES, "\n".join(f"session {n}: exit {rc}\n{err}" for n, rc, err in CRASHES))
 

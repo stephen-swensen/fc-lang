@@ -73,6 +73,13 @@ typedef struct LexCache {
 /* Free every cached entry (path/text/tokens) and the entry array. */
 void lexcache_free(LexCache *c);
 
+/* One unit of a script: the table it declared its names in, and where in the
+ * script its item begins. */
+typedef struct ScriptUnit {
+    SymbolTable *table;
+    int          line, col;
+} ScriptUnit;
+
 typedef struct AnalysisResult {
     Arena            arena;        /* owns AST, types, interned names, diag messages */
     InternTable      intern;
@@ -108,6 +115,16 @@ typedef struct AnalysisResult {
      * arrays so an abort during lexing can free them. NULL on a clean run. */
     Token           *lex_input;
     Token           *lex_output;
+
+    /* A script's analysis (analyze_script): the session's units in the order
+     * they are entered, and the newest unit's table, which is chained through
+     * the earlier units' to `symtab`, the loaded files'. For a file, no units,
+     * and `top` is &symtab. Lookups through `top` find a name's newest
+     * declaration; a query at a position wants the units entered before it
+     * (analysis_scope_at). */
+    ScriptUnit      *units;        /* malloc'd; each table malloc'd */
+    int              unit_count, unit_cap;
+    SymbolTable     *top;
 } AnalysisResult;
 
 /* Analyze `source` (NUL-terminated copy made internally) under `filename`,
@@ -122,5 +139,28 @@ AnalysisResult *analyze(const char *source, int source_len, const char *filename
                         const AnalysisSource *extra, int extra_count,
                         const Flag *flags, int flag_count, int len_repr,
                         LexCache *cache);
+
+/* Analyze `source` as an FC script (an .fcx file), as `fcc --interactive`
+ * enters it: `extra` are the files the session loads first, checked together
+ * as one program under the file rules; then the script is one input, its items
+ * entered and checked one by one, each against the loaded files and the items
+ * before it (session.h). Unlike the session, which stops at an input's first
+ * error, every item is checked, so the diagnostics cover the whole script;
+ * an item that has an error still declares its names, for the items after it.
+ * The loaded files' own diagnostics are not reported, since they belong to
+ * those files' analyses: when they have errors, one diagnostic at the start of
+ * the script says so, since the session would not start. `program` holds the
+ * loaded files' declarations, then the script's as it was written (a statement
+ * as an unnamed `let`), for the queries. The rest is as for analyze(). */
+AnalysisResult *analyze_script(const char *source, int source_len, const char *filename,
+                               const AnalysisSource *extra, int extra_count,
+                               const Flag *flags, int flag_count, int len_repr,
+                               LexCache *cache);
+
+/* The table whose chain holds the top-level names in scope at (line, col) of
+ * the primary document: for a script, the newest unit whose item begins before
+ * that position, or the loaded files' table before the first; for a file,
+ * r->top. */
+SymbolTable *analysis_scope_at(AnalysisResult *r, int line, int col);
 
 void analysis_free(AnalysisResult *r);

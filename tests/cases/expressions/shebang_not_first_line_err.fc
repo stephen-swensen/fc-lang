@@ -1,0 +1,4 @@
+// a shebang is only the first line of a file
+#!/usr/bin/env fcc
+let main = (args: str[]) ->
+    0

@@ -363,8 +363,8 @@ Built 2026-11-03 (spec §Interactive sessions; design in `docs/ARCHITECTURE.md` 
   wanted: run at the end of the session, in reverse order, as `main`'s defers run when
   it returns (Ctrl+D and `return` run them; an exit or a kill skips them). Allowing it
   later breaks nothing.
-- **Scripts that end.** An `.fcx` run from a terminal (`#!` line) lands at the prompt
-  when it finishes. fsi and python run a file argument and exit, with a flag to stay
+- **Scripts that end.** An `.fcx` run as a program (its `#!` line) from a terminal lands
+  at the prompt when it finishes. fsi and python run a file argument and exit, with a flag to stay
   (`fsi --use:`, `python -i`); a flag here would give the same.
 - **`err(...)` shown by name.** A session shows a declared error code as a number; the
   descriptor could carry the error-code names, as `error_name` does.
@@ -409,6 +409,18 @@ this section is the open-item backlog. None of these block release.
   `analyze()` still re-*parses* the cached tokens into a fresh AST each time. Caching the
   parsed AST (token→AST) is the remaining, lower-value win now that lexing — the dominant
   cost — is cached.
+- **Which files a script's session loads.** An `.fcx` is analyzed after the program of
+  the nearest `lsp.rsp`, else the `.fc` files beside it (`analyze_unit`), which is a
+  guess at the `fcc --interactive` command line that runs it. A comment at the head of
+  the script naming its files (or an `lsp.rsp` entry for scripts) would make it exact.
+- **A script whose first line is `#line`.** A session takes `#line N "file"` off the
+  head of any input, an `.fcx` file's too; `analyze_script` does not, so such a script
+  stops at a lexical error in the editor.
+- **Position-blind lookups in a script.** A script declares a name again by shadowing
+  it, and completion and hover resolve top-level names at the cursor
+  (`analysis_scope_at`), but the companion-module lookup for a type reference
+  (`companion_of_type_sym`) resolves through the newest declaration, so a type declared
+  again further down shows the later companion's doc.
 - **`install-vscode` is Linux-only** — it installs into `~/.vscode/extensions` and
   registers the extension in VSCode's Linux layout. `make install` itself is the generic
   GNU layout; packaging for Windows and macOS is unwritten.

@@ -1,0 +1,1 @@
+shebang_keeps_line_numbers_err.fc:3:5: error: assert condition must be bool, got i32

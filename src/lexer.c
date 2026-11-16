@@ -635,6 +635,10 @@ static Token *raw_tokenize(Lexer *l, int *out_count) {
     int len = 0, cap = 0;
     publish_phase(l, NULL, NULL);
 
+    /* A first line beginning `#!` is a shebang, read by the system that runs
+     * the file as a script, and skipped as a comment. */
+    if (l->current[0] == '#' && l->current[1] == '!') skip_line_comment(l);
+
     for (;;) {
         /* Skip spaces and comments but not newlines */
         for (;;) {

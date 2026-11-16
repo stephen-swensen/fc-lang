@@ -1,0 +1,4 @@
+#!/usr/bin/env -S fcc --interactive	(a tab, /* and // are only text here)
+let main = (args: str[]) ->
+    assert(1 + 1 == 2)
+    0

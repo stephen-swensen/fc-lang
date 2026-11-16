@@ -3,6 +3,7 @@
 #include "parser.h"
 #include "pass1.h"
 #include "pass2.h"
+#include "session.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -158,16 +159,101 @@ void lexcache_free(LexCache *c) {
 
 /* ---- public entry ---- */
 
-AnalysisResult *analyze(const char *source, int source_len, const char *filename,
-                        const AnalysisSource *extra, int extra_count,
-                        const Flag *flags, int flag_count, int len_repr,
-                        LexCache *cache) {
+/* Diagnostics recorded from index `from` on that are errors in the loaded
+ * files of a script, replaced by one on the script's first line: they are the
+ * files' own analyses' to report, and the script's says only that the session
+ * would not start. */
+static void summarize_loaded_errors(AnalysisResult *r, int from) {
+    int n = r->diag_count - from;
+    if (n <= 0) return;
+    Diagnostic first = r->diags[from];
+    const char *file = first.loc.filename ? first.loc.filename : "?";
+    const char *base = strrchr(file, '/');
+    base = base ? base + 1 : file;
+    Diagnostic d;
+    d.loc = (SrcLoc){ .filename = r->filename, .line = 1, .col = 1 };
+    d.message = arena_sprintf(&r->arena,
+        "the files the session loads have %d error%s, so it would not start; "
+        "the first: %s:%d:%d: %s", n, n == 1 ? "" : "s", base, first.loc.line,
+        first.loc.col, first.message);
+    r->diags[from] = d;
+    r->diag_count = from + 1;
+}
+
+/* The script's items entered one by one after the loaded files (`base`), each
+ * checked as the session checks it; `toks` are the script's tokens. Builds the
+ * program the queries read: the loaded files' declarations, then the script's
+ * as written. */
+static void check_script(AnalysisResult *r, Program *base, Token *toks, int count) {
+    const char **gnames = NULL;
+    int gn_n = 0, gn_cap = 0;
+    for (int i = 0; i < base->generic_name_count; i++)
+        DA_APPEND(gnames, gn_n, gn_cap, base->generic_names[i]);
+    parser_collect_generic_names(toks, count, &r->intern, &gnames, &gn_n, &gn_cap);
+    SessionFront f = { .arena = &r->arena, .intern = &r->intern, .mono = &r->mono,
+                       .scopes = &r->file_scopes, .scope = -1, .top = &r->symtab,
+                       .gnames = arena_dup(&r->arena, gnames, gn_n, sizeof *gnames),
+                       .gn_n = gn_n };
+    free(gnames);
+
+    int nitems = 0;
+    SessionItem *items = parse_session_input(toks, count, r->filename, f.gnames, f.gn_n,
+                                             &r->arena, &r->intern, &nitems);
+    diag_set_filename(r->filename);
+
+    Decl **decls = NULL;
+    int nd = 0, dcap = 0;
+    for (int i = 0; i < base->decl_count; i++) DA_APPEND(decls, nd, dcap, base->decls[i]);
+    error_codes_set_append(true);
+    for (int i = 0; i < nitems; i++) {
+        SessionItem *item = &items[i];
+        SrcLoc at = item->stmt ? item->stmt->loc
+                  : item->decl_count > 0 ? item->decls[0]->loc : (SrcLoc){ 0 };
+        int n = 0;
+        SessionItem *entered = session_entered_items(&f, item, &n);
+        for (int j = 0; j < n; j++) {
+            SessionUnit su;
+            session_check_unit(&f, &entered[j], r->filename, &su);
+            if (!su.table) continue;
+            ScriptUnit sc = { su.table, at.line, at.col };
+            DA_APPEND(r->units, r->unit_count, r->unit_cap, sc);
+        }
+        /* The queries see the item as written. A statement is an unnamed
+         * `let` of it: no name to hover or annotate, only its expression. */
+        if (item->stmt) {
+            Decl *d = arena_alloc(&r->arena, sizeof *d);
+            memset(d, 0, sizeof *d);
+            d->kind = DECL_LET;
+            d->loc = item->stmt->loc;
+            d->let.init = item->stmt;
+            d->let.is_session = d->let.is_session_stmt = true;
+            DA_APPEND(decls, nd, dcap, d);
+        } else {
+            for (int k = 0; k < item->decl_count; k++) DA_APPEND(decls, nd, dcap, item->decls[k]);
+        }
+    }
+    r->top = f.top;
+    Program *prog = arena_alloc(&r->arena, sizeof *prog);
+    *prog = *base;
+    prog->decls = arena_dup(&r->arena, decls, nd, sizeof *decls);
+    prog->decl_count = nd;
+    prog->generic_names = f.gnames;
+    prog->generic_name_count = f.gn_n;
+    free(decls);
+    r->program = prog;
+}
+
+static AnalysisResult *analyze_impl(const char *source, int source_len, const char *filename,
+                                    const AnalysisSource *extra, int extra_count,
+                                    const Flag *flags, int flag_count, int len_repr,
+                                    LexCache *cache, bool script) {
     int saved_len_repr = g_len_repr;
     g_len_repr = len_repr;
     AnalysisResult *r = xcalloc(1, sizeof *r);
     arena_init(&r->arena);
     intern_init(&r->intern, &r->arena);
     symtab_init(&r->symtab);
+    r->top = &r->symtab;
 
     r->source = str_ndup(source, (size_t)source_len);
     r->source_len = source_len;
@@ -199,7 +285,16 @@ AnalysisResult *analyze(const char *source, int source_len, const char *filename
          * lexed fresh (it changes every keystroke); only the feed sources are
          * cached. */
         fns[0] = r->filename;
-        toks[0] = lex_one(r, r->source, r->filename, flags, flag_count, &tcs[0]);
+        if (script) {
+            /* A script indented as a whole is read at the left margin, as the
+             * session reads an input, and its tokens put back in their columns. */
+            int indent = session_common_indent(r->source);
+            const char *text = indent ? session_dedent(&r->arena, r->source, indent) : r->source;
+            toks[0] = lex_one(r, text, r->filename, flags, flag_count, &tcs[0]);
+            for (int i = 0; i < tcs[0]; i++) toks[0][i].col += indent;
+        } else {
+            toks[0] = lex_one(r, r->source, r->filename, flags, flag_count, &tcs[0]);
+        }
         uint64_t flags_sig = cache ? flags_signature(flags, flag_count) : 0;
         for (int i = 0; i < extra_count; i++) {
             const char *fn = arena_strdup(&r->arena, extra[i].filename,
@@ -211,7 +306,10 @@ AnalysisResult *analyze(const char *source, int source_len, const char *filename
                 : lex_one(r, extra[i].text, fn, flags, flag_count, &tcs[1 + i]);
         }
 
-        r->program = parse_files(toks, tcs, fns, nsrc, &r->arena, &r->intern);
+        /* A script is not one of the program's files: the loaded files are. */
+        int first = script ? 1 : 0;
+        r->program = parse_files(toks + first, tcs + first, fns + first, nsrc - first,
+                                 &r->arena, &r->intern);
 
         /* After the merge, diagnostics with no per-node filename default to the
          * primary document (stdlib is presumed clean and is filtered out). */
@@ -242,6 +340,15 @@ AnalysisResult *analyze(const char *source, int source_len, const char *filename
         if (diag_error_count() == 0) {
             mono_discover_transitive(&r->mono, &r->arena, &r->intern, &r->symtab);
             mono_finalize_types(&r->mono, &r->arena, &r->intern);
+        }
+        if (script) {
+            /* pass2 has run on the files, but the script's typed AST is ready
+             * only once its items are checked: an abort before then leaves
+             * nothing for the queries. */
+            pass2_ran = false;
+            summarize_loaded_errors(r, 0);
+            check_script(r, r->program, toks[0], tcs[0]);
+            pass2_ran = true;
         }
     } else {
         r->aborted = true;
@@ -291,11 +398,42 @@ AnalysisResult *analyze(const char *source, int source_len, const char *filename
     }
 
     r->typed = pass2_ran;
+    if (script) {
+        error_codes_set_append(false);
+        pass1_set_global_root(NULL);
+    }
 
     diag_set_abort_jmp(NULL);
     diag_set_sink(NULL, NULL);
     g_len_repr = saved_len_repr;
     return r;
+}
+
+AnalysisResult *analyze(const char *source, int source_len, const char *filename,
+                        const AnalysisSource *extra, int extra_count,
+                        const Flag *flags, int flag_count, int len_repr,
+                        LexCache *cache) {
+    return analyze_impl(source, source_len, filename, extra, extra_count, flags, flag_count,
+                        len_repr, cache, false);
+}
+
+AnalysisResult *analyze_script(const char *source, int source_len, const char *filename,
+                               const AnalysisSource *extra, int extra_count,
+                               const Flag *flags, int flag_count, int len_repr,
+                               LexCache *cache) {
+    return analyze_impl(source, source_len, filename, extra, extra_count, flags, flag_count,
+                        len_repr, cache, true);
+}
+
+SymbolTable *analysis_scope_at(AnalysisResult *r, int line, int col) {
+    if (r->unit_count == 0) return r->top;
+    SymbolTable *t = &r->symtab;
+    for (int i = 0; i < r->unit_count; i++) {
+        const ScriptUnit *u = &r->units[i];
+        if (u->line > line || (u->line == line && u->col >= col)) break;
+        t = u->table;
+    }
+    return t;
 }
 
 /* Reclaim everything an analysis allocated: the token arrays, diagnostics and
@@ -310,6 +448,11 @@ void analysis_free(AnalysisResult *r) {
 
     free(r->diags);
     free(r->source);
+    for (int i = 0; i < r->unit_count; i++) {
+        symtab_free(r->units[i].table);
+        free(r->units[i].table);
+    }
+    free(r->units);
     front_end_free(&r->symtab, &r->intern, &r->mono, &r->file_scopes, &r->arena);
     free(r);
 }

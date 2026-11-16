@@ -43,6 +43,15 @@ built-in language server (`fcc --lsp`) and interactive session
   Interactive Session* (also on the editor's context menu) and *FC: Start
   Interactive Session*. The session needs Linux x86-64.
 
+- **Scripts** — an `.fcx` file (an FC script, the input `fcc --interactive
+  script.fcx` enters) gets the same highlighting, diagnostics, hover,
+  completion and type annotations, checked as a session enters it: after the
+  `.fc` files beside it (or the program of the nearest `lsp.rsp`) and the
+  standard library, with each item seeing only the items above it, so a
+  name declared again shadows the earlier one. Every item's errors are shown,
+  not only the first. A `#!/usr/bin/env -S fcc --interactive` first line is a
+  comment, so a script can be made executable.
+
 By default the server merges the installed standard library and the open file's
 sibling `.fc` files into every analysis, so `import ... from std::...` resolves.
 Diagnostics are shown for every file in that analysis, open or not, except the

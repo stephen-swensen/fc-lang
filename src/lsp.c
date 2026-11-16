@@ -7,6 +7,7 @@
 #include "analyze.h"
 #include "ast.h"
 #include "pass1.h"
+#include "session.h"
 #include "types.h"
 #include "token.h"
 #include "version.h"
@@ -1074,7 +1075,7 @@ static Symbol *companion_of_type_sym(AnalysisResult *r, Symbol *ts) {
     const char *iname = intern_cstr(&r->intern, mangled_source_name(ts->name));
     return ts->parent
         ? symtab_lookup_kind(ts->parent->members, iname, DECL_MODULE)
-        : symtab_lookup_module(&r->symtab, iname, ts->ns_prefix);
+        : symtab_lookup_module(r->top, iname, ts->ns_prefix);
 }
 
 /* Run the position lookup against a document's (unit) analysis. */
@@ -1089,7 +1090,7 @@ static bool locate(LspServer *S, LspDoc *doc, const LineIndex *idx, int line0, i
     c.src = doc->text;
     c.idx = idx;
     c.file = doc->path;
-    c.symtab = &r->symtab;
+    c.symtab = analysis_scope_at(r, line1, col1);
     find_in_decls(r->program->decls, r->program->decl_count, &c);
     /* A type reference pass2 resolved by name without an expression (a written
      * annotation, a struct-literal type name) carries no companion; recover it
@@ -1193,6 +1194,13 @@ static char *find_lsp_rsp(const char *doc_path) {
 #endif
 }
 
+/* Whether `path` names an FC script (`.fcx`), which an interactive session
+ * enters as input after loading its files, rather than a file of a program. */
+static bool is_script_path(const char *path) {
+    size_t l = path ? strlen(path) : 0;
+    return l > 4 && strcmp(path + l - 4, ".fcx") == 0;
+}
+
 /* Collect sibling `.fc` files in the same directory as `doc_path` (excluding it).
  * Returns malloc'd path strings in a malloc'd array. Non-recursive on purpose:
  * recursing a workspace would pull in unrelated programs (test files, examples,
@@ -1273,12 +1281,22 @@ static bool rsp_claims_doc(const char *rsp_path, const char *doc_path) {
  * about the files the rsp does list (so the rsp's unit stays their only
  * report) and says why the document is outside the rsp's unit. Caller frees.
  *
+ * A script (`.fcx`) is a unit of its own, `X:<script>`: it is entered into a
+ * session after the files the session loads, which no other document's unit
+ * sees, and a script is not one of those files.
+ *
  * On Windows the rsp/sibling discovery is compiled out, so each document is its
  * own unit, keyed by its path. */
 static char *unit_key(LspDoc *doc) {
 #if defined(_WIN32)
     return str_sprintf("F:%s", doc->path);
 #else
+    if (is_script_path(doc->path)) {
+        char *c = canon_path(doc->path);
+        char *k = str_sprintf("X:%s", c);
+        free(c);
+        return k;
+    }
     const char *kind = "D";
     char *rsp = find_lsp_rsp(doc->path);
     if (rsp) {
@@ -1385,6 +1403,8 @@ static bool gather_rsp_sources(LspServer *S, LspDoc *doc, UnitSources *us) {
             /* The open document arrives as the primary source; never add it
              * again, and its live buffer must win over the on-disk copy. */
             if (strcmp(doc_real, in_real) == 0) { free(in_real); continue; }
+            /* A script is a session's input, not a file of the program. */
+            if (is_script_path(in_real)) { free(in_real); continue; }
             /* Match by canonical path: the rsp spells its inputs file-relative
              * (`../shared/lib.fc`) while the editor opens the file by its
              * resolved path, and a raw-spelling miss would feed the on-disk
@@ -1409,36 +1429,26 @@ static bool gather_rsp_sources(LspServer *S, LspDoc *doc, UnitSources *us) {
     return us->have_rsp;
 }
 
-/* The zero-config unit: host flags, the .fc files beside `doc`, and the stdlib
- * feed. */
-static void gather_heuristic_sources(LspServer *S, LspDoc *doc, UnitSources *us) {
-    platform_detect_flags(&us->flags, &us->flag_count, &us->flag_cap);
-
-    collect_sibling_fc(doc->path, &us->sibs, &us->sc, &us->scap);
-    for (int i = 0; i < us->sc; i++) {
-        LspDoc *od = store_find_by_path(&S->store, us->sibs[i]);
-        if (od == doc) continue;
-        add_member_source(us, od, us->sibs[i]);
-    }
-
-    /* stdlib feed. Drop any feed file that is the same source as the open
-     * document or a sibling, most commonly because Go To Definition opened a
-     * stdlib module the feed already provides. Analyzing that file twice would
-     * report spurious redefinition errors and waste an analysis.
-     *
-     * A feed entry is a duplicate if it matches a "have" entry by either:
-     *   - canonical absolute path (realpath): the same on-disk file however its
-     *     path was spelled or symlinked, including an open document with unsaved
-     *     edits (the path matches though the buffer differs from disk, and the
-     *     live buffer must win); or
-     *   - byte-identical content: a separate copy of the same source at a
-     *     different path (the repo's stdlib/data.fc while the feed resolves to
-     *     the installed /usr/local/share/.../data.fc). The content check compares
-     *     lengths first, so a full memcmp runs only for a same-length candidate.
-     * Two different files that merely share a basename (a project's own
-     * `data.fc` and the stdlib's) match neither key and are both kept; matching
-     * by basename would shadow `std::data`. */
-    int sib_n = us->n;                              /* siblings precede any feed entries */
+/* Add the stdlib feed to the unit's sources. Drop any feed file that is the
+ * same source as the open document or a source already added (a sibling, an
+ * lsp.rsp input), most commonly because Go To Definition opened a stdlib module
+ * the feed already provides. Analyzing that file twice would report spurious
+ * redefinition errors and waste an analysis.
+ *
+ * A feed entry is a duplicate if it matches a "have" entry by either:
+ *   - canonical absolute path (realpath): the same on-disk file however its
+ *     path was spelled or symlinked, including an open document with unsaved
+ *     edits (the path matches though the buffer differs from disk, and the
+ *     live buffer must win); or
+ *   - byte-identical content: a separate copy of the same source at a
+ *     different path (the repo's stdlib/data.fc while the feed resolves to
+ *     the installed /usr/local/share/.../data.fc). The content check compares
+ *     lengths first, so a full memcmp runs only for a same-length candidate.
+ * Two different files that merely share a basename (a project's own
+ * `data.fc` and the stdlib's) match neither key and are both kept; matching
+ * by basename would shadow `std::data`. */
+static void add_stdlib_feed(LspServer *S, LspDoc *doc, UnitSources *us) {
+    int sib_n = us->n;                              /* the sources added before the feed */
     int have_n = sib_n + 1;
     char       **have_path = xmalloc(sizeof *have_path * (size_t)have_n);
     const char **have_text = xmalloc(sizeof *have_text * (size_t)have_n);
@@ -1473,6 +1483,20 @@ static void gather_heuristic_sources(LspServer *S, LspDoc *doc, UnitSources *us)
     free(have_len);
 }
 
+/* The zero-config unit: host flags, the .fc files beside `doc`, and the stdlib
+ * feed. */
+static void gather_heuristic_sources(LspServer *S, LspDoc *doc, UnitSources *us) {
+    platform_detect_flags(&us->flags, &us->flag_count, &us->flag_cap);
+
+    collect_sibling_fc(doc->path, &us->sibs, &us->sc, &us->scap);
+    for (int i = 0; i < us->sc; i++) {
+        LspDoc *od = store_find_by_path(&S->store, us->sibs[i]);
+        if (od == doc) continue;
+        add_member_source(us, od, us->sibs[i]);
+    }
+    add_stdlib_feed(S, doc, us);
+}
+
 static void unit_sources_free(UnitSources *us) {
     for (int i = 0; i < us->db; i++) free(us->disk_bufs[i]);
     free(us->disk_bufs);
@@ -1499,7 +1523,10 @@ static void unit_sources_free(UnitSources *us) {
  *     sibling glob and no blanket stdlib feed, so the editor resolves names the
  *     same way `fcc @lsp.rsp` does on the CLI; or
  *   - with no lsp.rsp, the zero-config heuristic: the open file, its sibling
- *     .fc files (open-buffer text preferred over disk), and the stdlib feed. */
+ *     .fc files (open-buffer text preferred over disk), and the stdlib feed.
+ * A script (`.fcx`) is analyzed as a session enters it (analyze_script), after
+ * the same files, and the stdlib feed even with an lsp.rsp, since a session
+ * always loads the standard library. */
 static void analyze_unit(LspServer *S, UnitEntry *u, LspDoc *doc) {
     /* The previous fresh result is retired below, after the new analysis, so it
      * can be kept as last_good when the new one fails to type-check. */
@@ -1509,7 +1536,8 @@ static void analyze_unit(LspServer *S, UnitEntry *u, LspDoc *doc) {
     unit_free_files(u);
 
     UnitSources us = { .len_repr = FC_LEN_REPR_DEFAULT };
-    bool unlisted = strncmp(u->key, "U:", 2) == 0;
+    bool script = is_script_path(doc->path);
+    bool unlisted = !script && strncmp(u->key, "U:", 2) == 0;
     char *unlisting_rsp = NULL;
 #if !defined(_WIN32)
     if (unlisted) {
@@ -1519,8 +1547,15 @@ static void analyze_unit(LspServer *S, UnitEntry *u, LspDoc *doc) {
                             &u->not_reported_cap);
     }
 #endif
-    if (unlisted || !gather_rsp_sources(S, doc, &us))
+    if (script) {
+        /* What the session loads before the script: the program an lsp.rsp
+         * above it lists, else the .fc files beside it; and the standard
+         * library, which a session always loads. */
+        if (gather_rsp_sources(S, doc, &us)) add_stdlib_feed(S, doc, &us);
+        else gather_heuristic_sources(S, doc, &us);
+    } else if (unlisted || !gather_rsp_sources(S, doc, &us)) {
         gather_heuristic_sources(S, doc, &us);
+    }
 
     /* Record the unit's member set (canonical, so any spelling of a file matches):
      * every source this analysis merges. flush_dirty consults it so that editing
@@ -1531,8 +1566,9 @@ static void analyze_unit(LspServer *S, UnitEntry *u, LspDoc *doc) {
     for (int i = 0; i < us.n; i++)
         DA_APPEND(u->files, u->file_count, u->file_cap, canon_path(us.extra[i].filename));
 
-    u->result = analyze(doc->text, doc->text_len, doc->path, us.extra, us.n, us.flags,
-                        us.flag_count, us.len_repr, &S->lex_cache);
+    u->result = (script ? analyze_script : analyze)(doc->text, doc->text_len, doc->path,
+                                                    us.extra, us.n, us.flags, us.flag_count,
+                                                    us.len_repr, &S->lex_cache);
 
     /* An lsp.rsp above the unit's documents does not list them: say so on each
      * one, since they are analyzed with their directory rather than as the rsp
@@ -2677,10 +2713,10 @@ static bool nameset_add(NameSet *s, const char *name) {
  * a parent module's member table). Match by decl pointer to sidestep name/ns
  * ambiguity. */
 static Symbol *module_sym_for(SymbolTable *scope, const Decl *d) {
-    if (!scope) return NULL;
-    for (int i = 0; i < scope->count; i++)
-        if (scope->symbols[i].kind == DECL_MODULE && scope->symbols[i].decl == d)
-            return &scope->symbols[i];
+    for (SymbolTable *t = scope; t; t = t->outer)
+        for (int i = 0; i < t->count; i++)
+            if (t->symbols[i].kind == DECL_MODULE && t->symbols[i].decl == d)
+                return &t->symbols[i];
     return NULL;
 }
 
@@ -2848,11 +2884,12 @@ static bool ns_eq(const char *sym_ns, const char *ns) {
 }
 
 static Symbol *find_top_module(SymbolTable *st, TextRef name, const char *ns) {
-    for (int i = 0; i < st->count; i++) {
-        Symbol *s = &st->symbols[i];
-        if (s->kind != DECL_MODULE || !tr_eq_str(name, s->name)) continue;
-        if (ns_eq(s->ns_prefix, ns)) return s;
-    }
+    for (SymbolTable *t = st; t; t = t->outer)
+        for (int i = 0; i < t->count; i++) {
+            Symbol *s = &t->symbols[i];
+            if (s->kind != DECL_MODULE || !tr_eq_str(name, s->name)) continue;
+            if (ns_eq(s->ns_prefix, ns)) return s;
+        }
     return NULL;
 }
 
@@ -2871,11 +2908,11 @@ static Symbol *find_member_module(SymbolTable *members, TextRef name) {
  * whole-module import already in this scope; every further segment is a
  * module member of its predecessor. NULL when any part is unwritten or
  * unresolved. */
-static Symbol *resolve_from_text(AnalysisResult *r, ImportTable *scope_imports,
+static Symbol *resolve_from_text(SymbolTable *globals, ImportTable *scope_imports,
                                  const char *cur_ns, const FromText *f, int upto) {
     if (f->head.n == 0) return NULL;
     const char *ns = f->ns ? f->ns : cur_ns;
-    Symbol *mod = find_top_module(&r->symtab, f->head, ns);
+    Symbol *mod = find_top_module(globals, f->head, ns);
     if (!mod && scope_imports) {
         for (int i = 0; i < scope_imports->count; i++) {
             ImportRef *ref = &scope_imports->entries[i];
@@ -2939,32 +2976,36 @@ static ImportTable *file_imports_for(AnalysisResult *r, const char *file) {
  * namespace). Paths are stored mangled (`acme::graphics` as `acme__graphics`), so
  * a segment runs to the next `__`. */
 static void emit_ns_segments(Arena *a, JsonValue *items, TextSet *seen,
-                             SymbolTable *st, const char *prefix) {
+                             SymbolTable *globals, const char *prefix) {
     size_t plen = prefix ? strlen(prefix) : 0;
-    for (int i = 0; i < st->count; i++) {
-        const char *ns = st->symbols[i].ns_prefix;
-        if (!ns) continue;
-        const char *seg = ns;
-        if (prefix) {
-            if (strncmp(ns, prefix, plen) != 0 || ns[plen] != '_' || ns[plen + 1] != '_')
-                continue;
-            seg = ns + plen + 2;
+    for (SymbolTable *st = globals; st; st = st->outer) {
+        for (int i = 0; i < st->count; i++) {
+            const char *ns = st->symbols[i].ns_prefix;
+            if (!ns) continue;
+            const char *seg = ns;
+            if (prefix) {
+                if (strncmp(ns, prefix, plen) != 0 || ns[plen] != '_' || ns[plen + 1] != '_')
+                    continue;
+                seg = ns + plen + 2;
+            }
+            const char *end = strstr(seg, "__");
+            TextRef t = { seg, end ? (int)(end - seg) : (int)strlen(seg) };
+            if (t.n == 0 || !tset_add(seen, t)) continue;
+            add_item(a, items, arena_sprintf(a, "%.*s", t.n, t.s), CIK_MODULE, "namespace");
         }
-        const char *end = strstr(seg, "__");
-        TextRef t = { seg, end ? (int)(end - seg) : (int)strlen(seg) };
-        if (t.n == 0 || !tset_add(seen, t)) continue;
-        add_item(a, items, arena_sprintf(a, "%.*s", t.n, t.s), CIK_MODULE, "namespace");
     }
 }
 
 static void emit_modules_in_ns(Arena *a, JsonValue *items, TextSet *seen,
-                               SymbolTable *st, const char *ns) {
-    for (int i = 0; i < st->count; i++) {
-        Symbol *s = &st->symbols[i];
-        if (s->kind != DECL_MODULE || s->is_private || !s->name) continue;
-        if (!ns_eq(s->ns_prefix, ns)) continue;
-        if (!tset_add(seen, tr_of(s->name))) continue;
-        add_item(a, items, s->name, CIK_MODULE, NULL);
+                               SymbolTable *globals, const char *ns) {
+    for (SymbolTable *st = globals; st; st = st->outer) {
+        for (int i = 0; i < st->count; i++) {
+            Symbol *s = &st->symbols[i];
+            if (s->kind != DECL_MODULE || s->is_private || !s->name) continue;
+            if (!ns_eq(s->ns_prefix, ns)) continue;
+            if (!tset_add(seen, tr_of(s->name))) continue;
+            add_item(a, items, s->name, CIK_MODULE, NULL);
+        }
     }
 }
 
@@ -3012,16 +3053,18 @@ static void emit_module_import_names(Arena *a, JsonValue *items, TextSet *used,
  * symbol rather than a member: a module, struct, union or enum (a companion
  * pair is two symbols of one name, hence the dedup). */
 static void emit_ns_import_names(Arena *a, JsonValue *items, TextSet *used,
-                                 SymbolTable *st, const char *ns) {
-    for (int i = 0; i < st->count; i++) {
-        Symbol *s = &st->symbols[i];
-        if (s->is_private || !s->name) continue;
-        if (s->kind != DECL_MODULE && s->kind != DECL_STRUCT &&
-            s->kind != DECL_UNION && s->kind != DECL_ENUM) continue;
-        if (!ns_eq(s->ns_prefix, ns)) continue;
-        if (sym_is_mangled_type_twin(s)) continue;
-        if (!tset_add(used, tr_of(s->name))) continue;
-        add_item(a, items, s->name, sym_kind_to_cik(s), NULL);
+                                 SymbolTable *globals, const char *ns) {
+    for (SymbolTable *st = globals; st; st = st->outer) {
+        for (int i = 0; i < st->count; i++) {
+            Symbol *s = &st->symbols[i];
+            if (s->is_private || !s->name) continue;
+            if (s->kind != DECL_MODULE && s->kind != DECL_STRUCT &&
+                s->kind != DECL_UNION && s->kind != DECL_ENUM) continue;
+            if (!ns_eq(s->ns_prefix, ns)) continue;
+            if (sym_is_mangled_type_twin(s)) continue;
+            if (!tset_add(used, tr_of(s->name))) continue;
+            add_item(a, items, s->name, sym_kind_to_cik(s), NULL);
+        }
     }
 }
 
@@ -3090,10 +3133,12 @@ static bool complete_import(LspServer *S, LspDoc *doc, const LineIndex *idx,
 
     AnalysisResult *r = query_result(S, doc);
     if (!r) return true;
+    /* The import's own line is not yet in scope (a script's earlier items are). */
+    SymbolTable *globals = analysis_scope_at(r, line1, 1);
 
     Symbol *encl = r->program
         ? enclosing_module_at(r->program->decls, r->program->decl_count,
-                              &r->symtab, doc->path, line1)
+                              globals, doc->path, line1)
         : NULL;
     const char *cur_ns = encl ? encl->ns_prefix : file_ns_at(r, doc->path, line1);
     ImportTable *scope_imports = encl ? encl->imports
@@ -3112,7 +3157,7 @@ static bool complete_import(LspServer *S, LspDoc *doc, const LineIndex *idx,
             /* `from head[.seg...].`: the nested modules of what precedes it. */
             FromText f;
             from_text_parse(txt + from_end, txt + (q - 1), &f);
-            Symbol *mod = resolve_from_text(r, scope_imports, cur_ns, &f,
+            Symbol *mod = resolve_from_text(globals, scope_imports, cur_ns, &f,
                                             f.seg_count);
             if (mod) emit_nested_modules(a, items, &seen, mod);
             from_text_free(&f);
@@ -3122,15 +3167,15 @@ static bool complete_import(LspServer *S, LspDoc *doc, const LineIndex *idx,
              * a namespace rather than the last part reading as a head. */
             FromText f;
             from_text_parse(txt + from_end, txt + q, &f);
-            emit_modules_in_ns(a, items, &seen, &r->symtab, f.ns);
-            emit_ns_segments(a, items, &seen, &r->symtab, f.ns);
+            emit_modules_in_ns(a, items, &seen, globals, f.ns);
+            emit_ns_segments(a, items, &seen, globals, f.ns);
             from_text_free(&f);
         } else {
             /* The head: modules visible where pass1 looks one up, plus the
              * namespaces a `::` path may start with. */
-            emit_modules_in_ns(a, items, &seen, &r->symtab, cur_ns);
+            emit_modules_in_ns(a, items, &seen, globals, cur_ns);
             emit_import_modules(a, items, &seen, scope_imports);
-            emit_ns_segments(a, items, &seen, &r->symtab, NULL);
+            emit_ns_segments(a, items, &seen, globals, NULL);
         }
         free(seen.v);
         return true;
@@ -3162,11 +3207,11 @@ static bool complete_import(LspServer *S, LspDoc *doc, const LineIndex *idx,
         FromText f;
         from_text_parse(txt + from_end, txt + le, &f);
         if (f.head.n) {
-            Symbol *mod = resolve_from_text(r, scope_imports, cur_ns, &f,
+            Symbol *mod = resolve_from_text(globals, scope_imports, cur_ns, &f,
                                             f.seg_count);
             if (mod) emit_module_import_names(a, items, &seen, mod);
         } else if (f.ns) {
-            emit_ns_import_names(a, items, &seen, &r->symtab, f.ns);
+            emit_ns_import_names(a, items, &seen, globals, f.ns);
         }
         from_text_free(&f);
     }
@@ -3252,11 +3297,14 @@ static void handle_completion(LspServer *S, JsonValue *id, JsonValue *params) {
     AnalysisResult *r = query_result(S, doc);
     if (r) {
         NameSet seen = {0};
+        /* The top-level names: a script's are those of the items before the
+         * cursor, the newest declaration of a name first. */
+        SymbolTable *globals = analysis_scope_at(r, line1, col1);
 
         /* In-scope module members / imports / function locals (innermost-first). */
         if (r->program)
             complete_scope(a, items, &seen, r->program->decls,
-                           r->program->decl_count, &r->symtab, doc->path, line1);
+                           r->program->decl_count, globals, doc->path, line1);
 
         /* File-level imports visible to this file. */
         for (int i = 0; i < r->file_scopes.count; i++) {
@@ -3267,15 +3315,16 @@ static void handle_completion(LspServer *S, JsonValue *id, JsonValue *params) {
         }
 
         /* Top-level (global) declarations. */
-        SymbolTable *st = &r->symtab;
-        for (int i = 0; i < st->count; i++) {
-            if (st->symbols[i].is_private) continue;
-            if (!st->symbols[i].name) continue;
-            if (sym_is_mangled_type_twin(&st->symbols[i])) continue;
-            if (!nameset_add(&seen, st->symbols[i].name)) continue;
-            add_item(a, items, st->symbols[i].name, sym_kind_to_cik(&st->symbols[i]),
-                     st->symbols[i].type ? dup_type_name(a, st->symbols[i].type)
-                                         : NULL);
+        for (SymbolTable *st = globals; st; st = st->outer) {
+            for (int i = 0; i < st->count; i++) {
+                Symbol *sym = &st->symbols[i];
+                if (sym->is_private || !sym->name) continue;
+                if (sym_is_mangled_type_twin(sym)) continue;
+                if (strcmp(sym->name, SESSION_DESTRUCTURED) == 0) continue;
+                if (!nameset_add(&seen, sym->name)) continue;
+                add_item(a, items, sym->name, sym_kind_to_cik(sym),
+                         sym->type ? dup_type_name(a, sym->type) : NULL);
+            }
         }
         free(seen.names);
     }

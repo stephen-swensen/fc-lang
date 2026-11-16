@@ -14,7 +14,7 @@
       {
         "id": "fc",
         "aliases": ["FC", "fc"],
-        "extensions": [".fc"],
+        "extensions": [".fc", ".fcx"],
         "configuration": "./language-configuration.json"
       }
     ],

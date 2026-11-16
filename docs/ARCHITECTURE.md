@@ -90,8 +90,9 @@ step 8 only when pass2 reported nothing, as here; see
 | `elflink.c/h` | The native backend's linker: the object, the command line's objects, archives and shared libraries, then libm and libc, become a position-independent executable for glibc. See [Native backend](#native-backend). |
 | `diag.c/h` | Error reporting. In server mode it reports to a sink and turns a fatal error into a `longjmp`. |
 | `common.c/h` | The arena allocator; the `xmalloc`/`xcalloc`/`xrealloc` wrappers, which exit on out-of-memory; growable arrays (`DA_APPEND`); a string-keyed hash map (`HMap`); exact-size string builders; the intern table (the parser interns every name, so names compare by pointer); file reading; name helpers shared by several passes (`c_safe_ident`, `is_mangled_root_name`, `mangled_source_name`, `ns_display`); string-literal decoding and the one escape table (`simple_escape_byte`); the one format-spec reader and conversion table (`interp_spec_scan`, `interp_conv_class`), shared by the lexer, facts and codegen; and `g_len_repr`, the `--len-repr` setting. |
-| `analyze.c/h` | The non-fatal front end used by the language server. |
+| `analyze.c/h` | The non-fatal front end used by the language server, for a program's files (`analyze`) and for a script (`analyze_script`). |
 | `lsp.c/h`, `json.c/h` | The language server and its JSON-RPC value model. |
+| `session.c/h` | The interactive session's front end: an input's items entered as units, and each unit checked against the ones before it. The session and the language server's script analysis both run it. |
 | `repl.c/h` | The interactive session (`--interactive`): each input's items compiled one by one against the session so far, linked in memory, and run in a process that keeps the running program. See [Interactive session](#interactive-session). |
 | `lineedit.c/h` | The session's line editor: raw-mode editing, history, bracketed paste. |
 | `builtin_docs.inc` | Hover documentation for built-in intrinsics (user-facing markdown). |
@@ -103,7 +104,8 @@ step 8 only when pass2 reported nothing, as here; see
 ### Lexer
 
 The lexer scans the source, then runs a layout pass that converts indentation
-into block tokens. Tabs are a compile error. Every lexical error (a tab, an
+into block tokens. A `#!` first line is skipped as a comment, so a script can
+be run as a program. Tabs are a compile error. Every lexical error (a tab, an
 unterminated string or comment, inconsistent indentation, a bad `#if`) is
 fatal: it calls `diag_fatal`, which exits in the CLI and aborts the analysis
 in the server. The only other fatal errors are I/O failures in the driver,
@@ -614,6 +616,21 @@ blank the rest of the file), and it never runs codegen, so an error only
 codegen reports never reaches the editor. It does not require a `main`, so
 library files can be analyzed on their own.
 
+`analyze_script()` analyzes an `.fcx` script as a session enters it. The
+unit's other sources are the files a session loads first, checked as one
+program as `analyze()` checks one; the script is not one of them. Then the
+script is parsed as one input (`parse_session_input`) and each item is
+entered and checked as a unit (`session_entered_items`,
+`session_check_unit`), the code the session runs before compiling a unit.
+Where the session stops at an input's first error, the analysis goes on, so
+every item is checked; a unit with an error stays chained, so its names
+exist for the items after it. The loaded files' diagnostics are replaced by
+one on the script's first line saying the session would not start: they
+are those files' own units' to report. For the queries, the result's
+`program` holds the loaded files' declarations followed by the script's
+items as written (a statement as an unnamed `let`), its `units` the units'
+tables in order with where each item begins, and `top` the newest table.
+
 Unchanged feed files are not re-lexed on every keystroke: a session-scoped lex
 cache keeps their tokens, keyed by path, content hash and flag set.
 
@@ -640,6 +657,11 @@ were opened in:
   directory rule, in a unit of its own, and gets one diagnostic saying the
   rsp does not list it. That unit reports nothing about the files the rsp
   does list, so their diagnostics come only from the rsp's unit.
+- **A script (`.fcx`).** A unit of its own, `X:<script>`, analyzed by
+  `analyze_script` after the files the rules above would give it (the
+  lsp.rsp's inputs, else its directory's `.fc` files) and the standard
+  library, which a session always loads. An `.fcx` an lsp.rsp lists is never
+  one of its program's files.
 
 An open buffer always wins over its file on disk, however an `lsp.rsp` spells
 the path (documents are matched by canonical path, `store_find_by_path`).
@@ -672,7 +694,10 @@ typed AST. Because pass2 records resolved symbols and definition locations on
 the nodes, most queries are a position lookup followed by reading what pass2
 stored. Completion is scope-aware (`complete_scope`), handles member access
 (`complete_members`), and treats an `import` statement as its own context
-(`complete_import`). Built-in intrinsics have no declaration to read, so their
+(`complete_import`). In a script, the top-level names in scope at a position
+are those of the units whose items begin before it (`analysis_scope_at`):
+completion walks that table's chain, newest first, so a name declared again
+is offered with its newest type. Built-in intrinsics have no declaration to read, so their
 hover text comes from `builtin_docs.inc`.
 
 The AST records a location for each node but not for every token in it, so
@@ -707,7 +732,10 @@ running program accumulates the units' code.
 
 `parse_session_input` reads an input as items: declarations, as at the top of
 a file, and statements, as in a function body. Each item becomes a little
-program of top-level declarations (`compile_unit`):
+program of top-level declarations, built and checked by the session's front
+end in `src/session.c` (`session_entered_items`, `session_check_unit`), which
+the language server's script analysis also runs; `compile_unit` then
+compiles it:
 
 - a `let` is itself, marked `is_session`; one that does not bind a function is
   a session binding, a global whose initializer may be any expression (pass2
@@ -715,9 +743,9 @@ program of top-level declarations (`compile_unit`):
   own name);
 - a statement is a `let it = <statement>` marked `is_session_stmt`, which may
   be `void` (then the unit's table drops `it`, so nothing is bound);
-- a destructuring `let` is several items (`entered_items`): a hidden session
-  binding of `{ let <pattern> = <init>; { a, b } }`, the bound names as a
-  tuple, then a `let` per name taking it out of that tuple. The pattern is
+- a destructuring `let` is several items (`session_entered_items`): a hidden
+  session binding of `{ let <pattern> = <init>; { a, b } }`, the bound names
+  as a tuple, then a `let` per name taking it out of that tuple. The pattern is
   checked once, where the user wrote it, and each name is a session binding
   of its own. The units remember their item, so a failure undoes all of them;
   `let _ = v`, which binds nothing, is the statement `{ let _ = v }`;
@@ -726,9 +754,9 @@ program of top-level declarations (`compile_unit`):
 Before an input is parsed, `run_input` takes a `#line N "file"` off its head
 (the form an editor sends a selection in) and lexes the rest as that file's
 lines from N. An input indented as a whole is lexed with the common
-indentation removed (`common_indent`, `dedent`), then its tokens' columns are
-put back: the layout pass works from columns, and the parser never reads
-them. For an input from a file, the session reads the names the file
+indentation removed (`session_common_indent`, `session_dedent`), then its
+tokens' columns are put back: the layout pass works from columns, and the
+parser never reads them. For an input from a file, the session reads the names the file
 declares at its left margin (`read_file_decls`) and prints the input's
 diagnostics through a sink (`from_file_diag`) that turns an undefined name
 the file declares into "not defined in this session yet", with its line.

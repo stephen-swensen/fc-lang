@@ -12,7 +12,7 @@
  *   - any other `let` is a session binding, a global whose initializer runs
  *     when the unit runs (Decl.let.is_session);
  *   - a destructuring `let` is entered as a unit for each name it binds,
- *     after a hidden one that holds the value (entered_items);
+ *     after a hidden one that holds the value (session_entered_items);
  *   - any other statement is a session binding named `it`, which binds
  *     nothing when the statement yields no value (is_session_stmt);
  *   - a type, module, error group or import is as at the top of a file.
@@ -62,6 +62,7 @@ int repl_main(const CompileArgs *ca) {
 #include "parser.h"
 #include "pass1.h"
 #include "pass2.h"
+#include "session.h"
 #include "types.h"
 #include "version.h"
 #include "x86gen.h"
@@ -92,12 +93,10 @@ typedef struct {
     InternTable intern;
     MonoTable mono;
     FileImportScopes scopes;
-    int session_scope;          /* the inputs' import scope in `scopes`, -1 before one */
-    SymbolTable *top;           /* the newest unit's table */
+    SessionFront front;         /* the units' front end (session.h), over the tables above */
+    int gn_cap;                 /* front.gnames' capacity */
     Decl **env;                 /* every top-level declaration so far */
     int env_n, env_cap;
-    const char **gnames;        /* the generic declaration names so far */
-    int gn_n, gn_cap;
     const Flag *flags;
     int flag_count;
     const char *const *include_dirs;
@@ -149,13 +148,13 @@ typedef struct {
 static Session S;
 
 static ImportTable *session_imports(void) {
-    return S.session_scope < 0 ? NULL : &S.scopes.scopes[S.session_scope].imports;
+    return S.front.scope < 0 ? NULL : &S.scopes.scopes[S.front.scope].imports;
 }
 
 static Mark mark_session(void) {
     ImportTable *imp = session_imports();
-    return (Mark){ S.top, S.env_n, imp ? imp->count : 0, S.mono.count, error_code_count(),
-                   S.gn_n, S.undo_n, S.region_used };
+    return (Mark){ S.front.top, S.env_n, imp ? imp->count : 0, S.mono.count, error_code_count(),
+                   S.front.gn_n, S.undo_n, S.region_used };
 }
 
 /* Undo the front end's record of what came after `m`: the declarations, and
@@ -163,7 +162,7 @@ static Mark mark_session(void) {
  * the generic instances their statements registered may still point into
  * them. */
 static void undo_declarations(const Mark *m) {
-    S.top = m->top;
+    S.front.top = m->top;
     S.env_n = m->env_n;
     ImportTable *imp = session_imports();
     if (imp && imp->count > m->imports) imp->count = m->imports;
@@ -176,7 +175,7 @@ static void undo_input(const Mark *m) {
     S.mono.count = m->mono;
     S.mono.walking = 0;     /* an error can end discovery mid-walk */
     error_codes_truncate(m->errors);
-    S.gn_n = m->gn_n;
+    S.front.gn_n = m->gn_n;
     while (S.undo_n > m->undo_n) {
         S.undo_n--;
         const char *name = S.undo[S.undo_n].name;
@@ -205,28 +204,6 @@ static void units_free(Units *us) {
  * Compiling a unit
  * ================================================================ */
 
-/* The hidden session binding that holds what a destructuring `let` takes
- * apart (entered_items). No name in a program may have a `__`, so none can
- * refer to it. */
-#define DESTRUCTURED "destructured__value"
-
-/* A `return` at the prompt ends the session with its exit code, so it must
- * have one, an i32, as main's does. Lambda bodies have their own. */
-static void check_prompt_return(Expr *e, void *ctx) {
-    (void)ctx;
-    if (e->kind == EXPR_FUNC) return;
-    if (e->kind == EXPR_RETURN) {
-        Expr *v = e->return_expr.value;
-        if (!v)
-            diag_error(e->loc, "a return at the prompt ends the session and needs its exit "
-                       "code: return 0");
-        else if (v->type && !type_is_error(v->type) && !type_eq(v->type, type_int32()))
-            diag_error(v->loc, "a return at the prompt ends the session with an i32 exit "
-                       "code, not %s", type_name(v->type));
-    }
-    expr_for_each_child(e, check_prompt_return, NULL);
-}
-
 /* What the session shows once the unit has run: each declaration's kind and
  * name, a function's type; the value of a binding is shown by the holder. */
 static void describe_unit(Unit *u, Decl **decls, int n) {
@@ -237,7 +214,7 @@ static void describe_unit(Unit *u, Decl **decls, int n) {
         case DECL_LET: {
             Type *t = d->let.resolved_type;
             if (!t || t->kind == TYPE_VOID || t->kind == TYPE_NEVER) break;
-            if (d->let.name == intern_cstr(&S.intern, DESTRUCTURED)) break;
+            if (d->let.name == intern_cstr(&S.intern, SESSION_DESTRUCTURED)) break;
             if (decl_is_function(d) || t->kind == TYPE_FUNC || !u->desc) {
                 after = str_appendf(after, "val %s: %s\n", d->let.name, type_name(t));
             } else {
@@ -269,227 +246,20 @@ static void describe_unit(Unit *u, Decl **decls, int n) {
     u->after = after;
 }
 
-static void *new_node(size_t size) {
-    void *p = arena_alloc(&S.arena, size);
-    memset(p, 0, size);
-    return p;
-}
-
-static Expr *new_expr(ExprKind kind, SrcLoc loc) {
-    Expr *e = new_node(sizeof *e);
-    e->kind = kind;
-    e->loc = loc;
-    return e;
-}
-
-static Expr *new_ident(const char *name, SrcLoc loc) {
-    Expr *e = new_expr(EXPR_IDENT, loc);
-    e->ident.name = name;
-    return e;
-}
-
-/* `{ let <pattern> = ...; value }` */
-static Expr *new_destructure(Expr *let, Expr *value) {
-    Expr *b = new_expr(EXPR_BLOCK, let->loc);
-    b->block.stmts = new_node(2 * sizeof(Expr *));
-    b->block.stmts[0] = let;
-    b->block.stmts[1] = value;
-    b->block.count = 2;
-    return b;
-}
-
-static Decl *new_session_let(const char *name, bool is_mut, Expr *init, SrcLoc loc) {
-    Decl *d = new_node(sizeof *d);
-    d->kind = DECL_LET;
-    d->loc = loc;
-    d->let.name = name;
-    d->let.is_mut = is_mut;
-    d->let.init = init;
-    return d;
-}
-
-static SessionItem session_let_item(Decl *d) {
-    Decl **decls = new_node(sizeof(Decl *));
-    decls[0] = d;
-    return (SessionItem){ .decls = decls, .decl_count = 1 };
-}
-
-/* The names a destructuring pattern binds, in order. Only the patterns a
- * destructuring `let` takes have names in them; the others are errors, which
- * checking the `let` reports. */
-static void pattern_names(Pattern *p, Pattern ***out, int *n, int *cap) {
-    switch (p->kind) {
-    case PAT_BINDING:
-        DA_APPEND(*out, *n, *cap, p);
-        break;
-    case PAT_TUPLE:
-        for (int i = 0; i < p->tuple_pat.pattern_count; i++)
-            pattern_names(p->tuple_pat.patterns[i], out, n, cap);
-        break;
-    case PAT_STRUCT:
-        for (int i = 0; i < p->struc.field_count; i++)
-            pattern_names(p->struc.fields[i].pattern, out, n, cap);
-        break;
-    default:
-        break;
-    }
-}
-
-/* The items an item of the input is entered as: itself, unless it is a
- * destructuring `let`, which binds each of its names as a session binding.
- * `let {q, r} = v` is entered as a hidden binding of
- * `{ let {q, r} = v; {q, r} }`, its names as a tuple, then as `let q` and
- * `let r`, each taking its name out of that tuple. So the pattern is checked
- * once, as written, and each name is shown as it is bound. With one name no
- * tuple is needed (`let q = { let {q, _} = v; q }`), and one that binds none
- * is a statement. So is `let _ = v`, which binds nothing either: it is
- * entered as `{ let _ = v }`. */
-static SessionItem *entered_items(SessionItem *item, int *n) {
-    *n = 1;
-    if (item->decl_count == 1 && decl_binds_nothing(item->decls[0])) {
-        Decl *d = item->decls[0];
-        Expr *let = new_expr(EXPR_LET, d->loc);
-        let->let_expr.let_name = d->let.name;
-        let->let_expr.let_is_mut = d->let.is_mut;
-        let->let_expr.let_init = d->let.init;
-        Expr *b = new_expr(EXPR_BLOCK, d->loc);
-        b->block.stmts = new_node(sizeof(Expr *));
-        b->block.stmts[0] = let;
-        b->block.count = 1;
-        SessionItem *out = new_node(sizeof *out);
-        out->stmt = b;
-        return out;
-    }
-    Expr *e = item->stmt;
-    if (!e || e->kind != EXPR_LET_DESTRUCT) return item;
-    Pattern **names = NULL;
-    int count = 0, cap = 0;
-    pattern_names(e->let_destruct.pattern, &names, &count, &cap);
-    SessionItem *out = new_node((size_t)(count + 1) * sizeof *out);
-    bool mut = e->let_destruct.is_mut;
-    if (count == 0) {
-        out[0].stmt = e;
-    } else if (count == 1) {
-        const char *name = names[0]->binding.name;
-        out[0] = session_let_item(new_session_let(
-            name, mut, new_destructure(e, new_ident(name, names[0]->loc)), e->loc));
-    } else {
-        const char *hidden = intern_cstr(&S.intern, DESTRUCTURED);
-        Expr *tuple = new_expr(EXPR_TUPLE_LIT, e->loc);
-        tuple->tuple_lit.elems = new_node((size_t)count * sizeof(Expr *));
-        tuple->tuple_lit.elem_count = count;
-        for (int i = 0; i < count; i++)
-            tuple->tuple_lit.elems[i] = new_ident(names[i]->binding.name, names[i]->loc);
-        out[0] = session_let_item(new_session_let(hidden, false, new_destructure(e, tuple),
-                                                  e->loc));
-        for (int i = 0; i < count; i++) {
-            const char *name = names[i]->binding.name;
-            SrcLoc loc = names[i]->loc;
-            Pattern *take = new_node(sizeof *take);
-            take->kind = PAT_TUPLE;
-            take->loc = loc;
-            take->tuple_pat.patterns = new_node((size_t)count * sizeof(Pattern *));
-            take->tuple_pat.pattern_count = count;
-            for (int j = 0; j < count; j++) {
-                Pattern *p = new_node(sizeof *p);
-                p->loc = loc;
-                p->kind = i == j ? PAT_BINDING : PAT_WILDCARD;
-                if (i == j) p->binding.name = name;
-                take->tuple_pat.patterns[j] = p;
-            }
-            Expr *let = new_expr(EXPR_LET_DESTRUCT, loc);
-            let->let_destruct.pattern = take;
-            let->let_destruct.init = new_ident(hidden, loc);
-            out[i + 1] = session_let_item(new_session_let(
-                name, mut, new_destructure(let, new_ident(name, loc)), loc));
-        }
-        *n = count + 1;
-    }
-    free(names);
-    return out;
-}
-
-/* The declarations a unit holds: an item's own, or for a statement a
- * binding of it (`it`). NULL after reporting an item the prompt does not
- * take. */
-static Decl **unit_decls(SessionItem *item, int *n) {
-    if (!item->stmt) {
-        for (int i = 0; i < item->decl_count; i++) {
-            Decl *d = item->decls[i];
-            if (d->kind == DECL_NAMESPACE) {
-                diag_error(d->loc, "a namespace declaration is not allowed at the prompt; "
-                           "load a file that declares one");
-                return NULL;
-            }
-        }
-        *n = item->decl_count;
-        return item->decls;
-    }
-    Expr *e = item->stmt;
-    if (e->kind == EXPR_DEFER) {
-        diag_error(e->loc, "defer is not allowed at the prompt: the session has no end "
-                   "for it to run at");
-        return NULL;
-    }
-    Decl *d = new_session_let(intern_cstr(&S.intern, "it"), false, e, e->loc);
-    d->let.is_session_stmt = true;
-    Decl **decls = new_node(sizeof(Decl *));
-    decls[0] = d;
-    *n = 1;
-    return decls;
-}
-
 /* Type-check and compile one item. False after reporting an error. */
 static bool compile_unit(SessionItem *item, const char *filename, Unit *u) {
     memset(u, 0, sizeof *u);
     u->mark = mark_session();
-    int n = 0;
-    Decl **decls = unit_decls(item, &n);
-    if (!decls) return false;
+    SessionUnit su;
+    bool checked = session_check_unit(&S.front, item, filename, &su);
+    u->table = su.table;
+    if (!checked) return false;
+    Decl **decls = su.decls;
+    int n = su.n;
+    Program *prog = su.prog;
+    SymbolTable *t = su.table;
+    int id = su.id, mono0 = su.mono_first;
 
-    int id = S.next_unit++;
-    const char *root = intern_sprintf(&S.intern, "fc__%d", id);
-    for (int i = 0; i < n; i++) {
-        Decl *d = decls[i];
-        if (d->kind != DECL_LET) continue;
-        d->let.is_session = true;
-        d->let.codegen_name = intern_sprintf(&S.intern, "%s__%s", root, d->let.name);
-    }
-    Program *prog = arena_alloc(&S.arena, sizeof(Program));
-    prog->decls = decls;
-    prog->decl_count = n;
-    prog->generic_names = S.gnames;
-    prog->generic_name_count = S.gn_n;
-
-    SymbolTable *t = xcalloc(1, sizeof *t);
-    t->outer = S.top;
-    S.top = t;
-    u->table = t;
-    /* The inputs share one import scope, whichever file they came from. */
-    if (S.session_scope < 0) {
-        FileImportScope scope = { .filename = filename };
-        DA_APPEND(S.scopes.scopes, S.scopes.count, S.scopes.capacity, scope);
-        S.session_scope = S.scopes.count - 1;
-    }
-    S.scopes.scopes[S.session_scope].filename = filename;
-
-    int mono0 = S.mono.count;
-    pass1_set_global_root(root);
-    pass1_collect(prog, t, &S.intern, &S.scopes, false);
-    pass2_check(prog, t, &S.intern, &S.mono, &S.scopes, &S.arena);
-    for (int i = 0; i < n; i++)
-        if (decls[i]->kind == DECL_LET && decls[i]->let.init && !decl_is_function(decls[i]))
-            check_prompt_return(decls[i]->let.init, NULL);
-    if (diag_error_count() > 0) return false;
-    mono_discover_transitive_from(&S.mono, mono0, &S.arena, &S.intern, t);
-    mono_finalize_types_from(&S.mono, mono0, &S.arena, &S.intern);
-    if (diag_error_count() > 0) return false;
-
-    /* A statement that yields no value binds nothing. */
-    if (item->stmt) {
-        Type *st = decls[0]->let.resolved_type;
-        if (st->kind == TYPE_VOID || st->kind == TYPE_NEVER) t->count = 0;
-    }
     for (int i = 0; i < n; i++) DA_APPEND(S.env, S.env_n, S.env_cap, decls[i]);
 
     u->runner = intern_sprintf(&S.intern, "fc_run_%d", id);
@@ -1196,35 +966,6 @@ static bool take_line_directive(const char **src, const char **file, int *line) 
     return true;
 }
 
-/* The indentation every line of an input has, its blank lines aside: an
- * input copied from inside a function is read as if it were at the left
- * margin. */
-static int common_indent(const char *s) {
-    int least = -1;
-    while (*s) {
-        int n = 0;
-        while (s[n] == ' ') n++;
-        if (s[n] && s[n] != '\n' && s[n] != '\r' && (least < 0 || n < least)) least = n;
-        const char *nl = strchr(s, '\n');
-        if (!nl) break;
-        s = nl + 1;
-    }
-    return least < 0 ? 0 : least;
-}
-
-/* `s` with the first `k` columns of each line dropped (a blank line may have
- * fewer), in the session's arena: tokens point into it. */
-static const char *dedent(const char *s, int k) {
-    char *out = arena_alloc(&S.arena, strlen(s) + 1), *w = out;
-    while (*s) {
-        for (int i = 0; i < k && *s == ' '; i++) s++;
-        while (*s && *s != '\n') *w++ = *s++;
-        if (*s) *w++ = *s++;
-    }
-    *w = 0;
-    return out;
-}
-
 /* The top-level declarations of the file an input came from (#line), so
  * that a name it uses but the session does not have yet is shown where the
  * file declares it. */
@@ -1325,21 +1066,23 @@ static RunResult run_lines(const char *src, const char *filename, int first_line
     diag_set_filename(filename);
     /* An input indented as a whole is lexed at the left margin, and its
      * tokens put back in the columns they were typed in. */
-    int indent = common_indent(src);
+    int indent = session_common_indent(src);
     Lexer lexer = { 0 };
     int count = 0;
-    lexer_init(&lexer, indent ? dedent(src, indent) : src, &S.intern, S.flags, S.flag_count);
+    lexer_init(&lexer, indent ? session_dedent(&S.arena, src, indent) : src, &S.intern, S.flags,
+               S.flag_count);
     lexer.line = lexer.start_line = first_line;
     Token *tokens = lexer_tokenize(&lexer, &count);
     for (int i = 0; i < count; i++) tokens[i].col += indent;
-    parser_collect_generic_names(tokens, count, &S.intern, &S.gnames, &S.gn_n, &S.gn_cap);
+    parser_collect_generic_names(tokens, count, &S.intern, &S.front.gnames, &S.front.gn_n,
+                                 &S.gn_cap);
     int nitems = 0;
-    SessionItem *items = parse_session_input(tokens, count, filename, S.gnames, S.gn_n,
+    SessionItem *items = parse_session_input(tokens, count, filename, S.front.gnames, S.front.gn_n,
                                              &S.arena, &S.intern, &nitems);
     bool ok = diag_error_count() == 0;
     for (int i = 0; ok && i < nitems; i++) {
         int n = 0;
-        SessionItem *entered = entered_items(&items[i], &n);
+        SessionItem *entered = session_entered_items(&S.front, &items[i], &n);
         for (int j = 0; ok && j < n; j++) {
             Unit u;
             bool compiled = compile_unit(&entered[j], filename, &u);
@@ -1476,18 +1219,18 @@ static bool load_files(const char **paths, int n) {
         Lexer lexer = { 0 };
         lexer_init(&lexer, src, &S.intern, S.flags, S.flag_count);
         tokens[i] = lexer_tokenize(&lexer, &counts[i]);
-        parser_collect_generic_names(tokens[i], counts[i], &S.intern, &S.gnames, &S.gn_n,
-                                     &S.gn_cap);
+        parser_collect_generic_names(tokens[i], counts[i], &S.intern, &S.front.gnames,
+                                     &S.front.gn_n, &S.gn_cap);
     }
     Program **files = arena_alloc(&S.arena, sizeof(Program *) * (size_t)n);
     for (int i = 0; i < n; i++)
-        files[i] = parse_file(tokens[i], counts[i], paths[i], S.gnames, S.gn_n, &S.arena,
-                              &S.intern);
+        files[i] = parse_file(tokens[i], counts[i], paths[i], S.front.gnames, S.front.gn_n,
+                              &S.arena, &S.intern);
     free(counts);
     if (diag_error_count() > 0) { diag_set_abort_jmp(NULL); return false; }
     Program *prog = program_merge(&S.arena, files, n);
-    prog->generic_names = S.gnames;
-    prog->generic_name_count = S.gn_n;
+    prog->generic_names = S.front.gnames;
+    prog->generic_name_count = S.front.gn_n;
     for (int i = 0; i < prog->decl_count; i++) {
         Decl *d = prog->decls[i];
         if (d->kind == DECL_LET && strcmp(d->let.name, "main") == 0)
@@ -1495,7 +1238,7 @@ static bool load_files(const char **paths, int n) {
     }
 
     SymbolTable *t = xcalloc(1, sizeof *t);
-    S.top = t;
+    S.front.top = t;
     pass1_set_global_root(NULL);
     pass1_collect(prog, t, &S.intern, &S.scopes, false);
     pass2_check(prog, t, &S.intern, &S.mono, &S.scopes, &S.arena);
@@ -1507,7 +1250,7 @@ static bool load_files(const char **paths, int n) {
 
     Unit u = { 0 };
     u.table = t;
-    u.runner = intern_sprintf(&S.intern, "fc_run_%d", S.next_unit++);
+    u.runner = intern_sprintf(&S.intern, "fc_run_%d", S.front.next_unit++);
     X86Unit xu = { .env = S.env, .env_count = S.env_n, .mono_first = 0, .runner = u.runner };
     obj_init(&u.obj);
     x86gen_emit_unit(prog, &u.obj, &S.mono, &S.arena, &S.intern, t, S.include_dirs, S.ninclude,
@@ -1708,7 +1451,8 @@ static void end_session(void) {
 
 int repl_main(const CompileArgs *ca) {
     memset(&S, 0, sizeof S);
-    S.session_scope = -1;
+    S.front = (SessionFront){ .arena = &S.arena, .intern = &S.intern, .mono = &S.mono,
+                              .scopes = &S.scopes, .scope = -1 };
     S.interactive = isatty(STDIN_FILENO);
     S.flags = ca->flags;
     S.flag_count = ca->flag_count;
