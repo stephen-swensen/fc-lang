@@ -29,6 +29,10 @@
     {
       "beforeText": "^\\s*//.*$",
       "action": { "indent": "none" }
+    },
+    {
+      "beforeText": "\\bmatch\\b.*\\bwith\\s*$",
+      "action": { "indent": "none" }
     }
   ]
 }

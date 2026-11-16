@@ -340,6 +340,45 @@ async function sendToInteractive() {
   }
 }
 
+/* ---- match arms ---- */
+
+// The column of the `match` whose `with` ends a line, or -1: the last `match`
+// on a line that ends in `with`, strings and a comment aside.
+function matchColumn(text) {
+  const code = text.replace(/"(?:[^"\\]|\\.)*"/g, (s) => " ".repeat(s.length))
+                   .replace(/\/\/.*$/, "");
+  if (!/\bwith\s*$/.test(code)) return -1;
+  let col = -1;
+  for (const m of code.matchAll(/\bmatch\b/g)) col = m.index;
+  return col;
+}
+
+// Enter at the end of `match ... with` puts the new line under the `match`,
+// where the arms go. language-configuration.json's onEnterRules keep the
+// line's indentation, which is enough for a `match` that begins the line;
+// this takes the new line on to a `match` inside it (`let r = match x with`),
+// which a rule cannot.
+function alignMatchArms(e) {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || editor.document !== e.document || e.document.languageId !== "fc") return;
+  if (e.reason || e.contentChanges.length !== 1) return;
+  const change = e.contentChanges[0];
+  if (!/^\r?\n *$/.test(change.text)) return;
+  const line = change.range.start.line;
+  const col = matchColumn(e.document.lineAt(line).text);
+  if (col < 0 || line + 1 >= e.document.lineCount) return;
+  const indent = /^ */.exec(e.document.lineAt(line + 1).text)[0].length;
+  if (indent === col) return;
+  editor.edit((b) => b.replace(new vscode.Range(line + 1, 0, line + 1, indent), " ".repeat(col)),
+              { undoStopBefore: false, undoStopAfter: false })
+    .then((ok) => {
+      const at = editor.selection.active;
+      if (ok && editor.selection.isEmpty && at.line === line + 1 && at.character <= col)
+        editor.selection = new vscode.Selection(new vscode.Position(line + 1, col),
+                                                new vscode.Position(line + 1, col));
+    });
+}
+
 /* ---- activation ---- */
 
 async function activate(context) {
@@ -353,7 +392,8 @@ async function activate(context) {
       const editor = vscode.window.activeTextEditor;
       interactiveSession(editor && editor.document).show();
     }),
-    vscode.window.onDidCloseTerminal((t) => { if (t === session) session = null; })
+    vscode.window.onDidCloseTerminal((t) => { if (t === session) session = null; }),
+    vscode.workspace.onDidChangeTextDocument(alignMatchArms)
   );
 
   // startServer sends the already-open FC documents; then watch for changes.

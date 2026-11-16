@@ -6,6 +6,7 @@ let config = {};
 const docs = [];
 const commands = {};
 const terminals = [];
+const changeListeners = [];
 let editor = null, folder = undefined;
 class Position { constructor(l,c){ this.line=l; this.character=c; } }
 class Range {
@@ -34,7 +35,7 @@ class Hover { constructor(md, r){ this.md=md; this.r=r; } }
 class EventEmitter { constructor(){ this.event=()=>{}; } fire(){} dispose(){} }
 module.exports = {
   _errors: errors, _providers: providers, _setConfig: (c)=>{ config=c; }, _docs: docs,
-  _commands: commands, _terminals: terminals,
+  _commands: commands, _terminals: terminals, _changeListeners: changeListeners,
   _setEditor: (e)=>{ editor=e; }, _setFolder: (f)=>{ folder=f; },
   Range, Position, Selection, MarkdownString, Hover, EventEmitter,
   Location: class {}, CompletionItem: class { constructor(l){ this.label=l; } },
@@ -51,7 +52,8 @@ module.exports = {
     getConfiguration: ()=>({ get: (k)=>config[k] }),
     getWorkspaceFolder: ()=>folder,
     textDocuments: docs,
-    onDidOpenTextDocument: ()=>({}), onDidChangeTextDocument: ()=>({}),
+    onDidOpenTextDocument: ()=>({}),
+    onDidChangeTextDocument: (f)=>{ changeListeners.push(f); return {}; },
     onDidCloseTextDocument: ()=>({}), onDidChangeConfiguration: ()=>({}),
   },
   languages: {

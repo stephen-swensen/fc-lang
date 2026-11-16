@@ -8,6 +8,10 @@ built-in language server (`fcc --lsp`) and interactive session
 
 - **Syntax highlighting** (TextMate grammar — works even without the server;
   block comments nest, matching the compiler).
+- **Indentation on Enter** — after a line that opens a block (ending in `=`,
+  `->`, `do`, `then`, `else`) the next line is indented; after
+  `match ... with` it lines up with the `match`, where the arms go, also when
+  the `match` is inside the line (`let r = match x with`).
 - **Live diagnostics** — error squiggles as you type, from the real compiler.
 - **Hover** — inferred type of the identifier under the cursor, plus its doc
   comment: the run of `//` lines directly above a definition, and the `//`

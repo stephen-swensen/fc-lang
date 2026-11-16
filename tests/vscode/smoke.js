@@ -36,12 +36,54 @@ function editorDoc(text, file) {
     uri: { scheme: "file", fsPath: file, toString(){ return "file://" + file; } },
     lineAt(i){ return { text: lines[i], isEmptyOrWhitespace: /^\s*$/.test(lines[i]) }; },
     getText(r){
+      if (!r) return text;
       const out = lines.slice(r.start.line, r.end.line + 1);
       out[out.length - 1] = out[out.length - 1].slice(0, r.end.character);
       out[0] = out[0].slice(r.start.character);
       return out.join("\n");
     },
   };
+}
+
+// Enter at the end of `line` of `text`, as VS Code types it (keeping the
+// line's indentation, as language-configuration.json says), then the change
+// events: the new line, and where the cursor is. (The test activates twice,
+// so each listener runs twice; the second must find nothing to do.)
+async function enterAfter(text, line) {
+  const lines = text.split("\n");
+  const indent = /^ */.exec(lines[line])[0];
+  lines.splice(line + 1, 0, indent);
+  const d = editorDoc(lines.join("\n"), "/tmp/enter.fc");
+  d.lineAt = (i) => ({ text: lines[i], isEmptyOrWhitespace: /^\s*$/.test(lines[i]) });
+  const P = (l, c) => new vscode.Position(l, c);
+  let edits = Promise.resolve();
+  const editor = {
+    document: d, selection: new vscode.Selection(P(line + 1, indent.length), P(line + 1, indent.length)),
+    edit(f) {
+      f({ replace(r, t) {
+        lines[r.start.line] = lines[r.start.line].slice(0, r.start.character) + t +
+                              lines[r.start.line].slice(r.end.character);
+      } });
+      return edits = Promise.resolve(true);
+    },
+  };
+  vscode._setEditor(editor);
+  const e = { document: d, reason: undefined, contentChanges: [{
+    range: new vscode.Range(P(line, lines[line].length), P(line, lines[line].length)), text: "\n" + indent }] };
+  for (const f of vscode._changeListeners) f(e);
+  await edits;
+  await null;
+  return { line: lines[line + 1], at: editor.selection.active.character };
+}
+
+async function matchArms() {
+  let r = await enterAfter("let main = (args: str[]) ->\n    match x with", 1);
+  check("Enter after a match that begins its line keeps its indentation", r.line === "    " && r.at === 4);
+  r = await enterAfter("let main = (args: str[]) ->\n    let bonus = match diff with\n    0", 1);
+  check("Enter after a match inside its line goes under the match",
+        r.line === " ".repeat(16) && r.at === 16);
+  r = await enterAfter("let main = (args: str[]) ->\n    let s = \"match with\"", 1);
+  check("but not after `match` and `with` in a string", r.line === "    " && r.at === 4);
 }
 
 // The session's output for one input, as the extension sends it: through a
@@ -136,6 +178,7 @@ function timeout(p, ms, what){ return Promise.race([p, new Promise((_,rej)=>setT
   check("hover works after the server is restarted", !!h && /i32/.test(h.md.value));
   check("the restarted server is sent the open document once", opens === 2);
   await shiftEnter();
+  await matchArms();
   ext.deactivate();
   setTimeout(() => process.exit(failed ? 1 : 0), 300);
 })().catch(e => { console.log("ERROR", e.message); process.exit(1); });
