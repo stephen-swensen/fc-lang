@@ -1,0 +1,5 @@
+// A separator does not let an integer literal take a float suffix: `1_f32`
+// is as malformed as `1f32`.
+let main = (args: str[]) ->
+    let x = 1_f32
+    0

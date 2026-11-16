@@ -1,0 +1,4 @@
+// Only a single `_` may stand before a suffix, as between digits.
+let main = (args: str[]) ->
+    let x = 1__i64
+    0

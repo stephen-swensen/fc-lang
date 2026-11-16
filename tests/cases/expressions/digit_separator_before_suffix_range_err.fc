@@ -1,0 +1,4 @@
+// A separator before the suffix leaves the range check on the suffix's type.
+let main = (args: str[]) ->
+    let x = 3_00_u8
+    0

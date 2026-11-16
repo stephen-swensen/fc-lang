@@ -1,0 +1,25 @@
+// One `_` may separate a literal's last digit from its type suffix, in every
+// literal form that takes one. The separator does not change the value or the
+// type the suffix names.
+let main = (args: str[]) ->
+    let a = 1_000_i64
+    assert(a == 1000i64)
+    let b = 2_234.234_3_f32
+    assert(b == 2234.2343f32)
+    let c = 0xFF_u8
+    assert(c == 255u8)
+    let d = 0b1010_0101_u8
+    assert(d == 165u8)
+    let e = 0o7_7_u16
+    assert(e == 63u16)
+    let f = 1e5_f32
+    assert(f == 100000.0f32)
+    let g = 6.022_140_76e2_3_f64
+    assert(g == 6.02214076e23)
+    let h = 0x1.8p1_f64
+    assert(h == 3.0)
+    let i = 42_usize
+    assert(i == 42usize)
+    let j = 7_isize
+    assert(j == 7isize)
+    0

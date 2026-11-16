@@ -237,10 +237,15 @@ static bool scan_exponent(Lexer *l, char marker) {
 
 /* A literal's type suffix, if any, and its token. A suffix is the run of
  * letters and digits after the number that starts with `lead` (`i`/`u` for an
- * integer, `f` for a float); it must be one `suffix_type` names. */
+ * integer, `f` for a float); it must be one `suffix_type` names. One `_` may
+ * separate the last digit from the suffix (`1_000_i64`); a `_` that no suffix
+ * follows is left for scan_number to reject. */
 static Token finish_suffixed(Lexer *l, const char *lead, TokenKind kind,
                              Type *(*suffix_type)(const char *, int)) {
-    if (peek(l) && strchr(lead, peek(l)) && isalnum((unsigned char)peek_next(l))) {
+    int at = peek(l) == '_' ? 1 : 0;
+    char c0 = peek_at(l, at);
+    if (c0 && strchr(lead, c0) && isalnum((unsigned char)peek_at(l, at + 1))) {
+        if (at) advance(l); /* consume the separator */
         const char *suffix = l->current;
         while (isalnum((unsigned char)peek(l))) advance(l);
         if (!suffix_type(suffix, (int)(l->current - suffix)))
