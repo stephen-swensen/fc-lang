@@ -2459,31 +2459,13 @@ static int sym_kind_to_cik(const Symbol *s) {
     return CIK_VARIABLE;
 }
 
-/* pass1 registers every struct, union and enum type a second time under its
- * mangled C name (`fc__x` at file scope, `fc__mod__x` in a module) so
- * canonicalized type stubs resolve directly (see register_type_decl in
- * pass1.c). That twin's symbol name is the type's mangled name, while the
- * user-facing entry is keyed by the source name. A twin can never be written
- * as a bare identifier, so completion skips it. Names are interned, so a
- * pointer compare suffices. */
-static bool sym_is_mangled_type_twin(const Symbol *s) {
-    if (!s->type) return false;
-    if (s->kind == DECL_STRUCT && s->type->kind == TYPE_STRUCT)
-        return s->name == s->type->struc.name;
-    if (s->kind == DECL_UNION && s->type->kind == TYPE_UNION)
-        return s->name == s->type->unio.name;
-    if (s->kind == DECL_ENUM && s->type->kind == TYPE_ENUM)
-        return s->name == s->type->enu.name;
-    return false;
-}
-
 /* Emit a module's public members as completion items (used for both plain
  * module objects and a companion-typed name's module half). */
 static void emit_module_members(Arena *a, JsonValue *arr, Symbol *mod) {
     SymbolTable *m = mod->members;
     for (int i = 0; i < m->count; i++) {
         if (m->symbols[i].is_private) continue;
-        if (sym_is_mangled_type_twin(&m->symbols[i])) continue;
+        if (symbol_is_mangled_type_twin(&m->symbols[i])) continue;
         const char *detail = m->symbols[i].type
             ? dup_type_name(a, m->symbols[i].type) : NULL;
         add_item(a, arr, m->symbols[i].name, sym_kind_to_cik(&m->symbols[i]), detail);
@@ -2761,7 +2743,7 @@ static void complete_scope(Arena *a, JsonValue *items, NameSet *seen,
             SymbolTable *m = ms->members;
             for (int i = 0; i < m->count; i++) {
                 if (m->symbols[i].is_private) continue;
-                if (sym_is_mangled_type_twin(&m->symbols[i])) continue;
+                if (symbol_is_mangled_type_twin(&m->symbols[i])) continue;
                 if (!nameset_add(seen, m->symbols[i].name)) continue;
                 add_item(a, items, m->symbols[i].name,
                          sym_kind_to_cik(&m->symbols[i]),
@@ -3042,7 +3024,7 @@ static void emit_module_import_names(Arena *a, JsonValue *items, TextSet *used,
     for (int i = 0; i < m->count; i++) {
         Symbol *s = &m->symbols[i];
         if (s->is_private || !s->name) continue;
-        if (sym_is_mangled_type_twin(s)) continue;
+        if (symbol_is_mangled_type_twin(s)) continue;
         if (!tset_add(used, tr_of(s->name))) continue;
         add_item(a, items, s->name, sym_kind_to_cik(s),
                  s->type ? dup_type_name(a, s->type) : NULL);
@@ -3061,7 +3043,7 @@ static void emit_ns_import_names(Arena *a, JsonValue *items, TextSet *used,
             if (s->kind != DECL_MODULE && s->kind != DECL_STRUCT &&
                 s->kind != DECL_UNION && s->kind != DECL_ENUM) continue;
             if (!ns_eq(s->ns_prefix, ns)) continue;
-            if (sym_is_mangled_type_twin(s)) continue;
+            if (symbol_is_mangled_type_twin(s)) continue;
             if (!tset_add(used, tr_of(s->name))) continue;
             add_item(a, items, s->name, sym_kind_to_cik(s), NULL);
         }
@@ -3319,7 +3301,7 @@ static void handle_completion(LspServer *S, JsonValue *id, JsonValue *params) {
             for (int i = 0; i < st->count; i++) {
                 Symbol *sym = &st->symbols[i];
                 if (sym->is_private || !sym->name) continue;
-                if (sym_is_mangled_type_twin(sym)) continue;
+                if (symbol_is_mangled_type_twin(sym)) continue;
                 if (strcmp(sym->name, SESSION_DESTRUCTURED) == 0) continue;
                 if (!nameset_add(&seen, sym->name)) continue;
                 add_item(a, items, sym->name, sym_kind_to_cik(sym),

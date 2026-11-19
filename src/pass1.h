@@ -124,6 +124,12 @@ Symbol *symtab_lookup_module(SymbolTable *t, const char *name, const char *ns_pr
  * on the same table, which may move the array. */
 Symbol *symtab_add(SymbolTable *t, const char *name, DeclKind kind, Decl *decl);
 
+/* Whether `s` is the second registration of a struct, union or enum under its
+ * mangled C name (`fc__x`, `fc__mod__x`), made so canonicalized type stubs
+ * resolve directly (register_type_decl). The twin is no source name: it is
+ * never imported, and the editor never offers it. */
+bool symbol_is_mangled_type_twin(const Symbol *s);
+
 /* Free everything a symbol table owns: its symbols and, recursively, each
  * module's members table and imports table (ImportRefs only reference other
  * tables, so every table is freed once). */

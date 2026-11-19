@@ -1400,6 +1400,54 @@ check("completion: after 'vgagraph.' the member type is 'huffnode' once, no mang
       mem_labels.count("huffnode") == 1 and "helper" in mem_labels
       and "vgagraph__huffnode" not in mem_labels, str(mem_labels))
 
+# --- completion: `import *` never brings in a type's mangled twin -------------
+# A module's member table holds each type twice (source name + mangled C name),
+# and a wildcard import used to copy both, so completion after `import * from m`
+# offered `fc__shapes__box` beside `box` (seen with std::wideint's generic
+# `iwide`). Every type kind, generic or not, through a file-level import and a
+# module-level one.
+WILD = (
+    "import * from shapes\n"              # 0
+    "module shapes =\n"                   # 1
+    "    struct point =\n"                # 2
+    "        x: i32\n"                    # 3
+    "    struct box =\n"                  # 4  generic: 'a in a field
+    "        v: 'a\n"                     # 5
+    "    union shape =\n"                 # 6
+    "        | dot\n"                     # 7
+    "        | circle(i32)\n"             # 8
+    "    enum color =\n"                  # 9
+    "        | red\n"                     # 10
+    "        | green\n"                   # 11
+    "    let area = (n: i32) -> n\n"      # 12
+    "module user =\n"                     # 13
+    "    import * from shapes\n"          # 14
+    "    let f = (n: i32) ->\n"           # 15
+    "        n\n"                         # 16  module-level completion anchor
+    "let main = (args: str[]) ->\n"       # 17
+    "    return 0\n"                      # 18  file-level completion anchor
+)
+wm = [
+    req(1, "initialize", {"capabilities": {}}), note("initialized", {}),
+    open_doc(1, WILD),
+    req(2, "textDocument/completion", {"textDocument": {"uri": URI}, "position": {"line": 18, "character": 4}}),
+    req(3, "textDocument/completion", {"textDocument": {"uri": URI}, "position": {"line": 16, "character": 8}}),
+    req(9, "shutdown", None), note("exit", None),
+]
+wresp, wdiags, _, _, _ = run_session(wm)
+check("completion: the `import *` scenario source compiles clean",
+      bool(wdiags) and wdiags[-1] == [], str(wdiags[-1:] if wdiags else wdiags))
+def wild_labels(rid):
+    res = wresp.get(rid, {}).get("result") or {}
+    its = res.get("items") if isinstance(res, dict) else res
+    return [it.get("label") for it in (its or [])]
+for rid, where in ((2, "file-level"), (3, "module-level")):
+    wl = wild_labels(rid)
+    check("completion: a " + where + " `import *` offers each type by its source name once",
+          all(wl.count(n) == 1 for n in ("point", "box", "shape", "color", "area")), str(wl))
+    check("completion: a " + where + " `import *` never offers a mangled type twin",
+          not [l for l in wl if "__" in (l or "")], str([l for l in wl if "__" in (l or "")]))
+
 # --- completion: a field's TYPE DETAIL never shows the mangled C name ----------
 # A struct field whose type is a file-scope struct (`weapon` -> `fc__weapon`) or a
 # module-scoped struct (`inv.slot` -> `inv__slot`) is stored as a stub that pass2

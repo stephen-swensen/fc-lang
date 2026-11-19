@@ -492,6 +492,20 @@ Symbol *symtab_add(SymbolTable *t, const char *name, DeclKind kind, Decl *decl) 
     return &t->symbols[t->count - 1];
 }
 
+/* The twin's name is the type's own mangled name, while the source entry is
+ * keyed by the name as written. Names are interned, so a pointer compare
+ * suffices. */
+bool symbol_is_mangled_type_twin(const Symbol *s) {
+    if (!s->type) return false;
+    if (s->kind == DECL_STRUCT && s->type->kind == TYPE_STRUCT)
+        return s->name == s->type->struc.name;
+    if (s->kind == DECL_UNION && s->type->kind == TYPE_UNION)
+        return s->name == s->type->unio.name;
+    if (s->kind == DECL_ENUM && s->type->kind == TYPE_ENUM)
+        return s->name == s->type->enu.name;
+    return false;
+}
+
 void symtab_free(SymbolTable *t) {
     for (int i = 0; i < t->count; i++) {
         Symbol *s = &t->symbols[i];
@@ -636,11 +650,14 @@ static void process_member_import(Decl *d, ImportTable *target,
     if (route_disp) mod_name = route_disp;
 
     if (d->import.is_wildcard) {
-        /* import * from MODULE: add all non-private members */
+        /* import * from MODULE: add all non-private members by their source
+         * names. A type's mangled twin is no member name; it resolves from
+         * anywhere already (symtab_lookup_kind_ns). */
         SymbolTable *members = mod_sym->members;
         for (int j = 0; j < members->count; j++) {
             Symbol *msym = &members->symbols[j];
             if (msym->is_private) continue;
+            if (symbol_is_mangled_type_twin(msym)) continue;
             import_table_add(target, msym->name, msym->kind, msym);
         }
     } else {
