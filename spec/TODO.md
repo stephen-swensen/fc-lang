@@ -277,6 +277,60 @@ gets more than one error, or an error that reads worse than it should. None misc
 
 ---
 
+## Bugs found porting doom-fc
+
+Found 2026-11-20 porting linuxdoom-1.10 (`../doom-fc`, about 28k lines of FC). Both
+are worked around there; its `CLAUDE.md` ("fcc corners") points back here. Both
+reproduce on 1.0.0-rc.9 (540784a178d6).
+
+- **Assigning another module's `u8*` global emits invalid C.** The C backend wraps
+  the target in a cast, and a cast is not an lvalue:
+
+  ```fc
+  module a =
+      let mut ptr = default(u8*)
+  module b =
+      let set = (p: u8*) -> a.ptr = p
+  ```
+
+  This emits `(( uint8_t*)(fc__a__ptr)) = _l_p_0;`, and cc rejects it with "lvalue
+  required as left operand of assignment". `const u8*` fails the same way, and so does
+  assigning `a.ptr` from the entry file's `main`. These all work: the same assignment
+  inside module `a`, globals of type `i32*`, `i8*`, `u16*`, `f64*`, `bool*` and
+  `struct*`, and `i32` globals. `--native` compiles all of them correctly. So the
+  `u8`-pointee cast, probably the `cstr` / byte-pointer path, is reaching an
+  assignment target. Expected behaviour: emit the plain `fc__a__ptr = …`, and add a
+  C-backend test for a qualified `u8*` assignment target. doom-fc's workaround is
+  accessor functions in the owning module (`p.save_set` and friends in `play.fc`).
+- **Mutual recursion rejected when the base case is a mutated local.** §Type inference as
+  a design theorem says base cases anchor a mutually recursive group's types. Here the base
+  case of `ping` exists but no early `return` carries it:
+
+  ```fc
+  module m =
+      let ping = (k: i32) ->
+          let mut r = true
+          if k > 5 then r = false else pong(k)
+          r
+      let pong = (k: i32) -> ignore ping(k + 1)
+  ```
+
+  This fails with `6:39: this function never returns: it calls itself on every path
+  with no base case`. The message is wrong twice over: `pong` does not call itself,
+  and `ping` returns on every path. The program compiles if either of these is
+  written instead:
+  - `if k > 5 then return false` before the call, or
+  - `if k > 5 then false else (pong(k); true)` as the tail.
+
+  It seems the group is resolved from early returns and tail-position values only, so
+  the trailing `r` stays unresolved, and the self-recursion check (`sr_flow`) then
+  treats the unresolved cycle as unconditional. Related to "A self-recursive `return
+  f(...)` inside a loop leaks `<unresolved>`" above, which is the same anchoring in
+  another shape. doom-fc's workaround is an anchoring early return in
+  `p.set_mobj_state` (`if c.is_null(mo) then return false`).
+
+---
+
 ## Direct hardware access — `volatile`, inline asm, packed layouts
 
 FC's model of the machine is otherwise explicit (exact-width ints, defined two's-complement
