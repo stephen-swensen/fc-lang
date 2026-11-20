@@ -92,7 +92,10 @@ Full record in the archive's std::wideint entry.
 ## std::sys clocks: follow-ups
 
 The clocks are `time_ms`/`time_ns` (wall) and `monotonic_ms`/`monotonic_ns`, each an
-`i64` (spec §std::sys).
+`i64` (spec §std::sys). These replace the seconds + nanoseconds type once planned:
+`time_ms` covers the range that `time_ns` lacks outside 1677–2262, a C `timespec` is an
+`extern struct` the program declares itself, and file timestamps can be an `i64` of
+nanoseconds as well.
 
 - **Run the Windows branch on Windows.** It was only compiled, with gcc and clang
   `-Wall -Werror`, against a stub `windows.h` carrying the real prototypes. Nothing
@@ -101,9 +104,6 @@ The clocks are `time_ms`/`time_ns` (wall) and `monotonic_ms`/`monotonic_ns`, eac
   1–15.6 ms, so `time_ns` there is no finer than `time_ms`. `GetSystemTimePreciseAsFileTime`
   (Windows 8+) is under a microsecond, but MinGW declares it only for
   `_WIN32_WINNT >= 0x0602`.
-- **A seconds + nanoseconds type**, with named fields rather than a tuple, waits for a
-  consumer: nanosecond wall time outside 1677–2262, or a `timespec` passed to C. File
-  timestamps from `stat` would be the likely first.
 
 ## Enums: follow-ups
 
@@ -245,11 +245,11 @@ gets more than one error, or an error that reads worse than it should. None misc
 - **A failed `?` check cascades into callers.** In
   `let g = (n: i32) -> let m = next(n)? in m`, `?` needs `g` to return a result, and that
   error is right, but `g`'s return type stays `i32`, so a caller's
-  `match g(3) with | ok(v) -> v | err(c) -> 0` adds four more: "ok pattern on non-result
-  type i32", "undefined name 'v'", "err pattern on non-result type i32" and "non-exhaustive
-  match". Two gaps: `check_propagations` (`pass2.c`) reports without poisoning the return
-  type, and an `ok`/`err` pattern rejected for its subject's type does not bind its inner
-  names as poison, the way a pattern on an error-typed subject does.
+  `match g(3) with | ok(v) -> v | err(c) -> 0` adds three more: "ok pattern on non-result
+  type i32", "err pattern on non-result type i32" and "non-exhaustive match". The gap is
+  that `check_propagations` (`pass2.c`) reports without poisoning the return type. (A
+  rejected `ok`/`err` pattern already binds its inner names as poison, so `v` raises no
+  "undefined name".)
 - **A self-recursive `return f(...)` inside a loop leaks `<unresolved>`.** With the base
   case after the loop, the return is checked before `50` anchors the return type:
 
