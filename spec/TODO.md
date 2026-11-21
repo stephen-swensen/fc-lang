@@ -250,20 +250,6 @@ gets more than one error, or an error that reads worse than it should. None misc
   that `check_propagations` (`pass2.c`) reports without poisoning the return type. (A
   rejected `ok`/`err` pattern already binds its inner names as poison, so `v` raises no
   "undefined name".)
-- **A self-recursive `return f(...)` inside a loop leaks `<unresolved>`.** With the base
-  case after the loop, the return is checked before `50` anchors the return type:
-
-  ```fc
-  let f = (n: i32) ->
-      loop
-          let x = if n == 0 then break else n
-          return f(x - 1)    // "return type mismatch: expected i32, got <unresolved>"
-      50
-  ```
-
-  The spec's recursive-functions rule (§Early return) says a base case in any position
-  anchors the type, so this should either type-check or get a message that names the
-  recursion; the placeholder's spelling must never reach a diagnostic.
 - **A file-level cycle reports three errors.** `let a = b + 1` / `let b = a + 1` at file
   level gives "circular dependency: 'b' depends on itself" plus "file-level initializer
   for 'a'/'b' must not contain ... variable references". A file-level initializer may not

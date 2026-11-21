@@ -1,0 +1,12 @@
+// A returned result of a function in the same cycle, compared once that
+// function's type is known: a mismatch names both types, never the
+// placeholder.
+module m =
+    let f = (k: i32) ->
+        if k > 0 then return g(k - 1)
+        k
+    let g = (k: i32) ->
+        if k > 0 then return f(k - 1)
+        (i64) k
+
+let main = (args: str[]) -> 0

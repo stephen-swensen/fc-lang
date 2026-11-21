@@ -1,0 +1,1 @@
+the result of 'total' is used before a base case of 'total' fixes its return type; give 'total' a base case before this use, or start it with `let mut result = default(i32)` and end it with `result`

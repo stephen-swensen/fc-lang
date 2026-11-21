@@ -1,0 +1,41 @@
+// The escape hatch the early-use diagnostic suggests: bind the result
+// variable first with `default(T)` and end the function with it. Its `let`
+// fixes the return type before any recursive call is used, for every type,
+// options and results included (which no cast can spell).
+struct node =
+    val: i32
+    kids: node*[]
+
+let total = (n: node*) ->
+    let mut result = default(i32)
+    let mut s = 0
+    for k in n.kids do s = s + total(k)
+    result = s + n.val
+    result
+
+let find = (xs: i32[], k: i32) ->
+    let mut result = default(i64?)
+    for i in 0..xs.len do
+        match find(xs[i + 1..], k) with
+        | some(j) -> result = some(j + 1)
+        | none -> if xs[i] == k then result = some(0i64)
+    result
+
+let countdown = (k: i32) ->
+    let mut result = default(i32!)
+    if k > 0 then
+        match countdown(k - 1) with
+        | ok(v) -> result = ok(v + 1)
+        | err(e) -> result = err(i32, e)
+    result
+
+let main = (args: str[]) ->
+    let mut a = node { val = 2 }
+    let mut kids = node*[] { &a }
+    let mut root = node { val = 1, kids = kids }
+    assert(total(&root) == 3)
+    assert(find(i32[] { 5 }, 5) == some(0i64))
+    match countdown(3) with
+    | ok(v) -> assert(v == 3)
+    | err(_) -> assert(false)
+    0

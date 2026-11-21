@@ -1,0 +1,51 @@
+// `return f(...)`, a returned recursive result, before a base case fixes the
+// return type: it is compared with that type once the type is known.
+// Regression: "return type mismatch: expected i32, got <unresolved>".
+let mut calls = 0
+
+// Ends with a parameter: nothing spells the type before the return.
+let last = (k: i32, s: i32) ->
+    if k > 0 then return last(k - 1, s)
+    s
+
+// Inside a loop, the base case after it.
+let looped = (n: i32) ->
+    loop
+        let x = if n == 0 then break else n
+        return looped(x - 1)
+    50
+
+// A void function.
+let count = (k: i32) ->
+    calls = calls + 1
+    if k > 0 then return count(k - 1)
+    ignore k
+
+// A cast to str, which does not fix the type early.
+let view = (k: i32, s: const cstr) ->
+    if k > 0 then return view(k - 1, s)
+    (str) s
+
+// Functions that call each other, each returning the other's result.
+module m =
+    let f = (k: i32) ->
+        if k > 0 then return g(k - 1)
+        k
+    let g = (k: i32) ->
+        if k > 0 then return f(k - 1)
+        k + 100
+
+let main = (args: str[]) ->
+    assert(last(3, 7) == 7)
+    assert(looped(3) == 50)
+    count(3)
+    assert(calls == 4)
+    assert(view(2, c"hi").len == 2)
+    assert(m.f(3) == 100)
+    assert(m.g(3) == 0)
+    // A local recursive lambda.
+    let down = (k: i32) ->
+        if k > 0 then return down(k - 1)
+        k
+    assert(down(3) == 0)
+    0

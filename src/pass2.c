@@ -859,7 +859,30 @@ typedef struct {
        run once every body is checked (check_pending_discards). */
     Expr **pending_discards;
     int pending_discard_count, pending_discard_cap;
+    /* Uses of a recursive result made before its return type was known,
+       reported once every body is checked (report_early_recursive_uses). */
+    struct EarlyRecursiveUse *early_uses;
+    int early_use_count, early_use_cap;
+    /* Returns whose comparison waits for a recursive placeholder
+       (check_returns, check_pending_returns). */
+    struct PendingReturn *pending_returns;
+    int pending_return_count, pending_return_cap;
+    /* While a recursive function's body is checked: the top-level `let` of
+       the variable the body ends with, whose type is the function's return
+       type (tail_var_let), or NULL. */
+    Expr *recursive_tail_let;
 } CheckCtx;
+
+typedef struct PendingReturn {
+    Expr *ret_expr;       /* the valued `return` */
+    Type *fn_ret;         /* its function's return type */
+} PendingReturn;
+
+typedef struct EarlyRecursiveUse {
+    SrcLoc loc;
+    Type *cell;           /* the return-type placeholder the use saw */
+    const char *callee;   /* the function called, or NULL */
+} EarlyRecursiveUse;
 
 static Type *check_expr(CheckCtx *ctx, Expr *e);
 static Type *check_expr_inner(CheckCtx *ctx, Expr *e);
@@ -1025,6 +1048,51 @@ static bool stmts_anchor_first(AnchorQuery *q, Expr **stmts, int count) {
         if (refs_pending(s, q)) return false;
     }
     return count == 0 || anchors_first(q, stmts[count - 1]);
+}
+
+/* A value whose type is spelled where it stands: a cast the source writes,
+   a struct literal, or a typed slice literal (spelled_type has the type). */
+static bool is_spelled_form(const Expr *e) {
+    return (e->kind == EXPR_CAST && !e->cast.implicit) || e->kind == EXPR_STRUCT_LIT ||
+           e->kind == EXPR_ARRAY_LIT || e->kind == EXPR_SLICE_LIT;
+}
+
+/* Does e (outside nested lambdas) return a spelled form? */
+static bool returns_spelled_form(Expr *e, void *unused) {
+    if (e->kind == EXPR_FUNC) return false;
+    if (e->kind == EXPR_RETURN && e->return_expr.value && is_spelled_form(e->return_expr.value))
+        return true;
+    return expr_any_child(e, returns_spelled_form, unused);
+}
+
+/* The top-level `let` of the variable a body ends with (`x` or `return x`
+   as its last statement), or NULL. A destructuring `let` after it might
+   rebind the name, so one gives up the search. */
+static Expr *tail_var_let(Expr **stmts, int count) {
+    if (count < 2) return NULL;
+    Expr *last = stmts[count - 1];
+    if (last->kind == EXPR_RETURN) last = last->return_expr.value;
+    if (!last || last->kind != EXPR_IDENT) return NULL;
+    for (int i = count - 2; i >= 0; i--) {
+        if (stmts[i]->kind == EXPR_LET_DESTRUCT) return NULL;
+        if (stmts[i]->kind == EXPR_LET && stmts[i]->let_expr.let_name == last->ident.name)
+            return stmts[i];
+    }
+    return NULL;
+}
+
+/* Does function body `stmts` fix its return type, by what its values spell,
+   before it uses a pending result (see check_func's spelled tails)? */
+static bool body_spells_return_first(AnchorQuery *q, Expr **stmts, int count) {
+    if (count == 0) return false;
+    if (is_spelled_form(stmts[count - 1])) return true;
+    for (int i = 0; i < count; i++)
+        if (returns_spelled_form(stmts[i], NULL)) return true;
+    Expr *tl = tail_var_let(stmts, count);
+    if (!tl || refs_pending(tl->let_expr.let_init, q)) return false;
+    for (int i = 0; stmts[i] != tl; i++)
+        if (refs_pending(stmts[i], q)) return false;
+    return true;
 }
 
 /* The query for the body being checked now. */
@@ -1218,34 +1286,77 @@ static bool body_always_self_recurses(Expr **body, int count, const char *self,
            !(out & (SR_COMPLETE | SR_RETURN | SR_BREAK | SR_CONTINUE));
 }
 
-/* A self-recursive call's result reaching a value-consuming position (a binary
-   operand, call argument, cast, index, ...) while the return type is still the
-   unresolved placeholder means the recursion has no base case to anchor a return
-   type before the result is used: genuine non-termination, the same fault as a
-   body that always recurses. Report it with the same message instead of leaking the
-   internal `<unresolved>` placeholder into a downstream type-mismatch diagnostic,
-   and poison the type so nothing else complains. In a valid recursive function a
-   reachable base case anchors the placeholder (via the if/match branch reordering)
-   before any operand is consumed, so this does not misfire. Returns true when it
-   fired (the operand was an unresolved recursive result). */
-static bool reject_unresolved_recursive_value(Expr *e) {
+/* A recursive call's result reaching a value-consuming position (a binary
+   operand, call argument, cast, index, ...) while its return type is still the
+   unresolved placeholder: no base case has fixed that type before the use.
+   The operand is poisoned so nothing else complains (and no internal
+   `<unresolved>` leaks into a type-mismatch diagnostic), and the report waits
+   until every body is checked (report_early_recursive_uses), which tells the
+   two faults apart: a function that never gets a return type has no base case
+   at all and never returns, while one that does has its base case too late.
+   Returns true when it fired. */
+static bool reject_unresolved_recursive_value(CheckCtx *ctx, Expr *e) {
     if (e && e->type && e->type->kind == TYPE_UNRESOLVED) {
-        diag_error(e->loc, "this function never returns: it calls itself on every "
-            "path with no base case; use 'loop' for an intentional infinite loop");
+        const char *callee = NULL;
+        if (e->kind == EXPR_CALL && e->call.func->kind == EXPR_IDENT)
+            callee = e->call.func->ident.name;
+        else if (e->kind == EXPR_CALL && e->call.func->kind == EXPR_FIELD)
+            callee = e->call.func->field.name;
+        DA_APPEND(ctx->early_uses, ctx->early_use_count, ctx->early_use_cap,
+                  ((EarlyRecursiveUse){ e->loc, e->type, callee }));
         e->type = type_error();
         return true;
     }
     return false;
 }
 
+/* The deferred half of reject_unresolved_recursive_value. */
+static void report_early_recursive_uses(CheckCtx *ctx) {
+    for (int i = 0; i < ctx->early_use_count; i++) {
+        EarlyRecursiveUse *u = &ctx->early_uses[i];
+        Type *t = u->cell;
+        if (t->kind == TYPE_UNRESOLVED || t->kind == TYPE_NEVER || type_is_error(t) ||
+            t->kind == TYPE_VOID || !u->callee) {
+            diag_error(u->loc, "this function never returns: it calls itself on every "
+                "path with no base case; use 'loop' for an intentional infinite loop");
+        } else {
+            diag_error(u->loc, "the result of '%s' is used before a base case of '%s' "
+                "fixes its return type; give '%s' a base case before this use, or start "
+                "it with `let mut result = default(%s)` and end it with `result`",
+                u->callee, u->callee, u->callee, type_name(t));
+        }
+    }
+    free(ctx->early_uses);
+    ctx->early_uses = NULL;
+    ctx->early_use_count = ctx->early_use_cap = 0;
+}
+
+static void check_return_value(Expr *re, Type *ret);
+
+/* The deferred half of check_returns. A placeholder still unresolved here
+   belongs to a function rejected as never returning, which has been
+   reported. */
+static void check_pending_returns(CheckCtx *ctx) {
+    for (int i = 0; i < ctx->pending_return_count; i++) {
+        PendingReturn *p = &ctx->pending_returns[i];
+        Type *vt = p->ret_expr->return_expr.value->type;
+        if ((vt && vt->kind == TYPE_UNRESOLVED) || p->fn_ret->kind == TYPE_UNRESOLVED)
+            continue;
+        check_return_value(p->ret_expr, p->fn_ret);
+    }
+    free(ctx->pending_returns);
+    ctx->pending_returns = NULL;
+    ctx->pending_return_count = ctx->pending_return_cap = 0;
+}
+
 /* Check an operand: a child whose value its parent consumes (an argument, an
  * operator's operand, a field's object, an element, ...), as opposed to one
  * whose value becomes the parent's own (a block's last statement, a branch,
- * a returned value). An unresolved self-recursive result is reported there
+ * a returned value). An unresolved recursive result is reported there
  * (reject_unresolved_recursive_value) and the operand typed as poison. */
 static Type *check_operand(CheckCtx *ctx, Expr *e) {
     Type *t = check_expr(ctx, e);
-    return reject_unresolved_recursive_value(e) ? type_error() : t;
+    return reject_unresolved_recursive_value(ctx, e) ? type_error() : t;
 }
 
 /* Check the value `ignore value` (`ign`) drops; check_let does the same for
@@ -1657,7 +1768,8 @@ static Symbol *cycle_entry(CheckCtx *ctx, FnCycle *c) {
         SavedCtxScope saved;
         enter_decl_scope(ctx, m, &saved);
         AnchorQuery q = { ctx, NULL, fn, m->decl->let.name, c };
-        bool first = stmts_anchor_first(&q, fn->func.body, fn->func.body_count);
+        bool first = stmts_anchor_first(&q, fn->func.body, fn->func.body_count) ||
+                     body_spells_return_first(&q, fn->func.body, fn->func.body_count);
         restore_scope(ctx, &saved);
         if (first) return m;
     }
@@ -5934,7 +6046,7 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
         ctx->code_use = cpt && cpt->kind == TYPE_FUNC && carg->kind == EXPR_IDENT;
         Type *at = check_expr(ctx, e->call.args[i]);
         ctx->code_use = false;
-        if (reject_unresolved_recursive_value(e->call.args[i])) { arg_err = true; continue; }
+        if (reject_unresolved_recursive_value(ctx, e->call.args[i])) { arg_err = true; continue; }
         if (type_is_error(at)) { arg_err = true; continue; }
         /* Variadic args beyond fixed params: type-check the expr but skip param matching */
         if (i >= ft->func.param_count) continue;
@@ -6663,17 +6775,30 @@ static void check_propagations(LambdaCtx *lc, Type *ret) {
  * inferred return type, the rule used for `if`/`else` branches, `match` arms
  * and `loop break` values (spec: Implicit Widening). Widening takes an
  * explicit cast: `return (i64) x`. */
-static void check_returns(LambdaCtx *lc, Type *ret) {
+/* A valued `return` against its function's return type `ret`. */
+static void check_return_value(Expr *re, Type *ret) {
+    Type *vt = re->return_expr.value->type;
+    if (!vt || type_is_error(vt) || type_is_error(ret)) return;
+    if (!type_eq(vt, ret))
+        diag_error(re->loc, "return type mismatch: expected %s, got %s",
+                   type_name(ret), type_name(vt));
+}
+
+/* Each `return` against the function's return type. A returned value, or a
+ * return type, that is still a recursive function's placeholder (`return
+ * f(k - 1)` before f's type is fixed, f this function or one it calls back)
+ * is compared once every body is checked and the placeholder has its type
+ * (check_pending_returns). */
+static void check_returns(CheckCtx *ctx, LambdaCtx *lc, Type *ret) {
     for (int i = 0; i < lc->return_count; i++) {
         Expr *re = lc->returns[i];
         if (re->return_expr.value) {
             Type *vt = re->return_expr.value->type;
-            if (!vt || type_is_error(vt)) continue;
-            if (!type_eq(vt, ret)) {
-                diag_error(re->loc,
-                    "return type mismatch: expected %s, got %s",
-                    type_name(ret), type_name(vt));
-            }
+            if ((vt && vt->kind == TYPE_UNRESOLVED) || ret->kind == TYPE_UNRESOLVED)
+                DA_APPEND(ctx->pending_returns, ctx->pending_return_count,
+                          ctx->pending_return_cap, ((PendingReturn){ re, ret }));
+            else
+                check_return_value(re, ret);
         } else {
             /* bare `return` */
             if (ret->kind != TYPE_VOID) {
@@ -6683,6 +6808,92 @@ static void check_returns(LambdaCtx *lc, Type *ret) {
             }
         }
     }
+}
+
+/* ---- Recursive return-type inference: spelled tails ----
+ * A function's return type is the type of the value it ends with, and of
+ * every value it returns (check_returns requires each to match exactly). When
+ * that type is spelled where the value stands, or is a variable's, it is known
+ * before the body reaches a base case, and a recursive call can be typed from
+ * that point on:
+ *   - a cast `(T) e`, a struct literal of a non-generic struct, or a typed
+ *     slice literal `T[] { ... }`, as the body's last expression or as any
+ *     returned value: known from the start of the body;
+ *   - a variable, as the last expression or the value of a final `return`:
+ *     known once its top-level `let` is checked (tail_var_let, check_let).
+ * Neither guesses: the type is the one the checker gives that value later, or
+ * a returned value disagrees with the function's type and check_returns
+ * reports it. */
+
+static Symbol *struct_lit_symbol(CheckCtx *ctx, Expr *e, bool *routed, SymbolTable **owner);
+
+/* The type e has by its spelling alone, without checking it, or NULL. A cast
+   to str is left out, as one from a const cstr comes out const. A type
+   resolved here is written back, as checking e would, so it is resolved (and
+   any error in it reported) once. */
+static Type *spelled_type(CheckCtx *ctx, Expr *e) {
+    Type *t = NULL;
+    SrcLoc saved_loc = ctx->type_loc;
+    ctx->type_loc = e->loc;
+    switch (e->kind) {
+    case EXPR_CAST:
+        if (e->cast.implicit) break;
+        e->cast.target = resolve_type(ctx, e->cast.target);
+        if (!is_str_type(e->cast.target)) t = e->cast.target;
+        break;
+    case EXPR_STRUCT_LIT: {
+        bool routed;
+        SymbolTable *owner;
+        Symbol *sym = struct_lit_symbol(ctx, e, &routed, &owner);
+        if (sym && sym->kind == DECL_STRUCT && !sym->is_generic && sym->type &&
+            sym->type->kind == TYPE_STRUCT)
+            t = sym->type;
+        break;
+    }
+    case EXPR_ARRAY_LIT:
+        e->array_lit.elem_type = resolve_type(ctx, e->array_lit.elem_type);
+        t = type_slice(ctx->arena, e->array_lit.elem_type);
+        break;
+    case EXPR_SLICE_LIT:
+        e->slice_lit.elem_type = resolve_type(ctx, e->slice_lit.elem_type);
+        t = type_slice(ctx->arena, e->slice_lit.elem_type);
+        if (e->slice_lit.is_const) t = type_make_const(ctx->arena, t);
+        break;
+    default:
+        break;
+    }
+    ctx->type_loc = saved_loc;
+    if (!t || type_is_error(t) || (t->kind == TYPE_SLICE && type_is_error(t->slice.elem)))
+        return NULL;
+    return t;
+}
+
+typedef struct {
+    CheckCtx *ctx;
+    Type *found;
+} SpelledReturn;
+
+static bool find_spelled_return(Expr *e, void *sv) {
+    SpelledReturn *sr = sv;
+    if (e->kind == EXPR_FUNC) return false;
+    if (e->kind == EXPR_RETURN && e->return_expr.value &&
+        is_spelled_form(e->return_expr.value) &&
+        (sr->found = spelled_type(sr->ctx, e->return_expr.value)))
+        return true;
+    return expr_any_child(e, find_spelled_return, sv);
+}
+
+/* The return type a body spells: its last expression's, else the first
+   spelled returned value's. NULL when it spells none. The last expression
+   decides the type (a returned value must match it), so a variable there
+   takes precedence over a spelled return (check_func). */
+static Type *body_spelled_return(CheckCtx *ctx, Expr **stmts, int count) {
+    if (count == 0) return NULL;
+    Type *t = is_spelled_form(stmts[count - 1]) ? spelled_type(ctx, stmts[count - 1]) : NULL;
+    SpelledReturn sr = { ctx, NULL };
+    for (int i = 0; !t && i < count; i++)
+        if (find_spelled_return(stmts[i], &sr)) t = sr.found;
+    return t;
 }
 
 /* A function or lambda: its parameters, its body in a fresh scope with
@@ -6836,7 +7047,18 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     ctx->recursive_self_name = my_recursive_self;
     Scope *saved = ctx->scope;
     ctx->scope = inner;
+    /* A spelled return type anchors the placeholder now; a variable tail's
+       anchors it once its `let` is checked (see the spelled-tails notes). */
+    Expr *saved_tail_let = ctx->recursive_tail_let;
+    ctx->recursive_tail_let = NULL;
+    if (my_recursive_ret) {
+        ctx->recursive_tail_let = tail_var_let(e->func.body, e->func.body_count);
+        Type *spelled = ctx->recursive_tail_let ? NULL :
+                        body_spelled_return(ctx, e->func.body, e->func.body_count);
+        if (spelled) maybe_anchor_recursive(ctx, spelled);
+    }
     Type *ret = check_block(ctx, e->func.body, e->func.body_count, /*tail_used=*/true);
+    ctx->recursive_tail_let = saved_tail_let;
     ctx->scope = saved;
     ctx->recursive_ret = saved_recursive_ret;
     ctx->recursive_self_name = saved_recursive_self;
@@ -6863,7 +7085,8 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
         for (int i = 0; i < lctx.return_count; i++) {
             Expr *re = lctx.returns[i];
             if (re->return_expr.value && re->return_expr.value->type &&
-                !type_is_error(re->return_expr.value->type)) {
+                !type_is_error(re->return_expr.value->type) &&
+                re->return_expr.value->type->kind != TYPE_UNRESOLVED) {
                 derived = re->return_expr.value->type;
                 break;
             }
@@ -6900,7 +7123,7 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
 
     if (lctx.prop_count > 0 && !type_is_error(ret)) check_propagations(&lctx, ret);
 
-    if (!type_is_error(ret)) check_returns(&lctx, ret);
+    if (!type_is_error(ret)) check_returns(ctx, &lctx, ret);
 
     /* Pop lambda context */
     ctx->lambda_ctx = saved_lambda;
@@ -7095,7 +7318,7 @@ static Type *check_unary_prefix(CheckCtx *ctx, Expr *e) {
                     e->unary_prefix.operand->kind == EXPR_IDENT;
     Type *ot = check_expr(ctx, e->unary_prefix.operand);
     ctx->code_use = false;
-    if (reject_unresolved_recursive_value(e->unary_prefix.operand)) { return poison(e); }
+    if (reject_unresolved_recursive_value(ctx, e->unary_prefix.operand)) { return poison(e); }
     if (type_is_error(ot)) { return poison(e); }
     TokenKind op = e->unary_prefix.op;
     /* Unary minus and bitwise not on a type variable are checked per
@@ -7287,27 +7510,35 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
 
 /* A struct literal: every field named once, each value checked against its
  * field type, and a generic struct instantiated from the values. */
-static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
-    if (e->type) return e->type;
-    /* Look up the struct type */
+/* The type a struct literal names: a module-qualified name ("module.type",
+ * "a.b.type") through its route, setting *routed and *owner (the member table
+ * it was found in), else a struct in scope, else any symbol of that name (for
+ * within-module struct references). NULL when nothing is found. */
+static Symbol *struct_lit_symbol(CheckCtx *ctx, Expr *e, bool *routed, SymbolTable **owner) {
     Symbol *sym = NULL;
-
-    /* Check for module-qualified name: "module.type", "a.b.type", etc. */
+    *routed = false;
+    *owner = NULL;
     if (strchr(e->struct_lit.type_name, '.')) {
-        SymbolTable *owner_members = NULL;
-        sym = resolve_dotted_name_ex(ctx, e->struct_lit.type_name, &owner_members);
-        if (sym && sym->is_private && ctx->module_symtab != owner_members) {
-            diag_error(e->loc, "cannot access private type '%s'",
-                e->struct_lit.type_name);
-            return poison(e);
-        }
+        sym = resolve_dotted_name_ex(ctx, e->struct_lit.type_name, owner);
+        *routed = sym != NULL;
     }
-
     if (!sym)
         sym = resolve_symbol_kind(ctx, e->struct_lit.type_name, DECL_STRUCT);
-    /* Fallback: try general lookup (for within-module struct references) */
     if (!sym)
         sym = resolve_symbol(ctx, e->struct_lit.type_name);
+    return sym;
+}
+
+static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
+    if (e->type) return e->type;
+    bool routed;
+    SymbolTable *owner_members;
+    Symbol *sym = struct_lit_symbol(ctx, e, &routed, &owner_members);
+    if (routed && sym->is_private && ctx->module_symtab != owner_members) {
+        diag_error(e->loc, "cannot access private type '%s'",
+            e->struct_lit.type_name);
+        return poison(e);
+    }
     if (!sym) {
         diag_error(e->loc, "unknown type '%s'", e->struct_lit.type_name);
         return poison(e);
@@ -7678,6 +7909,8 @@ static Type *check_let(CheckCtx *ctx, Expr *e) {
     }
 
     e->let_expr.let_type = t;
+    if (e == ctx->recursive_tail_let)
+        maybe_anchor_recursive(ctx, t);   /* the variable the function ends with */
     Expr *init = e->let_expr.let_init;
     LocalBinding *b = scope_add(ctx->scope, e->let_expr.let_name, cg, t,
                                 e->let_expr.let_is_mut, e->let_expr.let_name_loc);
@@ -7829,7 +8062,7 @@ static Type *check_for(CheckCtx *ctx, Expr *e) {
  * enum and string types. */
 static Type *check_cast(CheckCtx *ctx, Expr *e) {
     Type *from = check_expr(ctx, e->cast.operand);
-    if (reject_unresolved_recursive_value(e->cast.operand)) { return poison(e); }
+    if (reject_unresolved_recursive_value(ctx, e->cast.operand)) { return poison(e); }
     if (type_is_error(from)) { return poison(e); }
     Type *to = resolve_type(ctx, e->cast.target);
     e->cast.target = to;
@@ -8174,8 +8407,8 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         Type *lt = check_expr(ctx, e->binary.left);
         ctx->in_projection_position = eq;
         Type *rt = check_expr(ctx, e->binary.right);
-        if (reject_unresolved_recursive_value(e->binary.left) ||
-            reject_unresolved_recursive_value(e->binary.right)) {
+        if (reject_unresolved_recursive_value(ctx, e->binary.left) ||
+            reject_unresolved_recursive_value(ctx, e->binary.right)) {
             return poison(e);
         }
         if (type_is_error(lt) || type_is_error(rt)) { return poison(e); }
@@ -8314,7 +8547,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
 
     case EXPR_IF: {
         Type *ct = check_expr(ctx, e->if_expr.cond);
-        if (reject_unresolved_recursive_value(e->if_expr.cond)) ct = type_error();
+        if (reject_unresolved_recursive_value(ctx, e->if_expr.cond)) ct = type_error();
         if (type_is_error(ct)) {
             /* Still check branches for more errors */
             Type *tt = check_expr(ctx, e->if_expr.then_body);
@@ -8652,8 +8885,8 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         ctx->in_projection_position = true;
         Type *obj_type = check_expr(ctx, e->index.object);
         Type *idx_type = check_expr(ctx, e->index.index);
-        if (reject_unresolved_recursive_value(e->index.object) ||
-            reject_unresolved_recursive_value(e->index.index)) { return poison(e); }
+        if (reject_unresolved_recursive_value(ctx, e->index.object) ||
+            reject_unresolved_recursive_value(ctx, e->index.index)) { return poison(e); }
         if (type_is_error(obj_type) || type_is_error(idx_type)) { return poison(e); }
 
         /* Tuple indexing: the index must be an integer literal in [0, N),
@@ -8825,7 +9058,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
 
     case EXPR_SOME: {
         Type *inner = check_expr(ctx, e->some_expr.value);
-        if (reject_unresolved_recursive_value(e->some_expr.value)) { return poison(e); }
+        if (reject_unresolved_recursive_value(ctx, e->some_expr.value)) { return poison(e); }
         if (type_is_error(inner)) { return poison(e); }
         if (inner->kind == TYPE_VOID) {
             /* An option of void has no representation (`void value;` is not
@@ -8857,7 +9090,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
             return e->type;
         }
         Type *inner = check_expr(ctx, e->ok_expr.value);
-        if (reject_unresolved_recursive_value(e->ok_expr.value)) { return poison(e); }
+        if (reject_unresolved_recursive_value(ctx, e->ok_expr.value)) { return poison(e); }
         if (type_is_error(inner)) { return poison(e); }
         if (inner->kind == TYPE_VOID) {
             diag_error(e->loc, "ok() payload is a void expression; a void! "
@@ -9116,7 +9349,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
 
     case EXPR_ASSERT: {
         Type *ct = check_expr(ctx, e->assert_expr.condition);
-        if (reject_unresolved_recursive_value(e->assert_expr.condition)) { e->type = type_void(); return e->type; }
+        if (reject_unresolved_recursive_value(ctx, e->assert_expr.condition)) { e->type = type_void(); return e->type; }
         if (!type_is_error(ct) && ct->kind != TYPE_BOOL) {
             diag_error(e->loc, "assert condition must be bool, got %s", type_name(ct));
         }
@@ -10562,7 +10795,7 @@ static void check_match_patterns(CheckCtx *ctx, Expr *e, Type *subj_type,
 static Type *check_match(CheckCtx *ctx, Expr *e) {
     ctx->in_projection_position = true;   /* its pieces are judged as bound */
     Type *subj_type = check_expr(ctx, e->match_expr.subject);
-    if (reject_unresolved_recursive_value(e->match_expr.subject)) { return poison(e); }
+    if (reject_unresolved_recursive_value(ctx, e->match_expr.subject)) { return poison(e); }
     subj_type = resolve_type(ctx, subj_type);
     /* Update the subject's type to the resolved type so codegen can access it */
     e->match_expr.subject->type = subj_type;
@@ -12494,6 +12727,8 @@ void pass2_check(Program *prog, SymbolTable *symtab, InternTable *intern_tbl, Mo
     }
 
     check_pending_discards(&ctx);
+    check_pending_returns(&ctx);
+    report_early_recursive_uses(&ctx);
     report_endless_chains(&gen_graph);
     gen_graph_free(&gen_graph);
     check_infinite_size(prog, symtab);

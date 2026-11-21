@@ -1,0 +1,13 @@
+// A cast at the use converts the result; it does not state the function's
+// return type (`(i32) f(x)` is valid whatever f returns), so it does not let
+// the result be used before a base case.
+struct node =
+    val: i32
+    kids: node*[]
+
+let total = (n: node*) ->
+    let mut s = 0
+    for k in n.kids do s = s + (i32) total(k)
+    s + n.val
+
+let main = (args: str[]) -> 0

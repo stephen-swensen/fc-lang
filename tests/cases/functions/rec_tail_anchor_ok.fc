@@ -1,0 +1,94 @@
+// A recursive function's return type is known as soon as checking reaches a
+// spelled type for the value it ends with or returns, so a recursive call
+// can be used before a base case: the variable the body ends with (from its
+// top-level `let`), a cast, a struct literal, a typed slice literal, or any
+// of these returned. Regression: each use was rejected with "this function
+// never returns".
+struct node =
+    val: i32
+    kids: node*[]
+
+struct tree =
+    left: tree*?
+    right: tree*?
+
+struct stats =
+    count: i32
+    sum: i64
+
+// The body ends with a variable whose type its `let` fixes.
+let total = (n: node*) ->
+    let mut s = n.val
+    for k in n.kids do s = s + total(k)
+    s
+
+let depth = (t: tree*) ->
+    let mut d = 1
+    match t.left with
+    | some(l) -> d = depth(l) + 1
+    | none -> void()
+    d
+
+let deepest_over = (n: node*, limit: i32) ->
+    let mut over = false
+    for k in n.kids do
+        if deepest_over(k, limit) || k.val > limit then over = true
+    return over
+
+// A cast, a struct literal, a slice literal.
+let total_cast = (n: node*) ->
+    let mut s = 0i64
+    for k in n.kids do s = s + total_cast(k)
+    (i64) (s + n.val)
+
+let gather = (n: node*) ->
+    let mut c = 1
+    let mut s = (i64) n.val
+    for k in n.kids do
+        let st = gather(k)
+        c = c + st.count
+        s = s + st.sum
+    stats { count = c, sum = s }
+
+let skip_negatives = (xs: i32[]) ->
+    let mut rest = xs
+    if xs.len > 0 && xs[0] < 0 then rest = skip_negatives(xs[1..])
+    i32[] { ptr = rest.ptr, len = rest.len }
+
+// A spelled returned value, the body ending in an expression.
+let doubled = (k: i32) ->
+    let mut s = 0i64
+    if k > 0 then s = doubled(k - 1) + 2
+    if s > 100 then return (i64) 100
+    s + 0
+
+// Functions that call each other: the variable tail anchors the cycle.
+module m =
+    let size = (n: node*) ->
+        let mut c = 1
+        for k in n.kids do c = c + sub(k)
+        c
+    let sub = (k: node*) -> size(k)
+
+let main = (args: str[]) ->
+    let mut a = node { val = 2 }
+    let mut b = node { val = 3 }
+    let mut kids = node*[] { &a, &b }
+    let mut root = node { val = 1, kids = kids }
+    assert(total(&root) == 6)
+    assert(total_cast(&root) == 6i64)
+    assert(m.size(&root) == 3)
+    assert(deepest_over(&root, 2))
+    assert(!deepest_over(&root, 3))
+    let g = gather(&root)
+    assert(g.count == 3)
+    assert(g.sum == 6i64)
+    let mut t3 = tree { }
+    let mut t2 = tree { left = some(&t3) }
+    let mut t1 = tree { left = some(&t2) }
+    assert(depth(&t1) == 3)
+    let xs = i32[] { -1, -2, 7, 8 }
+    assert(skip_negatives(xs).len == 2)
+    assert(skip_negatives(xs)[0] == 7)
+    assert(doubled(3) == 6i64)
+    0

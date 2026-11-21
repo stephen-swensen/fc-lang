@@ -1,0 +1,14 @@
+// A recursive result used before any base case fixes the return type, in a
+// function that does have one (it ends with an expression, so nothing spells
+// the type early): the report names the call and the fix, rather than
+// claiming the function never returns.
+struct node =
+    val: i32
+    kids: node*[]
+
+let total = (n: node*) ->
+    let mut s = 0
+    for k in n.kids do s = s + total(k)
+    s + n.val
+
+let main = (args: str[]) -> 0

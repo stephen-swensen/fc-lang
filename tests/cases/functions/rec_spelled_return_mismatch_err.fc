@@ -1,0 +1,10 @@
+// The value a body ends with decides its type; a returned value that spells
+// another type is reported as a mismatch against it. Its spelling does not
+// override the tail (which would also misreport the recursive use above it).
+let f = (k: i32) ->
+    let mut s = 0
+    if k > 0 then s = f(k - 1) + 1
+    if k > 50 then return (i64) 0
+    s
+
+let main = (args: str[]) -> 0
