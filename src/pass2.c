@@ -871,6 +871,12 @@ typedef struct {
        the variable the body ends with, whose type is the function's return
        type (tail_var_let), or NULL. */
     Expr *recursive_tail_let;
+    /* The body being checked is a module or top-level function that the
+       call-cycle search found names neither itself nor a function that calls
+       back: no call in it can see its unresolved return type, so the
+       checking-order work for recursion (base-case branches first, spelled
+       tails) is skipped. */
+    bool not_recursive;
 } CheckCtx;
 
 typedef struct PendingReturn {
@@ -905,12 +911,85 @@ static Expr *const_fold_expr(CheckCtx *ctx, Expr *e);
  * checking, never the resulting types, so a misjudgment can at worst forgo an
  * ordering improvement. */
 
+/* An open-addressed map from pointers (Decl*, interned names, tables) to
+ * pointer-sized values, growing as it fills. Its storage is in the analysis
+ * arena (`arena`, set by ptr_map_init or on first growth): the call-cycle
+ * search runs on every analysis, and allocating and freeing its tables on the
+ * heap each time costs more, through the allocator returning and refaulting
+ * memory, than the search itself. */
+typedef struct {
+    Arena *arena;
+    const void **keys;
+    intptr_t *vals;
+    int size;             /* a power of two, at least twice the entries */
+    int count;
+} PtrMap;
+
+static size_t ptr_map_slot(const PtrMap *m, const void *k) {
+    size_t h = ((uintptr_t)k >> 3) * (size_t)0x9E3779B97F4A7C15u;
+    return h & (size_t)(m->size - 1);
+}
+
+static void ptr_map_init(PtrMap *m, Arena *arena, int entries) {
+    m->arena = arena;
+    m->size = 16;
+    while (m->size < entries * 2) m->size *= 2;
+    m->keys = arena_alloc(arena, sizeof(void *) * (size_t)m->size);
+    m->vals = arena_alloc(arena, sizeof(intptr_t) * (size_t)m->size);
+    m->count = 0;
+}
+
+static void ptr_map_put(PtrMap *m, const void *k, intptr_t v);
+
+static void ptr_map_grow(PtrMap *m) {
+    PtrMap old = *m;
+    ptr_map_init(m, old.arena, old.size);
+    for (int i = 0; i < old.size; i++)
+        if (old.keys[i]) ptr_map_put(m, old.keys[i], old.vals[i]);
+}
+
+static void ptr_map_put(PtrMap *m, const void *k, intptr_t v) {
+    if ((m->count + 1) * 2 > m->size) ptr_map_grow(m);
+    size_t i = ptr_map_slot(m, k);
+    while (m->keys[i] && m->keys[i] != k) i = (i + 1) & (size_t)(m->size - 1);
+    if (!m->keys[i]) m->count++;
+    m->keys[i] = k;
+    m->vals[i] = v;
+}
+
+/* The value for k, or `missing`. */
+static intptr_t ptr_map_get(const PtrMap *m, const void *k, intptr_t missing) {
+    if (!m->size) return missing;
+    for (size_t i = ptr_map_slot(m, k); m->keys[i]; i = (i + 1) & (size_t)(m->size - 1))
+        if (m->keys[i] == k) return m->vals[i];
+    return missing;
+}
+
+static void ptr_map_clear(PtrMap *m) {
+    if (!m->count) return;
+    memset(m->keys, 0, sizeof(void *) * (size_t)m->size);
+    m->count = 0;
+}
+
+/* Make room for one more element in an arena-backed array of `elem`-sized
+   items holding *count of *cap, moving it when full. */
+static void *arena_array_reserve(Arena *a, void *items, int count, int *cap, size_t elem) {
+    if (count < *cap) return items;
+    int grown = *cap ? *cap * 2 : 8;
+    void *fresh = arena_alloc(a, elem * (size_t)grown);
+    if (count) memcpy(fresh, items, elem * (size_t)count);
+    *cap = grown;
+    return fresh;
+}
+
 /* Functions that call each other, directly or through others: a strongly
  * connected component of two or more functions in the graph of which function
  * names which (find_fn_cycles). */
 typedef struct FnCycle {
     Symbol **members;   /* in the order the top-level walk meets them */
     int count;
+    PtrMap names;       /* the members' names, so a reference that cannot name
+                           a member is told apart without resolving it */
     bool entered;       /* checking one of them has begun */
 } FnCycle;
 
@@ -989,7 +1068,8 @@ static bool refs_pending(Expr *e, void *qv) {
     AnchorQuery *q = qv;
     if (e->kind == EXPR_FUNC) return false;
     if (e->kind == EXPR_IDENT && e->ident.name == q->self) return true;
-    if (q->cycle && (e->kind == EXPR_IDENT || e->kind == EXPR_FIELD)) {
+    if (q->cycle && (e->kind == EXPR_IDENT || e->kind == EXPR_FIELD) &&
+        ptr_map_get(&q->cycle->names, e->kind == EXPR_IDENT ? e->ident.name : e->field.name, 0)) {
         Symbol *s = static_fn_ref(q->ctx, e, q->fn, q->scope);
         if (s && s->decl->let.fn_cycle == q->cycle && fn_unresolved(s)) return true;
     }
@@ -1414,7 +1494,7 @@ static void check_pending_discards(CheckCtx *ctx) {
 /* True while a recursive function's return type is still being inferred. */
 static bool resolving_recursion(CheckCtx *ctx) {
     return ctx->recursive_ret && ctx->recursive_ret->kind == TYPE_UNRESOLVED &&
-           ctx->recursive_self_name;
+           ctx->recursive_self_name && !ctx->not_recursive;
 }
 
 /* Anchor an unresolved recursive return type to the first concrete branch type
@@ -7050,8 +7130,13 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     /* A spelled return type anchors the placeholder now; a variable tail's
        anchors it once its `let` is checked (see the spelled-tails notes). */
     Expr *saved_tail_let = ctx->recursive_tail_let;
+    bool saved_not_recursive = ctx->not_recursive;
+    Symbol *own = is_top ? handoff.fn_sym : NULL;
+    ctx->not_recursive = own && own->decl && own->decl->kind == DECL_LET &&
+                         own->decl->let.init == e && own->decl->let.in_fn_graph &&
+                         !own->decl->let.is_recursive;
     ctx->recursive_tail_let = NULL;
-    if (my_recursive_ret) {
+    if (my_recursive_ret && !ctx->not_recursive) {
         ctx->recursive_tail_let = tail_var_let(e->func.body, e->func.body_count);
         Type *spelled = ctx->recursive_tail_let ? NULL :
                         body_spelled_return(ctx, e->func.body, e->func.body_count);
@@ -7059,6 +7144,7 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     }
     Type *ret = check_block(ctx, e->func.body, e->func.body_count, /*tail_used=*/true);
     ctx->recursive_tail_let = saved_tail_let;
+    ctx->not_recursive = saved_not_recursive;
     ctx->scope = saved;
     ctx->recursive_ret = saved_recursive_ret;
     ctx->recursive_self_name = saved_recursive_self;
@@ -12398,53 +12484,119 @@ typedef struct {
     bool on_stack;
 } FnNode;
 
-/* An open-addressed set of pointers (Decl*, interned names) mapped to ints. */
-typedef struct {
-    const void **keys;
-    int *vals;
-    int size;             /* a power of two, at least twice the entries */
-} PtrMap;
-
-static size_t ptr_map_slot(const PtrMap *m, const void *k) {
-    size_t h = ((uintptr_t)k >> 3) * (size_t)0x9E3779B97F4A7C15u;
-    return h & (size_t)(m->size - 1);
-}
-
-static void ptr_map_init(PtrMap *m, int entries) {
-    m->size = 16;
-    while (m->size < entries * 2) m->size *= 2;
-    m->keys = xcalloc((size_t)m->size, sizeof(void *));
-    m->vals = xcalloc((size_t)m->size, sizeof(int));
-}
-
-static void ptr_map_put(PtrMap *m, const void *k, int v) {
-    size_t i = ptr_map_slot(m, k);
-    while (m->keys[i] && m->keys[i] != k) i = (i + 1) & (size_t)(m->size - 1);
-    m->keys[i] = k;
-    m->vals[i] = v;
-}
-
-static int ptr_map_get(const PtrMap *m, const void *k) {
-    if (!m->size) return -1;
-    for (size_t i = ptr_map_slot(m, k); m->keys[i]; i = (i + 1) & (size_t)(m->size - 1))
-        if (m->keys[i] == k) return m->vals[i];
-    return -1;
-}
-
-static void ptr_map_free(PtrMap *m) {
-    free(m->keys);
-    free(m->vals);
-}
+/* Sentinel for "looked up, found nothing" in a resolution cache. */
+#define RESOLVED_NONE ((intptr_t)-1)
 
 typedef struct {
     CheckCtx *ctx;
     FnNode *nodes;
     int count, cap;
     PtrMap fn_names;      /* every function's (interned) name */
+    uint64_t *fn_name_bits;   /* a bit per hashed name, set for fn_names: most */
+    size_t fn_name_bit_mask;  /* names are not one, and fail on one bit */
     PtrMap node_of;       /* Decl* -> node index */
+    /* Resolution caches. Every function of one module (or, at file level,
+       of one file and namespace) resolves a name the same way, apart from
+       its parameters, which static_fn_ref checks first; `resolved` holds
+       those answers and is cleared whenever the scope changes. `members`
+       caches module-member lookups by name (fn_graph_member). */
+    PtrMap resolved;
+    PtrMap ident_fns;     /* name -> the function a bare name resolves to, cleared with `resolved` */
+    PtrMap members;
     int *stack, sp;
     int next_index;
 } FnGraph;
+
+static size_t fn_name_bit(const FnGraph *g, const char *name) {
+    return (size_t)((((uintptr_t)name >> 3) * (uint64_t)0x9E3779B97F4A7C15u) >> 40) &
+           g->fn_name_bit_mask;
+}
+
+/* Is `name` some function's name? */
+static bool fn_graph_has_fn_name(const FnGraph *g, const char *name) {
+    size_t b = fn_name_bit(g, name);
+    if (!(g->fn_name_bits[b >> 6] & ((uint64_t)1 << (b & 63)))) return false;
+    return ptr_map_get(&g->fn_names, name, 0) != 0;
+}
+
+/* The symbol `name` resolves to in the current scope (cached), or NULL. */
+static Symbol *fn_graph_resolve(FnGraph *g, const char *name) {
+    intptr_t v = ptr_map_get(&g->resolved, name, 0);
+    if (v) return v == RESOLVED_NONE ? NULL : (Symbol *)v;
+    Symbol *s = resolve_symbol(g->ctx, name);
+    ptr_map_put(&g->resolved, name, s ? (intptr_t)s : RESOLVED_NONE);
+    return s;
+}
+
+/* A cached member lookup: the table it was made in and what it found. */
+typedef struct {
+    SymbolTable *table;
+    Symbol *sym;
+} MemberHit;
+
+/* The let member `name` of a module's table, as table_lookup finds it,
+   cached by name for the last table it was looked up in (a name is almost
+   always looked up in one module). */
+static Symbol *fn_graph_member(FnGraph *g, SymbolTable *t, const char *name) {
+    MemberHit *hit = (MemberHit *)ptr_map_get(&g->members, name, 0);
+    if (hit && hit->table == t) return hit->sym;
+    Symbol *sym = table_lookup(t, name, DECL_LET);
+    if (!hit) {
+        hit = arena_alloc(g->ctx->arena, sizeof *hit);
+        ptr_map_put(&g->members, name, (intptr_t)hit);
+    }
+    *hit = (MemberHit){ t, sym };
+    return sym;
+}
+
+/* The module a module path names, as static_module_ref does, cached. */
+static Symbol *fn_graph_module(FnGraph *g, Expr *e) {
+    if (e->kind == EXPR_IDENT) {
+        Symbol *s = fn_graph_resolve(g, e->ident.name);
+        return s && s->kind == DECL_MODULE ? s : NULL;
+    }
+    if (e->kind == EXPR_FIELD) {
+        Symbol *m = fn_graph_module(g, e->field.object);
+        return m && m->members ? table_lookup(m->members, e->field.name, DECL_MODULE) : NULL;
+    }
+    return NULL;
+}
+
+/* The function a reference names, as static_fn_ref resolves it, cached. */
+static Symbol *fn_graph_fn_ref(FnGraph *g, Expr *e, const Expr *fn) {
+    Symbol *s = NULL;
+    if (e->kind == EXPR_IDENT) {
+        if (is_param_name(fn, e->ident.name)) return NULL;
+        s = fn_graph_resolve(g, e->ident.name);
+    } else if (e->kind == EXPR_FIELD) {
+        Symbol *m = fn_graph_module(g, e->field.object);
+        if (m && m->members) s = fn_graph_member(g, m->members, e->field.name);
+    }
+    return s && s->decl && s->decl->kind == DECL_LET && decl_is_function(s->decl) ? s : NULL;
+}
+
+/* The function a bare (unshadowed) name resolves to in the current scope,
+   or NULL, cached: the answer static_fn_ref gives an EXPR_IDENT of that name,
+   found without reading the node. */
+static Decl *fn_graph_ident_fn(FnGraph *g, const char *name) {
+    intptr_t v = ptr_map_get(&g->ident_fns, name, 0);
+    if (v) return v == RESOLVED_NONE ? NULL : (Decl *)v;
+    Symbol *s = fn_graph_resolve(g, name);
+    Decl *d = s && s->decl && s->decl->kind == DECL_LET && decl_is_function(s->decl)
+            ? s->decl : NULL;
+    ptr_map_put(&g->ident_fns, name, d ? (intptr_t)d : RESOLVED_NONE);
+    return d;
+}
+
+/* Record the function `e` names, if it names one. */
+static void fn_graph_ref(FnGraph *g, FnNode *n, Expr *e, const Expr *fn) {
+    Symbol *s = fn_graph_fn_ref(g, e, fn);
+    if (s) {
+        n->refs = arena_array_reserve(g->ctx->arena, n->refs, n->ref_count, &n->ref_cap,
+                                      sizeof *n->refs);
+        n->refs[n->ref_count++] = s->decl;
+    }
+}
 
 typedef struct {
     FnGraph *g;
@@ -12452,20 +12604,17 @@ typedef struct {
     const Expr *fn;
 } FnRefWalk;
 
-/* Resolve only the names some function has: the rest (locals, mostly)
-   cannot name one, and resolution searches the scopes linearly. */
+/* The same references, by walking the tree: for a let the parser did not
+   record them for. */
 static void collect_fn_refs(Expr *e, void *wv) {
     FnRefWalk *w = wv;
     const char *name = e->kind == EXPR_IDENT ? e->ident.name :
                        e->kind == EXPR_FIELD ? e->field.name : NULL;
-    if (name && ptr_map_get(&w->g->fn_names, name) >= 0) {
-        Symbol *s = static_fn_ref(w->g->ctx, e, w->fn, NULL);
-        if (s) DA_APPEND(w->node->refs, w->node->ref_count, w->node->ref_cap, s->decl);
-    }
+    if (name && fn_graph_has_fn_name(w->g, name)) fn_graph_ref(w->g, w->node, e, w->fn);
     expr_for_each_child(e, collect_fn_refs, w);
 }
 
-/* Each function name, for collect_fn_refs. */
+/* Each function name, for the reference filters. */
 static void fn_names_add_decls(PtrMap *m, Decl **decls, int count) {
     for (int i = 0; i < count; i++) {
         Decl *d = decls[i];
@@ -12475,28 +12624,60 @@ static void fn_names_add_decls(PtrMap *m, Decl **decls, int count) {
     }
 }
 
-static int count_decls(Decl **decls, int count) {
-    int n = count;
-    for (int i = 0; i < count; i++)
-        if (decls[i]->kind == DECL_MODULE)
-            n += count_decls(decls[i]->module.decls, decls[i]->module.decl_count);
+static int count_functions(Decl **decls, int count) {
+    int n = 0;
+    for (int i = 0; i < count; i++) {
+        if (decls[i]->kind == DECL_LET && decl_is_function(decls[i])) n++;
+        else if (decls[i]->kind == DECL_MODULE)
+            n += count_functions(decls[i]->module.decls, decls[i]->module.decl_count);
+    }
     return n;
 }
 
-/* Add function `d` (a let of a lambda), with the names its body uses
-   resolved in ctx's current scope. */
+/* Add function `d` (a let of a lambda), with the functions its initializer
+   names, resolved in ctx's current scope. Only names some function has are
+   resolved: the rest (locals, mostly) cannot name one. The parser recorded
+   the initializer's references (Decl.let.ref_names), so the tree is walked only
+   for a let it did not. */
 static void fn_graph_add(FnGraph *g, Decl *d) {
     if (!decl_is_function(d)) return;
-    Symbol *sym = resolve_symbol(g->ctx, d->let.name);
+    Symbol *sym = fn_graph_resolve(g, d->let.name);
     if (!sym || sym->decl != d || sym->type) return;
-    DA_APPEND(g->nodes, g->count, g->cap, ((FnNode){ .sym = sym, .index = -1 }));
+    g->nodes = arena_array_reserve(g->ctx->arena, g->nodes, g->count, &g->cap, sizeof *g->nodes);
+    g->nodes[g->count++] = (FnNode){ .sym = sym, .index = -1 };
     FnNode *n = &g->nodes[g->count - 1];
-    FnRefWalk w = { g, n, d->let.init };
+    d->let.in_fn_graph = true;
     Expr *fn = d->let.init;
-    for (int i = 0; i < fn->func.body_count; i++) collect_fn_refs(fn->func.body[i], &w);
+    if (d->let.ref_names) {
+        int field_at = 0;
+        for (int i = 0; i < d->let.ref_count; i++) {
+            const char *name = d->let.ref_names[i];
+            bool is_field = d->let.ref_is_field[i];
+            Expr *field = is_field ? d->let.ref_fields[field_at++] : NULL;
+            if (!fn_graph_has_fn_name(g, name)) continue;
+            if (is_field) {
+                fn_graph_ref(g, n, field, fn);
+                continue;
+            }
+            /* A bare name: resolved by name alone, without reading its node. */
+            Decl *target = is_param_name(fn, name) ? NULL : fn_graph_ident_fn(g, name);
+            if (target) {
+                n->refs = arena_array_reserve(g->ctx->arena, n->refs, n->ref_count,
+                                              &n->ref_cap, sizeof *n->refs);
+                n->refs[n->ref_count++] = target;
+            }
+        }
+    } else {
+        FnRefWalk w = { g, n, fn };
+        for (int i = 0; i < fn->func.body_count; i++) collect_fn_refs(fn->func.body[i], &w);
+    }
+    for (int i = 0; i < n->ref_count; i++)
+        if (n->refs[i] == d) d->let.is_recursive = true;
 }
 
 static void fn_graph_add_module(FnGraph *g, Decl *mod_decl, SymbolTable *members) {
+    ptr_map_clear(&g->resolved);
+    ptr_map_clear(&g->ident_fns);
     for (int i = 0; i < mod_decl->module.decl_count; i++) {
         Decl *child = mod_decl->module.decls[i];
         if (child->kind == DECL_LET) {
@@ -12508,6 +12689,8 @@ static void fn_graph_add_module(FnGraph *g, Decl *mod_decl, SymbolTable *members
             enter_submodule(g->ctx, sub, &f);
             fn_graph_add_module(g, child, sub->members);
             restore_scope(g->ctx, &f.saved);
+            ptr_map_clear(&g->resolved);
+            ptr_map_clear(&g->ident_fns);
         }
     }
 }
@@ -12518,7 +12701,7 @@ static void fn_graph_visit(FnGraph *g, int v) {
     g->stack[g->sp++] = v;
     n->on_stack = true;
     for (int i = 0; i < n->ref_count; i++) {
-        int w = ptr_map_get(&g->node_of, n->refs[i]);
+        int w = (int)ptr_map_get(&g->node_of, n->refs[i], -1);
         if (w < 0) continue;
         if (g->nodes[w].index < 0) {
             fn_graph_visit(g, w);
@@ -12546,18 +12729,36 @@ static void fn_graph_visit(FnGraph *g, int v) {
                 g->stack[k - 1] = t;
             }
         for (int j = start; j < g->sp; j++) c->members[j - start] = g->nodes[g->stack[j]].sym;
+        ptr_map_init(&c->names, g->ctx->arena, size);
+        for (int j = 0; j < size; j++) ptr_map_put(&c->names, c->members[j]->decl->let.name, 1);
     }
     for (int j = start; j < g->sp; j++) {
         g->nodes[g->stack[j]].on_stack = false;
-        if (c) g->nodes[g->stack[j]].sym->decl->let.fn_cycle = c;
+        if (c) {
+            g->nodes[g->stack[j]].sym->decl->let.fn_cycle = c;
+            g->nodes[g->stack[j]].sym->decl->let.is_recursive = true;
+        }
     }
     g->sp = start;
 }
 
 static void find_fn_cycles(CheckCtx *ctx, Program *prog) {
     FnGraph g = { .ctx = ctx };
-    ptr_map_init(&g.fn_names, count_decls(prog->decls, prog->decl_count));
+    int fn_count = count_functions(prog->decls, prog->decl_count);
+    ptr_map_init(&g.fn_names, ctx->arena, fn_count);
+    ptr_map_init(&g.resolved, ctx->arena, 64);
+    ptr_map_init(&g.ident_fns, ctx->arena, 64);
+    ptr_map_init(&g.members, ctx->arena, 64);
     fn_names_add_decls(&g.fn_names, prog->decls, prog->decl_count);
+    size_t bits = 4096;
+    while (bits < (size_t)fn_count * 32) bits *= 2;   /* a few percent false positives */
+    g.fn_name_bit_mask = bits - 1;
+    g.fn_name_bits = arena_alloc(ctx->arena, bits / 8);
+    for (int i = 0; i < g.fn_names.size; i++)
+        if (g.fn_names.keys[i]) {
+            size_t b = fn_name_bit(&g, g.fn_names.keys[i]);
+            g.fn_name_bits[b >> 6] |= (uint64_t)1 << (b & 63);
+        }
     const char *ns = NULL;
     for (int i = 0; i < prog->decl_count; i++) {
         Decl *d = prog->decls[i];
@@ -12574,11 +12775,21 @@ static void find_fn_cycles(CheckCtx *ctx, Program *prog) {
     const char *saved_ns = ctx->current_ns;
     ImportScope *saved_imports = ctx->import_scope;
     ctx->current_ns = NULL;
+    ptr_map_clear(&g.resolved);
+    ptr_map_clear(&g.ident_fns);
+    ImportTable *scope_tbl = NULL;
+    const char *scope_ns = NULL;
     for (int i = 0; i < prog->decl_count; i++) {
         Decl *d = prog->decls[i];
         if (d->kind == DECL_NAMESPACE) { ctx->current_ns = d->ns.name; continue; }
         if (d->kind != DECL_LET) continue;
         ImportTable *file_tbl = file_imports_find(ctx->file_scopes, d->loc.filename);
+        if (file_tbl != scope_tbl || ctx->current_ns != scope_ns) {
+            ptr_map_clear(&g.resolved);   /* another file's imports or namespace */
+            ptr_map_clear(&g.ident_fns);
+            scope_tbl = file_tbl;
+            scope_ns = ctx->current_ns;
+        }
         ImportScope file_import_scope = { .table = file_tbl, .parent = NULL };
         ctx->import_scope = file_tbl ? &file_import_scope : NULL;
         fn_graph_add(&g, d);
@@ -12588,17 +12799,12 @@ static void find_fn_cycles(CheckCtx *ctx, Program *prog) {
     ctx->import_scope = saved_imports;
 
     if (g.count >= 2) {
-        ptr_map_init(&g.node_of, g.count);
+        ptr_map_init(&g.node_of, ctx->arena, g.count);
         for (int i = 0; i < g.count; i++) ptr_map_put(&g.node_of, g.nodes[i].sym->decl, i);
-        g.stack = xmalloc(sizeof(int) * (size_t)g.count);
+        g.stack = arena_alloc(ctx->arena, sizeof(int) * (size_t)g.count);
         for (int i = 0; i < g.count; i++)
             if (g.nodes[i].index < 0) fn_graph_visit(&g, i);
     }
-    for (int i = 0; i < g.count; i++) free(g.nodes[i].refs);
-    free(g.nodes);
-    ptr_map_free(&g.fn_names);
-    ptr_map_free(&g.node_of);
-    free(g.stack);
 }
 
 void pass2_check(Program *prog, SymbolTable *symtab, InternTable *intern_tbl, MonoTable *mono,

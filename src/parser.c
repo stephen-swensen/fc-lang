@@ -34,6 +34,23 @@ typedef struct Parser {
                                type-argument closer; the parser is parked on the token
                                awaiting the second */
     int half_gt_pos;        /* token index of that '>>' (valid iff half_gt) */
+    /* The names each function declaration's initializer references, with
+       their kinds and the field-access nodes, collected (only while
+       collecting_refs) into malloc'd buffers and moved into the arena once
+       the parse is done (finish_decl_refs), so they do not sit between the
+       tree's nodes. `refs` holds the current declaration's nodes until their
+       names are read. */
+    bool collecting_refs;
+    Expr **refs;
+    int ref_count, ref_cap;
+    const char **ref_names;
+    int ref_name_count, ref_name_cap;
+    bool *ref_is_field;
+    int ref_kind_count, ref_kind_cap;
+    Expr **ref_fields;
+    int ref_field_count, ref_field_cap;
+    struct DeclRefs *ref_decls;
+    int ref_decl_count, ref_decl_cap;
     /* Whole-program set of names that may head a generic instantiation
      * (`name<...>` in expression position), collected from every file's tokens
      * before parsing (parser_collect_generic_names). The expression-position
@@ -453,6 +470,16 @@ static Expr *alloc_expr(Parser *p, ExprKind kind, SrcLoc loc) {
     e->kind = kind;
     loc.filename = p->filename;
     e->loc = loc;
+    return e;
+}
+
+/* A name or field-access node: allocated as alloc_expr does, and recorded for
+ * pass2's call-cycle search while a declaration's initializer is parsed
+ * (parse_let_decl). Kept apart from alloc_expr, which every node goes
+ * through. */
+static Expr *alloc_ref_expr(Parser *p, ExprKind kind, SrcLoc loc) {
+    Expr *e = alloc_expr(p, kind, loc);
+    if (p->collecting_refs) DA_APPEND(p->refs, p->ref_count, p->ref_cap, e);
     return e;
 }
 
@@ -1139,12 +1166,12 @@ static Expr *parse_const_atom(Parser *p) {
     case TOK_IDENT: {
         /* named constant, possibly dotted (m.x) or a type property (i32.bits) */
         advance_p(p);
-        Expr *e = alloc_expr(p, EXPR_IDENT, loc);
+        Expr *e = alloc_ref_expr(p, EXPR_IDENT, loc);
         e->ident.name = tok_intern(p, t);
         while (check(p, TOK_DOT)) {
             advance_p(p);
             Token *m = expect(p, TOK_IDENT);
-            Expr *fld = alloc_expr(p, EXPR_FIELD, loc);
+            Expr *fld = alloc_ref_expr(p, EXPR_FIELD, loc);
             fld->field.object = e;
             fld->field.name = tok_intern(p, m);
             fld->field.name_loc = tok_loc(p, m);
@@ -2347,7 +2374,7 @@ static Expr *parse_ident_prefix(Parser *p, Token *t, SrcLoc loc) {
         }
     }
     advance_p(p);
-    Expr *e = alloc_expr(p, EXPR_IDENT, loc);
+    Expr *e = alloc_ref_expr(p, EXPR_IDENT, loc);
     e->ident.name = name;
     return e;
 }
@@ -2898,7 +2925,7 @@ static Expr *parse_generic_suffix(Parser *p, Expr *left, SrcLoc loc) {
                 const char *vname = tok_intern(p, field);
 
                 /* The type args ride on the field for pass2 to resolve. */
-                Expr *fld = alloc_expr(p, EXPR_FIELD, loc);
+                Expr *fld = alloc_ref_expr(p, EXPR_FIELD, loc);
                 fld->field.object = left;
                 fld->field.name = vname;
                 fld->field.name_loc = tok_loc(p, field);
@@ -2971,7 +2998,7 @@ static Expr *parse_infix(Parser *p, Expr *left, Token *op_tok) {
 
     case TOK_DOT: {
         Token *field = expect(p, TOK_IDENT);
-        Expr *e = alloc_expr(p, EXPR_FIELD, loc);
+        Expr *e = alloc_ref_expr(p, EXPR_FIELD, loc);
         e->field.object = left;
         e->field.name = tok_intern(p, field);
         e->field.name_loc = tok_loc(p, field);
@@ -3524,6 +3551,44 @@ static Decl **decl_list_finish(Parser *p, DeclList *l) {
     return decls;
 }
 
+/* A function declaration's span of the parser's reference buffers. */
+typedef struct DeclRefs {
+    Decl *decl;
+    int from, count;    /* its span of the name and kind buffers */
+    int field_from;     /* where its field-access nodes start */
+} DeclRefs;
+
+/* Move the collected references into the arena, after every node of the
+ * parse, and point each declaration at its span (Decl.let.ref_names). */
+static void finish_decl_refs(Parser *p) {
+    if (p->ref_decl_count > 0) {
+        const char **names = arena_dup(p->arena, p->ref_names, p->ref_name_count,
+                                       sizeof(const char *));
+        bool *is_field = arena_dup(p->arena, p->ref_is_field, p->ref_kind_count, sizeof(bool));
+        Expr **fields = arena_dup(p->arena, p->ref_fields, p->ref_field_count, sizeof(Expr *));
+        for (int i = 0; i < p->ref_decl_count; i++) {
+            DeclRefs *dr = &p->ref_decls[i];
+            dr->decl->let.ref_names = names + dr->from;
+            dr->decl->let.ref_is_field = is_field + dr->from;
+            dr->decl->let.ref_count = dr->count;
+            dr->decl->let.ref_fields = fields ? fields + dr->field_from : NULL;
+        }
+    }
+    free(p->refs);
+    free(p->ref_names);
+    free(p->ref_is_field);
+    free(p->ref_fields);
+    free(p->ref_decls);
+    p->refs = NULL;
+    p->ref_names = NULL;
+    p->ref_is_field = NULL;
+    p->ref_fields = NULL;
+    p->ref_decls = NULL;
+    p->ref_count = p->ref_cap = p->ref_name_count = p->ref_name_cap = 0;
+    p->ref_kind_count = p->ref_kind_cap = p->ref_field_count = p->ref_field_cap = 0;
+    p->ref_decl_count = p->ref_decl_cap = 0;
+}
+
 static Decl *parse_let_decl(Parser *p) {
     SrcLoc loc = tok_loc(p, current(p));
     expect(p, TOK_LET);
@@ -3537,6 +3602,11 @@ static Decl *parse_let_decl(Parser *p) {
     const char *name = tok_intern(p, expect_name(p));
     expect(p, TOK_EQ);
 
+    /* Collect the initializer's name references for pass2's call-cycle
+       search, while its nodes are fresh. */
+    bool saved_collecting = p->collecting_refs;
+    int refs_from = p->ref_count;
+    p->collecting_refs = true;
     Expr *init;
     if (check(p, TOK_INDENT)) {
         /* Block body for let binding */
@@ -3546,6 +3616,7 @@ static Decl *parse_let_decl(Parser *p) {
     } else {
         init = parse_expr(p, PREC_NONE + 1);
     }
+    p->collecting_refs = saved_collecting;
 
     Decl *d = arena_alloc(p->arena, sizeof(Decl));
     d->kind = DECL_LET;
@@ -3553,6 +3624,25 @@ static Decl *parse_let_decl(Parser *p) {
     d->let.name = name;
     d->let.is_mut = is_mut;
     d->let.init = init;
+    int n = p->ref_count - refs_from;
+    int field_from = p->ref_field_count;
+    if (n > 0 && init->kind == EXPR_FUNC && !saved_collecting) {
+        /* Names now, while the nodes are fresh; the arrays move into the
+           arena when the parse finishes. */
+        for (int i = refs_from; i < p->ref_count; i++) {
+            Expr *r = p->refs[i];
+            DA_APPEND(p->ref_names, p->ref_name_count, p->ref_name_cap,
+                      r->kind == EXPR_IDENT ? r->ident.name : r->field.name);
+            DA_APPEND(p->ref_is_field, p->ref_kind_count, p->ref_kind_cap,
+                      r->kind == EXPR_FIELD);
+            if (r->kind == EXPR_FIELD)
+                DA_APPEND(p->ref_fields, p->ref_field_count, p->ref_field_cap, r);
+        }
+        DA_APPEND(p->ref_decls, p->ref_decl_count, p->ref_decl_cap,
+                  ((DeclRefs){ d, p->ref_name_count - n, n, field_from }));
+    }
+    /* The nodes are needed only until their names are read. */
+    p->ref_count = refs_from;
     return d;
 }
 
@@ -4482,7 +4572,9 @@ Program *parse_file(Token *tokens, int count, const char *filename,
         .generic_names = generic_names,
         .generic_name_count = generic_name_count,
     };
-    return parse_program(&p);
+    Program *prog = parse_program(&p);
+    finish_decl_refs(&p);
+    return prog;
 }
 
 Program *parse_files(Token **tokens, const int *counts, const char **filenames, int n,
@@ -4564,5 +4656,6 @@ SessionItem *parse_session_input(Token *tokens, int count, const char *filename,
     *item_count = n;
     SessionItem *out = arena_dup(arena, items, n, sizeof *items);
     free(items);
+    finish_decl_refs(p);
     return out;
 }

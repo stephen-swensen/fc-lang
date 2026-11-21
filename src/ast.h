@@ -680,6 +680,20 @@ struct Decl {
              * (pass2's FnCycle, arena-backed), whose checking starts at the
              * member with a base case first. NULL for any other let. */
             struct FnCycle *fn_cycle;
+            /* The names the parser saw referenced in the initializer, each
+             * a bare name or a field access (parallel arrays, arena-backed),
+             * and the field-access nodes, whose object the search resolves:
+             * pass2's call-cycle search reads these instead of walking the
+             * tree. ref_names is NULL for a let not parsed as a declaration. */
+            const char **ref_names;
+            const bool *ref_is_field;   /* EXPR_FIELD (else EXPR_IDENT) */
+            int ref_count;
+            Expr **ref_fields;          /* the EXPR_FIELD nodes, in order */
+            /* Set by pass2's call-cycle search: the let is a function it
+             * looked at (in_fn_graph), and the function names itself or is
+             * in a cycle with others (is_recursive). */
+            bool in_fn_graph;
+            bool is_recursive;
         } let;
 
         /* DECL_STRUCT */
