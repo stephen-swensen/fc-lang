@@ -438,27 +438,99 @@ static void detect_generic_func(Arena *arena, Decl *d, Symbol *sym) {
 }
 
 void symtab_init(SymbolTable *t) {
-    t->symbols = NULL;
-    t->count = 0;
-    t->capacity = 0;
-    t->outer = NULL;
+    *t = (SymbolTable){0};
+}
+
+/* A table below this many symbols has no index: scanning it is as fast. */
+#define SYMTAB_INDEX_MIN 16
+
+/* What a lookup matches besides the name: one declaration kind or any, and one
+ * namespace prefix or any. */
+#define ANY_KIND ((DeclKind)-1)
+typedef struct {
+    DeclKind kind;
+    bool any_ns;
+    const char *ns_prefix;
+} SymbolFilter;
+
+static bool symbol_matches(const Symbol *s, const char *name, SymbolFilter f) {
+    return s->name == name && (f.kind == ANY_KIND || s->kind == f.kind) &&
+           (f.any_ns || s->ns_prefix == f.ns_prefix);
+}
+
+static uint32_t name_hash(const char *name) {
+    uint64_t x = (uint64_t)(uintptr_t)name;
+    x ^= x >> 29;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 32;
+    return (uint32_t)x;
+}
+
+/* The slot for `name`: the one holding it, or the empty one it would take. */
+static SymbolSlot *index_slot(const SymbolTable *t, const char *name) {
+    for (uint32_t i = name_hash(name) & (uint32_t)t->slot_mask; ;
+         i = (i + 1) & (uint32_t)t->slot_mask) {
+        SymbolSlot *slot = &t->slots[i];
+        if (!slot->name || slot->name == name) return slot;
+    }
+}
+
+/* Index symbol i, after every symbol before it. Only pass1 adds symbols, so
+ * the index is never rebuilt while pass2 has a name cleared. */
+static void index_insert(SymbolTable *t, int i) {
+    const char *name = t->symbols[i].name;
+    t->next_same[i] = -1;
+    if (!name) return;   /* matches no lookup, as in a linear search */
+    SymbolSlot *slot = index_slot(t, name);
+    if (slot->name) {
+        t->next_same[slot->last] = i;
+        slot->last = i;
+        return;
+    }
+    *slot = (SymbolSlot){ .name = name, .first = i, .last = i };
+    t->slot_used++;
+}
+
+/* Rebuild the index with room for twice the names. */
+static void index_grow(SymbolTable *t) {
+    int size = t->slots ? (t->slot_mask + 1) * 2 : 32;
+    while (size < t->count * 2) size *= 2;
+    free(t->slots);
+    t->slots = xcalloc((size_t)size, sizeof *t->slots);
+    t->slot_mask = size - 1;
+    t->slot_used = 0;
+    for (int i = 0; i < t->count; i++) index_insert(t, i);
+}
+
+/* The first symbol of `t` alone (not the tables it is chained to) that
+ * matches `name` and `f`. */
+static Symbol *table_find(const SymbolTable *t, const char *name, SymbolFilter f) {
+    if (!t->slots) {
+        for (int i = 0; i < t->count; i++)
+            if (symbol_matches(&t->symbols[i], name, f)) return &t->symbols[i];
+        return NULL;
+    }
+    SymbolSlot *slot = index_slot(t, name);
+    if (!slot->name) return NULL;
+    for (int i = slot->first; i >= 0; i = t->next_same[i])
+        if (symbol_matches(&t->symbols[i], name, f)) return &t->symbols[i];
+    return NULL;
+}
+
+static Symbol *chain_find(SymbolTable *t, const char *name, SymbolFilter f) {
+    for (; t; t = t->outer) {
+        Symbol *s = table_find(t, name, f);
+        if (s) return s;
+    }
+    return NULL;
 }
 
 Symbol *symtab_lookup(SymbolTable *t, const char *name) {
-    /* Since names are interned, pointer comparison works */
-    for (; t; t = t->outer)
-        for (int i = 0; i < t->count; i++)
-            if (t->symbols[i].name == name)
-                return &t->symbols[i];
-    return NULL;
+    return chain_find(t, name, (SymbolFilter){ .kind = ANY_KIND, .any_ns = true });
 }
 
 Symbol *symtab_lookup_kind(SymbolTable *t, const char *name, DeclKind kind) {
-    for (; t; t = t->outer)
-        for (int i = 0; i < t->count; i++)
-            if (t->symbols[i].name == name && t->symbols[i].kind == kind)
-                return &t->symbols[i];
-    return NULL;
+    return chain_find(t, name, (SymbolFilter){ .kind = kind, .any_ns = true });
 }
 
 /* Namespace-filtered lookup by name and kind. Returns the entry whose
@@ -473,23 +545,40 @@ Symbol *symtab_lookup_kind(SymbolTable *t, const char *name, DeclKind kind) {
  * only from a file with no namespace. */
 Symbol *symtab_lookup_kind_ns(SymbolTable *t, const char *name, DeclKind kind,
                                const char *ns_prefix) {
-    bool any_ns = is_mangled_root_name(name);
-    for (; t; t = t->outer) {
-        for (int i = 0; i < t->count; i++) {
-            Symbol *s = &t->symbols[i];
-            if (s->name == name && s->kind == kind &&
-                (any_ns || s->ns_prefix == ns_prefix)) {
-                return s;
-            }
-        }
-    }
-    return NULL;
+    return chain_find(t, name, (SymbolFilter){ .kind = kind,
+        .any_ns = is_mangled_root_name(name), .ns_prefix = ns_prefix });
+}
+
+Symbol *symtab_lookup_ns(SymbolTable *t, const char *name, const char *ns_prefix) {
+    return symtab_lookup_kind_ns(t, name, ANY_KIND, ns_prefix);
 }
 
 Symbol *symtab_add(SymbolTable *t, const char *name, DeclKind kind, Decl *decl) {
-    Symbol sym = { .name = name, .kind = kind, .decl = decl };
-    DA_APPEND(t->symbols, t->count, t->capacity, sym);
-    return &t->symbols[t->count - 1];
+    if (t->count == t->capacity) {
+        t->capacity = t->capacity ? t->capacity * 2 : 8;
+        t->symbols = xrealloc(t->symbols, sizeof *t->symbols * (size_t)t->capacity);
+        if (t->slots)
+            t->next_same = xrealloc(t->next_same, sizeof *t->next_same * (size_t)t->capacity);
+    }
+    int i = t->count++;
+    t->symbols[i] = (Symbol){ .name = name, .kind = kind, .decl = decl };
+    if (t->slots && (t->slot_used + 1) * 2 <= t->slot_mask + 1) {
+        index_insert(t, i);
+    } else if (t->slots || t->count >= SYMTAB_INDEX_MIN) {
+        if (!t->slots)
+            t->next_same = xmalloc(sizeof *t->next_same * (size_t)t->capacity);
+        index_grow(t);
+    }
+    return &t->symbols[i];
+}
+
+void symtab_truncate(SymbolTable *t, int count) {
+    if (count >= t->count) return;
+    t->count = count;
+    if (!t->slots) return;
+    memset(t->slots, 0, sizeof *t->slots * (size_t)(t->slot_mask + 1));
+    t->slot_used = 0;
+    for (int i = 0; i < count; i++) index_insert(t, i);
 }
 
 /* The twin's name is the type's own mangled name, while the source entry is
@@ -519,6 +608,8 @@ void symtab_free(SymbolTable *t) {
         }
     }
     free(t->symbols);
+    free(t->slots);
+    free(t->next_same);
     *t = (SymbolTable){0};
 }
 
@@ -725,17 +816,11 @@ Symbol *symtab_lookup_type(SymbolTable *t, const char *name) {
     return NULL;
 }
 
-/* Find a module symbol by name and namespace prefix */
+/* Find a module symbol by name and namespace prefix (both NULL or the same
+ * interned pointer). */
 Symbol *symtab_lookup_module(SymbolTable *t, const char *name, const char *ns_prefix) {
-    for (; t; t = t->outer) {
-        for (int i = 0; i < t->count; i++) {
-            Symbol *s = &t->symbols[i];
-            if (s->kind != DECL_MODULE) continue;
-            if (s->name != name) continue;
-            if (ns_prefix == s->ns_prefix) return s;  /* both NULL or same interned ptr */
-        }
-    }
-    return NULL;
+    return chain_find(t, name, (SymbolFilter){ .kind = DECL_MODULE,
+                                               .ns_prefix = ns_prefix });
 }
 
 /* Build a mangled name: prefix__name

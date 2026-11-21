@@ -1729,14 +1729,7 @@ static Symbol *import_scope_lookup_kind_until(ImportScope *scope, const char *na
  * carries its own namespace, so it is matched from every namespace rather than
  * filtered (the same rule as symtab_lookup_kind_ns). */
 static Symbol *global_lookup(SymbolTable *symtab, const char *name, const char *current_ns) {
-    bool any_ns = is_mangled_root_name(name);
-    for (SymbolTable *t = symtab; t; t = t->outer) {
-        for (int i = 0; i < t->count; i++) {
-            Symbol *s = &t->symbols[i];
-            if (s->name == name && (any_ns || s->ns_prefix == current_ns)) return s;
-        }
-    }
-    return NULL;
+    return symtab_lookup_ns(symtab, name, current_ns);
 }
 
 static Symbol *global_lookup_kind(SymbolTable *symtab, const char *name, DeclKind kind,

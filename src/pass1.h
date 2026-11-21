@@ -37,10 +37,28 @@ static inline void symbol_share_generic(Symbol *dst, const Symbol *src) {
     dst->param_kinds = src->param_kinds;
 }
 
+/* One name in a SymbolTable's index: the first and last symbol with it. */
+typedef struct SymbolSlot {
+    const char *name;
+    int first, last;
+} SymbolSlot;
+
 struct SymbolTable {
     Symbol *symbols;
     int count;
     int capacity;
+    /* A hash index over the names, kept once the table holds enough symbols
+     * that a linear search costs more (a smaller table has none: slots NULL).
+     * `slots` is open-addressed on the interned name pointer (slot_mask + 1
+     * entries, a power of two), and next_same[i] is the next symbol after i
+     * with i's name, or -1, so a lookup meets the symbols of a name in table
+     * order, as a linear search does. A lookup still compares each symbol's
+     * name, so clearing a name hides that symbol (check_decl_let does, for a
+     * session binding's own initializer). */
+    SymbolSlot *slots;
+    int slot_mask;
+    int slot_used;
+    int *next_same;   /* `capacity` entries */
     /* The table this one continues, or NULL. An interactive session (fcc
      * --interactive) gives each statement its own top-level table, chained to
      * the tables of the statements before it: a lookup that misses here goes
@@ -117,12 +135,16 @@ Symbol *symtab_lookup(SymbolTable *t, const char *name);
 Symbol *symtab_lookup_kind(SymbolTable *t, const char *name, DeclKind kind);
 Symbol *symtab_lookup_kind_ns(SymbolTable *t, const char *name, DeclKind kind,
                                const char *ns_prefix);
+/* symtab_lookup_kind_ns for a symbol of any kind. */
+Symbol *symtab_lookup_ns(SymbolTable *t, const char *name, const char *ns_prefix);
 /* The struct, union or enum named `name`, ignoring namespaces. */
 Symbol *symtab_lookup_type(SymbolTable *t, const char *name);
 Symbol *symtab_lookup_module(SymbolTable *t, const char *name, const char *ns_prefix);
 /* Add a symbol and return it. The pointer is valid until the next symtab_add
  * on the same table, which may move the array. */
 Symbol *symtab_add(SymbolTable *t, const char *name, DeclKind kind, Decl *decl);
+/* Drop every symbol after the first `count`. */
+void symtab_truncate(SymbolTable *t, int count);
 
 /* Whether `s` is the second registration of a struct, union or enum under its
  * mangled C name (`fc__x`, `fc__mod__x`), made so canonicalized type stubs

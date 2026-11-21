@@ -274,7 +274,7 @@ bool session_check_unit(SessionFront *f, SessionItem *item, const char *filename
     /* A statement that yields no value binds nothing. */
     if (item->stmt) {
         Type *st = decls[0]->let.resolved_type;
-        if (st->kind == TYPE_VOID || st->kind == TYPE_NEVER) t->count = 0;
+        if (st->kind == TYPE_VOID || st->kind == TYPE_NEVER) symtab_truncate(t, 0);
     }
     return true;
 }
