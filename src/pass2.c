@@ -880,7 +880,7 @@ typedef struct {
 } CheckCtx;
 
 typedef struct PendingReturn {
-    Expr *ret_expr;       /* the valued `return` */
+    Expr *ret_expr;       /* the `return`, valued or bare */
     Type *fn_ret;         /* its function's return type */
 } PendingReturn;
 
@@ -1412,6 +1412,7 @@ static void report_early_recursive_uses(CheckCtx *ctx) {
 }
 
 static void check_return_value(Expr *re, Type *ret);
+static void check_bare_return(Expr *re, Type *ret);
 
 /* The deferred half of check_returns. A placeholder still unresolved here
    belongs to a function rejected as never returning, which has been
@@ -1419,10 +1420,12 @@ static void check_return_value(Expr *re, Type *ret);
 static void check_pending_returns(CheckCtx *ctx) {
     for (int i = 0; i < ctx->pending_return_count; i++) {
         PendingReturn *p = &ctx->pending_returns[i];
-        Type *vt = p->ret_expr->return_expr.value->type;
+        Expr *value = p->ret_expr->return_expr.value;
+        Type *vt = value ? value->type : NULL;
         if ((vt && vt->kind == TYPE_UNRESOLVED) || p->fn_ret->kind == TYPE_UNRESOLVED)
             continue;
-        check_return_value(p->ret_expr, p->fn_ret);
+        if (value) check_return_value(p->ret_expr, p->fn_ret);
+        else check_bare_return(p->ret_expr, p->fn_ret);
     }
     free(ctx->pending_returns);
     ctx->pending_returns = NULL;
@@ -6857,11 +6860,20 @@ static void check_return_value(Expr *re, Type *ret) {
                    type_name(ret), type_name(vt));
 }
 
+/* A bare `return` against its function's return type `ret`. */
+static void check_bare_return(Expr *re, Type *ret) {
+    if (ret->kind != TYPE_VOID && !type_is_error(ret))
+        diag_error(re->loc, "return type mismatch: expected %s, got void",
+                   type_name(ret));
+}
+
 /* Each `return` against the function's return type. A returned value, or a
  * return type, that is still a recursive function's placeholder (`return
  * f(k - 1)` before f's type is fixed, f this function or one it calls back)
  * is compared once every body is checked and the placeholder has its type
- * (check_pending_returns). */
+ * (check_pending_returns). A bare `return` waits the same way when the
+ * return type is a placeholder: the function's tail is a call into a cycle
+ * whose type is fixed by another member's base case. */
 static void check_returns(CheckCtx *ctx, LambdaCtx *lc, Type *ret) {
     for (int i = 0; i < lc->return_count; i++) {
         Expr *re = lc->returns[i];
@@ -6872,13 +6884,11 @@ static void check_returns(CheckCtx *ctx, LambdaCtx *lc, Type *ret) {
                           ctx->pending_return_cap, ((PendingReturn){ re, ret }));
             else
                 check_return_value(re, ret);
+        } else if (ret->kind == TYPE_UNRESOLVED) {
+            DA_APPEND(ctx->pending_returns, ctx->pending_return_count,
+                      ctx->pending_return_cap, ((PendingReturn){ re, ret }));
         } else {
-            /* bare `return` */
-            if (ret->kind != TYPE_VOID) {
-                diag_error(re->loc,
-                    "return type mismatch: expected %s, got void",
-                    type_name(ret));
-            }
+            check_bare_return(re, ret);
         }
     }
 }

@@ -263,40 +263,6 @@ gets more than one error, or an error that reads worse than it should. None misc
 
 ---
 
-## Bugs found porting doom-fc
-
-Found 2026-11-20 porting linuxdoom-1.10 (`../doom-fc`). It is worked around there; its
-`CLAUDE.md` ("fcc corners") points back here. Reproduces on 1.0.0-rc.9 (f7c28acb1369).
-
-- **A bare `return` in a void function in a call cycle is rejected.** This fails for
-  the second function of the cycle, both C and `--native`:
-
-  ```fc
-  module m =
-      let mut hits = 0
-      let raise = (k: i32) ->
-          if k > 10 then return
-          hits = hits + 1
-          lower(k - 2)
-      let lower = (k: i32) ->
-          if k < 3 then return     // error here
-          raise(k - 1)
-  ```
-
-  `e.fc:8:23: error: return type mismatch: expected <unresolved>, got void`.
-
-  - Swapping the definitions moves the error to the other function. The first member
-    fcc checks is accepted.
-  - Spelling both exits `return void()` compiles and runs correctly. The spec ("a bare
-    `return` requires a void-returning function") treats the two spellings the same.
-  - It looks like a bare `return` is checked against the unresolved return type at
-    once. `return void()` gets the deferred check that c820bb36 added for discarded
-    recursive calls.
-  - doom-fc's `p.a_lower` / `p.a_raise` (cycle through `p.set_psprite` →
-    `call_psp_action`) use `return void()` for now.
-
----
-
 ## Direct hardware access — `volatile`, inline asm, packed layouts
 
 FC's model of the machine is otherwise explicit (exact-width ints, defined two's-complement

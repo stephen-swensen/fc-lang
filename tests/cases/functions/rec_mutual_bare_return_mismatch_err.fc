@@ -1,0 +1,12 @@
+// A bare `return` in a function whose tail is a call into a cycle that turns
+// out to return a value: reported once the cycle's type is known, naming that
+// type, never the placeholder.
+module m =
+    let f = (k: i32) ->
+        if k > 10 then return k
+        g(k - 2)
+    let g = (k: i32) ->
+        if k < 3 then return
+        f(k - 1)
+
+let main = (args: str[]) -> 0

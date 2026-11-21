@@ -1,0 +1,46 @@
+// A bare `return` in a void function of a call cycle whose tail is a call
+// into the cycle: its return type is still another member's placeholder when
+// the return is checked, so the check waits until the cycle's type is known.
+// Regression: the second member checked was rejected with "expected
+// <unresolved>, got void" (both orders, and a three-member cycle).
+module m =
+    let mut hits = 0
+    let raise = (k: i32) ->
+        if k > 10 then return
+        hits = hits + 1
+        lower(k - 2)
+    let lower = (k: i32) ->
+        if k < 3 then return
+        raise(k - 1)
+
+    let mut steps = 0
+    let down = (k: i32) ->
+        if k < 3 then return
+        steps = steps + 1
+        up(k - 2)
+    let up = (k: i32) ->
+        if k > 10 then return
+        down(k - 1)
+
+    let mut turns = 0
+    let a = (k: i32) ->
+        if k <= 0 then return
+        turns = turns + 1
+        b(k - 1)
+    let b = (k: i32) ->
+        if k <= 0 then return
+        c(k - 1)
+    let c = (k: i32) ->
+        if k <= 0 then return
+        a(k - 1)
+
+let main = (args: str[]) ->
+    m.raise(7)
+    assert(m.hits == 2)
+    m.lower(2)
+    assert(m.hits == 2)
+    m.down(9)
+    assert(m.steps == 3)
+    m.a(7)
+    assert(m.turns == 3)
+    0
