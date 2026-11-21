@@ -1,0 +1,9 @@
+// `ignore` of a recursive call made before the return type is known, which
+// then turns out void: there is nothing to ignore, reported once it is known.
+let f = (k: i32) ->
+    if k > 0 then ignore f(k - 1)
+    ignore k
+
+let main = (args: str[]) ->
+    f(2)
+    0

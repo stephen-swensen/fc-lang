@@ -1,0 +1,27 @@
+// Mutual recursion where the base case is a mutated local returned at the end,
+// so no early return anchors the group's types: the sibling drops the result
+// with `ignore` or `let _`, or returns it. Regression: rejected with "this
+// function never returns" at the sibling's call.
+module m =
+    let ping = (k: i32) ->
+        let mut r = true
+        if k > 5 then r = false else pong(k)
+        r
+    let pong = (k: i32) -> ignore ping(k + 1)
+
+    let tick = (k: i32) ->
+        let mut r = k
+        if k > 5 then
+            r = 100
+        else
+            let _ = tock(k)
+        r
+    let tock = (k: i32) -> tick(k + 1)
+
+let main = (args: str[]) ->
+    assert(m.ping(0))
+    assert(!m.ping(6))
+    assert(m.tick(3) == 3)
+    assert(m.tock(0) == 1)
+    assert(m.tock(5) == 100)
+    0

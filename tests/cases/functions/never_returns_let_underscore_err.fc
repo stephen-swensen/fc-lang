@@ -1,0 +1,7 @@
+// A self-call with no base case under `let _` is reported: the binding still
+// evaluates it, before the later base case can be reached.
+let h = (x: u32) ->
+    let _ = h(x)
+    true
+
+let main = (args: str[]) -> 0

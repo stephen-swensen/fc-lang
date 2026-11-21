@@ -1,0 +1,23 @@
+// A recursive call's result dropped with `ignore` or `let _` before the base
+// case fixes the return type: dropping needs no type, so the call is accepted
+// and the base case (the trailing `r`) anchors it. Regression: rejected with
+// "this function never returns".
+let count_ignore = (k: i32) ->
+    let mut r = k
+    if k > 5 then r = 100 else ignore count_ignore(k + 1)
+    r
+
+let count_let = (k: i32) ->
+    let mut r = k
+    if k > 5 then
+        r = 100
+    else
+        let _ = count_let(k + 1)
+    r
+
+let main = (args: str[]) ->
+    assert(count_ignore(0) == 0)
+    assert(count_ignore(9) == 100)
+    assert(count_let(2) == 2)
+    assert(count_let(6) == 100)
+    0

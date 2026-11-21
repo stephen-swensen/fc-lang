@@ -3818,10 +3818,12 @@ static void emit_field(Expr *e, FILE *out) {
         if (fn_static_target(e)) {
             /* A module function, extern or alias used as a value */
             emit_static_fn_value(e, out);
-        } else if (is_cstr_type(e->type)) {
+        } else if (e->field.is_extern_const && is_cstr_type(e->type)) {
             /* C string #defines are char*; FC cstr is uint8_t*, so cast at the boundary.
              * Outer parens are required so a following postfix (e.g. `c.s[0]`)
-             * binds to the cast result, not the raw #define literal. */
+             * binds to the cast result, not the raw #define literal. An FC
+             * module global is already declared uint8_t*, and gets no cast,
+             * so it stays an lvalue (`a.ptr = p`). */
             fprintf(out, "((%s uint8_t*)(%s))",
                 (e->type->is_const ? "const" : ""), e->field.codegen_name);
         } else {

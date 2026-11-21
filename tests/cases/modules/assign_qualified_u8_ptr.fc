@@ -1,0 +1,25 @@
+// A module's `u8*` (and `const u8*`) global assigned by qualified name from
+// another module and from main. Regression: the C backend wrapped the target
+// in the cast meant for C string #defines, `((uint8_t*)(fc__a__ptr)) = p`,
+// which is not an lvalue.
+module a =
+    let mut ptr = default(u8*)
+    let mut cptr = default(const u8*)
+    let mut byte = 9u8
+module b =
+    let set = (p: u8*) -> a.ptr = p
+    let set_const = (p: const u8*) -> a.cptr = p
+
+let main = (args: str[]) ->
+    let mut x = 7u8
+    b.set(&x)
+    assert(a.ptr[0] == 7u8)
+    a.ptr = &a.byte
+    assert(a.ptr[0] == 9u8)
+    a.ptr[0] = 11u8
+    assert(a.byte == 11u8)
+    b.set_const(&x)
+    assert(a.cptr[0] == 7u8)
+    a.cptr = &a.byte
+    assert(a.cptr[0] == 11u8)
+    0

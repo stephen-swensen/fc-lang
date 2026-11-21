@@ -854,6 +854,11 @@ typedef struct {
     /* The instances the per-instance check of generic bodies has met, shared
        by every call site (see GenGraph). */
     struct GenGraph *gen_graph;
+    /* Discards (`ignore e`, `let _ = e`) of a recursive call's result made
+       while its return type was still unresolved; their type-dependent checks
+       run once every body is checked (check_pending_discards). */
+    Expr **pending_discards;
+    int pending_discard_count, pending_discard_cap;
 } CheckCtx;
 
 static Type *check_expr(CheckCtx *ctx, Expr *e);
@@ -1029,6 +1034,14 @@ static int sr_flow(Expr *e, const char *self, Type *ph) {
     case EXPR_GUARD:
         /* Transparent wrapper: flow through to the guarded body. */
         return sr_flow(e->guard.body, self, ph);
+    case EXPR_IGNORE:
+        /* A discard accepts a self-call's unresolved result (check_discarded),
+           so the dropped value flows as a statement would. */
+        return sr_flow(e->ignore_expr.value, self, ph);
+    case EXPR_LET:
+        if (is_wildcard_name(e->let_expr.let_name))
+            return sr_flow(e->let_expr.let_init, self, ph);   /* as for EXPR_IGNORE */
+        return SR_COMPLETE | sr_operand_exits(e, self, ph);
     case EXPR_UNARY_POSTFIX:
         /* x? returns the error from the function, which is a way out. */
         return SR_COMPLETE | sr_operand_exits(e, self, ph) |
@@ -1051,8 +1064,8 @@ static int sr_flow(Expr *e, const char *self, Type *ph) {
     case EXPR_ALLOC: case EXPR_FREE: case EXPR_SIZEOF: case EXPR_ALIGNOF:
     case EXPR_BITCAST: case EXPR_ENUM_OF: case EXPR_DEFAULT:
     case EXPR_INTERP_STRING: case EXPR_ASSIGN: case EXPR_SOME: case EXPR_OK:
-    case EXPR_ERR: case EXPR_ERROR_NAME: case EXPR_LET: case EXPR_LET_DESTRUCT:
-    case EXPR_TYPE_VAR_REF: case EXPR_ASSERT: case EXPR_IGNORE:
+    case EXPR_ERR: case EXPR_ERROR_NAME: case EXPR_LET_DESTRUCT:
+    case EXPR_TYPE_VAR_REF: case EXPR_ASSERT:
     case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE:
         return SR_COMPLETE | sr_operand_exits(e, self, ph);
     }
@@ -1112,6 +1125,58 @@ static bool reject_unresolved_recursive_value(Expr *e) {
 static Type *check_operand(CheckCtx *ctx, Expr *e) {
     Type *t = check_expr(ctx, e);
     return reject_unresolved_recursive_value(e) ? type_error() : t;
+}
+
+/* Check the value `ignore value` (`ign`) drops; check_let does the same for
+ * `let _ = value`. Dropping a value needs no type for it, so a recursive call's result is
+ * accepted while its return type is still unresolved: the base case that fixes
+ * it may come later in the body, as in
+ *
+ *     let mut r = true
+ *     if k > 5 then r = false else ignore f(k + 1)
+ *     r
+ *
+ * and in mutual recursion, where the sibling's body is checked inside the
+ * caller's. The checks that need the type (a void or never value has nothing to
+ * drop) wait until every body is checked: see check_pending_discards. A discard
+ * on every path still recurses unconditionally, which sr_flow sees through the
+ * discard. */
+static Type *check_discarded(CheckCtx *ctx, Expr *ign, Expr *value) {
+    Type *t = check_expr(ctx, value);
+    if (t && t->kind == TYPE_UNRESOLVED)
+        DA_APPEND(ctx->pending_discards, ctx->pending_discard_count,
+                  ctx->pending_discard_cap, ign);
+    return t;
+}
+
+/* `ignore e` (`ign`) of an operand of type vt: one that produces no value
+   leaves nothing to ignore, an error as a redundant guard marker is. */
+static void check_ignored_type(Expr *ign, Type *vt) {
+    if (vt && (vt->kind == TYPE_VOID || vt->kind == TYPE_NEVER))
+        diag_error(ign->loc, "nothing to ignore: this expression already "
+            "produces no value");
+}
+
+static bool bindable_type(Type *t, SrcLoc loc, const char *name);
+
+/* The deferred half of check_discarded, once every recursive return type is
+   known. A type still unresolved here belongs to a function rejected as
+   never returning, which has been reported. */
+static void check_pending_discards(CheckCtx *ctx) {
+    for (int i = 0; i < ctx->pending_discard_count; i++) {
+        Expr *d = ctx->pending_discards[i];
+        if (d->kind == EXPR_IGNORE) {
+            check_ignored_type(d, d->ignore_expr.value->type);
+        } else {
+            Type *t = d->let_expr.let_type;
+            if (t->kind != TYPE_UNRESOLVED && !type_is_error(t) &&
+                !bindable_type(t, d->loc, d->let_expr.let_name))
+                d->let_expr.let_type = type_error();
+        }
+    }
+    free(ctx->pending_discards);
+    ctx->pending_discards = NULL;
+    ctx->pending_discard_count = ctx->pending_discard_cap = 0;
 }
 
 /* True while a recursive function's return type is still being inferred. */
@@ -7427,7 +7492,13 @@ static Type *check_let(CheckCtx *ctx, Expr *e) {
        error paths and non-lambda inits leave it as they found it. */
     ctx->pending = saved_handoff;
 
-    if (type_is_error(t) || !bindable_type(t, e->loc, e->let_expr.let_name)) {
+    /* `let _` drops its value, so an unresolved recursive result is accepted
+       and its bindable_type check deferred, as for `ignore` (check_discarded). */
+    bool deferred = is_wildcard_name(e->let_expr.let_name) && t->kind == TYPE_UNRESOLVED;
+    if (deferred)
+        DA_APPEND(ctx->pending_discards, ctx->pending_discard_count,
+                  ctx->pending_discard_cap, e);
+    if (type_is_error(t) || (!deferred && !bindable_type(t, e->loc, e->let_expr.let_name))) {
         /* Add binding with error type so subsequent uses don't cascade "undefined" */
         e->let_expr.let_type = type_error();
         scope_add(ctx->scope, e->let_expr.let_name, cg, type_error(), e->let_expr.let_is_mut,
@@ -8945,11 +9016,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
          * returning tail so a block needs no trailing `void()`. Ignoring an
          * operand that produces no value is an error, as a redundant guard
          * marker is. */
-        Type *vt = check_operand(ctx, e->ignore_expr.value);
-        if (vt && (vt->kind == TYPE_VOID || vt->kind == TYPE_NEVER)) {
-            diag_error(e->loc, "nothing to ignore: this expression already "
-                "produces no value");
-        }
+        check_ignored_type(e, check_discarded(ctx, e, e->ignore_expr.value));
         e->type = type_void();
         return e->type;
     }
@@ -12039,6 +12106,7 @@ void pass2_check(Program *prog, SymbolTable *symtab, InternTable *intern_tbl, Mo
         break;
     }
 
+    check_pending_discards(&ctx);
     report_endless_chains(&gen_graph);
     gen_graph_free(&gen_graph);
     check_infinite_size(prog, symtab);

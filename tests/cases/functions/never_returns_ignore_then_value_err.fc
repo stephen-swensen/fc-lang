@@ -1,0 +1,7 @@
+// A self-call with no base case under `ignore`, followed by a value: every
+// path recurses before the value is reached.
+let h = (x: u32) ->
+    ignore h(x)
+    true
+
+let main = (args: str[]) -> 0
