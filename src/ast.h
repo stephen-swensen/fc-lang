@@ -676,6 +676,10 @@ struct Decl {
              * binding is `it` when the statement yields a value, and a void
              * or diverging statement binds nothing. */
             bool is_session_stmt;
+            /* A function in a call cycle with other functions: the cycle
+             * (pass2's FnCycle, arena-backed), whose checking starts at the
+             * member with a base case first. NULL for any other let. */
+            struct FnCycle *fn_cycle;
         } let;
 
         /* DECL_STRUCT */

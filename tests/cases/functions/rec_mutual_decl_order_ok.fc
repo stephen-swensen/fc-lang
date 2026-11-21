@@ -1,0 +1,62 @@
+// Functions that call each other type-check whichever member is declared,
+// or reached, first: checking starts at the member whose base case comes
+// first. Regression: each of these was rejected with "this function never
+// returns", or "expected <unresolved>, got void", when the member without a
+// base case came first.
+
+// The member with the base case is declared second.
+module pair =
+    let down = (k: i32) -> up(k + 1) * 2
+    let up = (k: i32) ->
+        if k > 5 then return 1
+        down(k) + 1
+
+// Reached first from outside the cycle, through a member without a base case.
+module outside =
+    let user = (k: i32) -> down(k) + 0
+    let down = (k: i32) -> up(k + 1) * 2
+    let up = (k: i32) ->
+        if k > 5 then return 1
+        down(k) + 1
+
+// A void cycle whose bare `return` is the base case, the forwarder first.
+module void_pair =
+    let mut steps = 0
+    let forward = (k: i32) -> walk(k + 1)
+    let walk = (k: i32) ->
+        steps = steps + 1
+        if k > 5 then return
+        forward(k)
+
+// Through a submodule, the base case in the parent.
+module nested =
+    module inner =
+        let down = (k: i32) -> up(k + 1) * 2
+    let up = (k: i32) ->
+        if k > 5 then return 1
+        inner.down(k) + 1
+
+// Three members, the base case in the last.
+module three =
+    let a = (k: i32) -> b(k) + 1
+    let b = (k: i32) -> c(k) * 2
+    let c = (k: i32) -> if k > 3 then 1 else a(k + 1)
+
+// At file level, the base case second.
+let down = (k: i32) -> up(k + 1) * 2
+let up = (k: i32) ->
+    if k > 5 then return 1
+    down(k) + 1
+
+let main = (args: str[]) ->
+    assert(pair.up(6) == 1)
+    assert(pair.down(5) == 2)
+    assert(pair.down(4) == 6)
+    assert(outside.user(4) == 6)
+    void_pair.forward(3)
+    assert(void_pair.steps == 3)
+    assert(nested.inner.down(4) == 6)
+    assert(three.c(4) == 1)
+    assert(three.a(3) == 7)
+    assert(down(4) == 6)
+    0

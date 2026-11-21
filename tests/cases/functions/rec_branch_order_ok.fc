@@ -1,0 +1,50 @@
+// The base case may sit in any branch: a branch that uses a recursive result
+// anywhere, not only in its tail, or that calls a function in the same call
+// cycle, is checked after the base case. Regression: the recursive branch was
+// checked first when the result was bound before the tail (`let x = f(...)`)
+// or reached through a sibling, and rejected.
+let count_up = (k: i32) ->
+    if k <= 10 then
+        let x = count_up(k + 1)
+        x + 1
+    else
+        0
+
+union expr =
+    | num(i32)
+    | neg(expr*)
+    | add(pair*)
+
+struct pair =
+    a: expr
+    b: expr
+
+module ev =
+    // The arm reaching the sibling comes first.
+    let eval = (e: expr) ->
+        match e with
+        | add(p) -> eval_pair(p)
+        | neg(x) -> 0 - eval(*x)
+        | num(n) -> n
+    let eval_pair = (p: pair*) -> eval(p.a) + eval(p.b)
+
+    // An arm that binds the recursive result before its tail comes first.
+    let depth = (e: expr) ->
+        match e with
+        | neg(x) ->
+            let d = depth(*x)
+            d + 1
+        | add(p) ->
+            let l = depth(p.a)
+            let r = depth(p.b)
+            1 + (if l > r then l else r)
+        | num(_) -> 1
+
+let main = (args: str[]) ->
+    assert(count_up(0) == 11)
+    let mut three = expr.num(3)
+    let mut p = pair { a = expr.num(4), b = expr.neg(&three) }
+    let e = expr.add(&p)
+    assert(ev.eval(e) == 1)
+    assert(ev.depth(e) == 3)
+    0

@@ -866,51 +866,172 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e);
 static void check_decl_let(CheckCtx *ctx, Decl *d);
 static Expr *const_fold_expr(CheckCtx *ctx, Expr *e);
 
-/* ---- Recursive return-type inference: branch ordering ----
+/* ---- Recursive return-type inference: checking order ----
  * A recursive function's return type is inferred from its base cases. The base
  * case may sit in any branch, but a self-recursive call cannot be typed until
  * that base case has anchored the return type. So when checking an if/match
  * inside a recursive body we check anchor-able (base-case) branches first, then
- * the branches that consume a self-recursive result. These helpers decide the
- * order; they only ever change the order of checking, never the resulting types,
- * so a misjudgment can at worst forgo an ordering improvement. */
+ * the branches that consume a self-recursive result.
+ *
+ * Functions that call each other are in the same position: a sibling's result
+ * cannot be typed until some member of the cycle has anchored its own return
+ * type. A sibling still being resolved counts as the function itself here, and
+ * a cycle is checked starting from a member whose base case comes before any
+ * use of a sibling's result (FnCycle), whatever order the members are declared
+ * in. These helpers decide the order; they only ever change the order of
+ * checking, never the resulting types, so a misjudgment can at worst forgo an
+ * ordering improvement. */
 
-/* Does e syntactically reference the recursive function (called or used as a
-   value)? `self` is its interned name. Nested lambda bodies are not searched:
-   a self-reference there is deferred (the lambda is a value, not evaluated as
-   part of e), so it does not make e's own value depend on the not-yet-inferred
-   return type. */
-static bool expr_refs_self(Expr *e, void *self) {
-    if (e->kind == EXPR_IDENT) return e->ident.name == self;
-    if (e->kind == EXPR_FUNC) return false;
-    return expr_any_child(e, expr_refs_self, self);
+/* Functions that call each other, directly or through others: a strongly
+ * connected component of two or more functions in the graph of which function
+ * names which (find_fn_cycles). */
+typedef struct FnCycle {
+    Symbol **members;   /* in the order the top-level walk meets them */
+    int count;
+    bool entered;       /* checking one of them has begun */
+} FnCycle;
+
+static Symbol *resolve_symbol(CheckCtx *ctx, const char *name);
+static Symbol *table_lookup(SymbolTable *t, const char *name, DeclKind kind);
+
+/* Is `name` a parameter of function `fn` (NULL: none)? */
+static bool is_param_name(const Expr *fn, const char *name) {
+    for (int i = 0; fn && i < fn->func.param_count; i++)
+        if (fn->func.params[i].name == name) return true;
+    return false;
 }
 
-/* Can checking this branch anchor the recursive return type, i.e. does it have a
-   tail value (reachable through if/match/block control flow) that does not consume
-   a self-recursive call? Such branches are checked before recursive branches. */
-static bool branch_can_anchor(Expr *e, const char *self) {
-    if (!e) return true;   /* a missing/void tail consumes no self-call */
+/* Is `name` bound in a local scope between `sc` and the module's scope? */
+static bool is_local_name(Scope *sc, const char *name) {
+    for (; sc && !sc->is_global; sc = sc->parent)
+        for (int i = 0; i < sc->local_count; i++)
+            if (sc->locals[i].name == name) return true;
+    return false;
+}
+
+/* The module a module path (`m`, `a.b`) names, or NULL. */
+static Symbol *static_module_ref(CheckCtx *ctx, Expr *e) {
+    if (e->kind == EXPR_IDENT) {
+        Symbol *s = resolve_symbol(ctx, e->ident.name);
+        return s && s->kind == DECL_MODULE ? s : NULL;
+    }
+    if (e->kind == EXPR_FIELD) {
+        Symbol *m = static_module_ref(ctx, e->field.object);
+        return m && m->members ? table_lookup(m->members, e->field.name, DECL_MODULE) : NULL;
+    }
+    return NULL;
+}
+
+/* The module-or-global function a reference (`f`, `m.f`) names, resolved
+ * from ctx's scope without checking anything, or NULL. A parameter of `fn` or
+ * a local in `sc` of the same name shadows it. */
+static Symbol *static_fn_ref(CheckCtx *ctx, Expr *e, const Expr *fn, Scope *sc) {
+    Symbol *s = NULL;
+    if (e->kind == EXPR_IDENT) {
+        if (is_param_name(fn, e->ident.name) || is_local_name(sc, e->ident.name))
+            return NULL;
+        s = resolve_symbol(ctx, e->ident.name);
+    } else if (e->kind == EXPR_FIELD) {
+        Symbol *m = static_module_ref(ctx, e->field.object);
+        if (m && m->members) s = table_lookup(m->members, e->field.name, DECL_LET);
+    }
+    return s && s->decl && s->decl->kind == DECL_LET && decl_is_function(s->decl) ? s : NULL;
+}
+
+/* A function whose return type is not known yet: unchecked, or being checked
+ * with its return type still the placeholder. */
+static bool fn_unresolved(const Symbol *s) {
+    if (s->decl->let.resolved_type) return false;
+    const Type *t = s->type;
+    return !t || (t->kind == TYPE_FUNC && t->func.return_type &&
+                  t->func.return_type->kind == TYPE_UNRESOLVED);
+}
+
+/* What a body is judged against: the function being resolved (`self`), the
+ * call cycle it belongs to, and how its names resolve. */
+typedef struct {
+    CheckCtx *ctx;
+    Scope *scope;         /* locals that shadow module names, or NULL */
+    const Expr *fn;       /* the function whose parameters shadow, or NULL */
+    const char *self;
+    FnCycle *cycle;
+} AnchorQuery;
+
+/* Does e reference (call or name) a function whose result is still pending:
+   `self`, or an unresolved member of its cycle? Nested lambda bodies are not
+   searched: a reference there is deferred (the lambda is a value, not
+   evaluated as part of e), so it does not make e's own value depend on the
+   not-yet-inferred return type. */
+static bool refs_pending(Expr *e, void *qv) {
+    AnchorQuery *q = qv;
+    if (e->kind == EXPR_FUNC) return false;
+    if (e->kind == EXPR_IDENT && e->ident.name == q->self) return true;
+    if (q->cycle && (e->kind == EXPR_IDENT || e->kind == EXPR_FIELD)) {
+        Symbol *s = static_fn_ref(q->ctx, e, q->fn, q->scope);
+        if (s && s->decl->let.fn_cycle == q->cycle && fn_unresolved(s)) return true;
+    }
+    return expr_any_child(e, refs_pending, qv);
+}
+
+static bool stmts_anchor_first(AnchorQuery *q, Expr **stmts, int count);
+
+/* Does checking e (base-case branches first) reach a value that anchors the
+   return type before it uses a pending result? A missing or void tail uses
+   none. Such branches are checked before the others. */
+static bool anchors_first(AnchorQuery *q, Expr *e) {
+    if (!e) return true;
     switch (e->kind) {
     case EXPR_IF:
-        return branch_can_anchor(e->if_expr.then_body, self) ||
-               (e->if_expr.else_body ? branch_can_anchor(e->if_expr.else_body, self) : true);
+        if (refs_pending(e->if_expr.cond, q)) return false;
+        return anchors_first(q, e->if_expr.then_body) ||
+               (e->if_expr.else_body ? anchors_first(q, e->if_expr.else_body) : true);
     case EXPR_MATCH:
+        if (refs_pending(e->match_expr.subject, q)) return false;
         for (int i = 0; i < e->match_expr.arm_count; i++) {
             MatchArm *arm = &e->match_expr.arms[i];
-            Expr *tail = arm->body_count > 0 ? arm->body[arm->body_count - 1] : NULL;
-            if (branch_can_anchor(tail, self)) return true;
+            if (stmts_anchor_first(q, arm->body, arm->body_count)) return true;
         }
         return false;
     case EXPR_BLOCK:
-        return e->block.count > 0
-            ? branch_can_anchor(e->block.stmts[e->block.count - 1], self)
-            : true;
+        return stmts_anchor_first(q, e->block.stmts, e->block.count);
     case EXPR_GUARD:
-        return branch_can_anchor(e->guard.body, self);
+        return anchors_first(q, e->guard.body);
+    case EXPR_RETURN:
+        return !e->return_expr.value || !refs_pending(e->return_expr.value, q);
     default:
-        return !expr_refs_self(e, (void *)self);
+        return !refs_pending(e, q);
     }
+}
+
+/* A branch ending in a `return` that anchors first. */
+static bool branch_returns_first(AnchorQuery *q, Expr *b) {
+    if (b->kind == EXPR_RETURN) return anchors_first(q, b);
+    return b->kind == EXPR_BLOCK && b->block.count > 0 &&
+           b->block.stmts[b->block.count - 1]->kind == EXPR_RETURN &&
+           stmts_anchor_first(q, b->block.stmts, b->block.count);
+}
+
+/* A statement sequence anchors first when a `return` or guard clause
+   (`if c then return v`) anchors before any statement uses a pending result,
+   or when no statement before the tail uses one and the tail anchors first. */
+static bool stmts_anchor_first(AnchorQuery *q, Expr **stmts, int count) {
+    for (int i = 0; i + 1 < count; i++) {
+        Expr *s = stmts[i];
+        if (s->kind == EXPR_RETURN) return anchors_first(q, s);
+        if (s->kind == EXPR_IF && !refs_pending(s->if_expr.cond, q) &&
+            (branch_returns_first(q, s->if_expr.then_body) ||
+             (s->if_expr.else_body && branch_returns_first(q, s->if_expr.else_body))))
+            return true;
+        if (refs_pending(s, q)) return false;
+    }
+    return count == 0 || anchors_first(q, stmts[count - 1]);
+}
+
+/* The query for the body being checked now. */
+static AnchorQuery anchor_query(CheckCtx *ctx) {
+    Symbol *fs = ctx->active_fn_sym;
+    FnCycle *c = fs && fs->decl && fs->decl->kind == DECL_LET ? fs->decl->let.fn_cycle : NULL;
+    return (AnchorQuery){ ctx, ctx->scope, NULL, ctx->recursive_self_name, c };
 }
 
 /* --- Unconditional infinite self-recursion detection ---------------------------
@@ -1351,12 +1472,16 @@ static void enter_submodule(CheckCtx *ctx, Symbol *sub, SubmoduleFrame *f) {
  * let's own definition site (its enclosing module's scope and file imports, or
  * the global scope), checks the body, then restores. Cycle detection is the
  * caller's job (the diagnostic wording varies by how the name was resolved). */
+static void enter_decl_scope(CheckCtx *ctx, Symbol *sym, SavedCtxScope *saved) {
+    if (sym->parent)
+        enter_module_scope(ctx, sym->parent, saved);
+    else
+        enter_global_scope_on_demand(ctx, sym, saved);
+}
+
 static void run_let_on_demand(CheckCtx *ctx, Symbol *sym) {
     SavedCtxScope saved;
-    if (sym->parent)
-        enter_module_scope(ctx, sym->parent, &saved);
-    else
-        enter_global_scope_on_demand(ctx, sym, &saved);
+    enter_decl_scope(ctx, sym, &saved);
     /* A named constant in a field type is checked from a type body, whose
      * generic parameters are not the let's. */
     const char **saved_params = ctx->td_params;
@@ -1520,9 +1645,47 @@ static bool bind_companion_type(Expr *e, Symbol *mod_sym, Symbol *companion_type
  * before the top-level walk has reached it. Returns false, checking nothing,
  * when `sym` is already being checked further up: the use is part of a
  * cycle, which the caller reports. */
+static bool check_let_on_demand(CheckCtx *ctx, Symbol *sym);
+
+/* The member of call cycle `c` to check first: the first whose body reaches
+   a base case before it uses a sibling's (or its own) result, or NULL when
+   none does. Each is judged in its own declaration's scope. */
+static Symbol *cycle_entry(CheckCtx *ctx, FnCycle *c) {
+    for (int i = 0; i < c->count; i++) {
+        Symbol *m = c->members[i];
+        Expr *fn = m->decl->let.init;
+        SavedCtxScope saved;
+        enter_decl_scope(ctx, m, &saved);
+        AnchorQuery q = { ctx, NULL, fn, m->decl->let.name, c };
+        bool first = stmts_anchor_first(&q, fn->func.body, fn->func.body_count);
+        restore_scope(ctx, &saved);
+        if (first) return m;
+    }
+    return NULL;
+}
+
+/* About to check function `sym` while no member of its call cycle has been
+   started: check the cycle's entry (cycle_entry) first, so its base case
+   anchors the cycle's types before the other members use them. Which member
+   the program happens to reach first, by declaration order or by a call from
+   outside the cycle, then makes no difference. */
+static void enter_fn_cycle(CheckCtx *ctx, Symbol *sym) {
+    if (!sym || !sym->decl || sym->decl->kind != DECL_LET) return;
+    FnCycle *c = sym->decl->let.fn_cycle;
+    if (!c || c->entered) return;
+    c->entered = true;
+    Symbol *entry = cycle_entry(ctx, c);
+    if (entry && entry->decl != sym->decl && !entry->decl->let.resolved_type)
+        check_let_on_demand(ctx, entry);
+}
+
 static bool check_let_on_demand(CheckCtx *ctx, Symbol *sym) {
     for (OnDemandVisited *v = ctx->on_demand_visited; v; v = v->next)
         if (v->decl == sym->decl) return false;
+    /* Before sym joins the on-demand chain, so the entry's check may reach
+       sym as an ordinary forward reference. */
+    enter_fn_cycle(ctx, sym);
+    if (sym->type) return true;
     OnDemandVisited vis = { .decl = sym->decl, .next = ctx->on_demand_visited };
     ctx->on_demand_visited = &vis;
     run_let_on_demand(ctx, sym);
@@ -8171,9 +8334,10 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
          * the placeholder is anchored first whichever branch holds the base case.
          * This only reorders checking; types are unchanged. */
         Type *tt, *et = NULL;
+        AnchorQuery aq = anchor_query(ctx);
         bool if_reorder = resolving_recursion(ctx) && e->if_expr.else_body &&
-            !branch_can_anchor(e->if_expr.then_body, ctx->recursive_self_name) &&
-            branch_can_anchor(e->if_expr.else_body, ctx->recursive_self_name);
+            !anchors_first(&aq, e->if_expr.then_body) &&
+            anchors_first(&aq, e->if_expr.else_body);
         if (if_reorder) {
             et = check_expr(ctx, e->if_expr.else_body);
             maybe_anchor_recursive(ctx, et);
@@ -10427,12 +10591,12 @@ static Type *check_match(CheckCtx *ctx, Expr *e) {
     int arm_count = e->match_expr.arm_count;
     int *order = arena_alloc(ctx->arena, sizeof(int) * (size_t)arm_count);
     if (resolving_recursion(ctx)) {
+        AnchorQuery aq = anchor_query(ctx);
         int oc = 0;
         for (int pass = 0; pass < 2; pass++)
             for (int i = 0; i < arm_count; i++) {
                 MatchArm *a = &e->match_expr.arms[i];
-                Expr *tail = a->body_count > 0 ? a->body[a->body_count - 1] : NULL;
-                if (branch_can_anchor(tail, ctx->recursive_self_name) == (pass == 0))
+                if (stmts_anchor_first(&aq, a->body, a->body_count) == (pass == 0))
                     order[oc++] = i;
             }
     } else {
@@ -11317,6 +11481,7 @@ static void check_decl_let(CheckCtx *ctx, Decl *d) {
      * `let mut`, it cannot refer to the variable itself. */
     const char *lookup_name = d->let.name;
     Symbol *sym = resolve_symbol(ctx, lookup_name);
+    if (decl_is_function(d) && sym && !sym->type) enter_fn_cycle(ctx, sym);
 
     Type *recursive_ret = NULL;
     if (decl_is_function(d) && sym && !sym->type)
@@ -11983,6 +12148,226 @@ static void check_module_cycles(SymbolTable *symtab) {
     free(g.mods);
 }
 
+/* ---- Call cycles among functions ----
+ * Before any body is checked, find the module and top-level functions that
+ * call each other (the strongly connected components, of two or more, of
+ * the graph of which function names which), so checking a cycle can start at
+ * the member with a base case first (enter_fn_cycle). The names are resolved
+ * syntactically, from each function's own scope, without checking anything;
+ * a reference that resolves wrongly (say, a local shadowing a function) can
+ * only make a cycle larger, which affects the order of checking alone. */
+
+typedef struct {
+    Symbol *sym;
+    Decl **refs;          /* the functions its body names */
+    int ref_count, ref_cap;
+    int index, low;       /* Tarjan's; index -1 = unvisited */
+    bool on_stack;
+} FnNode;
+
+/* An open-addressed set of pointers (Decl*, interned names) mapped to ints. */
+typedef struct {
+    const void **keys;
+    int *vals;
+    int size;             /* a power of two, at least twice the entries */
+} PtrMap;
+
+static size_t ptr_map_slot(const PtrMap *m, const void *k) {
+    size_t h = ((uintptr_t)k >> 3) * (size_t)0x9E3779B97F4A7C15u;
+    return h & (size_t)(m->size - 1);
+}
+
+static void ptr_map_init(PtrMap *m, int entries) {
+    m->size = 16;
+    while (m->size < entries * 2) m->size *= 2;
+    m->keys = xcalloc((size_t)m->size, sizeof(void *));
+    m->vals = xcalloc((size_t)m->size, sizeof(int));
+}
+
+static void ptr_map_put(PtrMap *m, const void *k, int v) {
+    size_t i = ptr_map_slot(m, k);
+    while (m->keys[i] && m->keys[i] != k) i = (i + 1) & (size_t)(m->size - 1);
+    m->keys[i] = k;
+    m->vals[i] = v;
+}
+
+static int ptr_map_get(const PtrMap *m, const void *k) {
+    if (!m->size) return -1;
+    for (size_t i = ptr_map_slot(m, k); m->keys[i]; i = (i + 1) & (size_t)(m->size - 1))
+        if (m->keys[i] == k) return m->vals[i];
+    return -1;
+}
+
+static void ptr_map_free(PtrMap *m) {
+    free(m->keys);
+    free(m->vals);
+}
+
+typedef struct {
+    CheckCtx *ctx;
+    FnNode *nodes;
+    int count, cap;
+    PtrMap fn_names;      /* every function's (interned) name */
+    PtrMap node_of;       /* Decl* -> node index */
+    int *stack, sp;
+    int next_index;
+} FnGraph;
+
+typedef struct {
+    FnGraph *g;
+    FnNode *node;
+    const Expr *fn;
+} FnRefWalk;
+
+/* Resolve only the names some function has: the rest (locals, mostly)
+   cannot name one, and resolution searches the scopes linearly. */
+static void collect_fn_refs(Expr *e, void *wv) {
+    FnRefWalk *w = wv;
+    const char *name = e->kind == EXPR_IDENT ? e->ident.name :
+                       e->kind == EXPR_FIELD ? e->field.name : NULL;
+    if (name && ptr_map_get(&w->g->fn_names, name) >= 0) {
+        Symbol *s = static_fn_ref(w->g->ctx, e, w->fn, NULL);
+        if (s) DA_APPEND(w->node->refs, w->node->ref_count, w->node->ref_cap, s->decl);
+    }
+    expr_for_each_child(e, collect_fn_refs, w);
+}
+
+/* Each function name, for collect_fn_refs. */
+static void fn_names_add_decls(PtrMap *m, Decl **decls, int count) {
+    for (int i = 0; i < count; i++) {
+        Decl *d = decls[i];
+        if (d->kind == DECL_LET && decl_is_function(d)) ptr_map_put(m, d->let.name, 1);
+        else if (d->kind == DECL_MODULE)
+            fn_names_add_decls(m, d->module.decls, d->module.decl_count);
+    }
+}
+
+static int count_decls(Decl **decls, int count) {
+    int n = count;
+    for (int i = 0; i < count; i++)
+        if (decls[i]->kind == DECL_MODULE)
+            n += count_decls(decls[i]->module.decls, decls[i]->module.decl_count);
+    return n;
+}
+
+/* Add function `d` (a let of a lambda), with the names its body uses
+   resolved in ctx's current scope. */
+static void fn_graph_add(FnGraph *g, Decl *d) {
+    if (!decl_is_function(d)) return;
+    Symbol *sym = resolve_symbol(g->ctx, d->let.name);
+    if (!sym || sym->decl != d || sym->type) return;
+    DA_APPEND(g->nodes, g->count, g->cap, ((FnNode){ .sym = sym, .index = -1 }));
+    FnNode *n = &g->nodes[g->count - 1];
+    FnRefWalk w = { g, n, d->let.init };
+    Expr *fn = d->let.init;
+    for (int i = 0; i < fn->func.body_count; i++) collect_fn_refs(fn->func.body[i], &w);
+}
+
+static void fn_graph_add_module(FnGraph *g, Decl *mod_decl, SymbolTable *members) {
+    for (int i = 0; i < mod_decl->module.decl_count; i++) {
+        Decl *child = mod_decl->module.decls[i];
+        if (child->kind == DECL_LET) {
+            fn_graph_add(g, child);
+        } else if (child->kind == DECL_MODULE) {
+            Symbol *sub = symtab_lookup_kind(members, child->module.name, DECL_MODULE);
+            if (!sub || !sub->members) continue;
+            SubmoduleFrame f;
+            enter_submodule(g->ctx, sub, &f);
+            fn_graph_add_module(g, child, sub->members);
+            restore_scope(g->ctx, &f.saved);
+        }
+    }
+}
+
+static void fn_graph_visit(FnGraph *g, int v) {
+    FnNode *n = &g->nodes[v];
+    n->index = n->low = g->next_index++;
+    g->stack[g->sp++] = v;
+    n->on_stack = true;
+    for (int i = 0; i < n->ref_count; i++) {
+        int w = ptr_map_get(&g->node_of, n->refs[i]);
+        if (w < 0) continue;
+        if (g->nodes[w].index < 0) {
+            fn_graph_visit(g, w);
+            n = &g->nodes[v];
+            if (g->nodes[w].low < n->low) n->low = g->nodes[w].low;
+        } else if (g->nodes[w].on_stack && g->nodes[w].index < n->low) {
+            n->low = g->nodes[w].index;
+        }
+    }
+    if (n->low != n->index) return;
+    /* v roots a component: the nodes above it on the stack. */
+    int start = g->sp - 1;
+    while (g->stack[start] != v) start--;
+    int size = g->sp - start;
+    FnCycle *c = NULL;
+    if (size >= 2) {
+        c = arena_alloc(g->ctx->arena, sizeof(FnCycle));
+        c->members = arena_alloc(g->ctx->arena, sizeof(Symbol *) * (size_t)size);
+        c->count = size;
+        /* In walk order, which is node order: sort the component's nodes. */
+        for (int j = start + 1; j < g->sp; j++)
+            for (int k = j; k > start && g->stack[k - 1] > g->stack[k]; k--) {
+                int t = g->stack[k];
+                g->stack[k] = g->stack[k - 1];
+                g->stack[k - 1] = t;
+            }
+        for (int j = start; j < g->sp; j++) c->members[j - start] = g->nodes[g->stack[j]].sym;
+    }
+    for (int j = start; j < g->sp; j++) {
+        g->nodes[g->stack[j]].on_stack = false;
+        if (c) g->nodes[g->stack[j]].sym->decl->let.fn_cycle = c;
+    }
+    g->sp = start;
+}
+
+static void find_fn_cycles(CheckCtx *ctx, Program *prog) {
+    FnGraph g = { .ctx = ctx };
+    ptr_map_init(&g.fn_names, count_decls(prog->decls, prog->decl_count));
+    fn_names_add_decls(&g.fn_names, prog->decls, prog->decl_count);
+    const char *ns = NULL;
+    for (int i = 0; i < prog->decl_count; i++) {
+        Decl *d = prog->decls[i];
+        if (d->kind == DECL_NAMESPACE) { ns = d->ns.name; continue; }
+        if (d->kind != DECL_MODULE) continue;
+        Symbol *mod_sym = symtab_lookup_module(ctx->symtab, d->module.name,
+            d->module.ns_prefix ? d->module.ns_prefix : ns);
+        if (!mod_sym || !mod_sym->members) continue;
+        SavedCtxScope saved;
+        enter_module_scope(ctx, mod_sym, &saved);
+        fn_graph_add_module(&g, d, mod_sym->members);
+        restore_scope(ctx, &saved);
+    }
+    const char *saved_ns = ctx->current_ns;
+    ImportScope *saved_imports = ctx->import_scope;
+    ctx->current_ns = NULL;
+    for (int i = 0; i < prog->decl_count; i++) {
+        Decl *d = prog->decls[i];
+        if (d->kind == DECL_NAMESPACE) { ctx->current_ns = d->ns.name; continue; }
+        if (d->kind != DECL_LET) continue;
+        ImportTable *file_tbl = file_imports_find(ctx->file_scopes, d->loc.filename);
+        ImportScope file_import_scope = { .table = file_tbl, .parent = NULL };
+        ctx->import_scope = file_tbl ? &file_import_scope : NULL;
+        fn_graph_add(&g, d);
+        ctx->import_scope = NULL;
+    }
+    ctx->current_ns = saved_ns;
+    ctx->import_scope = saved_imports;
+
+    if (g.count >= 2) {
+        ptr_map_init(&g.node_of, g.count);
+        for (int i = 0; i < g.count; i++) ptr_map_put(&g.node_of, g.nodes[i].sym->decl, i);
+        g.stack = xmalloc(sizeof(int) * (size_t)g.count);
+        for (int i = 0; i < g.count; i++)
+            if (g.nodes[i].index < 0) fn_graph_visit(&g, i);
+    }
+    for (int i = 0; i < g.count; i++) free(g.nodes[i].refs);
+    free(g.nodes);
+    ptr_map_free(&g.fn_names);
+    ptr_map_free(&g.node_of);
+    free(g.stack);
+}
+
 void pass2_check(Program *prog, SymbolTable *symtab, InternTable *intern_tbl, MonoTable *mono,
                  FileImportScopes *file_scopes, Arena *arena) {
     Scope *root_scope = scope_new(arena, NULL);
@@ -12023,6 +12408,8 @@ void pass2_check(Program *prog, SymbolTable *symtab, InternTable *intern_tbl, Mo
      * instantiate the generic types those field types name. */
     visit_type_decls(&ctx, prog, file_scopes, canonicalize_type_decl);
     visit_type_decls(&ctx, prog, file_scopes, instantiate_type_decl_fields);
+
+    find_fn_cycles(&ctx, prog);
 
     /* First pass: type-check all module member decls (including nested submodules) */
     const char *ns_tracker = NULL;

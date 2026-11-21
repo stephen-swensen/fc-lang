@@ -1,0 +1,66 @@
+// A recursive-descent evaluator, written plainly: three functions that call
+// each other with loop accumulators and no early return. The only base case
+// (a digit, in factor) sits in factor's second branch, after a branch that
+// uses expr's result. Checking starts at factor, and its digit branch is
+// checked first, so this compiles whichever function is declared first.
+// Regression: "cannot bind 'v': it depends on a recursive call made before a
+// base case establishes the return type".
+struct cursor =
+    src: const str
+    pos: i64
+
+module p =
+    let peek = (c: cursor*) -> if c.pos < c.src.len then c.src[c.pos] else 0u8
+
+    let expr = (c: cursor*) ->
+        let mut v = term(c)
+        loop
+            if peek(c) != '+' then break
+            c.pos = c.pos + 1
+            v = v + term(c)
+        v
+
+    let term = (c: cursor*) ->
+        let mut v = factor(c)
+        loop
+            if peek(c) != '*' then break
+            c.pos = c.pos + 1
+            v = v * factor(c)
+        v
+
+    let factor = (c: cursor*) ->
+        let ch = peek(c)
+        c.pos = c.pos + 1
+        if ch == '(' then
+            let v = expr(c)
+            c.pos = c.pos + 1    // ')'
+            v
+        else
+            (i32) (ch - '0')
+
+// The same, declared base case first.
+module q =
+    let factor = (c: cursor*) ->
+        let ch = p.peek(c)
+        c.pos = c.pos + 1
+        if ch == '(' then
+            let v = expr(c)
+            c.pos = c.pos + 1
+            v
+        else
+            (i32) (ch - '0')
+
+    let expr = (c: cursor*) ->
+        let mut v = factor(c)
+        loop
+            if p.peek(c) != '+' then break
+            c.pos = c.pos + 1
+            v = v + factor(c)
+        v
+
+let main = (args: str[]) ->
+    let mut c = cursor { src = "2*(3+4)+1", pos = 0 }
+    assert(p.expr(&c) == 15)
+    let mut d = cursor { src = "(1+2)+3", pos = 0 }
+    assert(q.expr(&d) == 6)
+    0
