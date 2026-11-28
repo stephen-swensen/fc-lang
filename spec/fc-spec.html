@@ -762,14 +762,15 @@ Implicit widening conversions are allowed in binary expressions and comparisons 
 | "hello" | str |
 | c"hello" | cstr — null-terminated C string pointer |
 
-A radix prefix — `0x`, `0b` or `0o`, in either case — must be followed directly by a digit of its base: `0x`, `0xu8`, `0b2` and `0x_FF` are errors. (A hex float may instead start its mantissa at the point, as in `0x.8p1`.)
+A radix prefix — `0x`, `0b` or `0o`, in either case — must be followed by a digit of its base, either directly or after one separator: `0x`, `0xu8`, `0b2` and `0x_` are errors. (A hex float may instead start its mantissa at the point, as in `0x.8p1`.)
 
-Numeric literals may contain single underscores (`_`) between digits as visual separators, and one more may separate the last digit from a type suffix. Underscores do not affect the value and work with all literal forms:
+Numeric literals may contain single underscores (`_`) between digits as visual separators. One more may separate a radix prefix from the first digit, and one may separate the last digit from a type suffix. Underscores do not affect the value and work with all literal forms:
 
 ```fc
 let million = 1_000_000        // same as 1000000
 let bytes = 0xFF_FF            // hex with separator
 let bits = 0b1010_0101         // binary with separator
+let word = 0x_dead_beef        // separator after the prefix
 let pi = 3.14_159              // float with separator
 let big = 1_000_000i64         // suffixed with separator
 let avo = 6.022_140_76e23      // separators in mantissa, scientific notation
@@ -778,7 +779,7 @@ let mask = 0xFF_u8             // separator before the suffix
 let ratio = 2_234.234_3_f32    // same as 2234.2343f32
 ```
 
-An underscore therefore always has a digit before it and either a digit or a suffix after it. It may not lead the digits (`0x_FF`), come in pairs (`1__000`, `1__i64`), stand before an exponent marker or a `.` (`1_e5`, `1_.5`), or end a literal that has no suffix (`1_`).
+An underscore therefore always has a digit or a radix prefix before it, and either a digit or a suffix after it. It may not come in pairs (`1__000`, `0x__FF`, `1__i64`), stand before an exponent marker or a `.` (`1_e5`, `1_.5`, `0x_.8p1`), or end a literal that has no suffix (`1_`). A decimal literal has no prefix, so `_1` is an identifier rather than a number.
 
 Float literals support **scientific notation** with `e` or `E`, an optional sign, and at least one exponent digit. The mantissa may be an integer (`1e9`) or have a decimal point (`1.5e-3`), but if a `.` is present it still requires a digit on each side. Exponent digits may use `_` separators. The lexer commits to an exponent only when `e`/`E` is immediately followed by a digit (or `+`/`-` then digit) with no whitespace, so `1e3 - 2` parses as `1000.0 - 2.0`.
 

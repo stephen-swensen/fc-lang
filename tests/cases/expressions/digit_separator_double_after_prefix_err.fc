@@ -1,0 +1,6 @@
+// One separator may follow a radix prefix, but not two: separators never come
+// in pairs.
+let main = (args: str[]) ->
+    let x = 0x__ff
+    assert(x == 255)
+    0

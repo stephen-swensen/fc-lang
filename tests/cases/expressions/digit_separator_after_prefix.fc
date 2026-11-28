@@ -1,0 +1,13 @@
+// One separator may sit between a radix prefix and the first digit, in each
+// base and either case, alongside separators between digits, before a suffix,
+// and in a hex float.
+let main = (args: str[]) ->
+    assert(0x_ff == 255 && 0X_FF == 255)
+    assert(0b_1010 == 10 && 0B_1 == 1)
+    assert(0o_17 == 15 && 0O_7 == 7)
+    assert(0x_dead_beefu32 == 0xdeadbeefu32)
+    assert(0b_1111_0000_u8 == 240u8)
+    assert(0x_ffff_ffff_ffff_ffffu64 == 18446744073709551615u64)
+    assert(0x_1.8p1 == 3.0)
+    assert(0x_1p4f32 == 16.0f32)
+    0

@@ -1,0 +1,6 @@
+// The digit after a prefix's separator must belong to the base: `8` is not
+// octal.
+let main = (args: str[]) ->
+    let x = 0o_8
+    assert(x == 8)
+    0

@@ -1,0 +1,5 @@
+// A separator after a radix prefix still needs a digit of the base after it.
+let main = (args: str[]) ->
+    let x = 0b_
+    assert(x == 0)
+    0

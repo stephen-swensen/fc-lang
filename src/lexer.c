@@ -208,8 +208,8 @@ static bool is_dec_digit(char c) { return isdigit((unsigned char)c); }
 static bool is_hex_digit(char c) { return isxdigit((unsigned char)c); }
 
 /* Consume a run of digits in which a '_' may separate two digits: it needs a
- * digit on each side, so none may lead the run (`0x_ff`). The caller has
- * consumed at least one character. Returns whether any digit was consumed. */
+ * digit on each side, so none may lead the run. The caller has consumed at
+ * least one character. Returns whether any digit was consumed. */
 static bool scan_digits(Lexer *l, bool (*is_digit)(char)) {
     bool any = false;
     while (is_digit(peek(l)) ||
@@ -218,6 +218,14 @@ static bool scan_digits(Lexer *l, bool (*is_digit)(char)) {
         advance(l);
     }
     return any;
+}
+
+/* Consume the radix prefix's letter, then the one '_' that may separate the
+ * prefix from the first digit (`0x_ff`). The '_' is taken only when a digit of
+ * the base follows it, so `0x_`, `0x__ff` and `0x_.8p1` still lack a digit. */
+static void scan_radix_prefix(Lexer *l, bool (*is_digit)(char)) {
+    advance(l); /* consume x, b or o */
+    if (peek(l) == '_' && is_digit(peek_next(l))) advance(l);
 }
 
 /* An exponent: `marker` in either case, an optional sign, then decimal digits.
@@ -268,7 +276,7 @@ static Token scan_number_body(Lexer *l) {
     if (l->current[-1] == '0') {
         char base = (char)tolower((unsigned char)peek(l));
         if (base == 'x') {
-            advance(l); /* consume x */
+            scan_radix_prefix(l, is_hex_digit);
             bool has_digit = scan_digits(l, is_hex_digit);
             /* Hex float: optional .hexdigits + required [pP][+-]?digits exponent.
              * The 'p' exponent is mandatory in C99 hex floats because 'e' is a hex digit. */
@@ -296,13 +304,13 @@ static Token scan_number_body(Lexer *l) {
             return finish_int(l);
         }
         if (base == 'b') {
-            advance(l); /* consume b */
+            scan_radix_prefix(l, is_bin_digit);
             if (!scan_digits(l, is_bin_digit))
                 return error_token(l, "a '0b' prefix must be followed by a binary digit");
             return finish_int(l);
         }
         if (base == 'o') {
-            advance(l); /* consume o */
+            scan_radix_prefix(l, is_oct_digit);
             if (!scan_digits(l, is_oct_digit))
                 return error_token(l, "a '0o' prefix must be followed by an octal digit");
             return finish_int(l);

@@ -1,0 +1,6 @@
+// The separator after a radix prefix must be followed by a digit of the base,
+// so a hex float cannot start its mantissa with `_.`.
+let main = (args: str[]) ->
+    let x = 0x_.8p1
+    assert(x == 1.0)
+    0
