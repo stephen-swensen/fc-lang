@@ -1,0 +1,14 @@
+// A failing unwrap is reported before a later argument's failing index.
+
+struct pt =
+    x: i32
+    y: i32
+
+let pair = (x: i32, y: i32) -> x + y
+
+let main = (args: str[]) ->
+    let b = i32[] { 5, 6 }
+    let i = args.len + 8
+    let no = if args.len > 5 then some(1i32) else none(i32)
+    let _ = pair(no!, b[i + 1])
+    1   // not reached: the line above aborts

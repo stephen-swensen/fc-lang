@@ -1,0 +1,15 @@
+// A field through a pointer, ps[i].x, is checked before the value.
+
+struct pt =
+    x: i32
+    y: i32
+
+let pair = (x: i32, y: i32) -> x + y
+
+let main = (args: str[]) ->
+    let mut rs = pt[] { len = 2 }
+    let mut ps = (pt*)[] { &rs[0], &rs[1] }
+    let b = i32[] { 5, 6, 7 }
+    let i = args.len + 8
+    ps[i].x = b[i + 1]
+    1   // not reached: the line above aborts

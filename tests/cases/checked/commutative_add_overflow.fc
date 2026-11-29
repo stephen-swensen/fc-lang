@@ -1,0 +1,7 @@
+// The overflow check of a commutative operator whose left operand is a
+// constant, read as an immediate after the right is computed: the carry
+// out of an unsigned 64-bit add.
+let main = (args: str[]) ->
+    let xs = u64[] { 1u64 }
+    let _ = checked (0xFFFF_FFFF_FFFF_FFFFu64 + xs[0])
+    1   // not reached: the line above aborts

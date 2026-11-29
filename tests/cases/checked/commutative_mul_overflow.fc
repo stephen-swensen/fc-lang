@@ -1,0 +1,10 @@
+// The overflow check of a commutative operator whose left operand is kept
+// while the right is computed, and read from where it was kept: a 32-bit
+// product, past a call so the left is kept in memory.
+let id = (x: i32) -> x
+
+let main = (args: str[]) ->
+    let xs = i32[] { 65536, 32768 }
+    assert(checked (xs[0] * id(xs[1] - 1)) == 2147418112)
+    let _ = checked (xs[0] * id(xs[1]))
+    1   // not reached: the line above aborts

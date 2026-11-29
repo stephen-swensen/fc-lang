@@ -279,13 +279,21 @@ there, the same through a pointer in a register, an integer widened from
 one), is read by the instruction that uses it, or loaded after its sibling
 without a spill, and a store to such a place goes straight to it. A value
 kept while its sibling is evaluated stays in a scratch register when the
-sibling makes no call. A constant argument, or a local one no later argument
-can change, is loaded into its register at the call, and the last argument
-computed stays where it was computed. A struct's fixed-array field is indexed
-in place against its constant length, and an element is loaded through an
-indexed address. A comparison that decides a branch sets the flags the branch
-tests, and `&&`, `||` and `!` there become jumps. Division by a constant
-skips the checks that cannot fail, and a power of two becomes shifts. No jump
+sibling makes no call. A commutative operator (`+`, `*`, `&`, `|`, `^`)
+reads a kept left operand from where it was kept, and a constant or
+fixed-place one in place once the right is computed (a fixed place only when
+the right makes no call, which could change it). A constant argument, or a
+local one no later argument can change, is loaded into its register at the
+call, and the last argument computed stays where it was computed. A struct's
+fixed-array field is indexed in place against its constant length, a slice
+field reached through a pointer kept in memory is found with one load after
+the index, and an element is loaded, and stored when neither index nor value
+makes a call, through an indexed address. A comparison that decides a branch
+sets the flags the branch tests, and `&&`, `||` and `!` there become jumps.
+Division by a constant skips the checks that cannot fail, and a power of two
+becomes shifts; a float divided by a power of two whose reciprocal is a
+normal number is multiplied by that reciprocal, which gives the same result.
+An integer constant converted to float exactly is a float constant. No jump
 is emitted where control cannot arrive or would fall through to its target
 anyway. So its code runs at about twice the speed of `gcc -O0` and half that
 of `gcc -O1`, and a call in tail position is a jump whenever the callee

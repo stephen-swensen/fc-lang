@@ -1,0 +1,21 @@
+// A C bit field stored with checks on both sides (a failing index could be
+// in the target or in the value): the target's checks run first, through
+// the containing struct, since C cannot take a bit field's own address.
+module b from "bits.h" =
+    extern struct reg =
+        enable: u32
+        mode: u32
+        priority: u32
+        reserved: u32
+
+let main = (args: str[]) ->
+    let mut rs = b.reg[] { len = 2 }
+    let vs = u32[] { 3u32, 5u32 }
+    let mut ps = (b.reg*)[] { &rs[0] }
+    let i = args.len
+    rs[i].mode = vs[i]
+    ps[i - 1].priority = vs[i] + 7u32
+    rs[i - 1].enable = vs[i] / vs[i]
+    assert(rs[1].mode == 5u32 && rs[0].priority == 12u32 && rs[0].enable == 1u32)
+    assert(rs[1].priority == 0u32 && rs[0].mode == 0u32)
+    0

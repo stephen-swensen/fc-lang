@@ -1,0 +1,14 @@
+// A store into a slice field reached through a pointer kept in a frame
+// slot checks the index against that slice's own length.
+struct pair =
+    a: i64[]
+    b: i64[]
+
+let put = (p: pair*, i: i64, v: i64) -> p.b[i] = v
+
+let main = (args: str[]) ->
+    let mut x = pair { a = i64[] { len = 8 }, b = i64[] { len = 3 } }
+    put(&x, 2, 7)
+    assert(x.b[2] == 7)
+    put(&x, 5, 7)
+    1   // not reached: the line above aborts

@@ -1757,16 +1757,55 @@ static bool leaf_src(Expr *e, Opnd *o) {
            (int_width(t) == 8 || o->kind == OPND_REG);
 }
 
-/* Load a float leaf (a literal, or a fixed place) into %xmm<n>. Scratch:
+/* A float constant: a literal, or an integer constant (int_leaf) converted
+ * to float exactly, so its value is the one the conversion would compute at
+ * run time. *v is the value in the expression's own type. */
+static bool float_const_val(Expr *e, double *v) {
+    if (val_kind(e->type) != VK_FLOAT) return false;
+    switch (e->kind) {
+    case EXPR_GUARD: {      /* it governs a conversion inside, as in int_leaf */
+        bool sg = g_guards_suppressed, so = g_overflow_checked;
+        if (e->guard.is_overflow_axis) g_overflow_checked = e->guard.enable;
+        else g_guards_suppressed = !e->guard.enable;
+        bool ok = float_const_val(e->guard.body, v);
+        g_guards_suppressed = sg;
+        g_overflow_checked = so;
+        return ok;
+    }
+    case EXPR_FLOAT_LIT:
+        *v = e->float_lit.value;
+        if (e->float_lit.lit_type->kind == TYPE_FLOAT32) *v = (double)(float)*v;
+        return true;
+    case EXPR_CAST: {
+        Type *from = conc(e->cast.operand->type);
+        int64_t n;
+        if (val_kind(from) != VK_INT || !int_leaf(e->cast.operand, &n)) return false;
+        bool big = !int_signed(from) && int_width(from) == 8 && n < 0;   /* >= 2^63 */
+        bool f = is_f32(e->type);
+        double x = big ? (f ? (double)(float)(uint64_t)n : (double)(uint64_t)n)
+                       : (f ? (double)(float)n : (double)n);
+        /* exact: converting back gives n (the range test keeps the cast defined) */
+        if (big ? !(x < 18446744073709551616.0) || (uint64_t)x != (uint64_t)n
+                : !(x < 9223372036854775808.0) || (int64_t)x != n) return false;
+        *v = x;
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+/* Load a float leaf (a constant, or a fixed place) into %xmm<n>. Scratch:
  * %r11. */
 static bool float_leaf_to(Expr *e, int n) {
     Opnd m;
     Type *t;
-    while (e->kind == EXPR_GUARD) e = e->guard.body;
-    if (e->kind == EXPR_FLOAT_LIT) {
-        float_const_to(e->float_lit.value, e->float_lit.lit_type->kind == TYPE_FLOAT32, n);
+    double c;
+    if (float_const_val(e, &c)) {
+        float_const_to(c, is_f32(e->type), n);
         return true;
     }
+    while (e->kind == EXPR_GUARD) e = e->guard.body;
     if (!fixed_place(e, &m, &t) || val_kind(t) != VK_FLOAT) return false;
     if (m.kind == OPND_XMM) { if (m.base != n) movaps(m, X(n)); }
     else (is_f32(t) ? movss(m, X(n)) : movsd(m, X(n)));
@@ -2005,6 +2044,44 @@ static bool fixed_array_place(Expr *f, Opnd *m) {
     return true;
 }
 
+/* A slice field one load away, p.f with the pointer p at a fixed place in
+ * memory (a local's frame slot, a global, a field of either): *pm is the
+ * pointer's place and *off the field's offset. */
+static bool near_slice_field(Expr *obj, Opnd *pm, int64_t *off) {
+    Type *t, *ft;
+    ExtField *x;
+    while (obj->kind == EXPR_GUARD) obj = obj->guard.body;
+    if (obj->kind != EXPR_DEREF_FIELD || obj->field.fixed_array_type ||
+        conc(obj->type)->kind != TYPE_SLICE)
+        return false;
+    Type *st = conc(conc(obj->field.object->type)->pointer.pointee);
+    if (st->kind != TYPE_STRUCT || !field_info_x(st, obj->field.name, off, &ft, &x) || x)
+        return false;
+    return fixed_place(obj->field.object, pm, &t) && pm->kind == OPND_MEM;
+}
+
+/* For an index that makes no call: when the slice's header is at a fixed
+ * place, or one load away (near_slice_field), the index into a register
+ * (*ix: %rax, or the register local that holds it) and the header's place
+ * (*hdr), the pointer to it loaded into %rdx after the index unless !load
+ * (no bounds check will read it). False, with nothing emitted, when the
+ * header takes code. */
+static bool index_near(Expr *e, Reg *ix, Opnd *hdr, bool load) {
+    Opnd m, pm;
+    Type *t;
+    int64_t off = 0;
+    bool fixed = fixed_place(e->index.object, hdr, &t);
+    if (!fixed && !near_slice_field(e->index.object, &pm, &off)) return false;
+    *ix = RAX;
+    if (fixed_place(e->index.index, &m, &t) && m.kind == OPND_REG) *ix = (Reg)m.base;
+    else gen_expr(e->index.index);
+    if (!fixed) {
+        if (load) movq(pm, R(RDX));
+        *hdr = M(RDX, off);
+    }
+    return true;
+}
+
 /* The index into a register, returned: %rax, or the register local that
  * holds it. The container's place is in *at: evaluated first when it takes
  * code (eval: its address or value into %rax), else just found. The place
@@ -2057,7 +2134,7 @@ static void index_check(Expr *e, Reg ix, Opnd len) {
  * found after it instead, which is the same when the index has no effect
  * (call_free), or when the container is storage at a fixed address. */
 static Opnd gen_slice_elem(Expr *e, bool sib) {
-    Type *ot = conc(e->index.object->type), *ht;
+    Type *ot = conc(e->index.object->type);
     int64_t es = ty_size(ot->slice.elem);
     Expr *obj = e->index.object;
     bool pure = call_free(e->index.index);
@@ -2084,8 +2161,10 @@ static Opnd gen_slice_elem(Expr *e, bool sib) {
     }
     Opnd hdr;       /* the slice: its ptr, then its len */
     Reg ix = RAX;
-    if (pure) {
-        ix = index_operands(e, &hdr, fixed_place(e->index.object, &hdr, &ht), gen_expr);
+    if (pure && index_near(e, &ix, &hdr, true)) {
+        /* found after the index, which cannot change it */
+    } else if (pure) {
+        ix = index_operands(e, &hdr, false, gen_expr);
     } else {
         /* The index might change the slice where it is: a copy first. */
         gen_expr(e->index.object);
@@ -2382,14 +2461,15 @@ static void gen_divmod(Expr *e, Type *rt) {
 }
 
 /* A float leaf as an instruction's source operand: a float register local,
- * a fixed place, or a literal from the constant pool. */
+ * a fixed place, or a constant from the constant pool. */
 static bool float_src(Expr *e, Opnd *o) {
     Type *t;
-    while (e->kind == EXPR_GUARD) e = e->guard.body;
-    if (e->kind == EXPR_FLOAT_LIT) {
-        *o = fconst(e->float_lit.value, e->float_lit.lit_type->kind == TYPE_FLOAT32);
+    double c;
+    if (float_const_val(e, &c)) {
+        *o = fconst(c, is_f32(e->type));
         return true;
     }
+    while (e->kind == EXPR_GUARD) e = e->guard.body;
     return fixed_place(e, o, &t) && val_kind(t) == VK_FLOAT;
 }
 
@@ -2407,17 +2487,66 @@ static Opnd gen_float_operands(Expr *l, Expr *r, bool want_reg) {
     return X(1);
 }
 
+/* Whether x / c is x * *recip for every x: c is a power of two, and both it
+ * and its reciprocal are normal numbers (so the reciprocal is exact, and a
+ * flush-to-zero mode treats both forms alike). */
+static bool exact_reciprocal(Expr *c, bool f, double *recip) {
+    double v;
+    int ex;
+    if (!float_const_val(c, &v) || fabs(frexp(v, &ex)) != 0.5) return false;
+    double r = 1.0 / v;     /* exact in double: v is a power of two in range */
+    if (f ? !isnormal((float)v) || !isnormal((float)r) : !isnormal(v) || !isnormal(r))
+        return false;
+    *recip = r;
+    return true;
+}
+
 static void gen_float_binary(Expr *e) {
     int op = e->binary.op;
     bool f = is_f32(e->binary.left->type);
-    Opnd src = gen_float_operands(e->binary.left, e->binary.right, op == TOK_LT || op == TOK_LTEQ);
-    switch (op) {
-    case TOK_PLUS: sse(f ? SSE_ADDSS : SSE_ADDSD, src, X(0)); return;
-    case TOK_MINUS: sse(f ? SSE_SUBSS : SSE_SUBSD, src, X(0)); return;
-    case TOK_STAR: sse(f ? SSE_MULSS : SSE_MULSD, src, X(0)); return;
-    case TOK_SLASH: sse(f ? SSE_DIVSS : SSE_DIVSD, src, X(0)); return;
-    default: break;
+    double recip;
+    if (op == TOK_SLASH && exact_reciprocal(e->binary.right, f, &recip)) {
+        gen_expr(e->binary.left);
+        sse(f ? SSE_MULSS : SSE_MULSD, fconst(recip, f), X(0));
+        return;
     }
+    SseOp ao = op == TOK_PLUS ? (f ? SSE_ADDSS : SSE_ADDSD)
+             : op == TOK_MINUS ? (f ? SSE_SUBSS : SSE_SUBSD)
+             : op == TOK_STAR ? (f ? SSE_MULSS : SSE_MULSD)
+             : f ? SSE_DIVSS : SSE_DIVSD;
+    if (op == TOK_PLUS || op == TOK_MINUS || op == TOK_STAR || op == TOK_SLASH) {
+        Expr *l = e->binary.left, *r = e->binary.right;
+        Opnd o;
+        double c;
+        if (float_src(r, &o)) {
+            gen_expr(l);
+            sse(ao, o, X(0));
+            return;
+        }
+        bool comm = op == TOK_PLUS || op == TOK_STAR;
+        /* commutative: a constant or fixed-place left operand read in place */
+        if (comm && float_src(l, &o) && (float_const_val(l, &c) || call_free(r))) {
+            gen_expr(r);
+            sse(ao, o, X(0));
+            return;
+        }
+        gen_expr(l);
+        Opnd h = hold_push(r, true);
+        gen_expr(r);
+        if (comm) {
+            sse(ao, h, X(0));           /* a spill slot holds the value in its low bytes */
+        } else if (h.kind == OPND_XMM) {
+            sse(ao, X(0), h);
+            movaps(h, X(0));
+        } else {
+            movaps(X(0), X(1));
+            movq(h, X(0));
+            sse(ao, X(1), X(0));
+        }
+        hold_pop(h);
+        return;
+    }
+    Opnd src = gen_float_operands(e->binary.left, e->binary.right, op == TOK_LT || op == TOK_LTEQ);
     SseOp uc = f ? SSE_UCOMISS : SSE_UCOMISD;
     switch (op) {
     case TOK_EQEQ:
@@ -2458,6 +2587,31 @@ static Opnd gen_int_operands(Expr *l, Expr *r) {
     return R(RCX);
 }
 
+/* gen_int_operands for a commutative operator, which may leave the operands
+ * the other way round: the right in %rax and the left as the source. That
+ * reads a constant left operand as an immediate, a fixed-place one in place
+ * when the right makes no call (so it cannot change the left), and a held
+ * left value from its hold. *held: the source is that hold, which the
+ * caller pops (hold_pop) after the instruction. */
+static Opnd gen_int_operands_comm(Expr *l, Expr *r, bool *held) {
+    Opnd o;
+    int64_t v;
+    *held = false;
+    if (leaf_src(r, &o)) {
+        gen_expr(l);
+        return o;
+    }
+    if (leaf_src(l, &o) && (int_leaf(l, &v) || call_free(r))) {
+        gen_expr(r);
+        return o;
+    }
+    gen_expr(l);
+    o = hold_push(r, false);
+    gen_expr(r);
+    *held = true;
+    return o;
+}
+
 /* Compare two integer operands: the flags for cond_for's condition. */
 static void gen_int_compare(Expr *l, Expr *r) {
     Opnd lr, o;
@@ -2470,6 +2624,40 @@ static void gen_int_compare(Expr *l, Expr *r) {
     o = gen_int_operands(l, r);
     if (o.kind == OPND_IMM && o.disp == 0) testq(R(RAX), R(RAX));
     else cmpq(o, R(RAX));
+}
+
+/* %rax op= src for +, - and * of e (result type rt), with the overflow
+ * check when one governs e. */
+static void gen_int_arith(Expr *e, int op, Type *rt, Opnd src) {
+    const char *what = op == TOK_PLUS ? "+" : op == TOK_MINUS ? "-" : "*";
+    bool checked = g_overflow_checked && facts_overflow_governs(e, subst_resolve);
+    if (checked && int_width(rt) == 8) {
+        if (int_signed(rt)) {
+            gen_arith(op, src);
+            overflow_fail_jump(e->loc, what, CC_O);
+        } else if (op == TOK_STAR) {
+            src_to_rcx(src);
+            mulq(R(RCX));
+            overflow_fail_jump(e->loc, what, CC_O);
+        } else {
+            gen_arith(op, src);
+            overflow_fail_jump(e->loc, what, CC_B);
+        }
+        return;
+    }
+    int k = 0;
+    if (!checked && op == TOK_STAR && src.kind == OPND_IMM && src.disp > 1)
+        while (k < 31 && src.disp != (int64_t)1 << k) k++;
+    if (k > 0 && k < 31) shlq(IMM(k), R(RAX));
+    else gen_arith(op, src);
+    if (checked) {
+        movq(R(RAX), R(RDX));
+        normalize(rt);
+        cmpq(R(RAX), R(RDX));
+        overflow_fail_jump(e->loc, what, CC_NE);
+    } else {
+        normalize(rt);
+    }
 }
 
 static void gen_binary_op(Expr *e) {
@@ -2533,47 +2721,25 @@ static void gen_binary_op(Expr *e) {
 
     switch (op) {
     case TOK_PLUS: case TOK_MINUS: case TOK_STAR: {
-        Opnd src = gen_int_operands(e->binary.left, e->binary.right);
-        const char *what = op == TOK_PLUS ? "+" : op == TOK_MINUS ? "-" : "*";
-        bool checked = g_overflow_checked && facts_overflow_governs(e, subst_resolve);
-        if (checked && int_width(rt) == 8) {
-            if (int_signed(rt)) {
-                gen_arith(op, src);
-                overflow_fail_jump(e->loc, what, CC_O);
-            } else if (op == TOK_STAR) {
-                src_to_rcx(src);
-                mulq(R(RCX));
-                overflow_fail_jump(e->loc, what, CC_O);
-            } else {
-                gen_arith(op, src);
-                overflow_fail_jump(e->loc, what, CC_B);
-            }
-            return;
-        }
-        int k = 0;
-        if (!checked && op == TOK_STAR && src.kind == OPND_IMM && src.disp > 1)
-            while (k < 31 && src.disp != (int64_t)1 << k) k++;
-        if (k > 0 && k < 31) shlq(IMM(k), R(RAX));
-        else gen_arith(op, src);
-        if (checked) {
-            movq(R(RAX), R(RDX));
-            normalize(rt);
-            cmpq(R(RAX), R(RDX));
-            overflow_fail_jump(e->loc, what, CC_NE);
-        } else {
-            normalize(rt);
-        }
+        bool held = false;
+        Opnd src = op == TOK_MINUS ? gen_int_operands(e->binary.left, e->binary.right)
+                                   : gen_int_operands_comm(e->binary.left, e->binary.right, &held);
+        gen_int_arith(e, op, rt, src);
+        if (held) hold_pop(src);
         return;
     }
     case TOK_SLASH: case TOK_PERCENT:
         gen_divmod(e, rt);
         return;
     case TOK_AMP: case TOK_PIPE: case TOK_CARET: {
-        Opnd src = gen_int_operands(e->binary.left, e->binary.right);
+        bool held;
+        Opnd src = gen_int_operands_comm(e->binary.left, e->binary.right, &held);
         (op == TOK_AMP ? andq(src, R(RAX)) : (op == TOK_PIPE ? orq(src, R(RAX)) : xorq(src, R(RAX))));
+        if (held) hold_pop(src);
         return;
     }
     case TOK_LTLT: case TOK_GTGT: {
+
         int bits = int_width(rt) * 8;
         int64_t n;
         Opnd count = R(RCX);
@@ -2852,7 +3018,8 @@ static bool arg_at_call(Expr **args, int i, int n) {
     Expr *b = a;
     while (b->kind == EXPR_GUARD || b->kind == EXPR_CAST)
         b = b->kind == EXPR_GUARD ? b->guard.body : b->cast.operand;
-    if (k == VK_FLOAT && b->kind == EXPR_FLOAT_LIT && b == a) return true;
+    double c;
+    if (k == VK_FLOAT && float_const_val(a, &c)) return true;
     if (b->kind != EXPR_IDENT || !b->ident.is_local || !g_addr_known) return false;
     if (k != VK_INT && k != VK_FLOAT) return false;
     if (!fixed_place(a, &m, &t) || val_kind(t) != k) return false;
@@ -4275,6 +4442,58 @@ static bool store_leaf(Type *t, Expr *value) {
     }
 }
 
+/* s[i] = v for a slice s whose header is found without code (index_near),
+ * an i and a v that make no call, and an int or float element of size 1, 2,
+ * 4 or 8: i and its bounds check, then v, then a store through an indexed
+ * address. Since v makes no call, nothing it does changes s or i. False,
+ * with nothing emitted, for any other assignment. */
+static bool store_indexed(Expr *e) {
+    Expr *target = e->assign.target, *value = e->assign.value;
+    if (target->kind != EXPR_INDEX) return false;
+    Type *ot = conc(target->index.object->type);
+    if (ot->kind != TYPE_SLICE) return false;
+    Type *et = ot->slice.elem;
+    int64_t es = ty_size(et);
+    ValKind k = val_kind(et);
+    if ((k != VK_INT && k != VK_FLOAT) || !sib_scale(es) ||
+        !call_free(target->index.index) || !call_free(value))
+        return false;
+    Expr *obj = target->index.object;
+    while (obj->kind == EXPR_GUARD) obj = obj->guard.body;
+    if ((obj->kind == EXPR_FIELD || obj->kind == EXPR_DEREF_FIELD) && obj->field.fixed_array_type)
+        return false;
+    Reg ix;
+    Opnd hdr;
+    bool unchecked = g_guards_suppressed && facts_guard_governs(target, subst_resolve);
+    if (!index_near(target, &ix, &hdr, !unchecked)) return false;
+    bool near = hdr.kind == OPND_MEM && hdr.base == RDX;
+    Opnd len = hdr;
+    len.disp += 8;
+    index_check(target, ix, len);
+    Opnd h = R(ix);
+    bool held = ix == RAX;
+    if (held) h = hold_push(value, false);
+    int64_t v;
+    bool imm = k == VK_INT && int_leaf(value, &v) && (es < 8 || fits_imm32(v));
+    if (!imm) gen_expr(value);
+    Reg x = h.kind == OPND_REG ? (Reg)h.base : RDX;
+    if (h.kind != OPND_REG) movq(h, R(RDX));
+    if (near) {     /* the pointer again, which v cannot have changed */
+        Opnd pm;
+        int64_t off;
+        near_slice_field(target->index.object, &pm, &off);
+        movq(pm, R(RCX));
+        movq(M(RCX, off), R(RCX));
+    } else {
+        movq(hdr, R(RCX));
+    }
+    Opnd el = MI(RCX, x, (int)es, 0);
+    if (imm) x_mov(g_cur, (int)es, IMM(v), el);
+    else store_at(et, el);
+    if (held) hold_pop(h);
+    return true;
+}
+
 static void gen_assign(Expr *e) {
     Expr *target = e->assign.target;
     if ((target->kind == EXPR_FIELD || target->kind == EXPR_DEREF_FIELD) &&
@@ -4336,6 +4555,7 @@ static void gen_assign(Expr *e) {
         store_at(target->type, m);
         return;
     }
+    if (store_indexed(e)) return;
     gen_addr(target);
     if (store_leaf(target->type, e->assign.value)) return;
     Opnd h = hold_push(e->assign.value, false);
@@ -6032,7 +6252,8 @@ static void emit_function(FnSpec *f) {
         stack += align_up(ty_size(pt), 8);
     }
     int32_t ctx_slot = 0;
-    if (f->has_ctx) {
+    /* Only a lambda's captures are read through the context. */
+    if (f->has_ctx && f->lambda && f->lambda->func.capture_count > 0) {
         ctx_slot = slot_alloc(8, 8);
         if (ni < 6) movq(R(IREG[ni++]), fp(ctx_slot));
         else {

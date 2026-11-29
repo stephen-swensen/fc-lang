@@ -1,0 +1,15 @@
+// An assignment checks its target's index before it evaluates the value:
+// with both out of range, the target's failure is the one reported.
+
+struct pt =
+    x: i32
+    y: i32
+
+let pair = (x: i32, y: i32) -> x + y
+
+let main = (args: str[]) ->
+    let mut s = i32[] { 0, 0, 0, 0 }
+    let b = i32[] { 5, 6 }
+    let i = args.len + 8
+    s[i] = b[i + 1]
+    1   // not reached: the line above aborts

@@ -1,0 +1,2 @@
+# the target ps[9], not the value b[10]
+index=9 len=2

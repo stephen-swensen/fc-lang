@@ -1,0 +1,15 @@
+// Call arguments are evaluated, checks included, in source order: with
+// two failing indexes, the first argument's is reported.
+
+struct pt =
+    x: i32
+    y: i32
+
+let pair = (x: i32, y: i32) -> x + y
+
+let main = (args: str[]) ->
+    let a = i32[] { 1, 2, 3, 4 }
+    let b = i32[] { 5, 6 }
+    let i = args.len + 8
+    let _ = pair(a[i], b[i + 1])
+    1   // not reached: the line above aborts

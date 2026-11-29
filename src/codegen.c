@@ -1322,6 +1322,65 @@ static bool expr_has_side_effects(Expr *e) {
     return true;
 }
 
+/* Conservative "may abort" test: whether evaluating e may fail a check
+ * (an index or sub-slice bound, an integer division by zero, a checked
+ * operation, an unwrap, a length capacity). An abort is the one effect an
+ * otherwise pure operand has, so two operands that may abort must be
+ * evaluated in source order for the first failing check to be the one that
+ * fires (spec "Evaluation order"). */
+static bool expr_may_abort(Expr *e);
+
+static bool may_abort_child(Expr *child, void *ctx) {
+    (void)ctx;
+    return expr_may_abort(child);
+}
+
+static bool expr_may_abort(Expr *e) {
+    if (!e) return false;
+    switch (e->kind) {
+    case EXPR_GUARD: {      /* it may switch overflow checking on or off inside */
+        bool so = g_overflow_checked;
+        if (e->guard.is_overflow_axis) g_overflow_checked = e->guard.enable;
+        bool r = expr_may_abort(e->guard.body);
+        g_overflow_checked = so;
+        return r;
+    }
+    case EXPR_INDEX: {
+        Type *ot = subst_resolve(e->index.object->type);
+        if (ot && ((ot->kind == TYPE_STRUCT && ot->struc.is_tuple) || ot->kind == TYPE_POINTER))
+            break;
+        return true;
+    }
+    case EXPR_SLICE: case EXPR_SLICE_LIT: case EXPR_INTERP_STRING:
+        return true;
+    case EXPR_BINARY: {
+        int op = e->binary.op;
+        Type *rt = subst_resolve(e->type);
+        if ((op == TOK_SLASH || op == TOK_PERCENT) && rt && type_is_integer(rt)) return true;
+        if ((op == TOK_PLUS || op == TOK_MINUS || op == TOK_STAR) &&
+            g_overflow_checked && facts_overflow_governs(e, subst_resolve))
+            return true;
+        break;
+    }
+    case EXPR_UNARY_PREFIX: case EXPR_CAST:
+        if (g_overflow_checked && facts_overflow_governs(e, subst_resolve)) return true;
+        if (e->kind == EXPR_CAST) {
+            Type *from = subst_resolve(e->cast.operand->type), *to = subst_resolve(e->cast.target);
+            if ((is_str_type(from) && is_cstr_type(to)) || (is_cstr_type(from) && is_str_type(to)))
+                return true;
+        }
+        break;
+    case EXPR_UNARY_POSTFIX:
+        if (e->unary_postfix.op == TOK_BANG) return true;
+        break;
+    case EXPR_FUNC:     /* a lambda value: its body runs only when called */
+        return false;
+    default:
+        break;
+    }
+    return expr_any_child(e, may_abort_child, NULL);
+}
+
 /* True for operands that read no mutable state and have no side effects, so
  * their position relative to a side-effecting sibling can never be observed;
  * leaving them in place avoids a pointless temporary. */
@@ -1355,12 +1414,16 @@ static Expr seq_make_ref(const char *name, Type *type) {
     return e;
 }
 
-/* Does any operand in this list have side effects?  (If not, C's order is
- * already unobservable and no sequencing temps are needed.) */
+/* Does any operand in this list have side effects, or do two of them have
+ * checks that may fail (expr_may_abort)?  (If not, C's order is already
+ * unobservable and no sequencing temps are needed.) */
 static bool seq_needed(Expr ***slots, int n) {
-    for (int i = 0; i < n; i++)
+    int aborts = 0;
+    for (int i = 0; i < n; i++) {
         if (expr_has_side_effects(*slots[i])) return true;
-    return false;
+        if (expr_may_abort(*slots[i])) aborts++;
+    }
+    return aborts >= 2;
 }
 
 /* Structural equality of two operands, used only to spot a self-comparison.
@@ -4261,9 +4324,36 @@ static void emit_assign(Expr *e, FILE *out) {
                       e->assign.target->index.object->type &&
                       e->assign.target->index.object->type->kind == TYPE_SLICE &&
                       elem_const_shows_in_c(e->assign.target->type);
-    if (!g_const_context &&
-        (expr_has_side_effects(e->assign.value) ||
-         expr_has_side_effects(e->assign.target))) {
+    bool effects = expr_has_side_effects(e->assign.value) ||
+                   expr_has_side_effects(e->assign.target);
+    Type *st = NULL;
+    if (target->kind == EXPR_FIELD && !target->field.codegen_name) {
+        st = subst_resolve(target->field.object->type);
+    } else if (target->kind == EXPR_DEREF_FIELD) {
+        Type *pt = subst_resolve(target->field.object->type);
+        st = pt && pt->kind == TYPE_POINTER ? subst_resolve(pt->pointer.pointee) : NULL;
+    }
+    bool struct_field = st && st->kind == TYPE_STRUCT && !st->struc.is_tuple;
+    bool ordered = !g_const_context &&
+        (effects || (expr_may_abort(target) && expr_may_abort(e->assign.value)));
+    if (ordered && struct_field) {
+        /* A field: the containing struct's address first, then the value,
+         * then the store through it. A C bit field has no address of its
+         * own, so &(target) would not compile. */
+        int tid = g_temp_counter++;
+        bool deref = target->kind == EXPR_DEREF_FIELD;
+        fprintf(out, "({ ");
+        emit_type(target->field.object->type, out);
+        fprintf(out, deref ? " _ao%d = (" : " *_ao%d = &(", tid);
+        emit_expr(target->field.object, out);
+        fprintf(out, "); ");
+        emit_type(e->assign.value->type, out);
+        fprintf(out, " _av%d = ", tid);
+        emit_expr(e->assign.value, out);
+        fprintf(out, "; _ao%d->%s = _av%d; })", tid, c_safe_ident(g_intern, target->field.name), tid);
+        return;
+    }
+    if (ordered) {
         int tid = g_temp_counter++;
         fprintf(out, "({ ");
         if (slice_slot) emit_elem_type(e->assign.target->type, out);
@@ -4879,8 +4969,10 @@ static void emit_expr(Expr *e, FILE *out) {
          * (left-to-right) we then hoist ptr first.  Also sequence when both
          * operands have side effects even without the guard. */
         bool seq = guard || cap || (!g_const_context &&
-                             expr_has_side_effects(e->slice_lit.ptr_expr) &&
-                             expr_has_side_effects(e->slice_lit.len_expr));
+                             ((expr_has_side_effects(e->slice_lit.ptr_expr) &&
+                               expr_has_side_effects(e->slice_lit.len_expr)) ||
+                              (expr_may_abort(e->slice_lit.ptr_expr) &&
+                               expr_may_abort(e->slice_lit.len_expr))));
         if (seq) {
             int tid = g_temp_counter++;
             fprintf(out, "({ ");
