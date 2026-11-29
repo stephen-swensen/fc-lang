@@ -237,13 +237,17 @@ list_tests() {
             # skip_windows: the --backtraces tests rely on execinfo backtrace(),
             # which is glibc/macOS only. skip_o2 opts a test out of the -O2 runs
             # (e.g. backtrace tests asserting frames that TCO elides at -O2);
-            # only_o2 opts it out of the default unoptimized runs.
+            # only_o2 opts it out of the default unoptimized runs. only_native
+            # runs it only through the native backend (NATIVE set), for what
+            # only that backend does, such as its limits.
             skip=""
             if [ -n "$IS_WINDOWS" ] && [ -f "${test_subdir}skip_windows" ]; then
                 skip="windows"
             elif { [ -n "$IS_O2" ] && [ -f "${test_subdir}skip_o2" ]; } || \
                  { [ -z "$IS_O2" ] && [ -f "${test_subdir}only_o2" ]; }; then
                 skip="opt"
+            elif [ -z "${NATIVE:-}" ] && [ -f "${test_subdir}only_native" ]; then
+                skip="native only"
             fi
 
             if [ -f "${test_subdir}deps" ]; then

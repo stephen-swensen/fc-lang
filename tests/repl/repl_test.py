@@ -931,6 +931,25 @@ t.expect("Alt+Enter goes on to the next line, a blank one too", [
     "stdin:1:1: error: undefined name 'c'",
 ])
 
+# An input too deeply nested for the native backend is an error like any
+# other, not a crash that takes the session's bindings with it. The column
+# the error names depends on the stack the session has, so it is not checked.
+t = Term()
+t.send("let keep = 42\n")
+t.paste("let big = " + " + ".join("keep" for _ in range(3000)))
+t.send("\r")
+t.send("keep + 1\n")
+t.send("\x04")
+t.finish()
+shown = [l.rstrip() for l in t.lines()]
+deep = [i for i, l in enumerate(shown)
+        if re.fullmatch(r"stdin:1:\d+: error: native backend: expression nested too deeply "
+                        r"to compile; split it into smaller parts, for example with let bindings", l)]
+check("an input nested too deeply is an error, and the session goes on",
+      "val keep: i32 = 42" in shown and len(deep) == 1 and t.status == 0 and
+      "val it: i32 = 43" in shown[deep[0]:],
+      "exit %s, lines:\n%s" % (t.status, "\n".join(l[:160] for l in shown)))
+
 t = Term()
 t.send("module m =\n")
 t.send("    let f = () -> 1\n")

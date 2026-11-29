@@ -71,6 +71,7 @@ void x86gen_emit_unit(Program *prog, Obj *obj, MonoTable *mono,
 #include <string.h>
 #include <math.h>
 #include <unistd.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -255,6 +256,39 @@ static void internal_error(SrcLoc loc, const char *fmt, ...) {
     va_end(ap);
     diag_error(loc, "native backend: %s", msg);
     free(msg);
+}
+
+/* ---- Stack guard ----
+ * The emitter recurses with the expression tree, and a long chain such as
+ * a + b + c + ... nests one level per operator. Rather than overflow the
+ * stack, the walks stop with an error once they have used all but a margin
+ * of the stack's limit; g_too_deep then makes every walk return at once. */
+
+static uintptr_t g_stack_base;
+static size_t g_stack_budget;
+static bool g_too_deep;
+
+static void stack_guard_init(void) {
+    char here;
+    size_t limit = (size_t)8 << 20, margin = (size_t)1 << 20;
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_STACK, &rl) == 0)
+        limit = rl.rlim_cur == RLIM_INFINITY ? (size_t)64 << 20 : (size_t)rl.rlim_cur;
+    g_stack_base = (uintptr_t)&here;
+    g_stack_budget = limit > 2 * margin ? limit - margin : limit / 2;
+    g_too_deep = false;
+}
+
+/* Whether the walk must stop at e: the stack is nearly used up (reported
+ * once, at e), or was earlier. */
+static bool stack_exhausted(Expr *e) {
+    char here;
+    if (g_too_deep) return true;
+    if (g_stack_base - (uintptr_t)&here < g_stack_budget) return false;
+    g_too_deep = true;
+    diag_error(e->loc, "native backend: expression nested too deeply to compile; "
+                       "split it into smaller parts, for example with let bindings");
+    return true;
 }
 
 static Type *subst_lookup(const char *name) {
@@ -5333,6 +5367,7 @@ static void gen_bitcast(Expr *e) {
 }
 
 static void gen_expr(Expr *e) {
+    if (stack_exhausted(e)) return;
     switch (e->kind) {
     case EXPR_STATIC_ASSERT: case EXPR_VOID_LIT:
         return;
@@ -5875,6 +5910,7 @@ static void ra_expr(RegCands *rc, Expr *e, int depth) {
 }
 
 static void ra_node(RegCands *rc, Expr *e, int depth) {
+    if (stack_exhausted(e)) return;
     switch (e->kind) {
     case EXPR_IDENT:
         if (e->ident.is_local) ra_use(rc, e->ident.codegen_name ? e->ident.codegen_name : e->ident.name, depth);
@@ -8077,6 +8113,7 @@ static void emit_program(Program *prog, Obj *obj, MonoTable *mono,
                          Arena *arena, InternTable *intern, SymbolTable *symtab,
                          const char *const *include_dirs, int ninclude_dirs, bool backtraces,
                          X86Unit *unit) {
+    stack_guard_init();
     g_backtraces = backtraces;
     g_mono = mono;
     g_arena = arena;

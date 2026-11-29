@@ -263,6 +263,30 @@ gets more than one error, or an error that reads worse than it should. None misc
 
 ---
 
+## Deeply nested expressions: two limits below the native backend's guard
+
+The native backend stops with "expression nested too deeply to compile" before its
+recursion overflows the stack (about a thousand levels at the default 8 MB; a long chain
+such as `a + b + c + ...` nests one level per operator). Two other limits were found
+alongside it (2026-11-29); neither miscompiles, but the first crashes.
+
+- **The front end overflows its stack.** At the default 8 MB stack, `pass2`'s
+  `check_expr` (or, for nested calls, the parser) crashes with a segfault and no message:
+  a flat `+` chain at about 7,000 terms, nested calls or an `&&` chain at about 10,500,
+  under both backends and in the language server and the interactive session, which it
+  ends. The native backend's guard (`stack_exhausted` in `x86gen.c`) shows the shape of a
+  fix: the stack used against `RLIMIT_STACK` less a margin, checked at the recursive entry
+  points, an error once and then an immediate return.
+- **clang rejects the C backend's output for chains of about 130 terms.** Each binary
+  operator is emitted in its own parentheses, so a left-nested chain past about 128
+  operators exceeds clang's default bracket depth ("bracket nesting level exceeded
+  maximum of 256"; `-fbracket-depth=N` raises it). gcc has no such limit. This is the
+  lowest of the three limits and the one generated code reaches first. The fix is in the
+  emitted shape: fewer levels per operator (signed arithmetic goes through casts to
+  unsigned, so each operator now adds several), or a long chain split into temporaries.
+
+---
+
 ## Direct hardware access — `volatile`, inline asm, packed layouts
 
 FC's model of the machine is otherwise explicit (exact-width ints, defined two's-complement

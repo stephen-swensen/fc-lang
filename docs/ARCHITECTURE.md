@@ -301,6 +301,15 @@ cannot see the caller's frame (no pending defer, no address of a local,
 stack slice literal, interpolation buffer, `alloca` or capturing closure in
 the function, all arguments in registers).
 
+The emitter and the register walk recurse with the expression tree, and a
+long chain such as `a + b + c + ...` nests one level per operator. Each
+recursion checks the stack used since `emit_program` began against the stack
+limit (`RLIMIT_STACK`, less a 1 MB margin; 64 MB when unlimited): past it, the
+backend reports that the expression is nested too deeply and every walk
+returns at once, so a long input is a compile error, not a crash, and an
+interactive session goes on. At the default 8 MB stack that is about a
+thousand levels.
+
 The backend is built only on Linux x86-64, since its objects are ELF, its
 calls name the Linux C library's symbols (`stderr`, `__errno_location`) and it
 runs the C compiler through `/bin/sh`. On any other host `x86gen.c` and
