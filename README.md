@@ -21,7 +21,7 @@ This is disclosed up front because FC is also intended as a demonstration of wha
 - **Expressions everywhere** — `if`, `match`, and `loop` produce values; `match` is exhaustive
 - **Defined behavior by default** — bounds checks, wrapping signed overflow, masked shifts, left-to-right evaluation, with `unguarded`/`checked` to opt out or in per region
 - **Real C interop** — `extern` functions, structs, unions, and constants bound to actual headers, plus variadics and opaque handles
-- **Fast development loop** — `fcc --native` compiles straight to x86-64 machine code and links the executable itself, in a fraction of a second (experimental; Linux x86-64), with `fcc --interactive` sessions built on it
+- **Fast development loop** — `fcc --native` compiles straight to x86-64 machine code and links the executable itself, in a fraction of a second (Linux x86-64), with `fcc --interactive` sessions built on it
 - **Batteries and tooling** — eight stdlib modules, an in-process language server (`fcc --lsp`) with a VSCode extension that is fairly robust on Linux, and opt-in FC-level backtraces
 
 See [FEATURES.md](FEATURES.md) for the complete inventory.
@@ -148,7 +148,8 @@ The `1.0.0-rc.9` prefix is hand-maintained in the `VERSION` file at the repo roo
 ## Testing
 
 ```sh
-make check                          # source checks, the suite with gcc and clang, the language server tests
+make check                          # quick: source checks, the suite with gcc and --native, the language server and session tests
+make check-full                     # what CI runs: adds clang and 16-bit slice lengths
 make test-gcc                       # the suite with gcc only (also test-clang)
 make test-gcc FILTER=closures       # only tests whose category/name matches a pattern
 ```

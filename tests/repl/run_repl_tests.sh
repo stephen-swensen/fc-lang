@@ -16,6 +16,10 @@ if [ ! -x "$BIN" ]; then
     exit 1
 fi
 
+# The usual Linux default stack limit, whatever the machine's is (CI runners
+# allow more): the test of an input nested too deeply relies on it.
+ulimit -s 8192 2>/dev/null || true
+
 # The repo's stdlib, whatever is installed.
 export FCC_STDLIB_DIR="$(pwd)/stdlib"
 

@@ -84,7 +84,7 @@ step 8 only when pass2 reported nothing, as here; see
 | `facts.c/h` | Facts about expressions that pass2 judges by and codegen emits by, so the two agree: which operations `checked` and `unguarded` govern, which functions are static (`fn_static_target`: constants, and the only functions that cross to C), whether a pointer or integer is provably null/non-zero, error-constant values, and how interpolated-string segments are sized. |
 | `monomorph.c/h` | The instance table (`mono_register`), transitive discovery, and the finalize step that resolves instance type names. |
 | `codegen.c/h` | The C emitter. |
-| `x86gen.c/h` | The native x86-64 emitter (`--native`, experimental): machine code for Linux, linked against the C library. See [Native backend](#native-backend). |
+| `x86gen.c/h` | The native x86-64 emitter (`--native`): machine code for Linux, linked against the C library. See [Native backend](#native-backend). |
 | `x86asm.c/h` | The native backend's assembler without text: the instruction encoder, code buffers with labels and relaxed branches, the layout of `.text`, and the object's `.eh_frame` and DWARF line table. |
 | `elfobj.c/h` | ELF64 relocatable objects in memory: sections, symbols and relocations, the writer, and the reader that merges an object the C compiler made (the header shim, and the linker's objects and archive members), resolving symbols as a linker does. |
 | `elflink.c/h` | The native backend's linker: the object, the command line's objects, archives and shared libraries, then libm and libc, become a position-independent executable for glibc. See [Native backend](#native-backend). |

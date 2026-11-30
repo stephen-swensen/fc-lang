@@ -165,9 +165,21 @@ override FILTER := $(value FILTER)
 export FILTER
 RUN_TESTS = bash tests/run_tests.sh
 
-# `check` is the GNU canonical test target: everything below that runs in a few
-# minutes. test-all-O2 and test-asan are run separately (see CONTRIBUTING.md).
-check: check-ascii check-warnings check-keywords check-examples test-all test-all-len16 test-lsp test-repl
+# `check` is the GNU canonical test target, the quick one to run while working:
+# the source checks, the suite under gcc and through the native backend, and
+# the language-server and interactive-session tests, run side by side (each
+# one's output kept whole). `check-full` adds the suite under clang and all
+# three with --len-repr 16; CI runs it on every push.
+# test-all-O2, test-native-cc and test-asan are run separately (see
+# CONTRIBUTING.md).
+CHECK_QUICK := check-ascii check-warnings check-keywords check-examples test-gcc test-native \
+               test-lsp test-repl
+
+check:
+	@$(MAKE) --no-print-directory -j$(words $(CHECK_QUICK)) -Otarget $(CHECK_QUICK)
+
+check-full: check-ascii check-warnings check-keywords check-examples test-all test-all-len16 \
+            test-native test-native-len16 test-lsp test-repl
 
 # The compiler builds warning-free under gcc and clang. This recompiles every
 # source with -Werror (syntax only, no objects), so warnings in files an
@@ -210,7 +222,7 @@ test-x86asm: $(X86ASM_TEST)
 	@$(X86ASM_TEST)
 
 # The native x86-64 backend (--native), which links the executable itself.
-# Experimental. Then its linker on C objects, archives and the inputs it
+# Then its linker on C objects, archives and the inputs it
 # refuses (tests/run_link_tests.sh), and its encoder (test-x86asm).
 # test-native-cc links the backend's objects with cc instead, the check on
 # fcc's linker.
@@ -339,8 +351,11 @@ help:
 	@echo "  Override PREFIX, DESTDIR, bindir, or datadir to customize install paths."
 	@echo ""
 	@echo "Test:"
-	@echo "  make check        The check-* targets, test-all, test-all-len16, test-lsp"
-	@echo "                    and test-repl (CI runs this and test-vscode)"
+	@echo "  make check        The quick tier: the check-* targets, test-gcc, test-native,"
+	@echo "                    test-lsp and test-repl, side by side"
+	@echo "  make check-full   The check-* targets, test-all, test-all-len16, test-native,"
+	@echo "                    test-native-len16, test-lsp and test-repl (CI runs this"
+	@echo "                    and test-vscode)"
 	@echo "  make check-ascii  Fail on non-ASCII bytes in src/*.c and src/*.h"
 	@echo "  make check-warnings  Compile src/ with -Werror under gcc and clang"
 	@echo "  make check-keywords  Check every keyword list against the lexer's table"
@@ -363,7 +378,7 @@ help:
 
 
 .PHONY: all dev clean install uninstall install-vscode uninstall-vscode \
-        check check-ascii check-warnings check-keywords check-examples \
+        check check-full check-ascii check-warnings check-keywords check-examples \
         test-lsp test-repl test-vscode asan test-asan test-all-len16 \
         test-gcc test-clang test-gcc-O2 test-clang-O2 test-native test-native-cc test-x86asm \
         test-gcc-len16 test-clang-len16 test-native-len16 \

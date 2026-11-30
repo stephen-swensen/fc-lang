@@ -4638,7 +4638,7 @@ src/*.fc
 
 ### Native backend
 
-`fcc --native` compiles the program to x86-64 machine code and links it itself: no C compiler, assembler or linker runs over the FC code, so a build takes a fraction of a second where the C route takes a full C compile. The backend is experimental and exists only when fcc itself runs on Linux x86-64; elsewhere fcc rejects `--native`. Its output is always a Linux x86-64 program for glibc. `--flag` decides only what `#if` sees, so overriding `os` or `arch` does not make `--native` cross-compile.
+`fcc --native` compiles the program to x86-64 machine code and links it itself: no C compiler, assembler or linker runs over the FC code, so a build takes a fraction of a second where the C route takes a full C compile. The backend exists only when fcc itself runs on Linux x86-64; elsewhere fcc rejects `--native`. Its output is always a Linux x86-64 program for glibc. `--flag` decides only what `#if` sees, so overriding `os` or `arch` does not make `--native` cross-compile.
 
 **Same program, same meaning.** A program built with `--native` means exactly what its C output means, including every runtime check and abort message, `--backtraces` traces and `--len-repr` capacity checks. Only speed differs: the code is not optimized, and runs between the speed of a C compiler's `-O0` and `-O1` output. A release build, or a build for any other target, goes through C.
 

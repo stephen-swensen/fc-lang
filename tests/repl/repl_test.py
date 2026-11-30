@@ -933,11 +933,12 @@ t.expect("Alt+Enter goes on to the next line, a blank one too", [
 
 # An input too deeply nested for the native backend is an error like any
 # other, not a crash that takes the session's bindings with it. The column
-# the error names depends on the stack the session has, so it is not checked.
+# the error names depends on the stack the session has, so it is not checked;
+# the chain is past the limit at the 8 MB stack run_repl_tests.sh sets.
 t = Term()
 t.send("let keep = 42\n")
 t.paste("let big = " + " + ".join("keep" for _ in range(3000)))
-t.send("\r")
+os.write(t.fd, b"\r")       # Enter on the pasted line: no new prompt before it
 t.send("keep + 1\n")
 t.send("\x04")
 t.finish()

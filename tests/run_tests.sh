@@ -16,6 +16,10 @@
 # file. tools/emit-corpus.sh uses it.
 set -e
 ulimit -c 0
+# The stack limit fcc and the tests run with is the usual Linux default
+# whatever the machine's is (CI runners allow more), so a test of a depth limit,
+# such as expressions/native_nested_too_deep, means the same everywhere.
+ulimit -s 8192 2>/dev/null || true
 
 LIST_ONLY=""
 [ "${1:-}" = "--list" ] && LIST_ONLY=1
@@ -212,21 +216,31 @@ export FCC CC CC_OPT FCC_EXTRA_ARGS TMPDIR EXTRA_LIBS IS_WINDOWS NATIVE
 
 # List every test, one per line: name|fcc args|error|exit|stderr_contains|skip.
 # The last field names why this run skips the test, or is empty.
+# It runs no command per test (only builtins), since with thousands of tests
+# a few forks each cost seconds before the first test starts.
 list_tests() {
     local category_dir category fc_file test_name test_subdir fc_args skip line words
+    shopt -s globstar nullglob
     for category_dir in "$TESTDIR"/*/; do
-        category=$(basename "$category_dir")
+        category=${category_dir%/}
+        category=${category##*/}
 
         for fc_file in "$category_dir"*.fc; do
             [ -f "$fc_file" ] || continue
-            test_name=$(basename "$fc_file" .fc)
+            test_name=${fc_file##*/}
+            test_name=${test_name%.fc}
             echo "$category/$test_name|$fc_file|${category_dir}${test_name}.error|${category_dir}${test_name}.expected_exit||"
         done
 
         for test_subdir in "$category_dir"*/; do
             [ -d "$test_subdir" ] || continue
-            test_name=$(basename "$test_subdir")
-            fc_args=$(find "$test_subdir" -name "*.fc" | sort | tr '\n' ' ')
+            test_name=${test_subdir%/}
+            test_name=${test_name##*/}
+            # Every .fc file in the directory, its subdirectories too.
+            fc_args=""
+            for fc_file in "$test_subdir"**/*.fc; do
+                [ -f "$fc_file" ] && fc_args="$fc_args$fc_file "
+            done
             # A directory with no .fc file is reported (run_one_test fails
             # it), not silently dropped.
             if [ -z "$fc_args" ]; then

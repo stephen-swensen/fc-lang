@@ -30,13 +30,14 @@ exit code.
 
 | Command | What it does |
 |---------|--------------|
-| `make check` | Everything below that runs in a few minutes: the source checks, `test-all`, `test-all-len16`, `test-lsp` and `test-repl`. Run this before sending a change. CI (`.github/workflows/check.yml`) runs it and `test-vscode` on every push. |
+| `make check` | The quick tier, under a minute: the source checks, `test-gcc`, `test-native`, `test-lsp` and `test-repl`, run side by side. Run this while working and before sending a change. |
+| `make check-full` | `make check` with the suite under clang, both suites with `--len-repr 16` (`test-all`, `test-all-len16`) and the native backend with `--len-repr 16` (`test-native-len16`), a few minutes. CI (`.github/workflows/check.yml`) runs it and `test-vscode` on every push. Run it locally too when a change shapes the emitted C (`src/codegen.c` and what feeds it) or touches slice code: clang's warnings and 16-bit lengths are where the C backend's output most often differs. |
 | `make check-ascii`, `check-warnings`, `check-keywords`, `check-examples` | The source checks: `src/` is ASCII; the compiler builds warning-free under gcc and clang; every hand-kept keyword list (token names, the spec, both editor grammars) matches the lexer's table, and every built-in operator has hover text (`tools/check-keywords.py`); `spec/examples.fc` compiles and runs. |
 | `make test-all` | The suite under gcc and clang, in parallel. |
 | `make test-gcc` / `make test-clang` | One compiler. |
-| `make test-native` | The suite through the native x86-64 backend (`--native`, experimental; Linux x86-64), which links each test itself, then `tests/run_link_tests.sh`: its linker on C objects, archives, the inputs it refuses and outputs that are not regular files, and its C header search (`-I`, `CPATH`); then `test-x86asm`. Not part of `make check`. |
+| `make test-native` | The suite through the native x86-64 backend (`--native`; Linux x86-64), which links each test itself, then `tests/run_link_tests.sh`: its linker on C objects, archives, the inputs it refuses and outputs that are not regular files, and its C header search (`-I`, `CPATH`); then `test-x86asm`. Part of `make check`. |
 | `make test-native-cc` | The same suite with `cc` linking the backend's objects (`--native -c`), the check on fcc's linker. |
-| `make test-native-len16` | The native suite with `--len-repr 16`. Keep it green when touching the backend's slice code. |
+| `make test-native-len16` | The native suite with `--len-repr 16`. Keep it green when touching the backend's slice code. Part of `make check-full`. |
 | `make test-x86asm` | The native backend's instruction encoder against GNU `as`: every form it offers, encoded both ways and compared byte for byte (`tests/x86asm_test.c`). `make test-native` runs it too. |
 | `make test-all-O2` (and `test-gcc-O2`, `test-clang-O2`) | Compile the generated C at `-O2`, which surfaces undefined behavior the optimizer exploits. |
 | `make test-all-len16` (and `test-gcc-len16`, `test-clang-len16`) | The whole suite with 16-bit stored slice lengths (`--len-repr 16`). Keep these green when touching slice code. |
