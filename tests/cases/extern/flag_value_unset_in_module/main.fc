@@ -1,0 +1,4 @@
+import data_dir from app::paths
+
+let main = (args: str[]) ->
+    (i32) data_dir.len

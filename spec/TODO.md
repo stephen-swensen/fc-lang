@@ -360,6 +360,25 @@ wolf-fc's command lines and docs stay as they are.
 
 ---
 
+## `fcc` command line: a dependency file for make
+
+Proposed 2026-12-04 with `#embed`, which made the gap wider; not built. A build tool
+that rebuilds from timestamps can't see what a compile reads: the `.fc` inputs a
+response file lists (through globs and nested `@`s, which make can't expand), the
+response files themselves, and every file an `#embed` names. wolf-fc's Makefile keeps
+its source list by hand beside `lsp.rsp` for this reason, and the demos' `run.sh`
+rebuild every time.
+
+The usual answer is the compiler writing a make-syntax depfile, which Ninja also
+reads: gcc/clang `-MD -MF out.d`, rustc `--emit=dep-info` (whose list includes
+`include_bytes!` files). For fcc, something like `--deps out.d`, writing
+`out.c: a.rsp a.fc b.fc music/title.mid`, with the target being `-o`'s value. A changed
+`--flag` is not a file and stays the build's business (wolf-fc's `FCC_FLAGS_STAMP`
+pattern). Small: the inputs are known after `args_expand`, the embedded paths in the
+lexer.
+
+---
+
 ## Interactive session (`fcc --interactive`): follow-ups
 
 Built 2026-11-03 (spec §Interactive sessions; design in `docs/ARCHITECTURE.md` →

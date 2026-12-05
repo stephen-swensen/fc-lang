@@ -111,6 +111,20 @@ char *platform_realpath(const char *path) {
 #endif
 }
 
+int64_t platform_file_size(const char *path) {
+#if defined(_WIN32)
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &d) ||
+        (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        return -1;
+    return (int64_t)(((uint64_t)d.nFileSizeHigh << 32) | d.nFileSizeLow);
+#else
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return -1;
+    return (int64_t)st.st_size;
+#endif
+}
+
 void platform_remove_if_ordinary(const char *path) {
 #if defined(_WIN32)
     remove(path);

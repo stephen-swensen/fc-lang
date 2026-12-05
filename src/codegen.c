@@ -273,8 +273,11 @@ static int str_lit_len(const char *s, int slen) {
     return decode_str_lit(s, slen, NULL);
 }
 
-/* Emit one raw byte as the body of a C string literal.  Non-printables take a
- * three-digit octal escape rather than `\x`: C's hex escape is greedy, so
+/* Emit one raw byte as the body of a C string literal.  Every byte outside
+ * printable ASCII, 0x80-0xff included, takes an escape: the C file stays ASCII,
+ * so no compiler reads a high byte through its source character set (clang
+ * rejects one that is not UTF-8 under -Werror).  The escape is three-digit
+ * octal rather than `\x`: C's hex escape is greedy, so
  * `\x41` followed by the byte `1` would be re-read as one out-of-range escape,
  * while `\101` is self-delimiting.  `?` is always escaped so no `??` run can be
  * taken as a trigraph.  `fmt` marks a printf format string, where a literal `%`
@@ -289,7 +292,7 @@ static void emit_c_byte(unsigned char b, bool fmt, FILE *out) {
     case '?':  fputs("\\?", out);  return;
     case '%':  fputs(fmt ? "%%" : "%", out); return;
     default:
-        if (b < 0x20 || b == 0x7f) fprintf(out, "\\%03o", b);
+        if (b < 0x20 || b >= 0x7f) fprintf(out, "\\%03o", b);
         else fputc((char)b, out);
         return;
     }

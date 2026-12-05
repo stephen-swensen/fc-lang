@@ -43,8 +43,16 @@
       "match": "\\b(TODO|FIXME|XXX|NOTE|HACK|BUG)\\b"
     },
     "preprocessor": {
-      "name": "keyword.control.directive.fc",
-      "match": "^\\s*#(if|else|end)\\b"
+      "patterns": [
+        {
+          "name": "keyword.control.directive.fc",
+          "match": "^\\s*#(if|else|end)\\b"
+        },
+        {
+          "name": "keyword.control.directive.fc",
+          "match": "#(embed|flag)\\b"
+        }
+      ]
     },
     "keywords": {
       "patterns": [

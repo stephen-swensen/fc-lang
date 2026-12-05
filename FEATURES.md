@@ -70,6 +70,8 @@ A complete inventory of the language and its tooling. For the rationale behind a
 - **Modules and namespaces** — arbitrary nesting, `private` members, explicit imports that must appear first, and a well-defined name-resolution order
 - **Whole-program compilation** — all sources compile together into one self-contained C translation unit; declaration order never matters
 - **Conditional compilation** — `#if` / `#else if` / `#else` / `#end` over `--flag` names and auto-detected `os`/`arch`/`env`, resolved at the token level
+- **Flag values** — `#flag name` is a string literal holding a `--flag name=value`, for versions and install paths passed by the build
+- **Embedded files** — `#embed "path"` is a string literal (`const u8[]`) holding a file's bytes, relative to the source file; emitted as a plain C11 string literal, so no C23 `#embed` is needed
 
 ## C interop
 

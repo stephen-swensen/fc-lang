@@ -4601,7 +4601,7 @@ cc -std=c11 -o myapp main.c
 |---|---|
 | `-o <file>` | the output file (see §Outputs) |
 | `@<file>` | read more arguments from a response file (see §Response files) |
-| `--flag <name[=value]>` | set a conditional-compilation flag (see §Flags) |
+| `--flag <name[=value]>` | set a flag for `#if` and `#flag` (see §Flags) |
 | `--no-auto-detect` | don't set the host's `os`/`arch`/`env` flags (see §Built-in flags) |
 | `--backtraces` | print an FC backtrace when the program aborts (see §Backtraces) |
 | `--len-repr <16\|32\|64>` | the stored width of slice lengths, default 64 (see §Length representation) |
@@ -5186,7 +5186,7 @@ fcc --flag os=windows main.fc         # valued: os is set to "windows"
 fcc --flag debug --flag os=linux main.fc
 ```
 
-An empty value after `=` (e.g., `--flag os=`) is a command-line error.
+An empty value after `=` (e.g., `--flag os=`) is a command-line error. Besides being tested by `#if`, a flag's value can be read as a string with `#flag` (§Flag values).
 
 ### Built-in flags
 
@@ -5310,6 +5310,85 @@ let use_posix_io = false
 - Nesting is allowed — `#if` blocks may contain other `#if` blocks.
 - Inactive branches are stripped at the token level and receive no checking.
 - Malformed expressions (missing operand, unbalanced parens, bare word after `==`, etc.) are compile errors.
+- `#flag` and `#embed` are not directives: each stands for a value and may appear anywhere in a line (§Flag values, §Embedded Files).
+
+### Flag values
+
+`#flag name` stands for a string literal whose bytes are the value of the flag `name`. A build passes configuration such as a version string or an install path on the command line, or in a response file, and the program reads it as a constant:
+
+```fc
+module build_info =
+    let version = #flag version
+    let data_dir = #flag data_dir
+```
+
+```
+fcc --flag version=1.4.2 --flag data_dir=/usr/local/share/game/data main.fc ...
+```
+
+The replacement is made at the token level, with `#if`, so `#flag` is accepted wherever a string literal is: a binding, a module constant, a match pattern, an interpolation segment, or the path of an `#embed`. The result is exactly the literal written out: its type is `const str` and its bytes are in read-only static storage. The value is taken byte for byte; a `\`, `"`, `%` or `{` in it has no special meaning. The built-in flags read the same way: `#flag os` is `"linux"` on a Linux host.
+
+A flag that is not set, or is set bare (with no value), is a compile error at the `#flag`. There is no default form; a default is written with `#if`, which tests whether the flag is set:
+
+```fc
+#if data_dir
+let data_dir = #flag data_dir
+#else
+let data_dir = "/usr/local/share/game/data"
+#end
+```
+
+A `#flag` in an inactive branch is never resolved, so the branch above compiles whether or not `data_dir` is set. The flag's name must follow `#flag` on the same line.
+
+---
+
+## Embedded Files
+
+`#embed "path"` stands for a string literal holding the bytes of the file at `path`, read when the program is compiled:
+
+```fc
+module assets =
+    let title_music = #embed "music/title.mid"
+    let tiles = #embed "gfx/tiles.bin"
+
+let load_title = () ->
+    midi.parse(assets.title_music)
+```
+
+The result is a string literal like any other: a `const str`, which is a read-only `u8[]` (FC gives string data no encoding, §Strings are byte strings), whose bytes are in read-only static storage. Bound to a module constant, they are part of the program image (ROM, on a cartridge target). The file may hold any bytes, including NUL. Its size is not part of the type: `.len` gives it, and a file longer than the length representation's capacity is a compile error, as an over-long written literal is (§Length representation). Writing through the slice and `free` are rejected as for any literal.
+
+**The path** is a string literal, or a `#flag`, on the same line as `#embed`:
+
+```fc
+module assets =
+    let tiles = #embed "gfx/tiles.bin"       // a string literal
+    let level = #embed #flag level_file      // a path the build passes
+```
+
+Nothing else is a path, since the file is read before any expression is evaluated:
+
+```fc
+let a = #embed
+    "gfx/tiles.bin"                // error: the path is not on the #embed's line
+let name = "gfx/tiles.bin"
+let b = #embed name                // error: a binding is not a string literal
+let c = #embed "gfx/%d{n}.bin"     // error: an interpolation is not a string literal
+```
+
+A relative path is relative to the directory of the source file containing the `#embed`, so a module finds its files wherever the compiler is run from; input typed at an interactive session's prompt resolves against the current directory. An absolute path is used as written. A path that names no readable regular file is a compile error, as is a file larger than 256 MiB. An `#embed` in an inactive `#if` branch is never read.
+
+A path a `#flag` supplies resolves the same way. The flag's value is a string, taken as written on the command line and in a response file alike (§Response files), and the `#embed` reads it where it stands. With the `assets` module above in `src/main.fc`:
+
+```
+fcc --flag level_file=levels/castle.lvl src/main.fc      # reads src/levels/castle.lvl
+fcc --flag level_file=$PWD/levels/castle.lvl src/main.fc # reads ./levels/castle.lvl
+```
+
+A build that passes a path through a flag therefore passes an absolute one, which means the same thing wherever it is read.
+
+**Builds.** The file is read each time the program is compiled. A build tool that decides what to rebuild from timestamps cannot see the dependency in the source, so an embedded file is listed as a prerequisite of the build next to the sources.
+
+**The emitted C** holds the bytes as an ordinary C string literal. The feature asks nothing of the C compiler beyond C11; C23's `#embed`, which gives C the same capability, is not needed, so it works with toolchains that will never have it. Rust's `include_bytes!`, Zig's `@embedFile` and Go's `//go:embed` likewise resolve a relative path from the file that names it, and C resolves an `#include` or `#embed` path from the including file first even when a macro the build defines supplies it; like them, `#embed` reads data and runs nothing.
 
 ---
 
@@ -6674,6 +6753,7 @@ hljs.registerLanguage('fc', function(hljs) {
     contains: [
       hljs.COMMENT('//', '$'),
       { className: 'keyword', begin: '^#(if|else|end)\\b' },
+      { className: 'keyword', begin: '#(embed|flag)\\b' },
       { className: 'string', begin: 'c"', end: '"' },
       hljs.QUOTE_STRING_MODE,
       {

@@ -1,0 +1,5 @@
+// An embedded file is a string literal, so its length is judged against the
+// length representation like any other.
+let main = (args: str[]) ->
+    let big = #embed "big.bin"
+    (i32) big.len

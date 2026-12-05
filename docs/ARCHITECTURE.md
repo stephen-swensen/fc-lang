@@ -37,7 +37,8 @@ The command-line driver is `main()` in `src/main.c`:
    `--native` `-c`, `-I`, `-l`, `-L` and the object, archive and library
    files to link).
 2. **Lex** every input file. Conditional compilation (`#if`) is evaluated here,
-   against the flag set.
+   against the flag set, and each `#flag name` and `#embed "path"` in the
+   active code becomes a string literal (the flag's value, the file's bytes).
 3. **Parse** (`parse_files`, which also does steps 4 and 5). First it
    collects generic names across all token streams
    (`parser_collect_generic_names`): in expression position, `name<...>` is
@@ -75,7 +76,7 @@ step 8 only when pass2 reported nothing, as here; see
 | `main.c` | CLI driver (above). |
 | `args.c/h` | `@response` expansion and argument parsing, shared with the language server. Paths inside a response file resolve against that file's directory, and globs in it are expanded. |
 | `token.c/h` | Token kinds and their display names (`token_kind_name`). |
-| `lexer.c/h` | Tokenizer, the `#if` evaluator, and the layout pass that turns indentation into `INDENT`/`DEDENT`/`NEWLINE` tokens (the offside rule; a leading `\|` of a match arm is a same-level delimiter). |
+| `lexer.c/h` | Tokenizer, the `#if` evaluator, the `#flag`/`#embed` resolver, and the layout pass that turns indentation into `INDENT`/`DEDENT`/`NEWLINE` tokens (the offside rule; a leading `\|` of a match arm is a same-level delimiter). |
 | `ast.c/h` | AST node types (`Expr`, `Pattern`, `Decl`, `Program`) and the shared child visitors `expr_for_each_child`, `expr_any_child` and `pattern_for_each_child`. |
 | `parser.c/h` | Pratt parser with error recovery. Produces the AST, including desugared forms (an `error` group becomes a module of constants). |
 | `types.c/h` | The `Type` representation, equality, printing (`type_name`), substitution, the context-free const-expression evaluator used by const generics, and type-name mangling (`instance_base_name` is the one rule for the template an instance is named from). Also the rules pass2 and codegen share about types: the constant operators (`const_binary_op`, `const_unary_op`, `const_cast_value`), what a type embeds by value (`type_byval_aggregate`), and which options are null-sentinel pointers (`option_inner_is_null_sentinel`). `str` and `cstr` are true aliases of `u8[]` and `u8*`: the `Type` keeps the alias spelling for messages only. |
@@ -111,6 +112,19 @@ fatal: it calls `diag_fatal`, which exits in the CLI and aborts the analysis
 in the server. The only other fatal errors are I/O failures in the driver,
 running out of memory, and internal errors: a node reaching a pass in a shape
 an earlier pass should have ruled out.
+
+After the `#if` filter, `resolve_hash_forms` replaces `#flag name` and
+`#embed "path"` with a string literal token. Its `start`/`length` still cover
+the form's source text (so the parser's slices of source between tokens stay
+in one buffer), and `Token.lit` holds the literal's body: the value or file
+bytes written as FC literal text (printable ASCII as itself, `\`, `"` and
+`%` escaped, other bytes as `\xNN`), interned, so the AST's literal points at
+it for the life of the analysis. The parser reads a string token's body
+through `str_tok_body`. Every later pass sees an ordinary string literal. An
+unset flag or unreadable file is a `diag_error`, not a fatal error: the form
+becomes an empty literal and checking goes on. Because the literal text lives
+in the analysis and an embedded file can change while its source does not,
+the language server's lex cache never keeps a file that uses either form.
 
 ### Parser
 

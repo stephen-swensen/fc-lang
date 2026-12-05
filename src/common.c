@@ -300,6 +300,35 @@ char *read_file(const char *path, int *len) {
     return buf;
 }
 
+/* ---- Paths ---- */
+
+bool path_is_abs(const char *p) {
+    if (p[0] == '/') return true;
+#if defined(_WIN32)
+    if (p[0] == '\\') return true;
+    if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':')
+        return true;
+#endif
+    return false;
+}
+
+char *path_dir(const char *path) {
+    const char *slash = strrchr(path, '/');
+    if (!slash) return str_dup(".");
+    if (slash == path) return str_dup("/");
+    return str_ndup(path, (size_t)(slash - path));
+}
+
+char *path_join(const char *dir, const char *rel) {
+    size_t dn = strlen(dir), rn = strlen(rel);
+    char *p = xmalloc(dn + 1 + rn + 1);
+    memcpy(p, dir, dn);
+    p[dn] = '/';
+    memcpy(p + dn + 1, rel, rn);
+    p[dn + 1 + rn] = '\0';
+    return p;
+}
+
 /* ---- String interning ---- */
 
 static uint32_t fnv1a(const char *s, int len) {

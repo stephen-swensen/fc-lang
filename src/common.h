@@ -86,6 +86,18 @@ char *str_ndup(const char *s, size_t n);
  * be read. `len` (optional) receives the byte count. */
 char *read_file(const char *path, int *len);
 
+/* ---- Paths ---- */
+
+/* Absolute on either kind of host: /x, and on Windows also \\x, C:\\x and C:/x. */
+bool path_is_abs(const char *p);
+
+/* Directory portion of `path` (everything before the last '/'), malloc'd.
+ * "." when there is no '/', "/" for a root-level path like "/foo". */
+char *path_dir(const char *path);
+
+/* "dir/rel", malloc'd. */
+char *path_join(const char *dir, const char *rel);
+
 /* ---- String interning ---- */
 
 typedef struct InternEntry {

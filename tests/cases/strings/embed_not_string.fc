@@ -1,0 +1,3 @@
+let main = (args: str[]) ->
+    let data = #embed data_file
+    0

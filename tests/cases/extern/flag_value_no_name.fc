@@ -1,0 +1,3 @@
+let main = (args: str[]) ->
+    let name = #flag 3
+    0

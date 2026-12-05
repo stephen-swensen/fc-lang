@@ -30,6 +30,11 @@ typedef struct Lexer {
     const struct Flag *flags;
     int flag_count;
 
+    /* The path of the file being lexed, as given to the compiler: a relative
+     * `#embed` path resolves against its directory. NULL (input typed at the
+     * interactive prompt) resolves against the current directory. */
+    const char *filename;
+
     /* Last two significant token kinds emitted (raw scan order). Lets
      * scan_identifier recognize the extern C-name position (`extern NAME`
      * or `extern struct|union NAME`), where a C symbol may contain '__'

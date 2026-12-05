@@ -1,0 +1,2 @@
+module build_info =
+    let ver = #flag ver

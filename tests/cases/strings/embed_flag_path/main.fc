@@ -1,0 +1,5 @@
+// The path of an #embed may be a #flag.
+let main = (args: str[]) ->
+    let level = #embed #flag level
+    assert(level == "level one\n")
+    0

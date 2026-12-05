@@ -1,0 +1,3 @@
+let main = (args: str[]) ->
+    let data = #embed "no_such_file.bin"
+    (i32) data.len

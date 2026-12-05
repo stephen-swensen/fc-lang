@@ -78,6 +78,8 @@ syn match fcOperator "::"
 " pattern: the trailing "if" is the fcKeyword (which outranks a syn-match), so
 " matching just "#else" here reproduces that and keeps this anchored on "^#".
 syn match fcPreProc "^#\%(if\|else\|end\)\>"
+" #embed and #flag stand for string literals and may appear anywhere in a line.
+syn match fcPreProc "#\%(embed\|flag\)\>"
 
 " Line comments
 syn match fcComment "//.*" contains=fcTodo

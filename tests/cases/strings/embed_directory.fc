@@ -1,0 +1,3 @@
+let main = (args: str[]) ->
+    let data = #embed "embed"
+    (i32) data.len

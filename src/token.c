@@ -112,6 +112,8 @@ const char *token_kind_name(TokenKind kind) {
     case TOK_HASH_ELSE:     return "'#else'";
     case TOK_HASH_ELSE_IF:  return "'#else if'";
     case TOK_HASH_END:      return "'#end'";
+    case TOK_HASH_EMBED:    return "'#embed'";
+    case TOK_HASH_FLAG:     return "'#flag'";
     case TOK_EOF:           return "end of file";
     case TOK_ERROR:         return "error";
     case TOK_COUNT: break;

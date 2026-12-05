@@ -1,0 +1,4 @@
+namespace app::
+
+module paths =
+    let data_dir = #flag data_dir

@@ -158,6 +158,7 @@ int main(int argc, char **argv) {
 
         Lexer lexer = {0};
         lexer_init(&lexer, sources[i], &intern_table, flags, flag_count);
+        lexer.filename = input_paths[i];
         all_tokens[i] = lexer_tokenize(&lexer, &token_counts[i]);
     }
 

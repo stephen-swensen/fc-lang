@@ -125,6 +125,8 @@ typedef enum {
     TOK_HASH_ELSE,
     TOK_HASH_ELSE_IF,
     TOK_HASH_END,
+    TOK_HASH_EMBED,     /* #embed "path": replaced by a string literal in the lexer */
+    TOK_HASH_FLAG,      /* #flag name: replaced by a string literal in the lexer */
 
     /* Special */
     TOK_EOF,
@@ -139,6 +141,12 @@ typedef struct Token {
     int length;
     int line;
     int col;
+    /* A string literal the lexer made from `#flag name` or `#embed "path"`:
+     * its body as literal text (escaped, no quotes), interned. NULL for a
+     * literal written in the source, whose body is start/length less the
+     * quotes. start/length still cover the source text of the form. */
+    const char *lit;
+    int lit_len;
 } Token;
 
 const char *token_kind_name(TokenKind kind);

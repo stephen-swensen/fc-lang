@@ -30,6 +30,7 @@ static Token *lex_source(AnalysisResult *r, const char *text, const char *filena
     r->lex_output = NULL;
     Lexer lexer = {0};
     lexer_init(&lexer, text, &r->intern, flags, flag_count);
+    lexer.filename = filename;
     lexer.abort_slot_input = &r->lex_input;
     lexer.abort_slot_output = &r->lex_output;
     Token *tokens = lexer_tokenize(&lexer, out_count);
@@ -51,8 +52,11 @@ static Token *lex_one(AnalysisResult *r, const char *text, const char *filename,
  * Feed sources (stdlib and sibling/lsp.rsp files) rarely change between edits, so
  * their token arrays are cached per path and reused. Re-parsing cached tokens
  * gives the same result as re-lexing: the parser only reads tokens, and
- * tokenization never interns (it records `start`/`length` slices of the source),
- * so the cache has no interner dependency. */
+ * tokenization records `start`/`length` slices of the source, so the cache has
+ * no interner dependency. The exception is a `#flag` or `#embed`, whose
+ * literal text the lexer interns in the analysis (Token.lit) and whose value
+ * can change while the source does not (an embedded file is edited), so a
+ * file that uses one is lexed afresh every time and never cached. */
 
 static uint64_t fnv64(const void *data, size_t n) {
     const unsigned char *p = data;
@@ -73,6 +77,13 @@ static uint64_t flags_signature(const Flag *flags, int flag_count) {
         h *= 1099511628211ULL;   /* separator so {ab,c} != {a,bc} */
     }
     return h;
+}
+
+/* Whether the lexer made a literal from a `#flag` or `#embed` (see above). */
+static bool has_made_literal(const Token *tokens, int count) {
+    for (int i = 0; i < count; i++)
+        if (tokens[i].lit) return true;
+    return false;
 }
 
 static LexCacheEntry *lexcache_slot(LexCache *c, const char *path) {
@@ -107,6 +118,11 @@ static Token *lex_feed_cached(AnalysisResult *r, LexCache *cache,
         tc = e->token_count;
     } else {
         tokens = lex_source(r, src->text, fn, flags, flag_count, &tc);
+        if (has_made_literal(tokens, tc)) {
+            DA_APPEND(r->token_arrays, r->token_array_count, r->token_array_cap, tokens);
+            *out_count = tc;
+            return tokens;
+        }
 
         /* Own a stable copy of the text and rebase token `start` pointers into it,
          * so the cached tokens (and the AST literals parsed from them later) stay

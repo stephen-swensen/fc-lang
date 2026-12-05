@@ -1,0 +1,4 @@
+let main = (args: str[]) ->
+    let data = #embed "embed/data/greet.txt"
+    data[0] = 'j'
+    0

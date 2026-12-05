@@ -1,0 +1,36 @@
+// Bytes 0x80-0xff in every place a literal's bytes reach a C string: a str
+// literal (escaped or written as UTF-8), a cstr literal, an interpolation's
+// text, a match pattern, and an assertion's source text. The C carries them as
+// escapes, so it is valid source for any C compiler (clang rejects raw bytes
+// that are not UTF-8 under -Werror).
+let classify = (s: const str) ->
+    match s with
+    | "\xff\x80" -> 1
+    | "café" -> 2
+    | _ -> 0
+
+let main = (args: str[]) ->
+    let raw = "\xff\x80"
+    assert(raw.len == 2)
+    assert(raw[0] == 255u8)
+    assert(raw[1] == 128u8)
+
+    let utf8 = "café"
+    assert(utf8.len == 5)
+    assert(utf8[3] == 0xc3u8)
+    assert(utf8[4] == 0xa9u8)
+    assert(utf8 == "caf\xc3\xa9")
+
+    let c = c"\xe9t\xe9"
+    assert(c[0] == 0xe9u8)
+    assert(c[2] == 0xe9u8)
+
+    let s = alloca("\xfe%d{7}é")
+    assert(s.len == 4)
+    assert(s[0] == 0xfeu8)
+    assert(s[1] == '7')
+    assert(s[3] == 0xa9u8)
+
+    assert(classify("\xff\x80") == 1)
+    assert(classify("café") == 2)
+    0

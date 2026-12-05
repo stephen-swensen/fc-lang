@@ -1,0 +1,5 @@
+namespace app::
+
+module reader =
+    let note = #embed "note.txt"
+    let up = #embed "../data/greet.txt"

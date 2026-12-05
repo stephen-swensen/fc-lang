@@ -3009,6 +3009,40 @@ run_session([req(1, "initialize", {"capabilities": {}}), note("initialized", {})
 check("script: under an lsp.rsp, its program and the standard library are loaded",
       last_pubs().get(rs_uri) == [], json.dumps(last_pubs())[:300])
 
+# --- #flag and #embed ----------------------------------------------------------
+# The lexer turns each into a string literal whose text lives in the analysis,
+# and an embedded file can change while the source naming it does not, so a
+# feed file using either is lexed afresh every analysis rather than cached.
+# Here the unopened lib.fc uses both and the open file is edited several times:
+# a stale cached literal would be read after its analysis was freed (caught
+# under `make test-asan`). An lsp.rsp supplies the flag, and an #embed path is
+# relative to the file that names it.
+ed = tmpdir("fc_lsp_embed_")
+rwrite(os.path.join(ed, "lsp.rsp"), "--flag ver=7.1\nsrc/*.fc\n")
+rwrite(os.path.join(ed, "src", "data", "greet.txt"), "hello\n")
+rwrite(os.path.join(ed, "src", "lib.fc"),
+       "module assets =\n    let ver = #flag ver\n    let greet = #embed \"data/greet.txt\"\n")
+EMAIN = ("let main = (args: str[]) ->\n    assert(assets.ver == \"7.1\")\n"
+         "    assert(assets.greet.len == 6)\n    0\n")
+EBAD = EMAIN.replace("    0\n", "    let x = #embed \"nope.bin\"\n    0\n")
+ed_uri = "file://" + os.path.join(ed, "src", "main.fc")
+rwrite(os.path.join(ed, "src", "main.fc"), EMAIN)
+ed_msgs = [req(1, "initialize", {"capabilities": {}}), note("initialized", {}),
+           note("textDocument/didOpen", {"textDocument": {"uri": ed_uri, "languageId": "fc",
+                "version": 1, "text": EMAIN}})]
+for n, text in enumerate([EMAIN + "\n", EMAIN, EBAD]):
+    ed_msgs.append(note("textDocument/didChange", {"textDocument": {"uri": ed_uri, "version": 2 + n},
+                   "contentChanges": [{"text": text}]}))
+    ed_msgs.append(req(10 + n, "textDocument/hover", {"textDocument": {"uri": ed_uri},
+                   "position": {"line": 0, "character": 4}}))
+ed_msgs += [req(9, "shutdown", None), note("exit", None)]
+run_session(ed_msgs)
+ed_pubs = [msgs for uri, msgs in PUBS if uri == ed_uri]
+check("#flag/#embed: a sibling's flag value and embedded file check cleanly across edits",
+      len(ed_pubs) >= 2 and all(m == [] for m in ed_pubs[:-1]), json.dumps(ed_pubs)[:400])
+check("#embed: a file that cannot be read is reported in the editor",
+      bool(ed_pubs) and any("#embed cannot read" in m for m in ed_pubs[-1]), json.dumps(ed_pubs)[:400])
+
 check("no session crashed or reported a sanitizer error",
       not CRASHES, "\n".join(f"session {n}: exit {rc}\n{err}" for n, rc, err in CRASHES))
 

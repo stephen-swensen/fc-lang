@@ -1,0 +1,50 @@
+// `#embed "path"` is a string literal holding the file's bytes, read when
+// the program is compiled. A relative path is relative to the file that
+// names it (sub/reader.fc embeds from sub/).
+import reader from app::
+
+module assets =
+    let greet = #embed "data/greet.txt"
+    let all = #embed "data/all.bin"
+    let empty = #embed "data/empty.bin"
+    let table = (const u8[])[] { greet, all, empty }
+
+let sum = (bytes: const u8[]) ->
+    let mut total = 0
+    for b in bytes do
+        total = total + (i32) b
+    total
+
+let length = (xs: const 'a[]) ->
+    xs.len
+
+let main = (args: str[]) ->
+    assert(assets.greet == "hello\n")
+    assert(assets.greet.len == 6)
+
+    // Every byte value survives, including \, ", %, ? and NUL.
+    assert(assets.all.len == 256)
+    for i in 0..256 do
+        assert(assets.all[i] == (u8) i)
+    assert(sum(assets.all) == 255 * 128)
+
+    assert(assets.empty.len == 0)
+    assert(assets.table[1].len == 256)
+    assert(length(assets.all) == 256)
+
+    // In a function body too, and in a match pattern's scrutinee.
+    let local = #embed "data/greet.txt"
+    assert(local == assets.greet)
+    let kind = match #embed "data/greet.txt" with
+               | "hello\n" -> 1
+               | _ -> 0
+    assert(kind == 1)
+
+    assert(reader.note == "beside the file\n")
+    assert(reader.up.len == 6)
+
+    // A form in an inactive branch is never read.
+#if missing_assets
+    let gone = #embed "no/such/file.bin"
+#end
+    0

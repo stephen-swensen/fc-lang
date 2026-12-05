@@ -21,39 +21,6 @@
 
 #define ARGS_MAX_DEPTH 32   /* nesting backstop in case realpath cycle check fails */
 
-/* ---- small helpers ---- */
-
-/* Absolute on either kind of host: /x, and on Windows also \\x, C:\\x and C:/x. */
-static bool path_is_abs(const char *p) {
-    if (p[0] == '/') return true;
-#if defined(_WIN32)
-    if (p[0] == '\\') return true;
-    if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':')
-        return true;
-#endif
-    return false;
-}
-
-/* Directory portion of `path` (everything before the last '/'), malloc'd.
- * "." when there is no '/', "/" for a root-level path like "/foo". */
-static char *path_dir(const char *path) {
-    const char *slash = strrchr(path, '/');
-    if (!slash) return str_dup(".");
-    if (slash == path) return str_dup("/");
-    return str_ndup(path, (size_t)(slash - path));
-}
-
-/* "dir/rel", malloc'd. */
-static char *path_join(const char *dir, const char *rel) {
-    size_t dn = strlen(dir), rn = strlen(rel);
-    char *p = xmalloc(dn + 1 + rn + 1);
-    memcpy(p, dir, dn);
-    p[dn] = '/';
-    memcpy(p + dn + 1, rel, rn);
-    p[dn + 1 + rn] = '\0';
-    return p;
-}
-
 /* ---- expansion ---- */
 
 /* Emit a token + provenance dir, keeping the two arrays index-aligned. Both

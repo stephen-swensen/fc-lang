@@ -2379,6 +2379,14 @@ static Expr *parse_ident_prefix(Parser *p, Token *t, SrcLoc loc) {
     return e;
 }
 
+/* The body of a string literal token, without its quotes: the source text,
+ * or the text the lexer made for a `#flag` or `#embed` (Token.lit). */
+static const char *str_tok_body(const Token *t, int *len) {
+    if (t->lit) { *len = t->lit_len; return t->lit; }
+    *len = t->length - 2;
+    return t->start + 1;
+}
+
 static Expr *parse_prefix(Parser *p) {
     Token *t = current(p);
     SrcLoc loc = loc_from_token(t);
@@ -2400,9 +2408,7 @@ static Expr *parse_prefix(Parser *p) {
     case TOK_STRING_LIT: {
         advance_p(p);
         Expr *e = alloc_expr(p, EXPR_STRING_LIT, loc);
-        /* Skip opening and closing quotes */
-        e->string_lit.value = t->start + 1;
-        e->string_lit.length = t->length - 2;
+        e->string_lit.value = str_tok_body(t, &e->string_lit.length);
         return e;
     }
 
@@ -3165,8 +3171,7 @@ static Pattern *parse_pattern_atom(Parser *p) {
     if (check(p, TOK_STRING_LIT)) {
         Token *t2 = advance_p(p);
         pat->kind = PAT_STRING_LIT;
-        pat->string_lit.value = t2->start + 1;  /* skip opening quote */
-        pat->string_lit.length = t2->length - 2; /* skip both quotes */
+        pat->string_lit.value = str_tok_body(t2, &pat->string_lit.length);
         return pat;
     }
 
@@ -4007,8 +4012,11 @@ static Decl *parse_module_decl(Parser *p) {
     if (check(p, TOK_FROM)) {
         advance_p(p);
         Token *lib_tok = expect(p, TOK_STRING_LIT);
-        if (lib_tok->kind == TOK_STRING_LIT)
-            from_lib = intern(p->intern, lib_tok->start + 1, lib_tok->length - 2);
+        if (lib_tok->kind == TOK_STRING_LIT) {
+            int n;
+            const char *b = str_tok_body(lib_tok, &n);
+            from_lib = intern(p->intern, b, n);
+        }
     }
 
     /* Optional define "MACRO" "VALUE" clause (only valid with from) */
@@ -4019,11 +4027,17 @@ static Decl *parse_module_decl(Parser *p) {
         memcmp(current(p)->start, "define", 6) == 0) {
         advance_p(p);
         Token *macro_tok = expect(p, TOK_STRING_LIT);
-        if (macro_tok->kind == TOK_STRING_LIT)
-            define_macro = intern(p->intern, macro_tok->start + 1, macro_tok->length - 2);
+        if (macro_tok->kind == TOK_STRING_LIT) {
+            int n;
+            const char *b = str_tok_body(macro_tok, &n);
+            define_macro = intern(p->intern, b, n);
+        }
         Token *value_tok = expect(p, TOK_STRING_LIT);
-        if (value_tok->kind == TOK_STRING_LIT)
-            define_value = intern(p->intern, value_tok->start + 1, value_tok->length - 2);
+        if (value_tok->kind == TOK_STRING_LIT) {
+            int n;
+            const char *b = str_tok_body(value_tok, &n);
+            define_value = intern(p->intern, b, n);
+        }
     }
 
     expect(p, TOK_EQ);

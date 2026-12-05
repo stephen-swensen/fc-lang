@@ -34,6 +34,10 @@ const char *platform_get_env(void);
  * platforms, so callers can keep their `/`-based path handling. */
 char *platform_realpath(const char *path);
 
+/* The size in bytes of the regular file `path` names (following a symbolic
+ * link), or -1 when it names none: missing, a directory or a device. */
+int64_t platform_file_size(const char *path);
+
 /* Remove `path` if it is a regular file or a symbolic link, as GNU ld removes
  * its output (libiberty's unlink_if_ordinary). A device, FIFO or directory is
  * left alone, so an output of /dev/null is never deleted, even by root. On

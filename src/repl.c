@@ -999,6 +999,7 @@ static void read_file_decls(const char *file) {
         Lexer lexer = { 0 };
         int count = 0;
         lexer_init(&lexer, text, &S.intern, S.flags, S.flag_count);
+        lexer.filename = file;
         Token *t = lexer_tokenize(&lexer, &count);
         for (int i = 0; i + 1 < count; i++) {
             if (t[i].col != 1) continue;
@@ -1072,6 +1073,7 @@ static RunResult run_lines(const char *src, const char *filename, int first_line
     lexer_init(&lexer, indent ? session_dedent(&S.arena, src, indent) : src, &S.intern, S.flags,
                S.flag_count);
     lexer.line = lexer.start_line = first_line;
+    lexer.filename = filename;
     Token *tokens = lexer_tokenize(&lexer, &count);
     for (int i = 0; i < count; i++) tokens[i].col += indent;
     parser_collect_generic_names(tokens, count, &S.intern, &S.front.gnames, &S.front.gn_n,
@@ -1218,6 +1220,7 @@ static bool load_files(const char **paths, int n) {
         if (!src) diag_fatal_simple("cannot open '%s'", paths[i]);
         Lexer lexer = { 0 };
         lexer_init(&lexer, src, &S.intern, S.flags, S.flag_count);
+        lexer.filename = paths[i];
         tokens[i] = lexer_tokenize(&lexer, &counts[i]);
         parser_collect_generic_names(tokens[i], counts[i], &S.intern, &S.front.gnames,
                                      &S.front.gn_n, &S.gn_cap);

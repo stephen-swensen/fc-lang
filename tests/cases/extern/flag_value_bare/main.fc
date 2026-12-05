@@ -1,0 +1,3 @@
+let main = (args: str[]) ->
+    let d = #flag debug
+    (i32) d.len

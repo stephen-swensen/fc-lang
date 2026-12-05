@@ -1,6 +1,7 @@
 #include "lexer.h"
 #include "diag.h"
 #include "types.h"   /* type_from_int_suffix/type_from_float_suffix: the valid suffixes */
+#include "platform.h" /* platform_file_size */
 #include <ctype.h>
 #include <stdio.h>
 
@@ -410,7 +411,7 @@ static Token scan_string_body(Lexer *l, TokenKind tok_kind) {
             int spec_len = check_interp_spec(l->current + 1);
             if (spec_len > 0) {
                 /* Found interpolation: emit the text before it */
-                Token t;
+                Token t = {0};
                 t.kind = tok_kind;
                 t.start = text_start;
                 t.length = (int)(l->current - text_start);
@@ -449,7 +450,7 @@ static Token scan_string_body(Lexer *l, TokenKind tok_kind) {
 
     if (tok_kind == TOK_INTERP_MID) {
         /* End of an interpolated string (after at least one interp segment) */
-        Token t;
+        Token t = {0};
         t.kind = TOK_INTERP_END;
         t.start = text_start;
         t.length = (int)(l->current - text_start);
@@ -629,6 +630,8 @@ static Token scan_token(Lexer *l) {
             return make_token(l, TOK_HASH_ELSE);
         }
         if (dlen == 2 && memcmp(dir, "if", 2) == 0) return make_token(l, TOK_HASH_IF);
+        if (dlen == 5 && memcmp(dir, "embed", 5) == 0) return make_token(l, TOK_HASH_EMBED);
+        if (dlen == 4 && memcmp(dir, "flag", 4) == 0) return make_token(l, TOK_HASH_FLAG);
         return error_token(l, "unknown preprocessor directive");
     }
     }
@@ -926,6 +929,148 @@ static Token *filter_conditionals(Lexer *l, Token *tokens, int count,
     return out;
 }
 
+/* ---- #flag and #embed (phase 1.75) ---- */
+
+/* The largest file `#embed` reads. Its bytes become literal text of up to
+ * four characters a byte, which must fit a token's int length. */
+#define EMBED_MAX_BYTES (256 << 20)
+
+/* Bytes as the body of an FC string literal: printable ASCII as itself, with
+ * `\`, `"` and `%` escaped (`%%`, so no `%...{` reads as an interpolation),
+ * every other byte as \xNN. Interned, so the text lives as long as the AST
+ * that points into it. */
+static const char *literal_text(Lexer *l, const unsigned char *b, int n, int *out_len) {
+    char *buf = xmalloc((size_t)n * 4 + 1);
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        unsigned char c = b[i];
+        if (c == '\\' || c == '"') { buf[k++] = '\\'; buf[k++] = (char)c; }
+        else if (c == '%') { buf[k++] = '%'; buf[k++] = '%'; }
+        else if (c >= 0x20 && c < 0x7f) buf[k++] = (char)c;
+        else {
+            static const char hex[] = "0123456789abcdef";
+            buf[k++] = '\\'; buf[k++] = 'x';
+            buf[k++] = hex[c >> 4]; buf[k++] = hex[c & 15];
+        }
+    }
+    const char *text = intern(l->intern, buf, k);
+    free(buf);
+    *out_len = k;
+    return text;
+}
+
+/* A string literal token standing for the source text from `first` through
+ * `last` (the `#flag`/`#embed` form), with body `text`. */
+static Token literal_token(Token first, Token last, const char *text, int text_len) {
+    return (Token){
+        .kind = TOK_STRING_LIT,
+        .start = first.start,
+        .length = (int)(last.start + last.length - first.start),
+        .line = first.line,
+        .col = first.col,
+        .lit = text,
+        .lit_len = text_len,
+    };
+}
+
+/* The value of `#flag name`: the flag's value as literal text. An unset or
+ * bare flag is an error, and the literal is empty so checking goes on. */
+static Token resolve_flag(Lexer *l, Token hash, Token name) {
+    const Flag *f = flag_lookup(l->flags, l->flag_count, name.start, name.length);
+    if (!f)
+        diag_error(tok_loc(hash), "flag '%.*s' is not set; pass --flag %.*s=<value>",
+                   name.length, name.start, name.length, name.start);
+    else if (!f->value)
+        diag_error(tok_loc(hash), "flag '%.*s' is set without a value; pass --flag %.*s=<value>",
+                   name.length, name.start, name.length, name.start);
+    int len = 0;
+    const char *text = (f && f->value)
+        ? literal_text(l, (const unsigned char *)f->value, (int)strlen(f->value), &len)
+        : intern(l->intern, "", 0);
+    return literal_token(hash, name, text, len);
+}
+
+/* The bytes of the file `#embed "path"` names as literal text. A relative
+ * path resolves against the directory of the file being lexed. A file that
+ * cannot be read is an error, and the literal is empty so checking goes on. */
+static Token resolve_embed(Lexer *l, Token hash, Token path) {
+    const char *body = path.lit ? path.lit : path.start + 1;
+    int body_len = path.lit ? path.lit_len : path.length - 2;
+    int n = decode_str_lit(body, body_len, NULL);
+    char *rel = xmalloc((size_t)n + 1);
+    decode_str_lit(body, body_len, (unsigned char *)rel);
+    rel[n] = '\0';
+
+    int len = 0;
+    const char *text = intern(l->intern, "", 0);
+    if ((int)strlen(rel) != n || n == 0) {
+        diag_error(tok_loc(path), "#embed path must be a non-empty file name with no NUL bytes");
+        free(rel);
+        return literal_token(hash, path, text, len);
+    }
+    char *dir = (l->filename && !path_is_abs(rel)) ? path_dir(l->filename) : NULL;
+    char *full = dir && strcmp(dir, ".") != 0 ? path_join(dir, rel) : str_dup(rel);
+    free(dir);
+    int64_t fsize = platform_file_size(full);
+    int size = 0;
+    char *bytes = NULL;
+    if (fsize > EMBED_MAX_BYTES)
+        diag_error(tok_loc(path), "#embed file '%s' is %lld bytes; the limit is %d",
+                   full, (long long)fsize, EMBED_MAX_BYTES);
+    else if (fsize < 0 || !(bytes = read_file(full, &size)))
+        diag_error(tok_loc(path), "#embed cannot read '%s'", full);
+    else
+        text = literal_text(l, (const unsigned char *)bytes, size, &len);
+    free(bytes);
+    free(full);
+    free(rel);
+    return literal_token(hash, path, text, len);
+}
+
+/* Replace each `#flag name` and `#embed "path"` with the string literal it
+ * stands for, in place. Runs after the conditional filter, so a form in an
+ * inactive branch is never resolved. An `#embed` path may itself be a
+ * `#flag`. The operand must be on the same line. */
+static int resolve_hash_forms(Lexer *l, Token *t, int count) {
+    int out = 0;
+    for (int i = 0; i < count; i++) {
+        Token h = t[i];
+        if (h.kind != TOK_HASH_FLAG && h.kind != TOK_HASH_EMBED) {
+            t[out++] = h;
+            continue;
+        }
+        bool same_line = i + 1 < count && t[i + 1].line == h.line &&
+                         t[i + 1].kind != TOK_NEWLINE && t[i + 1].kind != TOK_EOF;
+        if (h.kind == TOK_HASH_FLAG) {
+            if (!same_line || t[i + 1].kind != TOK_IDENT) {
+                diag_error(tok_loc(h), "#flag must be followed by a flag name");
+                t[out++] = literal_token(h, h, intern(l->intern, "", 0), 0);
+                continue;
+            }
+            t[out++] = resolve_flag(l, h, t[i + 1]);
+            i++;
+            continue;
+        }
+        /* #embed: its path is a string literal or a #flag. */
+        if (same_line && t[i + 1].kind == TOK_HASH_FLAG && i + 2 < count &&
+            t[i + 2].kind == TOK_IDENT && t[i + 2].line == h.line) {
+            Token flag = resolve_flag(l, t[i + 1], t[i + 2]);
+            Token lit = flag.lit_len > 0 ? resolve_embed(l, h, flag) : flag;
+            t[out++] = literal_token(h, t[i + 2], lit.lit, lit.lit_len);
+            i += 2;
+            continue;
+        }
+        if (!same_line || t[i + 1].kind != TOK_STRING_LIT) {
+            diag_error(tok_loc(h), "#embed must be followed by a string literal path");
+            t[out++] = literal_token(h, h, intern(l->intern, "", 0), 0);
+            continue;
+        }
+        t[out++] = resolve_embed(l, h, t[i + 1]);
+        i++;
+    }
+    return out;
+}
+
 /* ---- Layout pass (phase 2): insert INDENT/DEDENT/NEWLINE ---- */
 
 #define MAX_INDENT 128
@@ -953,7 +1098,7 @@ Token *lexer_tokenize(Lexer *l, int *out_count) {
     publish_phase(l, filtered, NULL);
     free(raw);
     raw = filtered;
-    raw_count = filtered_count;
+    raw_count = resolve_hash_forms(l, filtered, filtered_count);
 
     Token *out = NULL;
     int olen = 0, ocap = 0;

@@ -1,0 +1,42 @@
+// `#flag name` is a string literal holding the flag's value, wherever a
+// string literal may appear: a binding, a module constant (here one imported
+// from another file), a match pattern, an interpolation, an #embed path.
+import ver from build_info
+
+let greet = (who: const str) ->
+    match who with
+    | #flag greeting -> 1
+    | _ -> 0
+
+let main = (args: str[]) ->
+    let g = #flag greeting
+    assert(g == "hello")
+    assert(g.len == 5)
+    assert(greet("hello") == 1)
+    assert(greet("bye") == 0)
+    assert(ver == "1.2.3")
+
+    // The value is the literal's bytes: no escape or interpolation reading.
+    let p = #flag pct
+    assert(p.len == 7)
+    assert(p == "50%%d{x}")
+
+    let s = alloca("v%s{#flag ver}")
+    assert(s == "v1.2.3")
+
+    // A form in an inactive branch is never resolved, so a default for an
+    // unset flag is written with #if.
+#if missing
+    let m = #flag missing
+#else
+    let m = "default"
+#end
+    assert(m == "default")
+
+#if ver
+    let v = #flag ver
+#else
+    let v = "none"
+#end
+    assert(v == "1.2.3")
+    0
