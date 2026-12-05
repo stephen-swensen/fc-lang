@@ -13,8 +13,8 @@ let main = (args: str[]) ->
     let mut ts2 = default(t.timespec)
     let rc = t.clock_gettime(0, &ts2)
 
-    // Module-qualified sizeof
-    let s = sizeof(t.timespec)
+    // Module-qualified size_of
+    let s = size_of(t.timespec)
 
     if ts.tv_sec == 42 then
         if ts.tv_nsec == 100 then

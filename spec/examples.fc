@@ -279,12 +279,12 @@ let main = (args: str[]) ->
     let fi = (i32) 3.7       // float→int truncates: 3 (saturating, defined for all inputs)
     assert(fi == 3)
 
-    // bitcast(T, x) reinterprets x's BITS as T (no conversion), unlike (T) x.
+    // bit_cast(T, x) reinterprets x's BITS as T (no conversion), unlike (T) x.
     // Both sides must be equal-size fixed-width scalars. Statically total — no
     // runtime failure, so no checked/unguarded variant.
-    let raw = bitcast(u32, 1.0f32)   // 0x3f800000 (IEEE-754 bits), not 1
+    let raw = bit_cast(u32, 1.0f32)   // 0x3f800000 (IEEE-754 bits), not 1
     assert(raw == 0x3f800000u32)
-    assert(bitcast(f32, raw) == 1.0f32)   // round-trips exactly
+    assert(bit_cast(f32, raw) == 1.0f32)   // round-trips exactly
 
     // Unguarded blocks opt out of FC's runtime guards (float→int saturation,
     // integer divide/modulo, slice bounds) on a hot path. Identical result for
@@ -926,10 +926,10 @@ let main = (args: str[]) ->
     assert(dp.x == 7)
     // dp is freed automatically — no manual free needed
 
-    // sizeof and alignof (return i64)
-    assert(sizeof(i32) == 4i64)
-    assert(sizeof(point) == 8i64)
-    assert(alignof(i64) == 8i64)
+    // size_of and align_of (return i64)
+    assert(size_of(i32) == 4i64)
+    assert(size_of(point) == 8i64)
+    assert(align_of(i64) == 8i64)
 
     // default — zero value for any type
     assert(default(i32) == 0)
@@ -1048,12 +1048,12 @@ let main = (args: str[]) ->
     assert(c_stdlib.EXIT_SUCCESS == 0)
     assert(c_stdlib.EXIT_FAILURE != 0)
 
-    // Extern structs — construct, access fields, default, sizeof
+    // Extern structs — construct, access fields, default, size_of
     let ts = c_time.timespec { tv_sec = 42, tv_nsec = 100 }
     assert(ts.tv_sec == 42)
     assert(ts.tv_nsec == 100)
     assert(default(c_time.timespec).tv_sec == 0)
-    assert(sizeof(c_time.timespec) == 16i64)
+    assert(size_of(c_time.timespec) == 16i64)
 
     // Extern unions — untagged, fields overlap in memory
     let sv = c_signal.sigval { sival_int = 42 }
@@ -1067,7 +1067,7 @@ let main = (args: str[]) ->
     c_stdio.snprintf(strbuf.ptr, 64usize, c"value=%d", 42)
 
     // Aliases: extern abs as c_abs renames C's abs to c_abs in FC
-    // Useful when C names collide with FC builtins (alloc, free, sizeof)
+    // Useful when C names collide with FC builtins (alloc, free, size_of)
 
     // --------------------------------------------------------
     // All done

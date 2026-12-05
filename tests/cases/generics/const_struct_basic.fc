@@ -7,10 +7,10 @@ struct wide =
 let main = (args: str[]) ->
     let mut a = default(wide<8>)
     assert(a.limbs.len == 8)
-    assert(sizeof(wide<8>) == 32)
+    assert(size_of(wide<8>) == 32)
     let b = default(wide<4>)
     assert(b.limbs.len == 4)
-    assert(sizeof(wide<4>) == 16)
+    assert(size_of(wide<4>) == 16)
     a.limbs[7] = 42u32
     assert(a.limbs[7] == 42u32)
     let c = a

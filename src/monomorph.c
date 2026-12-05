@@ -386,7 +386,7 @@ typedef struct {
 } DiscoverCtx;
 
 /* Substitute the type vars of an expression's type operand (e.g. the target of
- * sizeof/alignof/default/alloc, an array/slice-literal element type, or a variant
+ * size_of/align_of/default/alloc, an array/slice-literal element type, or a variant
  * constructor's union result type) and register any generic struct/union instances
  * it transitively names. Such instances are otherwise never registered when they
  * appear only inside a generic body: pass2 sees the still-abstract template type,
@@ -575,11 +575,11 @@ static void discover_in_expr(Expr *e, void *ctx) {
     case EXPR_ARRAY_LIT:  discover_in_type(e->array_lit.elem_type, c); break;
     case EXPR_SLICE_LIT:  discover_in_type(e->slice_lit.elem_type, c); break;
     case EXPR_CAST:       discover_in_type(e->cast.target, c); break;
-    case EXPR_BITCAST:    discover_in_type(e->bitcast_expr.target, c); break;
+    case EXPR_BIT_CAST:    discover_in_type(e->bit_cast_expr.target, c); break;
     case EXPR_ERR:        discover_in_type(e->err_expr.target, c); break;
     case EXPR_ALLOC:      discover_in_type(e->alloc_expr.alloc_type, c); break;
-    case EXPR_SIZEOF:     discover_in_type(e->sizeof_expr.target, c); break;
-    case EXPR_ALIGNOF:    discover_in_type(e->alignof_expr.target, c); break;
+    case EXPR_SIZE_OF:     discover_in_type(e->size_of_expr.target, c); break;
+    case EXPR_ALIGN_OF:    discover_in_type(e->align_of_expr.target, c); break;
     case EXPR_DEFAULT:    discover_in_type(e->default_expr.target, c); break;
     default: break;
     }
@@ -592,7 +592,7 @@ static void discover_in_expr(Expr *e, void *ctx) {
  * instance's fields or payloads are walked when discovery reaches it in turn,
  * one step further from the code that names it; any other aggregate's (a plain
  * struct, or a template's still holding type variables) are walked here. A
- * node straight from resolve_type (a sizeof, default or alloc operand) may
+ * node straight from resolve_type (a size_of, default or alloc operand) may
  * carry no resolved_sym; the name lookup that finds its template records it on
  * the node, so the name comes from the template's canonical name here too. */
 static void discover_aggregate(Type *type, MonoTable *t, Arena *a,

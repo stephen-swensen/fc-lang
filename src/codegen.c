@@ -1294,8 +1294,8 @@ static bool expr_has_side_effects(Expr *e) {
      * when it is called. */
     case EXPR_INT_LIT: case EXPR_FLOAT_LIT: case EXPR_BOOL_LIT:
     case EXPR_CHAR_LIT: case EXPR_STRING_LIT: case EXPR_CSTRING_LIT:
-    case EXPR_VOID_LIT: case EXPR_IDENT: case EXPR_SIZEOF:
-    case EXPR_ALIGNOF: case EXPR_TYPE_VAR_REF: case EXPR_DEFAULT:
+    case EXPR_VOID_LIT: case EXPR_IDENT: case EXPR_SIZE_OF:
+    case EXPR_ALIGN_OF: case EXPR_TYPE_VAR_REF: case EXPR_DEFAULT:
     case EXPR_FUNC:
         return false;
     case EXPR_CALL: case EXPR_ASSIGN: case EXPR_ALLOC: case EXPR_FREE:
@@ -1316,7 +1316,7 @@ static bool expr_has_side_effects(Expr *e) {
     /* Operations with no effect of their own: an effect in an operand. */
     case EXPR_BINARY: case EXPR_UNARY_PREFIX: case EXPR_FIELD:
     case EXPR_DEREF_FIELD: case EXPR_INDEX: case EXPR_SLICE: case EXPR_CAST:
-    case EXPR_BITCAST: case EXPR_ENUM_OF: case EXPR_GUARD: case EXPR_SOME:
+    case EXPR_BIT_CAST: case EXPR_ENUM_OF: case EXPR_GUARD: case EXPR_SOME:
     case EXPR_OK: case EXPR_ERROR_NAME: case EXPR_INTERP_STRING:
     case EXPR_STRUCT_LIT: case EXPR_TUPLE_LIT: case EXPR_ARRAY_LIT:
     case EXPR_SLICE_LIT:
@@ -1391,7 +1391,7 @@ static bool seq_is_atom(Expr *e) {
     switch (e->kind) {
     case EXPR_INT_LIT: case EXPR_FLOAT_LIT: case EXPR_BOOL_LIT:
     case EXPR_CHAR_LIT: case EXPR_STRING_LIT: case EXPR_CSTRING_LIT:
-    case EXPR_VOID_LIT: case EXPR_SIZEOF: case EXPR_ALIGNOF:
+    case EXPR_VOID_LIT: case EXPR_SIZE_OF: case EXPR_ALIGN_OF:
     case EXPR_TYPE_VAR_REF: case EXPR_DEFAULT:
         return true;
     case EXPR_IDENT:
@@ -1480,8 +1480,8 @@ static bool expr_structurally_equal(Expr *a, Expr *b) {
     case EXPR_MATCH: case EXPR_LOOP: case EXPR_FOR: case EXPR_BREAK:
     case EXPR_CONTINUE: case EXPR_RETURN: case EXPR_BLOCK: case EXPR_FUNC:
     case EXPR_STRUCT_LIT: case EXPR_TUPLE_LIT: case EXPR_ARRAY_LIT:
-    case EXPR_SLICE_LIT: case EXPR_ALLOC: case EXPR_FREE: case EXPR_SIZEOF:
-    case EXPR_ALIGNOF: case EXPR_BITCAST: case EXPR_ENUM_OF: case EXPR_DEFAULT:
+    case EXPR_SLICE_LIT: case EXPR_ALLOC: case EXPR_FREE: case EXPR_SIZE_OF:
+    case EXPR_ALIGN_OF: case EXPR_BIT_CAST: case EXPR_ENUM_OF: case EXPR_DEFAULT:
     case EXPR_INTERP_STRING: case EXPR_ASSIGN: case EXPR_SOME: case EXPR_OK:
     case EXPR_ERR: case EXPR_ERROR_NAME: case EXPR_LET: case EXPR_LET_DESTRUCT:
     case EXPR_TYPE_VAR_REF: case EXPR_ASSERT: case EXPR_STATIC_ASSERT:
@@ -5130,21 +5130,21 @@ static void emit_expr(Expr *e, FILE *out) {
         internal_error(e->loc, "defer emitted as an expression");
         break;
 
-    case EXPR_SIZEOF: {
+    case EXPR_SIZE_OF: {
         fprintf(out, "(int64_t)sizeof(");
-        emit_type(e->sizeof_expr.target, out);
+        emit_type(e->size_of_expr.target, out);
         fprintf(out, ")");
         break;
     }
 
-    case EXPR_ALIGNOF: {
+    case EXPR_ALIGN_OF: {
         fprintf(out, "(int64_t)_Alignof(");
-        emit_type(e->alignof_expr.target, out);
+        emit_type(e->align_of_expr.target, out);
         fprintf(out, ")");
         break;
     }
 
-    case EXPR_BITCAST: {
+    case EXPR_BIT_CAST: {
         /* Reinterpret the operand's bytes as the target scalar type via a C11
          * union compound literal, the defined type-pun (a pointer-cast
          * reinterpret is strict-aliasing UB). pass2 has verified both sides
@@ -5152,11 +5152,11 @@ static void emit_expr(Expr *e, FILE *out) {
          * reading `.to` yields the operand's bytes. GCC and clang lower this
          * to a plain register move. */
         fprintf(out, "(((union { ");
-        emit_type(e->bitcast_expr.operand->type, out);
+        emit_type(e->bit_cast_expr.operand->type, out);
         fprintf(out, " from; ");
-        emit_type(e->bitcast_expr.target, out);
+        emit_type(e->bit_cast_expr.target, out);
         fprintf(out, " to; }){ .from = ");
-        emit_expr(e->bitcast_expr.operand, out);
+        emit_expr(e->bit_cast_expr.operand, out);
         fprintf(out, " }).to)");
         break;
     }
@@ -5942,11 +5942,11 @@ static void collect_types_expr(Expr *e, void *sets) {
                 collect_types_expr(arm->body[j], sets);
         }
         return;
-    case EXPR_SIZEOF:
-        collect_types_in_type(e->sizeof_expr.target, s->slices, s->options, s->fns);
+    case EXPR_SIZE_OF:
+        collect_types_in_type(e->size_of_expr.target, s->slices, s->options, s->fns);
         break;
-    case EXPR_ALIGNOF:
-        collect_types_in_type(e->alignof_expr.target, s->slices, s->options, s->fns);
+    case EXPR_ALIGN_OF:
+        collect_types_in_type(e->align_of_expr.target, s->slices, s->options, s->fns);
         break;
     case EXPR_DEFAULT:
         collect_types_in_type(e->default_expr.target, s->slices, s->options, s->fns);

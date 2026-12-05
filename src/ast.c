@@ -22,8 +22,8 @@ bool expr_any_child(Expr *e, ExprPredFn pred, void *ctx) {
     case EXPR_VOID_LIT:
     case EXPR_IDENT:
     case EXPR_CONTINUE:
-    case EXPR_SIZEOF:
-    case EXPR_ALIGNOF:
+    case EXPR_SIZE_OF:
+    case EXPR_ALIGN_OF:
     case EXPR_DEFAULT:
     case EXPR_TYPE_VAR_REF:
     case EXPR_ERROR:
@@ -116,8 +116,8 @@ bool expr_any_child(Expr *e, ExprPredFn pred, void *ctx) {
     case EXPR_FREE:
         CHILD(e->free_expr.operand);
         break;
-    case EXPR_BITCAST:
-        CHILD(e->bitcast_expr.operand);
+    case EXPR_BIT_CAST:
+        CHILD(e->bit_cast_expr.operand);
         break;
     case EXPR_ENUM_OF:
         CHILD(e->enum_of_expr.operand);

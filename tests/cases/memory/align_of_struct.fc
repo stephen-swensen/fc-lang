@@ -1,0 +1,18 @@
+struct pair =
+    a: i32
+    b: i32
+
+struct mixed =
+    x: i8
+    y: i64
+
+let main = (args: str[]) ->
+    // struct alignment is at least the alignment of its most-aligned field
+    assert(align_of(pair) >= align_of(i32))
+    assert(align_of(mixed) >= align_of(i64))
+
+    // struct alignment is consistent with size_of (size is a multiple of alignment)
+    assert(size_of(pair) % align_of(pair) == 0i64)
+    assert(size_of(mixed) % align_of(mixed) == 0i64)
+
+    0

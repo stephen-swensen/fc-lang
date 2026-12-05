@@ -1,0 +1,11 @@
+struct small =
+    data: i32[4]
+
+let main = (args: str[]) ->
+    // size_of standalone type
+    assert(size_of(i32[4]) == 16i64)
+    assert(size_of(u8[16]) == 16i64)
+
+    // size_of struct includes inline array
+    assert(size_of(small) >= 16i64)
+    0

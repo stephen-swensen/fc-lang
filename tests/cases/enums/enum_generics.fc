@@ -15,7 +15,7 @@ let pick_max = (x: 'a, y: 'a) -> if x > y then x else y
 let main = (args: str[]) ->
     assert(same(color.red, color.red))
     assert(!same(color.red, color.blue))
-    assert(sizeof(color) == 1)
+    assert(size_of(color) == 1)
     assert(default(color) == color.red)
     assert(pick_max(color.green, color.blue) == color.blue)
     let b1 = box { item = color.green, tag = 1 }

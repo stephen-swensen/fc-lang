@@ -659,7 +659,7 @@ static int let_name_col(const LineIndex *idx, const char *src, int let_line, int
 
 
 /* A type annotation written in source (a param's `: T`, a slice literal's
- * element type, a cast/alloc/sizeof/default/enum_of target, a struct field or
+ * element type, a cast/alloc/size_of/default/enum_of target, a struct field or
  * union variant payload) resolves to a Type, but the AST records no token loc
  * for it. Recover the base type-name token textually: scan rightward from
  * (line, col) for an identifier spelling the named base type (peeling
@@ -881,14 +881,14 @@ static void find_in_expr(Expr *e, void *find_ctx) {
                 consider_type_annotation(c, e->alloc_expr.alloc_type,
                                          e->loc.line, e->loc.col);
             break;
-        case EXPR_SIZEOF:
-        case EXPR_ALIGNOF:
+        case EXPR_SIZE_OF:
+        case EXPR_ALIGN_OF:
         case EXPR_DEFAULT: {
             consider_builtin(c, e);
             /* The written type argument. `none` shares EXPR_DEFAULT but
              * spells no type; read the keyword to tell them apart. */
-            Type *tt = e->kind == EXPR_SIZEOF  ? e->sizeof_expr.target
-                     : e->kind == EXPR_ALIGNOF ? e->alignof_expr.target
+            Type *tt = e->kind == EXPR_SIZE_OF  ? e->size_of_expr.target
+                     : e->kind == EXPR_ALIGN_OF ? e->align_of_expr.target
                      :                           e->default_expr.target;
             char kw[16];
             read_ident_at(c, e->loc, kw, sizeof kw);
@@ -896,7 +896,7 @@ static void find_in_expr(Expr *e, void *find_ctx) {
                 consider_type_annotation(c, tt, e->loc.line, e->loc.col);
             break;
         }
-        case EXPR_BITCAST:
+        case EXPR_BIT_CAST:
         case EXPR_FREE:
         case EXPR_SOME:
         case EXPR_OK:

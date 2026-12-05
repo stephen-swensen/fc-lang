@@ -1,6 +1,6 @@
 let size_sum = <'a, 'b>() ->
-    let a = sizeof('a)
-    let b = sizeof('b)
+    let a = size_of('a)
+    let b = size_of('b)
     a + b
 
 let main = (args: str[]) ->

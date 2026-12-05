@@ -82,18 +82,18 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "under `--backtraces`, where unwrap aborts also print the name) — a static cost, no runtime "
       "machinery. Format the numeric fallback yourself: codes below 65536 belong to the platform." },
 
-    { "sizeof", "sizeof(T) -> i64",
+    { "size_of", "size_of(T) -> i64",
       "The size of type `T` in bytes, as an `i64` (lowers to `(int64_t)sizeof(T)`). Works on any "
       "type — primitives, pointers, slices, structs, unions. Computed by the C compiler, so it "
       "reflects the target's real layout and padding." },
 
-    { "alignof", "alignof(T) -> i64",
+    { "align_of", "align_of(T) -> i64",
       "The alignment requirement of type `T` in bytes, as an `i64` (lowers to "
       "`(int64_t)_Alignof(T)`). The address of any `T` value is a multiple of this." },
 
-    { "bitcast", "bitcast(T, x) -> T",
+    { "bit_cast", "bit_cast(T, x) -> T",
       "Reinterprets the raw bytes of `x` as type `T` — e.g. inspect an `f32`'s bits as a "
-      "`u32` for hashing or serialization (`bitcast(u32, x)`), or vice versa.\n\n"
+      "`u32` for hashing or serialization (`bit_cast(u32, x)`), or vice versa.\n\n"
       "`T` and `x`'s type must both be **equal-size fixed-width scalars** (a fixed-width "
       "integer, float, or `char`); a size mismatch is a compile error, and `isize`/`usize` "
       "(target-defined width) and `bool` are not accepted. Unlike the value cast `(T) x`, no "

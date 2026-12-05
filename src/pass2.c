@@ -581,9 +581,9 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
     case EXPR_CONTINUE:
     case EXPR_RETURN:
     case EXPR_FREE:
-    case EXPR_SIZEOF:
-    case EXPR_ALIGNOF:
-    case EXPR_BITCAST:
+    case EXPR_SIZE_OF:
+    case EXPR_ALIGN_OF:
+    case EXPR_BIT_CAST:
     case EXPR_ENUM_OF:
     case EXPR_DEFAULT:
     case EXPR_ASSIGN:
@@ -1330,8 +1330,8 @@ static int sr_flow(Expr *e, const char *self, Type *ph) {
     case EXPR_UNARY_PREFIX: case EXPR_FIELD: case EXPR_DEREF_FIELD:
     case EXPR_INDEX: case EXPR_SLICE: case EXPR_CAST: case EXPR_STRUCT_LIT:
     case EXPR_TUPLE_LIT: case EXPR_ARRAY_LIT: case EXPR_SLICE_LIT:
-    case EXPR_ALLOC: case EXPR_FREE: case EXPR_SIZEOF: case EXPR_ALIGNOF:
-    case EXPR_BITCAST: case EXPR_ENUM_OF: case EXPR_DEFAULT:
+    case EXPR_ALLOC: case EXPR_FREE: case EXPR_SIZE_OF: case EXPR_ALIGN_OF:
+    case EXPR_BIT_CAST: case EXPR_ENUM_OF: case EXPR_DEFAULT:
     case EXPR_INTERP_STRING: case EXPR_ASSIGN: case EXPR_SOME: case EXPR_OK:
     case EXPR_ERR: case EXPR_ERROR_NAME: case EXPR_LET_DESTRUCT:
     case EXPR_TYPE_VAR_REF: case EXPR_ASSERT:
@@ -2374,10 +2374,10 @@ static Expr *fold_to_literal(CheckCtx *ctx, Expr *e, bool allow_bool, bool *repo
 /* A const expression with no generic parameter left in it, folded to a literal:
  * named module consts, i32.bits, enum counts and concrete arithmetic. */
 static Expr *fold_const_leaf(CheckCtx *ctx, Expr *e, ConstSlot slot) {
-    if (e->kind == EXPR_SIZEOF || e->kind == EXPR_ALIGNOF) {
+    if (e->kind == EXPR_SIZE_OF || e->kind == EXPR_ALIGN_OF) {
         diag_error(e->loc, "%s is not a compile-time constant in a %s: the C compiler "
                    "decides a type's size and alignment, so fcc cannot evaluate it",
-                   e->kind == EXPR_SIZEOF ? "sizeof" : "alignof",
+                   e->kind == EXPR_SIZE_OF ? "size_of" : "align_of",
                    slot == CONST_SLOT_ARG ? "generic argument" : "fixed array size");
         return NULL;
     }
@@ -4745,7 +4745,7 @@ static void gen_inst_diag(const InstFrame *frame, SrcLoc err_loc, const char *fm
     free(buf);
 }
 
-/* Per-instance validation of a type operand (default/alloc/sizeof/alignof
+/* Per-instance validation of a type operand (default/alloc/size_of/align_of
  * target) in a generic body: substitute the concrete bindings, surface any
  * const-expression evaluation failure, and check folded sizes are positive. */
 static bool check_inst_type_operand(const InstFrame *frame, Arena *arena,
@@ -5346,8 +5346,8 @@ static void validate_generic_expr(Expr *e, void *check) {
         break;
     case EXPR_ALLOC:        check_generic_type_operand(e, e->alloc_expr.alloc_type, gc); break;
     case EXPR_DEFAULT:      check_generic_type_operand(e, e->default_expr.target, gc); break;
-    case EXPR_SIZEOF:       check_generic_type_operand(e, e->sizeof_expr.target, gc); break;
-    case EXPR_ALIGNOF:      check_generic_type_operand(e, e->alignof_expr.target, gc); break;
+    case EXPR_SIZE_OF:       check_generic_type_operand(e, e->size_of_expr.target, gc); break;
+    case EXPR_ALIGN_OF:      check_generic_type_operand(e, e->align_of_expr.target, gc); break;
     default: break;
     }
 }
@@ -5408,13 +5408,13 @@ static bool expr_contains_control_flow(Expr *e) {
 }
 
 
-/* Byte width of a scalar eligible for bitcast, or 0 if the type is not
+/* Byte width of a scalar eligible for bit_cast, or 0 if the type is not
  * eligible. Eligible types are the fixed-width integers (not the
  * target-defined isize/usize) and the floats: every bit pattern of their width
- * is a valid value, which makes bitcast total (no runtime failure, no guard).
+ * is a valid value, which makes bit_cast total (no runtime failure, no guard).
  * bool is excluded because a byte other than 0 or 1 is not a valid bool, so
- * bitcasting to bool could fabricate an invalid value. */
-static int bitcast_scalar_bytes(Type *t) {
+ * a bit_cast to bool could fabricate an invalid value. */
+static int bit_cast_scalar_bytes(Type *t) {
     if (!t) return 0;
     switch (t->kind) {
     case TYPE_INT8:  case TYPE_UINT8:                     return 1;
@@ -6082,7 +6082,7 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
 
     /* A generic function call: either the type contains type vars or the
      * callee symbol is marked generic (for explicit-only type vars that don't
-     * appear in parameter/return types, e.g. sizeof('a)) */
+     * appear in parameter/return types, e.g. size_of('a)) */
     Symbol *callee_sym = find_callee_symbol(ctx, e->call.func);
     e->call.resolved_callee = callee_sym;
     bool callee_is_generic = callee_sym && callee_sym->is_generic;
@@ -8837,27 +8837,27 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
     case EXPR_CAST:
         return check_cast(ctx, e);
 
-    case EXPR_BITCAST: {
-        Type *from = check_operand(ctx, e->bitcast_expr.operand);
+    case EXPR_BIT_CAST: {
+        Type *from = check_operand(ctx, e->bit_cast_expr.operand);
         if (type_is_error(from)) { return poison(e); }
-        Type *to = resolve_type(ctx, e->bitcast_expr.target);
-        e->bitcast_expr.target = to;
-        int from_bytes = bitcast_scalar_bytes(from);
-        int to_bytes = bitcast_scalar_bytes(to);
+        Type *to = resolve_type(ctx, e->bit_cast_expr.target);
+        e->bit_cast_expr.target = to;
+        int from_bytes = bit_cast_scalar_bytes(from);
+        int to_bytes = bit_cast_scalar_bytes(to);
         /* Both sides must be fixed-width scalars (numeric or char, not
          * isize/usize/bool/pointer/aggregate). Point the diagnostic at whichever
          * side is ineligible. */
         if (from_bytes == 0 || to_bytes == 0) {
             diag_error(e->loc,
-                "bitcast requires fixed-width scalar types (a fixed-width "
-                "integer, float, or char); %s is not one, in bitcast(%s, %s)",
+                "bit_cast requires fixed-width scalar types (a fixed-width "
+                "integer, float, or char); %s is not one, in bit_cast(%s, %s)",
                 to_bytes == 0 ? type_name(to) : type_name(from),
                 type_name(to), type_name(from));
             return poison(e);
         }
         if (from_bytes != to_bytes) {
             diag_error(e->loc,
-                "bitcast requires equal-size types: %s is %d byte%s, %s is %d byte%s",
+                "bit_cast requires equal-size types: %s is %d byte%s, %s is %d byte%s",
                 type_name(to), to_bytes, to_bytes == 1 ? "" : "s",
                 type_name(from), from_bytes, from_bytes == 1 ? "" : "s");
             return poison(e);
@@ -9321,16 +9321,16 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
     case EXPR_MATCH:
         return check_match(ctx, e);
 
-    case EXPR_SIZEOF: {
-        Type *ty = resolve_type(ctx, e->sizeof_expr.target);
-        e->sizeof_expr.target = ty;
+    case EXPR_SIZE_OF: {
+        Type *ty = resolve_type(ctx, e->size_of_expr.target);
+        e->size_of_expr.target = ty;
         e->type = type_int64();
         return e->type;
     }
 
-    case EXPR_ALIGNOF: {
-        Type *ty = resolve_type(ctx, e->alignof_expr.target);
-        e->alignof_expr.target = ty;
+    case EXPR_ALIGN_OF: {
+        Type *ty = resolve_type(ctx, e->align_of_expr.target);
+        e->align_of_expr.target = ty;
         e->type = type_int64();
         return e->type;
     }
@@ -11089,8 +11089,8 @@ static Expr *const_clone_expr(CheckCtx *ctx, Expr *src) {
     case EXPR_STRING_LIT:
     case EXPR_CSTRING_LIT:
     case EXPR_VOID_LIT:
-    case EXPR_SIZEOF:
-    case EXPR_ALIGNOF:
+    case EXPR_SIZE_OF:
+    case EXPR_ALIGN_OF:
     case EXPR_DEFAULT:
     case EXPR_FIELD:  /* extern-const, no-payload variant ctor, static function */
     case EXPR_IDENT:  /* static function: a constant name for its code */
@@ -11208,7 +11208,7 @@ static Expr *const_clone_expr(CheckCtx *ctx, Expr *src) {
     case EXPR_BLOCK:
     case EXPR_ALLOC:
     case EXPR_FREE:
-    case EXPR_BITCAST:
+    case EXPR_BIT_CAST:
     case EXPR_ENUM_OF:
     case EXPR_INTERP_STRING:
     case EXPR_ASSIGN:
@@ -11463,8 +11463,8 @@ static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
     case EXPR_STRING_LIT:
     case EXPR_CSTRING_LIT:
     case EXPR_VOID_LIT:
-    case EXPR_SIZEOF:
-    case EXPR_ALIGNOF:
+    case EXPR_SIZE_OF:
+    case EXPR_ALIGN_OF:
     case EXPR_DEFAULT:
         return e;
     case EXPR_FUNC:
@@ -11701,8 +11701,8 @@ static bool is_init_expr(Expr *e, InitRule rule, bool *all_emitted) {
     case EXPR_STRING_LIT:
     case EXPR_CSTRING_LIT:
     case EXPR_VOID_LIT:
-    case EXPR_SIZEOF:
-    case EXPR_ALIGNOF:
+    case EXPR_SIZE_OF:
+    case EXPR_ALIGN_OF:
     case EXPR_DEFAULT:
         return true;
     case EXPR_IDENT:
@@ -12336,11 +12336,11 @@ static void note_expr_refs(Expr *e, void *graph) {
         }
         break;
     case EXPR_CAST:         note_type_refs(g, e->cast.target); break;
-    case EXPR_BITCAST:      note_type_refs(g, e->bitcast_expr.target); break;
+    case EXPR_BIT_CAST:      note_type_refs(g, e->bit_cast_expr.target); break;
     case EXPR_ENUM_OF:      note_type_refs(g, e->enum_of_expr.target); break;
     case EXPR_ERR:          note_type_refs(g, e->err_expr.target); break;
-    case EXPR_SIZEOF:       note_type_refs(g, e->sizeof_expr.target); break;
-    case EXPR_ALIGNOF:      note_type_refs(g, e->alignof_expr.target); break;
+    case EXPR_SIZE_OF:       note_type_refs(g, e->size_of_expr.target); break;
+    case EXPR_ALIGN_OF:      note_type_refs(g, e->align_of_expr.target); break;
     case EXPR_DEFAULT:      note_type_refs(g, e->default_expr.target); break;
     case EXPR_ALLOC:        note_type_refs(g, e->alloc_expr.alloc_type); break;
     case EXPR_ARRAY_LIT:    note_type_refs(g, e->array_lit.elem_type); break;

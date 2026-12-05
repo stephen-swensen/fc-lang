@@ -60,7 +60,7 @@ let main = (args: str[]) ->
     let s = shade.light
     assert(s == shade.light && s != shade.dark)
     let n = 7i64
-    assert(n + sizeof(i64) == 15 && n * alignof(i32) == 28)
+    assert(n + size_of(i64) == 15 && n * align_of(i32) == 28)
     let ch = 'a'
     assert(ch == 'a' && ch < 'b' && ch + 1u8 == 'b')
     assert(n - i64.max == -9223372036854775800i64)

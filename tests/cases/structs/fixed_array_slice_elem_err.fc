@@ -4,5 +4,5 @@ struct grid =
     m: u8[2][]
 
 let main = (args: str[]) ->
-    assert(sizeof(grid) > 0)
+    assert(size_of(grid) > 0)
     0

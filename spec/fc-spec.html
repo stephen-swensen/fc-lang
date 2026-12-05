@@ -693,7 +693,7 @@ The following are **reserved words** and may not be used as identifiers:
 
 The following are **reserved identifiers** — built-in compile-time operators that may not be shadowed by user-defined bindings:
 
-`alloc`, `alloca`, `free`, `sizeof`, `alignof`, `bitcast`, `enum_of`, `default`, `assert`, `static_assert`, `error_name`, `atomic_load_acquire`, `atomic_store_release`
+`alloc`, `alloca`, `free`, `size_of`, `align_of`, `bit_cast`, `enum_of`, `default`, `assert`, `static_assert`, `error_name`, `atomic_load_acquire`, `atomic_store_release`
 
 The following are **built-in globals** — predefined identifiers typed `any*` that refer to the standard C streams:
 
@@ -736,7 +736,7 @@ A **type or module** may **not** be named after a built-in type. A `struct`, `un
 
 Implicit widening conversions are allowed in binary expressions and comparisons where no information can be lost — see §Operators & Access. All other numeric conversions require an explicit cast. `if` conditions must be `bool` typed — numeric values do not implicitly coerce to bool.
 
-**Platform-width types (`isize`, `usize`)** have no implicit widening to or from fixed-width types. Since their width varies by target (32-bit or 64-bit), no fixed-width conversion is guaranteed lossless on all platforms. All conversions require explicit casts: `(isize) x`, `(i64) y`, etc. FC's default types (`i32` for integers, `i64` for `sizeof` and slice `.len`) remain fixed-width — `isize`/`usize` are opt-in for C interop and embedded targets where matching the platform's native size types matters.
+**Platform-width types (`isize`, `usize`)** have no implicit widening to or from fixed-width types. Since their width varies by target (32-bit or 64-bit), no fixed-width conversion is guaranteed lossless on all platforms. All conversions require explicit casts: `(isize) x`, `(i64) y`, etc. FC's default types (`i32` for integers, `i64` for `size_of` and slice `.len`) remain fixed-width — `isize`/`usize` are opt-in for C interop and embedded targets where matching the platform's native size types matters.
 
 ### Literals
 
@@ -1025,7 +1025,7 @@ let p = (i32*) (usize) raw_u64        // a u64 address reaches a pointer via usi
 
 **Identity casts** — casting a scalar value to its own type (e.g. `(i32) x` where `x` is already `i32`, or `(bool) b`) is a permitted no-op for any numeric, `bool`, `char`, or pointer type. Aggregate types (structs, unions, slices) cannot be cast at all, so they have no identity-cast form.
 
-**Bit reinterpretation** — inspecting the raw bits of a value (e.g. reading a `f32` as a `u32` to hash or serialize it) is a *different operation* from the value casts above, and has its own form: the built-in `bitcast(T, x)`. A cast like `(u32) f` converts the *value* (`1.0f32` → `1`); `bitcast(u32, f)` leaves the bytes untouched and reinterprets them (`1.0f32` → `0x3f800000`). See §bitcast.
+**Bit reinterpretation** — inspecting the raw bits of a value (e.g. reading a `f32` as a `u32` to hash or serialize it) is a *different operation* from the value casts above, and has its own form: the built-in `bit_cast(T, x)`. A cast like `(u32) f` converts the *value* (`1.0f32` → `1`); `bit_cast(u32, f)` leaves the bytes untouched and reinterprets them (`1.0f32` → `0x3f800000`). See §bit_cast.
 
 ### Unguarded blocks
 
@@ -1363,7 +1363,7 @@ The copy is one level deep, so each element is what the source hands out: a refe
 
 At the top level of a file, `let`, `let mut`, `struct`, `union`, `enum`, `module`, `import`, and `namespace` are **statements** — they are processed by the first compiler pass, have no type, and produce no value. Inside module bodies, the same applies to `let`, `let mut`, `struct`, `union`, `enum`, `module`, `import`, and `extern`.
 
-**Module-level** non-function `let` bindings must be initialized with **constant expressions** — literals, arithmetic on literals, casts of constants, `sizeof`, `alignof`, `default`, static type properties (`i32.min`, `f64.nan`, `isize.bits`, …), enum variants and `E.count`, struct literals with constant fields, slice literals (backed and raw-part forms) with constant elements, `some(...)` wrapping a constant, union variant constructors with constant payloads, and **functions** — the name of a static function, or a non-capturing lambda literal (§Static functions), so a table of functions is a constant. A module-level const-expr may also **reference other module-level const-expr `let` bindings by name**; references are resolved using FC's normal lookup rules (same module, imports, and parent modules), so forward and cross-module references are both fine as long as the target is itself a const-expr let. `let mut` targets and local bindings cannot be referenced. Value cycles (`let a = b`, `let b = a`) are rejected. Function calls, `alloc`, option unwrap (`!`), and string interpolation remain disallowed. This matches C's requirement that file-scope variable initializers be constant expressions; slice literals are lifted to a `static` backing array at file scope, and referenced const-exprs are folded into the initializer at compile time.
+**Module-level** non-function `let` bindings must be initialized with **constant expressions** — literals, arithmetic on literals, casts of constants, `size_of`, `align_of`, `default`, static type properties (`i32.min`, `f64.nan`, `isize.bits`, …), enum variants and `E.count`, struct literals with constant fields, slice literals (backed and raw-part forms) with constant elements, `some(...)` wrapping a constant, union variant constructors with constant payloads, and **functions** — the name of a static function, or a non-capturing lambda literal (§Static functions), so a table of functions is a constant. A module-level const-expr may also **reference other module-level const-expr `let` bindings by name**; references are resolved using FC's normal lookup rules (same module, imports, and parent modules), so forward and cross-module references are both fine as long as the target is itself a const-expr let. `let mut` targets and local bindings cannot be referenced. Value cycles (`let a = b`, `let b = a`) are rejected. Function calls, `alloc`, option unwrap (`!`), and string interpolation remain disallowed. This matches C's requirement that file-scope variable initializers be constant expressions; slice literals are lifted to a `static` backing array at file scope, and referenced const-exprs are folded into the initializer at compile time.
 
 #### Module constants are read-only
 
@@ -1496,7 +1496,7 @@ Shadowing a `let mut` binding with a `let` binding is a useful pattern for "free
 `_` is the one name that binds nothing, wherever a name is bound — a `let` or `let mut`, a parameter, a loop variable — just as it binds nothing in a pattern (§Wildcard patterns). Reading `_` is a compile error, and `_` may be bound any number of times in one scope, at file and module level too. Everything else about the binding is unchanged: a `let _` is checked like any `let`, and its initializer runs when that `let`'s would — in a block where it stands, at file level before `main` — and the value is dropped. It is also how a result is ignored as a binding (§Results cannot be silently ignored).
 
 ```fc
-let _ = sizeof(header)              // checked, and binds nothing
+let _ = size_of(header)             // checked, and binds nothing
 
 let pick = (_: i32, b: i32) -> b    // the first argument is not named
 
@@ -3069,7 +3069,7 @@ Exhaustiveness is *sound*, not advisory: `enum_of` (below) is the only way an in
 | `default(E)` | The zero variant. |
 | Arithmetic, bitwise, shifts, unary ops | Compile errors on enum operands — any operation that could produce a value outside the declared set would break the closedness that makes exhaustive matching sound. Cast out first: `(i32) e + 1`. |
 
-Enums participate in generics as type **arguments**: the universal tier (`==`, `default`, `sizeof`/`alignof`) works for any enum, and the built-in ordering constraint admits same-enum operands. The numeric and bitwise constraints do not — an instantiation that adds or masks type-variable operands rejects an enum argument, with the usual instantiation-chain diagnostic.
+Enums participate in generics as type **arguments**: the universal tier (`==`, `default`, `size_of`/`align_of`) works for any enum, and the built-in ordering constraint admits same-enum operands. The numeric and bitwise constraints do not — an instantiation that adds or masks type-variable operands rejects an enum argument, with the usual instantiation-chain diagnostic.
 
 ### `enum_of` — checked conversion in
 
@@ -3551,7 +3551,7 @@ Assignment is deterministic: fully-qualified declared names are sorted and numbe
 - `default(T!)` is `ok(default(T))` — the all-zeros bit pattern is `err == 0` with a zero-filled payload, so *default ≡ zero-filled memory* holds for results as for every FC type (`arena_alloc`, `= {0}`, and zero-filled slice literals of results all yield `ok(default(T))`). A result defaults to "successfully zero", mirroring C's zeroed-status heritage; an option defaults to "safely absent". The asymmetry is priced in, and it is *forced*, not chosen: `default` is in the universal generics tier (every type must support it), and defining `default(T!)` as some error value instead would break the default-is-zero-filled invariant — zero-filling is calloc-cheap precisely because fresh zeros *are* default values, and restoring consistency would inject a stamping loop into every zero-fill path whose type transitively contains a result. The residual risk is stated plainly: a result defaults to "falsely fine" where an option defaults to "safely absent"; exposure is limited to explicitly zero-filled aggregates (FC has no uninitialized bindings), where zeros-as-data is already the contract — matching C's own zeroed-status behavior rather than introducing a novel trap.
 - `==` works when `T` supports it: equal iff same variant, and (for `ok`) equal payloads; two `err`s are equal iff their codes are equal.
 - There is **no implicit widening through results**: `i32!` and `i64!` are distinct types; convert the payload explicitly (`ok((i64) n)`).
-- `T!` participates in generics as any concrete type does (monomorphized; the universal tier `==`/`default`/`sizeof` applies).
+- `T!` participates in generics as any concrete type does (monomorphized; the universal tier `==`/`default`/`size_of` applies).
 
 > **Transpilation**
 > Every result — including pointer payloads — transpiles to the same C struct; there is no sentinel specialization:
@@ -3719,7 +3719,7 @@ An element list may also state its length, before the elements, as an assertion:
 
 There is no partial-list initialization. If you want all elements to hold a specific non-zero value, use a loop.
 
-`T[N]`, with a length between the brackets, is never a literal head: it is the fixed-array type (§Fixed-Size Inline Arrays), which appears only as a struct field's type and as a `sizeof`/`alignof` operand. `T[N] { … }` is a compile error that names the two spellings above.
+`T[N]`, with a length between the brackets, is never a literal head: it is the fixed-array type (§Fixed-Size Inline Arrays), which appears only as a struct field's type and as a `size_of`/`align_of` operand. `T[N] { … }` is a compile error that names the two spellings above.
 
 A written `len` must be a compile-time constant — under `alloc` and `alloca` the zero-initialized form's `len` may instead be a runtime value (§Memory Management) — and it must not be negative: `u8[] { len = -4 }` and `u8[] { len = 1 - 5 }` are compile errors, whether the length is written concretely or reached through a const parameter (`u32[] { len = 'n - 4 }` is judged per instantiation). Zero is legal.
 
@@ -3769,7 +3769,7 @@ The payoff is on small targets. At `--len-repr 16` a slice is pointer + 2 bytes 
 
 The cost of the *default* `i64` representation on 32-bit and smaller targets is real but acceptable where a narrow representation isn't chosen. To remove the per-access **bounds check** in a tight inner loop while keeping the slice, wrap the hot region in an `unguarded` block (§Unguarded blocks). To additionally escape `i64` **index** arithmetic — iterating with a native-width counter — drop to raw pointer arithmetic or a raw allocation (`alloc(T, n)` yields a `T*`), which FC supports as an explicit escape hatch. The compiler may use narrower types internally in generated C where provably safe — for example, element-iteration counters in `for` transpilation run at the stored length width — but this is an implementation detail that does not affect FC semantics. (Range-form counters like `for i in 0..s.len` bind a user-visible `i64`; the compiler has the same as-if latitude to narrow the emitted counter when every use provably fits.)
 
-Because `.len` is stored narrower than its `i64` type under a narrow representation, taking its address is a compile error (`&s.len` — bind the value to a local instead); `.ptr`'s address is fine. `sizeof` a slice type reflects the chosen representation, as it already does pointer width.
+Because `.len` is stored narrower than its `i64` type under a narrow representation, taking its address is a compile error (`&s.len` — bind the value to a local instead); `.ptr`'s address is fine. `size_of` a slice type reflects the chosen representation, as it already does pointer width.
 
 Where the generated C must narrow an `i64` length or size to a platform-width type (`size_t` for `malloc`/`memcpy`/etc., `int` for `printf` widths), the emitter routes the cast through `fc_to_size` / `fc_to_int` helpers rather than a plain C cast. The helpers assert that the value fits in the target type before narrowing. On 64-bit hosts the assert is trivially true and compiles to a no-op; on 32-bit and smaller hosts it catches the case where user-derived length math exceeds `SIZE_MAX` or `INT_MAX` before silent truncation corrupts memory. Under `-DNDEBUG` the assertions are elided and the helpers reduce to plain casts. The construction-site capacity guards above are different: they are semantics-bearing (like bounds checks) and are never elided.
 
@@ -3954,69 +3954,69 @@ module m =
 ### Restrictions
 
 - `N` must be a positive compile-time constant: an integer literal or a constant expression, including one over const parameters in a generic definition (§Const Parameters).
-- `T[N]` is valid only in struct field declarations (including extern structs) and as a `sizeof`/`alignof` operand. It cannot appear as a function parameter type, return type, binding type, or cast target.
+- `T[N]` is valid only in struct field declarations (including extern structs) and as a `size_of`/`align_of` operand. It cannot appear as a function parameter type, return type, binding type, or cast target.
 - A fixed array must be the **outermost** type of the field it declares: `T[N]` cannot be the element, pointee, or payload of another type constructor. `u8[2][3]`, `u8[2][]`, `u8[2]*`, `u8[2]?` and `u8[2]!` are all compile errors. The element type is unrestricted, so a fixed array *of* a composite (`i32[][3]`, `i32*[2]`, `i32?[2]`) is fine — it is the fixed array that may not be nested, not the element that must be scalar. For a multi-dimensional buffer, declare the inner array as its own struct and make a fixed array of that.
 - `&s.data` is a compile error — use `s.data.ptr` for the raw pointer.
 
-### sizeof
+### size_of
 
-`sizeof(T[N])` returns `N * sizeof(T)` as `i64`. A struct containing inline arrays includes them in its size:
+`size_of(T[N])` returns `N * size_of(T)` as `i64`. A struct containing inline arrays includes them in its size:
 
 ```fc
-sizeof(i32[4])     // 16
-sizeof(packet)       // >= 257 (256 bytes of data + 4 bytes of len, plus padding)
+size_of(i32[4])     // 16
+size_of(packet)     // >= 257 (256 bytes of data + 4 bytes of len, plus padding)
 ```
 
-### alignof
+### align_of
 
-`alignof(T)` returns the alignment requirement of type `T` in bytes as `i64`. Like `sizeof`, it is a constant expression and works with type variables in generic functions.
+`align_of(T)` returns the alignment requirement of type `T` in bytes as `i64`. Like `size_of`, it is a constant expression and works with type variables in generic functions.
 
 ```fc
-alignof(i8)        // 1
-alignof(i32)       // 4 (on most platforms)
-alignof(i64)       // 8 (on most platforms)
+align_of(i8)        // 1
+align_of(i32)       // 4 (on most platforms)
+align_of(i64)       // 8 (on most platforms)
 ```
 
-For fixed arrays, `alignof(T[N])` returns the alignment of the element type `T`, not the array — matching C11 semantics.
+For fixed arrays, `align_of(T[N])` returns the alignment of the element type `T`, not the array — matching C11 semantics.
 
 ```fc
-alignof(i32[4])    // same as alignof(i32)
+align_of(i32[4])    // same as align_of(i32)
 ```
 
-In generic functions, `alignof('a)` is resolved at monomorphization time:
+In generic functions, `align_of('a)` is resolved at monomorphization time:
 
 ```fc
-let get_align = <'a>() -> alignof('a)
+let get_align = <'a>() -> align_of('a)
 get_align<i32>()   // 4
 get_align<i64>()   // 8
 ```
 
 Transpiles to `(i64_t) _Alignof(...)` in C11.
 
-### bitcast
+### bit_cast
 
-`bitcast(T, x)` reinterprets the raw bytes of `x` as type `T`, changing no bits. It is the tool for crossing the integer/float boundary at the bit level — hashing a float, serializing one deterministically, or picking apart its sign/exponent/mantissa — where the value-preserving cast `(T) x` is the wrong operation:
+`bit_cast(T, x)` reinterprets the raw bytes of `x` as type `T`, changing no bits. It is the tool for crossing the integer/float boundary at the bit level — hashing a float, serializing one deterministically, or picking apart its sign/exponent/mantissa — where the value-preserving cast `(T) x` is the wrong operation:
 
 ```fc
 let f = 1.0f32
-let bits = bitcast(u32, f)     // 0x3f800000 — the IEEE-754 bit pattern
+let bits = bit_cast(u32, f)     // 0x3f800000 — the IEEE-754 bit pattern
 let g    = (u32) f             // 1          — the value, converted
-let back = bitcast(f32, bits)  // 1.0f32     — round-trips exactly
+let back = bit_cast(f32, bits)  // 1.0f32     — round-trips exactly
 ```
 
 **Both types must be equal-size fixed-width scalars** — a fixed-width integer (`i8`…`i64`, `u8`…`u64`), a float (`f32`, `f64`), or `char`. A size mismatch is a **compile error**, not a runtime check:
 
 ```fc
-let x = bitcast(u32, some_f64)   // compile error: u32 is 4 bytes, f64 is 8
+let x = bit_cast(u32, some_f64)   // compile error: u32 is 4 bytes, f64 is 8
 ```
 
-Two kinds are deliberately excluded. `isize`/`usize` have target-defined width, so `bitcast(usize, f64)` would be size-valid on a 64-bit target and invalid on a 32-bit one — FC never lets a size match depend on a guessed target width (the same reason pointer↔integer casts route through `usize`/`isize`). And `bool` is excluded because a byte other than `0`/`1` is not a valid `bool`, so bitcasting *to* `bool` could fabricate an invalid value; every accepted type has the property that **all** bit patterns of its width denote a valid value.
+Two kinds are deliberately excluded. `isize`/`usize` have target-defined width, so `bit_cast(usize, f64)` would be size-valid on a 64-bit target and invalid on a 32-bit one — FC never lets a size match depend on a guessed target width (the same reason pointer↔integer casts route through `usize`/`isize`). And `bool` is excluded because a byte other than `0`/`1` is not a valid `bool`, so bitcasting *to* `bool` could fabricate an invalid value; every accepted type has the property that **all** bit patterns of its width denote a valid value.
 
-That property is what makes `bitcast` **statically total**: once the sizes match, every source bit pattern maps to a defined result (reinterpreting a `u32` as `f32` may produce a NaN or infinity — that is fine, not a trap). There is therefore no runtime failure mode and **no `checked`/`unguarded` variant** — the only way a `bitcast` can fail is the static size/type check. This is precisely what distinguishes it from the value cast `(u32) f`, whose float→int conversion *does* carry a saturation guard.
+That property is what makes `bit_cast` **statically total**: once the sizes match, every source bit pattern maps to a defined result (reinterpreting a `u32` as `f32` may produce a NaN or infinity — that is fine, not a trap). There is therefore no runtime failure mode and **no `checked`/`unguarded` variant** — the only way a `bit_cast` can fail is the static size/type check. This is precisely what distinguishes it from the value cast `(u32) f`, whose float→int conversion *does* carry a saturation guard.
 
 It lowers to a C11 union type-pun, which compilers fold to a plain register move — genuinely zero-cost, and **defined** (unlike a `*(u32*)&f` pointer-cast, which is a strict-aliasing violation that an optimizing compiler may miscompile).
 
-**Aggregates are not supported** — `bitcast` operates only on scalars. A struct or fixed array can carry padding whose bytes are indeterminate, and a whole-value reinterpretation would fold that padding into the result. The uses that motivate an aggregate reinterpretation are already covered without one: overlay a struct on a byte buffer with a pointer cast (`(header*) buf.ptr`), and pack a small struct into an integer with explicit shifts (which are also endianness-explicit):
+**Aggregates are not supported** — `bit_cast` operates only on scalars. A struct or fixed array can carry padding whose bytes are indeterminate, and a whole-value reinterpretation would fold that padding into the result. The uses that motivate an aggregate reinterpretation are already covered without one: overlay a struct on a byte buffer with a pointer cast (`(header*) buf.ptr`), and pack a small struct into an integer with explicit shifts (which are also endianness-explicit):
 
 ```fc
 let packed = (u32) c.r | ((u32) c.g << 8) | ((u32) c.b << 16) | ((u32) c.a << 24)
@@ -4312,7 +4312,7 @@ let map_fst = (p: pair<'a, 'b>, f: ('a) -> 'c) ->
     pair { first = f(p.first), second = p.second }
 ```
 
-**A generic type name is never a type on its own.** Wherever a type is written — a struct field, a parameter annotation, a slice-literal element type, the operand of `default`/`sizeof`/`alloc` — a generic name must carry its type arguments. The bare name has unbound type variables and therefore no layout:
+**A generic type name is never a type on its own.** Wherever a type is written — a struct field, a parameter annotation, a slice-literal element type, the operand of `default`/`size_of`/`alloc` — a generic name must carry its type arguments. The bare name has unbound type variables and therefore no layout:
 
 ```fc
 struct outer =
@@ -4336,11 +4336,11 @@ module box =
     let map = (b: box<'a>, f: ('a) -> 'b) -> box { value = f(b.value) }
 ```
 
-Built-in operators `default(T)` and `sizeof(T)`, as well as static module member access, follow the same monomorphization rules as operators — they are valid on type variables in a generic body and checked against the concrete type at each call site:
+Built-in operators `default(T)` and `size_of(T)`, as well as static module member access, follow the same monomorphization rules as operators — they are valid on type variables in a generic body and checked against the concrete type at each call site:
 
 ```fc
 let make_default = (x: 'a) -> default('a)     // ok — checked at call site
-let size_of_val  = (x: 'a) -> sizeof('a)       // ok — checked at call site
+let size_of_val  = (x: 'a) -> size_of('a)      // ok — checked at call site
 let get_min      = (x: 'a) -> 'a.min           // ok — valid if concrete type has .min
 let make_none    = (x: 'a) -> default('a?)     // ok — produces 'a? with no value
 ```
@@ -4527,7 +4527,7 @@ The error message identifies the call site and the substitution: something like 
 The following operations are valid on type variables within a generic body, with validation deferred to monomorphization:
 
 - **Operators**: arithmetic (`+`, `-`, `*`, `/`, `%`), comparison (`==`, `!=`, `<`, `>`, `<=`, `>=`), bitwise (`&`, `|`, `^`, `~`, `<<`, `>>`)
-- **Built-in type operators**: `default('a)`, `sizeof('a)`
+- **Built-in type operators**: `default('a)`, `size_of('a)`
 - **Built-in static type properties**: `'a.min`, `'a.max`, `'a.bits`, `'a.nan`, `'a.inf`, `'a.neg_inf`, `'a.epsilon`
 
 **Result types.** A generic body gives each operation its type before any instantiation: a comparison is `bool`, and any other operator on a type variable has the type variable's type. An instantiation is accepted only if the same operation on the concrete types has that type too (§Errors at monomorphization). Mixing a type-variable operand with an operand of another type therefore works only where no widening happens:
@@ -5064,14 +5064,14 @@ let main = (args: str[]) ->
     let p = geometry.point { x = 3, y = 4 }      // struct literal
     let d = geometry.manhattan(p)                   // function call
     let p2 = geometry.transforms.scale(p, 10)      // nested module
-    let size = sizeof(geometry.point)               // type context
+    let size = size_of(geometry.point)               // type context
 ```
 
 Dot notation works for all modules visible in the current scope — same-namespace modules, imported modules, and modules in the import chain. Cross-namespace modules must be imported first; dot notation then accesses their members.
 
 **Forward references** — within a module, declarations can reference each other regardless of source order. When a reference targets a declaration whose type has not yet been determined, the compiler performs on-demand type checking — pausing the current declaration to resolve the referenced one first. This works across all scope levels: siblings in the same module, ancestor module bindings (parent chain), imported bindings, and global declarations. Circular type dependencies (where A's type depends on B's type which depends on A's type) are detected and reported as errors. Note that mutual *calls* between functions are not circular type dependencies — function signatures are determined from their parameters, so mutual recursion is valid.
 
-**Circular references** between modules are not allowed. A top-level module references another when anything written inside it, at any depth, names something declared inside the other: a value or function (qualified, or imported and used bare), a type written in an annotation, field, variant payload, type argument, cast, `sizeof` or literal, or the module named in an import. If A references B, B may not reference A, directly or through other modules; the compiler reports such a cycle with the location of each reference in it. Nested modules are part of their top-level module, so they may refer to one another and to their parent freely. A binding that merely shares a module's name is not a reference to that module. Types that refer to each other, even through pointers, must therefore be declared in the same top-level module.
+**Circular references** between modules are not allowed. A top-level module references another when anything written inside it, at any depth, names something declared inside the other: a value or function (qualified, or imported and used bare), a type written in an annotation, field, variant payload, type argument, cast, `size_of` or literal, or the module named in an import. If A references B, B may not reference A, directly or through other modules; the compiler reports such a cycle with the location of each reference in it. Nested modules are part of their top-level module, so they may refer to one another and to their parent freely. A binding that merely shares a module's name is not a reference to that module. Types that refer to each other, even through pointers, must therefore be declared in the same top-level module.
 
 ### Type-associated modules
 
@@ -5438,8 +5438,8 @@ Five built-in compile-time operators handle memory and runtime checking operatio
 | `alloc(lambda)` | Heap closure: copy a capturing lambda's context to the heap, returning `F?` where `F` is the lambda's function type. The result may outlive its creator; `free(f)` releases the context. Accepts a capturing lambda literal or an immutable `let` bound directly to one. See §Closures & Capture. |
 | `free(ptr)` | Free a heap-allocated pointer, slice, or heap closure. When passed a slice, compiler emits `free(slice.ptr)`; when passed a function value, `free(f.ctx)`. |
 | `default(T)` | Produce the default (zero-initialized) value of type `T` on the stack. |
-| `sizeof(T)` | Return the size in bytes of type `T` as an `i64`. |
-| `alignof(T)` | Return the alignment in bytes of type `T` as an `i64`. For fixed arrays `T[N]`, returns alignment of element type `T`. |
+| `size_of(T)` | Return the size in bytes of type `T` as an `i64`. |
+| `align_of(T)` | Return the alignment in bytes of type `T` as an `i64`. For fixed arrays `T[N]`, returns alignment of element type `T`. |
 | `assert(cond)` | Check that `cond` (a `bool` expression) is true at runtime. If false, prints a diagnostic message to stderr and calls `abort()`. |
 | `assert(cond, msg)` | Same as `assert(cond)`, but additionally includes the string `msg` (type `str`) in the diagnostic output. |
 
@@ -5471,8 +5471,8 @@ let b = default(bool)      // false
 let s = default(str)       // empty slice — { ptr = null, len = 0 }
 let p = default(point)     // point { x = 0.0, y = 0.0 }
 let o = default(i32?)    // i32? with no value
-let n = sizeof(i32)      // 4 — i64
-let a = alignof(i64)     // 8 — i64 (on most platforms)
+let n = size_of(i32)      // 4 — i64
+let a = align_of(i64)     // 8 — i64 (on most platforms)
 ```
 
 Default values by type category:
@@ -5728,7 +5728,7 @@ free(buf)                        // free a heap-allocated slice — compiler emi
 | `alloc(c"...%d{x}...")` | `cstr?` | Interpolated cstr written directly to heap |
 | `alloc(struct { fields })` | `T*?` | Heap struct initialized from literal |
 | `alloc(union.variant(val))` | `T*?` | Heap union initialized from variant |
-| `alloc(slice_expr)` | `T[]?` | **Deep-copy** — allocates `len * sizeof(elem)` and copies data |
+| `alloc(slice_expr)` | `T[]?` | **Deep-copy** — allocates `len * size_of(elem)` and copies data |
 
 `alloc(expr)` accepts: string/cstr literals, interpolated strings (str and cstr), slice literals (`T[] { ... }`), struct literals, union variant constructors, and slice expressions. `alloc(T[N])` is not a form: `T[N]` is the fixed-array type, and a slice is allocated from a slice literal. For runtime-sized allocation, the zero-initialized form's `len` may be any integer expression (`alloc(T[] { len = n })`); an element list's `len` assertion must still be a compile-time constant. Other expressions — scalars, bare pointer variables, and other non-literal forms — are a compile error. The error message directs users to `alloc(T)` for uninitialized heap allocation. This restriction prevents accidental pointer-to-pointer semantics and makes alloc intent explicit.
 
@@ -6029,7 +6029,7 @@ import timespec from t
 let ts = timespec { tv_sec = 42, tv_nsec = 0 }     // struct literal
 let s = ts.tv_sec                                    // field access
 let mut ts2 = default(timespec)                      // zero initialization
-let size = sizeof(timespec)                          // size query
+let size = size_of(timespec)                          // size query
 let eq = ts == ts2                                   // structural equality
 match ts with                                        // pattern matching
 | { tv_sec = s } -> use(s)
@@ -6070,10 +6070,10 @@ module proto from "my_proto.h" =
         flags: u8
 
 let h = proto.tcp_header { src_port = 80u16, seq = 1u32, ... }
-let n = sizeof(proto.tcp_header)            // 13, not 16
+let n = size_of(proto.tcp_header)            // 13, not 16
 ```
 
-All extern struct features work transparently against a packed C type: construction, field read/write, `default`, `sizeof`, structural equality, by-value and `T*` parameter passing, nesting inside other extern structs.
+All extern struct features work transparently against a packed C type: construction, field read/write, `default`, `size_of`, structural equality, by-value and `T*` parameter passing, nesting inside other extern structs.
 
 **The one restriction** — you cannot take the address of a field with `&h.field`. Doing so generates a pointer that may not be naturally aligned, which gcc and clang reject under `-Waddress-of-packed-member`. Since FC compiles generated C with `-Werror`, this becomes a build failure.
 
@@ -6153,7 +6153,7 @@ module sdl from "SDL2/SDL.h" =
         motion: sdl_mouse_motion_event
 ```
 
-**Usage** — extern unions support field access, literals, default, sizeof, address-of, and equality:
+**Usage** — extern unions support field access, literals, default, size_of, address-of, and equality:
 
 ```fc
 import sdl_event from sdl
@@ -6161,7 +6161,7 @@ import sdl_event from sdl
 let mut event = default(sdl_event)
 event.type = 42u32                             // field mutation
 let v = int_or_float { i = 99 }               // literal
-let size = sizeof(sdl_event)                   // size query
+let size = size_of(sdl_event)                   // size query
 let eq = v == default(int_or_float)            // byte-level equality (memcmp)
 ```
 
@@ -6178,7 +6178,7 @@ let eq = v == default(int_or_float)            // byte-level equality (memcmp)
 
 ### Reserved identifiers and `extern as`
 
-FC reserves `alloc`, `free`, `sizeof`, `alignof`, `default`, and `assert` as built-in operator names — they cannot be used as user-defined binding names anywhere in FC code. This creates a conflict when importing C functions that share these names. `free` is the most common case.
+FC reserves `alloc`, `free`, `size_of`, `align_of`, `default`, and `assert` as built-in operator names — they cannot be used as user-defined binding names anywhere in FC code. This creates a conflict when importing C functions that share these names. `free` is the most common case.
 
 The `extern as` form resolves this by binding the C function under a different name in the FC module:
 
@@ -6204,7 +6204,7 @@ In practice, `extern free as c_free` is essentially never needed. FC's built-in 
 let free_fn = (ptr: any*) -> free(ptr)   // (any*) -> void — static: addressable, passable to C
 ```
 
-The `extern as` form is shown here for completeness and is more relevant when a C library has a function named `alloc`, `sizeof`, or `default`.
+The `extern as` form is shown here for completeness and is more relevant when a C library has a function named `alloc`, `size_of`, or `default`.
 
 ### Extern functions are values
 
@@ -6453,17 +6453,17 @@ let main = (args: str[]) ->
     let mut nums = i32[] { 5, 2, 8, 1, 9 }
 
     // Pass a named function — trampoline bridges FC's (a, b, _ctx) to C's (a, b)
-    libc.qsort(nums.ptr, 5usize, (usize) sizeof(i32), int_compare)
+    libc.qsort(nums.ptr, 5usize, (usize) size_of(i32), int_compare)
 
     // Pass a non-capturing lambda directly — same trampoline mechanism
-    libc.qsort(nums.ptr, 5usize, (usize) sizeof(i32),
+    libc.qsort(nums.ptr, 5usize, (usize) size_of(i32),
         (a: const any*, b: const any*) ->
             *((const i32*) b) - *((const i32*) a))
 
     // Or name it with a `let` first — the binding stands for the literal
     let by_last_digit = (a: const any*, b: const any*) ->
         *((const i32*) a) % 10 - *((const i32*) b) % 10
-    libc.qsort(nums.ptr, 5usize, (usize) sizeof(i32), by_last_digit)
+    libc.qsort(nums.ptr, 5usize, (usize) size_of(i32), by_last_digit)
 ```
 
 **What can be passed to extern function parameters:**
@@ -6766,7 +6766,7 @@ hljs.registerLanguage('fc', function(hljs) {
       },
       {
         className: 'keyword',
-        begin: '\\b(let|mut|const|struct|union|enum|error|module|namespace|import|from|as|extern|private|define|match|with|when|if|then|else|for|in|loop|do|break|continue|return|defer|ignore|guarded|unguarded|checked|unchecked|default|some|ok|err|alloc|alloca|free|sizeof|alignof|assert|static_assert|error_name|enum_of|bitcast|atomic_load_acquire|atomic_store_release)\\b'
+        begin: '\\b(let|mut|const|struct|union|enum|error|module|namespace|import|from|as|extern|private|define|match|with|when|if|then|else|for|in|loop|do|break|continue|return|defer|ignore|guarded|unguarded|checked|unchecked|default|some|ok|err|alloc|alloca|free|size_of|align_of|assert|static_assert|error_name|enum_of|bit_cast|atomic_load_acquire|atomic_store_release)\\b'
       },
       { className: 'literal', begin: '\\b(true|false|none|void)\\b' }
     ]

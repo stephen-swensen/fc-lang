@@ -1,0 +1,7 @@
+let main = (args: str[]) ->
+    let a = size_of(i8)
+    let b = size_of(i32)
+    let c = size_of(i64)
+    let d = size_of(bool)
+    assert((i32) (a + b + c + d) == 14)
+    0

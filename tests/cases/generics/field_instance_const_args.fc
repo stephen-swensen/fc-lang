@@ -32,8 +32,8 @@ struct sized =
 let main = (args: str[]) ->
     let mut h = default(holder)
     h.nested.v.v[6] = 9u8
-    assert(sizeof(holder) == 12 + 6 + 7 + 12)
-    assert(sizeof(cfg.local) == 6)
-    assert(sizeof(early) == 16)
-    assert(sizeof(sized<3>) == 9)
+    assert(size_of(holder) == 12 + 6 + 7 + 12)
+    assert(size_of(cfg.local) == 6)
+    assert(size_of(early) == 16)
+    assert(size_of(sized<3>) == 9)
     (i32)h.nested.v.v[6]

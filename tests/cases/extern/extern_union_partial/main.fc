@@ -12,9 +12,9 @@ module u from "test_union.h" =
         // b, c, raw are NOT declared
 
 let main = (args: str[]) ->
-    // sizeof should reflect the real C union size, not just declared fields
+    // size_of should reflect the real C union size, not just declared fields
     // The C union has a u8_t[16] member so it's at least 16 bytes
-    let sz = sizeof(u.big_union)
+    let sz = size_of(u.big_union)
     assert(sz >= 16)
 
     // Use the declared fields normally

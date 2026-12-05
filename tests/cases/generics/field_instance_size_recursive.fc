@@ -18,6 +18,6 @@ struct odd =
 let main = (args: str[]) ->
     let l = default(list<3>)
     let e = default(even<2>)
-    assert(sizeof(cbox<3>) == 3)
-    assert(sizeof(cbox<4>) == 4)
+    assert(size_of(cbox<3>) == 3)
+    assert(size_of(cbox<4>) == 4)
     0

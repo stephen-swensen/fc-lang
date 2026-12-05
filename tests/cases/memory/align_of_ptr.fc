@@ -1,0 +1,11 @@
+let main = (args: str[]) ->
+    let ap = align_of(i32*)
+    // pointer alignment is platform-dependent but at least 4
+    assert(ap >= 4i64)
+
+    // all pointer types have the same alignment
+    assert(align_of(i8*) == align_of(i64*))
+    assert(align_of(i32*) == align_of(bool*))
+    assert(align_of(i32*) == align_of(any*))
+
+    0

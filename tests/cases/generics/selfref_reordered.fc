@@ -21,7 +21,7 @@ struct cols =
     w: u8['c]
     rows: rows<'r, 'c>*?
 
-let alt = (a: 'a, b: 'b, k: i32) -> if k <= 0 then sizeof('a) else alt(b, a, k - 1)
+let alt = (a: 'a, b: 'b, k: i32) -> if k <= 0 then size_of('a) else alt(b, a, k - 1)
 
 let dims = <'r, 'c>(k: i32) -> if k <= 0 then 'r * 10 + 'c else dims<'c, 'r>(k - 1)
 

@@ -13,5 +13,5 @@ let main = (args: str[]) ->
     assert(b.data.len == 8)
     assert(b.tail.len == 3)
     assert((i32) b.data[7] == 42)
-    assert((i32) sizeof(u8[4 * 2]) == 8)
+    assert((i32) size_of(u8[4 * 2]) == 8)
     b.tag

@@ -6,6 +6,6 @@ struct cbox =
 struct s =
     d: cbox<'n - 3>
 
-let size = <'n>() -> (i32)sizeof(s<'n>)
+let size = <'n>() -> (i32)size_of(s<'n>)
 
 let main = (args: str[]) -> size<3>()

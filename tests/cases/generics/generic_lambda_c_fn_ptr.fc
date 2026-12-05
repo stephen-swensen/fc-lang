@@ -13,9 +13,9 @@ let pick_let = (n: 'a) ->
 
 // A generic sort whose comparator is a lambda in the generic body.
 let sort_by_size = (xs: 'a[]) ->
-    let cmp = (a: const any*, b: const any*) -> (i32) sizeof('a) - (i32) sizeof('a)
-    libc.qsort((any*) xs.ptr, (usize) xs.len, (usize) sizeof('a), cmp)
-    libc.qsort((any*) xs.ptr, (usize) xs.len, (usize) sizeof('a),
+    let cmp = (a: const any*, b: const any*) -> (i32) size_of('a) - (i32) size_of('a)
+    libc.qsort((any*) xs.ptr, (usize) xs.len, (usize) size_of('a), cmp)
+    libc.qsort((any*) xs.ptr, (usize) xs.len, (usize) size_of('a),
         (a: const any*, b: const any*) -> 0)
 
 let main = (args: str[]) ->

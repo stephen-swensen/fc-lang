@@ -1,4 +1,4 @@
 // A top-level `let _` declares nothing, but its initializer is still checked.
-let _ = sizeof(later)
+let _ = size_of(later)
 
 let main = (args: str[]) -> 0

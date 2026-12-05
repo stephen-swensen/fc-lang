@@ -10,11 +10,11 @@ let main = (args: str[]) ->
     assert(log_code(disk.full) == disk.full)
     assert(log_code(7) == 7)
 
-    // cast form and default/sizeof
+    // cast form and default/size_of
     let c = (error) 5
     assert(c == 5)
     assert(default(error) == 0)
-    assert(sizeof(error) == 4)
+    assert(size_of(error) == 4)
 
     // slice of error codes
     let codes = error[]{ disk.full, 9 }

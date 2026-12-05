@@ -3,7 +3,7 @@
 struct cbox =
     v: u8['n]
 
-let g = <'n>() -> sizeof(cbox<'n>)
+let g = <'n>() -> size_of(cbox<'n>)
 let f = <'n>() -> g<100 / ('n - 5)>()
 
 let main = (args: str[]) ->

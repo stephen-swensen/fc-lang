@@ -57,9 +57,9 @@ typedef enum {
     TOK_ALLOC,
     TOK_ALLOCA,
     TOK_FREE,
-    TOK_SIZEOF,
-    TOK_ALIGNOF,
-    TOK_BITCAST,
+    TOK_SIZE_OF,
+    TOK_ALIGN_OF,
+    TOK_BIT_CAST,
     TOK_ENUM_OF,        /* enum_of(E, x): checked integer-to-enum conversion, yields E? */
     TOK_DEFAULT,
     TOK_CONST,

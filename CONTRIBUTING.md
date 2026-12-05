@@ -207,7 +207,7 @@ one thing at a time.
 
 ### Adding a built-in
 
-A keyword-shaped built-in (`sizeof`, `alloc`, `static_assert`, an atomic
+A keyword-shaped built-in (`size_of`, `alloc`, `static_assert`, an atomic
 operation, ...) touches these places:
 
 1. `token.h` (the token kind), `lexer.c` (its `KW` entry) and `token.c`

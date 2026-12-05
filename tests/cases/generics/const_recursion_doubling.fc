@@ -5,7 +5,7 @@ struct cbox =
     v: u8['n]
 
 let grow = <'n>(k: i32) ->
-    if k <= 0 then sizeof(cbox<('n & 7) + 1>) else grow<'n * 2>(k - 1)
+    if k <= 0 then size_of(cbox<('n & 7) + 1>) else grow<'n * 2>(k - 1)
 
 let main = (args: str[]) ->
     assert(grow<1>(2) == 5)

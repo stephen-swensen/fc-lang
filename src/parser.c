@@ -15,7 +15,7 @@ typedef struct Parser {
     InternTable *intern;
     const char *filename;   /* source filename for SrcLoc */
     bool allow_fixed_array; /* the type being parsed may be a fixed array T[N]: a struct
-                               field type or a sizeof/alignof operand */
+                               field type or a size_of/align_of operand */
     bool in_const_expr;     /* true inside a const-expression slot (a generic <...> argument or a
                                fixed-array size), including a parenthesized part, which accepts
                                any expression. Const expressions evaluate in the i64 domain, so
@@ -551,7 +551,7 @@ static Expr *parse_prefix(Parser *p);
 static bool starts_const_atom(TokenKind k) {
     switch (k) {
     case TOK_INT_LIT: case TOK_TYPE_VAR: case TOK_IDENT: case TOK_MINUS:
-    case TOK_LPAREN: case TOK_SIZEOF: case TOK_ALIGNOF:
+    case TOK_LPAREN: case TOK_SIZE_OF: case TOK_ALIGN_OF:
         return true;
     default:
         return false;
@@ -572,7 +572,7 @@ static bool is_type_arg_token(TokenKind k) {
     case TOK_ARROW:
     case TOK_CONST:
     case TOK_INT_LIT: case TOK_MINUS:   /* const generic argument: wide<256>, wide<-1> */
-    case TOK_SIZEOF: case TOK_ALIGNOF:  /* rejected in pass2 with the reason */
+    case TOK_SIZE_OF: case TOK_ALIGN_OF:  /* rejected in pass2 with the reason */
     case TOK_PLUS: case TOK_SLASH: case TOK_PERCENT:  /* bare const arithmetic: wide<'n * 2> */
         return true;
     default:
@@ -1193,8 +1193,8 @@ static Expr *parse_const_atom(Parser *p) {
         expect(p, TOK_RPAREN);
         return e;
     }
-    case TOK_SIZEOF:
-    case TOK_ALIGNOF:
+    case TOK_SIZE_OF:
+    case TOK_ALIGN_OF:
         /* Parsed whole so pass2 can reject it with the reason (the C compiler
          * decides a type's size), instead of the argument list falling apart
          * into a comparison. */
@@ -1289,8 +1289,8 @@ static Type *parse_type_arg(Parser *p) {
     switch (t->kind) {
     case TOK_INT_LIT:
     case TOK_MINUS:
-    case TOK_SIZEOF:
-    case TOK_ALIGNOF:
+    case TOK_SIZE_OF:
+    case TOK_ALIGN_OF:
         is_const_expr = true;
         break;
     case TOK_TYPE_VAR:
@@ -2545,7 +2545,7 @@ static Expr *parse_prefix(Parser *p) {
 
     case TOK_ERR: {
         /* err(T, code): T is the ok-payload type (the result is T!) and code
-         * is the i32 error code. Type-anchored like none(T) and bitcast(T, x),
+         * is the i32 error code. Type-anchored like none(T) and bit_cast(T, x),
          * since directional inference cannot find the payload type from the
          * code alone. A bare `err` is rejected like a bare `none`. */
         advance_p(p);
@@ -2628,13 +2628,13 @@ static Expr *parse_prefix(Parser *p) {
         return alloc_expr(p, EXPR_VOID_LIT, loc);
     }
 
-    case TOK_SIZEOF: {
+    case TOK_SIZE_OF: {
         advance_p(p);
         expect(p, TOK_LPAREN);
         Type *ty = parse_type_allowing_fixed_array(p);
         expect(p, TOK_RPAREN);
-        Expr *e = alloc_expr(p, EXPR_SIZEOF, loc);
-        e->sizeof_expr.target = ty;
+        Expr *e = alloc_expr(p, EXPR_SIZE_OF, loc);
+        e->size_of_expr.target = ty;
         return e;
     }
 
@@ -2663,18 +2663,18 @@ static Expr *parse_prefix(Parser *p) {
         return alloc_expr_error(p, loc);
     }
 
-    case TOK_ALIGNOF: {
+    case TOK_ALIGN_OF: {
         advance_p(p);
         expect(p, TOK_LPAREN);
         Type *ty = parse_type_allowing_fixed_array(p);
         expect(p, TOK_RPAREN);
-        Expr *e = alloc_expr(p, EXPR_ALIGNOF, loc);
-        e->alignof_expr.target = ty;
+        Expr *e = alloc_expr(p, EXPR_ALIGN_OF, loc);
+        e->align_of_expr.target = ty;
         return e;
     }
 
-    case TOK_BITCAST: {
-        /* bitcast(T, x): a type argument (like sizeof) plus a value (like the
+    case TOK_BIT_CAST: {
+        /* bit_cast(T, x): a type argument (like size_of) plus a value (like the
          * second arg of atomic_store). Reinterprets x's bytes as T. */
         advance_p(p);
         expect(p, TOK_LPAREN);
@@ -2682,14 +2682,14 @@ static Expr *parse_prefix(Parser *p) {
         expect(p, TOK_COMMA);
         Expr *operand = parse_bracketed_expr(p, PREC_NONE + 1);
         expect(p, TOK_RPAREN);
-        Expr *e = alloc_expr(p, EXPR_BITCAST, loc);
-        e->bitcast_expr.target = ty;
-        e->bitcast_expr.operand = operand;
+        Expr *e = alloc_expr(p, EXPR_BIT_CAST, loc);
+        e->bit_cast_expr.target = ty;
+        e->bit_cast_expr.operand = operand;
         return e;
     }
 
     case TOK_ENUM_OF: {
-        /* enum_of(E, x): a type argument plus a value, like bitcast. The
+        /* enum_of(E, x): a type argument plus a value, like bit_cast. The
          * membership-checked integer-to-enum conversion; yields E?. */
         advance_p(p);
         expect(p, TOK_LPAREN);
@@ -3096,7 +3096,7 @@ static Expr *parse_expr(Parser *p, Prec min_prec) {
         /* A generic call name<T,...>(args) is a call, so its '<' binds at
          * call precedence, not comparison precedence. Otherwise the callee
          * would be taken as the operand of a tighter-binding operator on its
-         * left (`1 + size_of<i32>()`, `!is_big<i32>()`) and the '<' would
+         * left (`1 + bytes_of<i32>()`, `!is_big<i32>()`) and the '<' would
          * never be reached with the bare name as `left`. */
         if (t->kind == TOK_LT &&
             (left->kind == EXPR_IDENT || left->kind == EXPR_FIELD) &&
@@ -4460,7 +4460,7 @@ static Decl *parse_extern_decl(Parser *p) {
     }
     /* Nothing under the reserved emission root, alias or not. */
     bool in_reserved_root = extern_c_name_in_reserved_root(loc, name);
-    /* A reserved-identifier C name (free, default, sizeof, ...) is accepted only
+    /* A reserved-identifier C name (free, default, size_of, ...) is accepted only
      * with an alias: the bare name is a keyword in FC and would be unreferenceable.
      * Require `extern <name> as <ident>: ...` in that case. */
     if (!alias && name_tok->kind != TOK_IDENT) {

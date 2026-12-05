@@ -10,29 +10,29 @@ union maybe =
     | just('a)
     | nothing
 
-let size_of = <'a>() -> sizeof('a)
-let is_wide = <'a>() -> sizeof('a) >= 8i64
+let bytes_of = <'a>() -> size_of('a)
+let is_wide = <'a>() -> size_of('a) >= 8i64
 
 let main = (args: str[]) ->
     // comparison RHS (the original repro)
-    let qo = size_of<i64>()
-    assert(qo >= size_of<i32>())
+    let qo = bytes_of<i64>()
+    assert(qo >= bytes_of<i32>())
     // arithmetic RHS at additive and multiplicative precedence
-    let x = 1i64 + size_of<i32>()
+    let x = 1i64 + bytes_of<i32>()
     assert(x == 5i64)
-    assert(2i64 * size_of<i32>() == 8i64)
+    assert(2i64 * bytes_of<i32>() == 8i64)
     // prefix operand
     assert(!is_wide<i32>())
-    assert(-size_of<i32>() == -4i64)
+    assert(-bytes_of<i32>() == -4i64)
     // logical operators
     assert(is_wide<i64>() && !is_wide<i8>())
     assert(is_wide<f64>() || is_wide<i8>())
     // equality with generic calls on both sides
-    assert(size_of<i32>() == size_of<u32>())
+    assert(bytes_of<i32>() == bytes_of<u32>())
     // module-qualified callee as a non-first operand
     assert(10 + m.zero<i32>() == 10)
     // nested type args as a binary RHS
-    assert(qo == size_of<maybe<i8>*>())
+    assert(qo == bytes_of<maybe<i8>*>())
     // generic variant construction as a non-first operand
     let v = if args.len < 100 then maybe<i32>.just(7) else maybe<i32>.nothing
     let got =

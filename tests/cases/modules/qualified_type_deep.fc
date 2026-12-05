@@ -9,7 +9,7 @@ module a =
 
 let main = (args: str[]) ->
     let t = a.b.c.triple { x = 1, y = 2, z = 3 }
-    let s = sizeof(a.b.c.triple)
+    let s = size_of(a.b.c.triple)
     let mut t2 = default(a.b.c.triple)
     t2.z = 99
     if t.x + t.y + t.z == 6 then

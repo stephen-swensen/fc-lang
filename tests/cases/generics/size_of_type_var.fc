@@ -1,0 +1,6 @@
+let get_size = <'a>() -> size_of('a)
+
+let main = (args: str[]) ->
+    let s = get_size<i32>()
+    assert((i32) s == 4)
+    0

@@ -9,7 +9,7 @@ let main = (args: str[]) ->
     let p = outer.inner.point { x = 3, y = 7 }
     let mut p2 = default(outer.inner.point)
     p2.x = 100
-    let s = sizeof(outer.inner.point)
+    let s = size_of(outer.inner.point)
     if p.x + p.y == 10 then
         if p2.x == 100 then
             if s == 8 then 0

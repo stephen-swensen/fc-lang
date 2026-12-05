@@ -38,5 +38,5 @@ let main = (args: str[]) ->
     let i = default(m.inner)
     assert(count(&c) == 4)
     assert(i.n == 0)
-    assert(sizeof(holder) > sizeof(i32))
+    assert(size_of(holder) > size_of(i32))
     h.n

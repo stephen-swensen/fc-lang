@@ -13,9 +13,9 @@ module cmp =
 
 let main = (args: str[]) ->
     let mut nums = i32[] { 3, 1, 4, 2 }
-    libc.qsort(nums.ptr, 4usize, (usize) sizeof(i32), cmp.asc)
+    libc.qsort(nums.ptr, 4usize, (usize) size_of(i32), cmp.asc)
     assert(nums[0] == 1 && nums[3] == 4)
-    libc.qsort(nums.ptr, 4usize, (usize) sizeof(i32), desc)
+    libc.qsort(nums.ptr, 4usize, (usize) size_of(i32), desc)
     assert(nums[0] == 4 && nums[3] == 1)
     // The module-qualified and the direct spelling share one trampoline.
     assert(&cmp.asc == &cmp.asc)

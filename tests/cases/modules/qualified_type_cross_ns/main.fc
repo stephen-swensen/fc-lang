@@ -8,7 +8,7 @@ let main = (args: str[]) ->
     // Qualified function call
     let a = shapes.area(r)
     // Qualified type in function param
-    let s = sizeof(shapes.rect)
+    let s = size_of(shapes.rect)
     let mut r2 = default(shapes.rect)
     r2.w = 3
     r2.h = 7

@@ -290,7 +290,7 @@ alongside it (2026-11-29); neither miscompiles, but the first crashes.
 ## Direct hardware access — `volatile`, inline asm, packed layouts
 
 FC's model of the machine is otherwise explicit (exact-width ints, defined two's-complement
-wrap, `sizeof`/`alignof`, `bitcast`, unchecked pointer arithmetic, acquire/release atomics),
+wrap, `size_of`/`align_of`, `bit_cast`, unchecked pointer arithmetic, acquire/release atomics),
 but the three tools for touching hardware *directly* are reachable only through C interop
 today. For the retro/embedded niche (`spec/niche.md`) — MMIO registers, framebuffers,
 interrupt handlers, port I/O — these are the first gaps a driver-level program hits. All

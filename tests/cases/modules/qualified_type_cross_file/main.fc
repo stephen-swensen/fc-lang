@@ -6,9 +6,9 @@ let main = (args: str[]) ->
     let p = geometry.point { x = 10, y = 20 }
     // Qualified function call from another file
     let d = geometry.manhattan(p)
-    // Qualified type in default and sizeof
+    // Qualified type in default and size_of
     let mut p2 = default(geometry.point)
-    let s = sizeof(geometry.point)
+    let s = size_of(geometry.point)
     if d == 30 then
         if s == 8 then 0
         else 2

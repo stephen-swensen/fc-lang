@@ -17,7 +17,7 @@ tiers, and the boundary between them is the reason FC doesn't need a trait syste
 concrete `'a`, with no instantiation-time check:
 
 - `==` / `!=` — structural equality, generated per type; works even when `'a` is a struct.
-- `default('a)`, `sizeof('a)`, `alignof('a)`
+- `default('a)`, `size_of('a)`, `align_of('a)`
 - copy / move / store-in-aggregate / return
 
 ```fc

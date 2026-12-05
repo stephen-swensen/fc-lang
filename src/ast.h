@@ -46,9 +46,9 @@ typedef enum {
     EXPR_SLICE_LIT,     /* T[] { ptr = expr, len = expr } */
     EXPR_ALLOC,
     EXPR_FREE,
-    EXPR_SIZEOF,
-    EXPR_ALIGNOF,
-    EXPR_BITCAST,       /* bitcast(T, x): reinterpret x's bits as scalar type T */
+    EXPR_SIZE_OF,
+    EXPR_ALIGN_OF,
+    EXPR_BIT_CAST,      /* bit_cast(T, x): reinterpret x's bits as scalar type T */
     EXPR_ENUM_OF,       /* enum_of(E, x): checked integer-to-enum conversion, yields E? */
     EXPR_DEFAULT,
     EXPR_INTERP_STRING,
@@ -374,16 +374,16 @@ struct Expr {
         /* EXPR_FREE */
         struct { Expr *operand; } free_expr;
 
-        /* EXPR_SIZEOF */
-        struct { Type *target; } sizeof_expr;
+        /* EXPR_SIZE_OF */
+        struct { Type *target; } size_of_expr;
 
-        /* EXPR_ALIGNOF */
-        struct { Type *target; } alignof_expr;
+        /* EXPR_ALIGN_OF */
+        struct { Type *target; } align_of_expr;
 
-        /* EXPR_BITCAST: bitcast(T, x) reinterprets x's bytes as scalar type T.
+        /* EXPR_BIT_CAST: bit_cast(T, x) reinterprets x's bytes as scalar type T.
          * target and operand must be equal-size fixed-width scalars (checked in
          * pass2); no runtime failure mode, so no guard/checked variant. */
-        struct { Type *target; Expr *operand; } bitcast_expr;
+        struct { Type *target; Expr *operand; } bit_cast_expr;
 
         /* EXPR_ENUM_OF: enum_of(E, x), a membership-checked conversion of an
          * integer to enum E; yields E? (some on a declared value, none otherwise). */

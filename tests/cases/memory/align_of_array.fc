@@ -1,0 +1,7 @@
+let main = (args: str[]) ->
+    // align_of(T[N]) returns alignment of element type T, not the array
+    assert(align_of(i32[4]) == align_of(i32))
+    assert(align_of(i64[8]) == align_of(i64))
+    assert(align_of(i8[16]) == align_of(i8))
+
+    0

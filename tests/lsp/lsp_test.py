@@ -1030,8 +1030,8 @@ check("lsp.rsp project-wide: an unopened unit member errors when its dep breaks"
 check("lsp.rsp project-wide: the unopened member's error clears when the dep is fixed",
       pwrapp and pwrapp[-1] == [], str(pwrapp))
 
-# --- built-in intrinsic hover: alloc/alloca/free/some/none/default/sizeof/
-# alignof/assert/static_assert/atomics and the stdin/stdout/stderr globals are not user
+# --- built-in intrinsic hover: alloc/alloca/free/some/none/default/size_of/
+# align_of/assert/static_assert/atomics and the stdin/stdout/stderr globals are not user
 # declarations, so they carry curated documentation surfaced on hover.
 bid = tmpdir("fc_lsp_builtins_")
 BUILTIN_LINES = [
@@ -1044,8 +1044,8 @@ BUILTIN_LINES = [
     "    let q = some(42)",                             # 6
     "    let r = none(i32)",                            # 7
     "    let d = default(point)",                       # 8
-    "    let sz = sizeof(point)",                       # 9
-    "    let al = alignof(point)",                      # 10
+    "    let sz = size_of(point)",                      # 9
+    "    let al = align_of(point)",                     # 10
     "    let buf = alloca(i32, 4)",                     # 11
     "    let mut counter = 0",                          # 12
     "    atomic_store_release(&counter, 1)",            # 13
@@ -1064,8 +1064,8 @@ probes = [
     (22, 6,  "some",                 "Wraps a present value"),
     (23, 7,  "none",                 "The **empty** option"),
     (24, 8,  "default",              "the **zero value**"),
-    (25, 9,  "sizeof",               "The size of type"),
-    (26, 10, "alignof",              "The alignment requirement"),
+    (25, 9,  "size_of",              "The size of type"),
+    (26, 10, "align_of",             "The alignment requirement"),
     (27, 11, "alloca",               "on the **dynamic stack**"),
     (28, 13, "atomic_store_release", "acquire-loads"),
     (29, 14, "atomic_load_acquire",  "visible afterward"),

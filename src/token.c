@@ -53,9 +53,9 @@ const char *token_kind_name(TokenKind kind) {
     case TOK_ALLOC:         return "'alloc'";
     case TOK_ALLOCA:        return "'alloca'";
     case TOK_FREE:          return "'free'";
-    case TOK_SIZEOF:        return "'sizeof'";
-    case TOK_ALIGNOF:       return "'alignof'";
-    case TOK_BITCAST:       return "'bitcast'";
+    case TOK_SIZE_OF:       return "'size_of'";
+    case TOK_ALIGN_OF:      return "'align_of'";
+    case TOK_BIT_CAST:      return "'bit_cast'";
     case TOK_ENUM_OF:       return "'enum_of'";
     case TOK_DEFAULT:       return "'default'";
     case TOK_CONST:         return "'const'";

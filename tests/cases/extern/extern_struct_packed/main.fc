@@ -1,6 +1,6 @@
 // Test: packed C struct accessed via extern struct.
 // FC mirrors the field layout; the C compiler handles packing.
-// Exercises sizeof, default, construction, and field read/write.
+// Exercises size_of, default, construction, and field read/write.
 module p from "test_packed.h" =
     extern struct packed_header =
         src_port: u16
@@ -10,8 +10,8 @@ module p from "test_packed.h" =
         flags: u8
 
 let main = (args: str[]) ->
-    // sizeof reflects the packed layout (13), not the padded one (16).
-    assert(sizeof(p.packed_header) == 13)
+    // size_of reflects the packed layout (13), not the padded one (16).
+    assert(size_of(p.packed_header) == 13)
 
     // default zero-initializes every field.
     let mut h = default(p.packed_header)

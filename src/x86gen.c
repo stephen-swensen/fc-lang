@@ -1616,7 +1616,7 @@ static int64_t normalized(int64_t v, Type *t) {
     }
 }
 
-/* An integer constant that takes no code but its load (a literal, a sizeof,
+/* An integer constant that takes no code but its load (a literal, a size_of,
  * an enum variant, a type property, a C constant, a const type parameter,
  * or an unchecked integer conversion of one, such as the widening a literal
  * gets from its context): the value gen_expr loads into %rax. Arithmetic on
@@ -1654,7 +1654,7 @@ static bool int_leaf(Expr *e, int64_t *v) {
         if (e->ident.is_std_stream) return false;
         /* fall through */
     case EXPR_INT_LIT: case EXPR_BOOL_LIT: case EXPR_CHAR_LIT:
-    case EXPR_SIZEOF: case EXPR_ALIGNOF: case EXPR_FIELD: {
+    case EXPR_SIZE_OF: case EXPR_ALIGN_OF: case EXPR_FIELD: {
         bool isf;
         double fv;
         if (val_kind(e->type) != VK_INT || !const_num(e, &isf, v, &fv) || isf) return false;
@@ -1869,8 +1869,8 @@ static int g_hold_n;
 static bool call_free(Expr *e) {
     switch (e->kind) {
     case EXPR_INT_LIT: case EXPR_FLOAT_LIT: case EXPR_BOOL_LIT: case EXPR_CHAR_LIT:
-    case EXPR_STRING_LIT: case EXPR_CSTRING_LIT: case EXPR_IDENT: case EXPR_SIZEOF:
-    case EXPR_ALIGNOF: case EXPR_TYPE_VAR_REF:
+    case EXPR_STRING_LIT: case EXPR_CSTRING_LIT: case EXPR_IDENT: case EXPR_SIZE_OF:
+    case EXPR_ALIGN_OF: case EXPR_TYPE_VAR_REF:
         return true;
     case EXPR_GUARD:
         return call_free(e->guard.body);
@@ -5354,9 +5354,9 @@ static void gen_error_name(Expr *e) {
     leaq(fp(t), R(RAX));
 }
 
-static void gen_bitcast(Expr *e) {
-    Type *from = conc(e->bitcast_expr.operand->type), *to = conc(e->bitcast_expr.target);
-    gen_expr(e->bitcast_expr.operand);
+static void gen_bit_cast(Expr *e) {
+    Type *from = conc(e->bit_cast_expr.operand->type), *to = conc(e->bit_cast_expr.target);
+    gen_expr(e->bit_cast_expr.operand);
     ValKind fk = val_kind(from), tk = val_kind(to);
     if (fk == VK_FLOAT && tk == VK_INT) {
         (is_f32(from) ? movd(X(0), R(RAX)) : movq(X(0), R(RAX)));
@@ -5495,9 +5495,9 @@ static void gen_expr(Expr *e) {
     case EXPR_DEFER:
         internal_error(e->loc, "defer emitted as an expression");
         return;
-    case EXPR_SIZEOF: mov_imm(ty_size(e->sizeof_expr.target)); return;
-    case EXPR_ALIGNOF: mov_imm(ty_align(e->alignof_expr.target)); return;
-    case EXPR_BITCAST: gen_bitcast(e); return;
+    case EXPR_SIZE_OF: mov_imm(ty_size(e->size_of_expr.target)); return;
+    case EXPR_ALIGN_OF: mov_imm(ty_align(e->align_of_expr.target)); return;
+    case EXPR_BIT_CAST: gen_bit_cast(e); return;
     case EXPR_ENUM_OF: gen_enum_of(e); return;
     case EXPR_DEFAULT: gen_default(e->default_expr.target); return;
     case EXPR_FREE: gen_free(e); return;
@@ -5823,7 +5823,7 @@ static int ra_calls(Expr *e) {
     case EXPR_SLICE: case EXPR_IF: case EXPR_LOOP: case EXPR_FOR: case EXPR_BREAK:
     case EXPR_CONTINUE: case EXPR_RETURN: case EXPR_BLOCK: case EXPR_FUNC:
     case EXPR_STRUCT_LIT: case EXPR_TUPLE_LIT: case EXPR_ARRAY_LIT: case EXPR_SLICE_LIT:
-    case EXPR_SIZEOF: case EXPR_ALIGNOF: case EXPR_BITCAST: case EXPR_ENUM_OF:
+    case EXPR_SIZE_OF: case EXPR_ALIGN_OF: case EXPR_BIT_CAST: case EXPR_ENUM_OF:
     case EXPR_DEFAULT: case EXPR_ASSIGN: case EXPR_SOME: case EXPR_OK: case EXPR_ERR:
     case EXPR_ERROR_NAME: case EXPR_DEREF_FIELD: case EXPR_LET: case EXPR_LET_DESTRUCT:
     case EXPR_TYPE_VAR_REF: case EXPR_ASSERT: case EXPR_STATIC_ASSERT: case EXPR_DEFER:
@@ -6768,8 +6768,8 @@ static bool const_num(Expr *e, bool *isf, int64_t *iv, double *fv) {
         return true;
     case EXPR_BOOL_LIT: *isf = false; *iv = e->bool_lit.value; return true;
     case EXPR_CHAR_LIT: *isf = false; *iv = e->char_lit.value; return true;
-    case EXPR_SIZEOF: *isf = false; *iv = ty_size(e->sizeof_expr.target); return true;
-    case EXPR_ALIGNOF: *isf = false; *iv = ty_align(e->alignof_expr.target); return true;
+    case EXPR_SIZE_OF: *isf = false; *iv = ty_size(e->size_of_expr.target); return true;
+    case EXPR_ALIGN_OF: *isf = false; *iv = ty_align(e->align_of_expr.target); return true;
     case EXPR_GUARD: return const_num(e->guard.body, isf, iv, fv);
     case EXPR_FIELD:
         if (e->field.is_type_property) {

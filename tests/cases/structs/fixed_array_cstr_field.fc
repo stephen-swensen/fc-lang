@@ -9,8 +9,8 @@ struct argv4 =
     count: i32
 
 let main = (args: str[]) ->
-    assert(sizeof(cstr[4]) == 4 * sizeof(cstr))
-    assert(sizeof(argv4) >= 4 * sizeof(cstr))
+    assert(size_of(cstr[4]) == 4 * size_of(cstr))
+    assert(size_of(argv4) >= 4 * size_of(cstr))
     let a = argv4 { count = 2 }
     assert(a.items.len == 4)
     assert(a.items[3] == default(cstr))

@@ -1,5 +1,0 @@
-let main = (args: str[]) ->
-    let mut a = 5i32
-    let p = &a
-    let x = bitcast(u64, p)     // a pointer is not a fixed-width scalar
-    x

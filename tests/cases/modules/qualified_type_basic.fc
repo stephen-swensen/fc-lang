@@ -10,8 +10,8 @@ let main = (args: str[]) ->
     // Qualified default
     let mut p2 = default(geometry.point)
     p2.x = 5
-    // Qualified sizeof
-    let s = sizeof(geometry.point)
+    // Qualified size_of
+    let s = size_of(geometry.point)
     if p.x + p.y == 30 then
         if p2.x == 5 then
             if s == 8 then 0

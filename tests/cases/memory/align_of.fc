@@ -1,0 +1,34 @@
+let main = (args: str[]) ->
+    let a1 = align_of(i8)
+    let a2 = align_of(i16)
+    let a4 = align_of(i32)
+    let a8 = align_of(i64)
+    let ab = align_of(bool)
+
+    // i8 alignment is always 1
+    assert(a1 == 1i64)
+
+    // i16 alignment is at least 2
+    assert(a2 >= 2i64)
+
+    // i32 alignment is at least 4
+    assert(a4 >= 4i64)
+
+    // i64 alignment is at least 8
+    assert(a8 >= 8i64)
+
+    // bool alignment is at least 1
+    assert(ab >= 1i64)
+
+    // unsigned types have same alignment as signed
+    assert(align_of(u8) == align_of(i8))
+    assert(align_of(u16) == align_of(i16))
+    assert(align_of(u32) == align_of(i32))
+    assert(align_of(u64) == align_of(i64))
+
+    // platform-width types
+    assert(align_of(isize) >= 4i64)
+    assert(align_of(usize) >= 4i64)
+    assert(align_of(isize) == align_of(usize))
+
+    0

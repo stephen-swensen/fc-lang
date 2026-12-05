@@ -3,6 +3,6 @@ union token =
     | word(i32)
     | stop
 
-let size = (x: 'a) -> sizeof(token<'a>)
+let size = (x: 'a) -> size_of(token<'a>)
 
 let main = (args: str[]) -> 0
