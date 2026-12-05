@@ -5,9 +5,9 @@
 // This file is only the effects: the instruments and the little scripts.
 //
 // The music is not here — it is four Standard MIDI Files in music/, written
-// by tools/mkmusic.fc and played by demos/shared/opl_midi.fc through the
-// General MIDI bank. This file has nothing to say about the tunes beyond the
-// gain they are mixed at.
+// by tools/mkmusic.fc, embedded by main.fc and played by
+// demos/shared/opl_midi.fc through the General MIDI bank. This file has
+// nothing to say about the tunes beyond the gain they are mixed at.
 //
 // Reading an instrument: the modulator's TL is brightness, the carrier's TL
 // is volume (counting down — 0 is loudest), MULT picks the timbre, and the

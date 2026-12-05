@@ -107,7 +107,9 @@ tune. See fuzzel-fobble's README for the architecture; Fario adds nothing
 to it, which is the point of a shared engine.
 
 The music is four original compositions — written for this game, note by
-note, in `tools/mkmusic.fc`, which emits the `.mid` files in `music/`:
+note, in `tools/mkmusic.fc`, which emits the `.mid` files in `music/`.
+`main.fc` compiles them into the program with `#embed`, so the binary
+plays from any directory and ships as one file:
 
 | File | Piece | Where |
 |---|---|---|
@@ -117,7 +119,8 @@ note, in `tools/mkmusic.fc`, which emits the `.mid` files in `music/`:
 | `castle.mid` | *Gnarl's Keep* — C minor, 4/4 at 138 | both castles |
 
 The note tables in the tool are where the tunes stay editable as music
-rather than as bytes; run it and the files regenerate. The twenty effects —
+rather than as bytes; run it and the files regenerate (then rebuild the
+game, which holds its own copy). The twenty effects —
 the jump chirp, the coin ring, the flagpole's long slide, the bridge's
 grinding collapse — are instruments and scripts in `sound.fc`.
 
@@ -134,7 +137,7 @@ only — no backend flag, the response file's list *is* the selection):
 | `game.fc` | The rules: tiles, physics, creatures, clocks, scoring, saves. No pixels, no keys, no library |
 | `art.fc` | The look: char-grid pixel sprites, themed tiles, parallax backdrops, HUD, overlays |
 | `sound.fc` | The effect instruments and scripts |
-| `main.fc` | Loads the music, hands the pieces to each other, and loops |
+| `main.fc` | Embeds and parses the music, hands the pieces to each other, and loops |
 
 The sprites are pixel art kept as arrays of strings — one character per
 pixel through one shared palette, with character remapping for the suit
@@ -173,6 +176,8 @@ with a worst close behind it.
   level families and creature behaviour.
 - **A world struct threaded explicitly** — every scrap of mutable state
   born in `game.create`, no globals in the game.
+- **`#embed`** — the four `.mid` files become read-only `const str` bytes
+  in the binary, handed straight to the MIDI parser; no file I/O, no path.
 - **Slices of string literals as data** — the level maps and the sprite
   sheets, both `const (const str)[]` frozen into `.rodata`.
 - **`std::io` + `std::text` on real file formats** — the save files, the
