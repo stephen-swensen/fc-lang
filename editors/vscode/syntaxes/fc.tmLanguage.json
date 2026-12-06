@@ -65,8 +65,12 @@
           "match": "\\b(let|mut|struct|union|enum|error|module|namespace|import|from|as|extern|private|define|guarded|unguarded|checked|unchecked)\\b"
         },
         {
+          "name": "keyword.other.fc",
+          "match": "\\bpacked(?=\\s+struct\\b)"
+        },
+        {
           "name": "support.function.builtin.fc",
-          "match": "\\b(alloc|alloca|free|size_of|align_of|default|assert|static_assert|some|ok|err|error_name|enum_of|bit_cast|atomic_load_acquire|atomic_store_release)\\b"
+          "match": "\\b(alloc|alloca|free|size_of|align_of|default|assert|static_assert|some|ok|err|error_name|enum_of|bit_cast|atomic_load_acquire|atomic_store_release|volatile_load|volatile_store|asm)\\b"
         }
       ]
     },

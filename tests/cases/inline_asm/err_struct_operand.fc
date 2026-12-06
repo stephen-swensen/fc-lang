@@ -1,0 +1,7 @@
+struct point =
+    x: i32
+    y: i32
+
+let main = (args: str[]) ->
+    asm("nop", in("r", point { x = 1, y = 2 }))
+    0

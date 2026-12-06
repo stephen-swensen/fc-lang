@@ -198,6 +198,11 @@ bool interp_conv_class(char conv, InterpConvClass *out);
  * capacity checks and codegen's emission both use this one routine, so a
  * length always matches the bytes emitted. */
 int decode_str_lit(const char *s, int slen, unsigned char *out);
+/* Decode an asm template or constraint literal: as decode_str_lit, except
+ * that `%%` stays two bytes. The text is GCC's, where `%%` is its own escape;
+ * FC's `%%` exists only to keep a `%` out of interpolation, which a template
+ * does not have. */
+int decode_asm_lit(const char *s, int slen, unsigned char *out);
 
 /* ---- C identifier hygiene ---- */
 

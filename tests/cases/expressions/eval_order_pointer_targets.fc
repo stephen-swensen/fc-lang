@@ -1,0 +1,67 @@
+// Assignments through pointers returned by calls, and extern-call arguments,
+// evaluate left to right: target before value, arguments in order.
+module c from "string.h" =
+    extern strncmp: (const cstr, const cstr, usize) -> i32
+
+
+struct point =
+    x: i32
+    y: i32
+
+struct wrap =
+    p: point
+    arr: i32[3]
+
+let mut trace = 0
+let mut fails = 0
+let mut pt = point { x = 0, y = 0 }
+let mut w = wrap { p = point { x = 0, y = 0 }, arr = i32[] { 0, 0, 0 } }
+let mut n = 0
+
+let t = (k: i32) ->
+    trace = trace * 10 + k
+    k
+
+let pp = (k: i32) ->
+    trace = trace * 10 + k
+    &pt
+
+let wp = (k: i32) ->
+    trace = trace * 10 + k
+    &w
+
+let np = (k: i32) ->
+    trace = trace * 10 + k
+    &n
+
+let cs = (k: i32) ->
+    trace = trace * 10 + k
+    c"abc"
+
+let check = (name: const str, want: i32) ->
+    // A failure counts toward main's exit code; `name` says which check.
+    if trace != want then
+        fails = fails + 1
+    trace = 0
+
+let main = (args: str[]) ->
+    trace = 0
+    *np(1) = t(2)
+    check("deref assign", 12)
+    pp(1).x = t(2)
+    check("field through pointer assign", 12)
+    wp(1).p.y = t(2)
+    check("nested field through pointer assign", 12)
+    wp(1).arr[t(2)] = t(3)
+    check("fixed array through pointer assign", 123)
+    pp(1).x = pp(2).y
+    check("field = field", 12)
+    *pp(1) = point { x = t(2), y = t(3) }
+    check("whole struct through pointer", 123)
+    let _ = c.strncmp(cs(1), cs(2), (usize) t(3))
+    check("extern call args", 123)
+    let _ = pp(1).x + pp(2).y
+    check("two field reads", 12)
+    let _ = *np(1) + *np(2)
+    check("two derefs", 12)
+    fails

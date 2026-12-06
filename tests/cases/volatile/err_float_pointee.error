@@ -1,0 +1,1 @@
+volatile_store requires a pointer to an integer, bool or bit-layout struct type, got f64*

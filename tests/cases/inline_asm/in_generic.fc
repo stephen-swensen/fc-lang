@@ -1,0 +1,21 @@
+// asm in a generic function, over operands of concrete types, in each
+// instance; and asm in a module.
+
+#if arch == "x86_64"
+module bits =
+    let rotl = (x: u32, n: u8) -> asm("roll %%cl, %0", inout("r", x), in("c", n))
+
+let twice = (f: ('a) -> 'a, x: 'a) ->
+    asm("nop")
+    f(f(x))
+
+let inc = (x: u32) -> asm("incl %0", inout("r", x))
+
+let main = (args: str[]) ->
+    assert(bits.rotl(0x80000001u32, 1u8) == 3u32)
+    assert(twice(inc, 5u32) == 7u32)
+    assert(twice((v: i64) -> v * 3i64, 2i64) == 18i64)
+    0
+#else
+let main = (args: str[]) -> 0
+#end

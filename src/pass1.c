@@ -1056,6 +1056,8 @@ static Type *register_type_decl(SymbolTable *tab, InternTable *intern, Decl *d,
         t->struc.qualified_name = qualified;
         t->struc.c_name = d->struc.c_name;
         t->struc.is_c_union = d->struc.is_c_union;
+        t->struc.is_packed = d->struc.is_packed;
+        t->struc.bits_repr = d->struc.bits_repr;
         t->struc.fields = d->struc.fields;
         t->struc.field_count = d->struc.field_count;
         break;
@@ -1115,6 +1117,78 @@ static void enum_val_str(char *buf, size_t cap, uint64_t bits, Type *repr) {
  * with diag_error, and a malformed enum still ends up with well-formed values
  * so later passes never see garbage. Must run before the decl name is mangled
  * so messages show the source name. */
+/* The layout rules of a bit-layout struct (`struct x of R`, each field `at` a
+ * bit range of R) and of `at` anywhere else. Field types here are as written:
+ * a primitive is its singleton, any named type is still a stub. */
+static void validate_struct_layout(Decl *d) {
+    if (d->struc.layout_checked) return;
+    d->struc.layout_checked = true;
+    Type *repr = d->struc.bits_repr;
+    const char *sname = d->struc.name;
+    if (!repr) {
+        for (int i = 0; i < d->struc.field_count; i++)
+            if (d->struc.fields[i].has_bits)
+                diag_error(d->struc.fields[i].bits_loc, "a bit position ('at') belongs "
+                    "only to a field of a bit-layout struct, declared 'struct %s of <integer type>'",
+                    sname);
+        return;
+    }
+    int rw = type_fixed_int_bits(repr);
+    for (int i = 0; i < d->struc.field_count; i++) {
+        StructField *f = &d->struc.fields[i];
+        Type *ft = f->type;
+        bool is_bool = ft && ft->kind == TYPE_BOOL;
+        int tw = ft ? type_fixed_int_bits(ft) : 0;
+        if (!is_bool && tw == 0) {
+            diag_error(f->loc, "field '%s' of bit-layout struct '%s' must have a fixed-width "
+                "integer type (i8..u64) or bool, got %s", f->name, sname,
+                ft ? type_name(ft) : "?");
+            continue;
+        }
+        if (!f->has_bits) {
+            diag_error(f->loc, "field '%s' of bit-layout struct '%s' needs a bit position: "
+                "'%s: %s at k' or 'at lo..hi'", f->name, sname, f->name, type_name(ft));
+            continue;
+        }
+        if (f->bit_lo >= f->bit_hi) {
+            diag_error(f->bits_loc, "bit range %d..%d of field '%s' is empty; a range is "
+                "half-open, lo..hi with lo < hi", f->bit_lo, f->bit_hi, f->name);
+            f->has_bits = false;
+            continue;
+        }
+        if (f->bit_hi > rw) {
+            diag_error(f->bits_loc, "bit range %d..%d of field '%s' does not fit the "
+                "%d-bit backing type %s (bits 0..%d)", f->bit_lo, f->bit_hi, f->name,
+                rw, type_name(repr), rw);
+            f->has_bits = false;
+            continue;
+        }
+        int w = f->bit_hi - f->bit_lo;
+        if (is_bool && w != 1) {
+            diag_error(f->bits_loc, "bool field '%s' takes exactly one bit ('at k'), "
+                "not %d", f->name, w);
+            f->has_bits = false;
+            continue;
+        }
+        if (!is_bool && w > tw) {
+            diag_error(f->bits_loc, "field '%s' spans %d bits, more than its type %s holds",
+                f->name, w, type_name(ft));
+            f->has_bits = false;
+            continue;
+        }
+        for (int j = 0; j < i; j++) {
+            StructField *g = &d->struc.fields[j];
+            if (!g->has_bits) continue;
+            if (f->bit_lo < g->bit_hi && g->bit_lo < f->bit_hi) {
+                diag_error(f->bits_loc, "bit range %d..%d of field '%s' overlaps field "
+                    "'%s' (%d..%d)", f->bit_lo, f->bit_hi, f->name, g->name,
+                    g->bit_lo, g->bit_hi);
+                break;
+            }
+        }
+    }
+}
+
 static void resolve_enum_values(Decl *d) {
     if (d->enu.values_resolved) return;
     d->enu.values_resolved = true;
@@ -1542,6 +1616,7 @@ static void register_module_members(Decl *d, const char *mangle_prefix,
         case DECL_UNION:
         case DECL_ENUM: {
             if (child->kind == DECL_ENUM) resolve_enum_values(child);
+            if (child->kind == DECL_STRUCT) validate_struct_layout(child);
             const char *src_name = *type_decl_name(child);
             if (type_name_taken(members, src_name)) {
                 diag_error(child->loc, "redefinition of '%s' in module '%s'",
@@ -2287,6 +2362,7 @@ static void register_top_level_decls(Program *prog, SymbolTable *symtab,
                 break;
             }
             if (d->kind == DECL_ENUM) resolve_enum_values(d);
+            if (d->kind == DECL_STRUCT) validate_struct_layout(d);
             const char *src_name = *type_decl_name(d);
             SymbolTable own;
             SymbolTable *here = own_table(symtab, &own);

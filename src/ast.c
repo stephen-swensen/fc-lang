@@ -105,9 +105,14 @@ bool expr_any_child(Expr *e, ExprPredFn pred, void *ctx) {
         CHILD(e->array_lit.size_expr);
         CHILDREN(e->array_lit.elems, e->array_lit.elem_count);
         break;
-    case EXPR_SLICE_LIT:
-        CHILD(e->slice_lit.ptr_expr);
-        CHILD(e->slice_lit.len_expr);
+    case EXPR_SLICE_LIT:        /* in evaluation order, the written one */
+        if (e->slice_lit.len_first) {
+            CHILD(e->slice_lit.len_expr);
+            CHILD(e->slice_lit.ptr_expr);
+        } else {
+            CHILD(e->slice_lit.ptr_expr);
+            CHILD(e->slice_lit.len_expr);
+        }
         break;
     case EXPR_ALLOC:
         CHILD(e->alloc_expr.size_expr);
@@ -167,6 +172,10 @@ bool expr_any_child(Expr *e, ExprPredFn pred, void *ctx) {
     case EXPR_ATOMIC_STORE:
         CHILD(e->atomic_store.ptr);
         CHILD(e->atomic_store.value);
+        break;
+    case EXPR_ASM:
+        for (int i = 0; i < e->asm_expr.op_count; i++)
+            if (e->asm_expr.ops[i].value) CHILD(e->asm_expr.ops[i].value);
         break;
     }
     return false;

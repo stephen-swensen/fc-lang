@@ -1,0 +1,1 @@
+cannot take address of 'x': it lies in a packed struct

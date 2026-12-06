@@ -1,0 +1,9 @@
+// Reached inside a generic function's body.
+struct r of u8 =
+    v: u8 at 0..3
+
+let make = (x: 'a) ->
+    let _ = x
+    r { v = 9u8 }
+
+let main = (args: str[]) -> (i32) make(1).v

@@ -1,0 +1,3 @@
+let main = (args: str[]) ->
+    let x = asm("nop", out("r", bool))
+    if x then 1 else 0

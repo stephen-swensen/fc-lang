@@ -64,6 +64,9 @@ const char *token_kind_name(TokenKind kind) {
     case TOK_ERROR_NAME:    return "'error_name'";
     case TOK_ATOMIC_LOAD:   return "'atomic_load_acquire'";
     case TOK_ATOMIC_STORE:  return "'atomic_store_release'";
+    case TOK_VOLATILE_LOAD: return "'volatile_load'";
+    case TOK_VOLATILE_STORE: return "'volatile_store'";
+    case TOK_ASM:           return "'asm'";
     case TOK_INTERP_START:  return "interpolation start";
     case TOK_CINTERP_START: return "cstring interpolation start";
     case TOK_INTERP_MID:    return "interpolation mid";

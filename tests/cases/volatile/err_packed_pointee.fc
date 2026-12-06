@@ -1,0 +1,8 @@
+packed struct hdr =
+    a: u8
+    b: u32
+
+let main = (args: str[]) ->
+    let mut h = hdr { a = 1u8, b = 2u32 }
+    let q = volatile_load(&h)
+    (i32) q.a

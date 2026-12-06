@@ -1,0 +1,1 @@
+asm operands go in GCC's order: out and inout, then in, then clobber; this out operand follows an in operand

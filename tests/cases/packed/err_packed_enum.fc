@@ -1,0 +1,4 @@
+packed enum e =
+    | a
+
+let main = (args: str[]) -> 0

@@ -1,0 +1,1 @@
+must have a fixed-width integer type (i8..u64) or bool, got f32

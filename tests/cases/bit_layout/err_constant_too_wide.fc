@@ -1,0 +1,6 @@
+struct s of u8 =
+    mode: u8 at 0..3
+
+let main = (args: str[]) ->
+    let x = s { mode = 8u8 }
+    (i32) x.mode

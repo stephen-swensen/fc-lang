@@ -1,0 +1,20 @@
+// A loop polling a flag that a signal handler sets: volatile_load reads it
+// on every iteration. (A plain read may be hoisted out of the loop by an
+// optimizing C compiler, which leaves the loop spinning forever.)
+module watch from "watch.h" define "_POSIX_C_SOURCE" "200809L" =
+    extern watch_start as start: ((i32) -> void) -> void
+
+let mut fired = 0i32
+
+let on_timer = (sig: i32) ->
+    let _ = sig
+    volatile_store(&fired, 1i32)
+
+let main = (args: str[]) ->
+    watch.start(on_timer)
+    let mut spins = 0u64
+    loop
+        if volatile_load(&fired) != 0i32 then break
+        spins = spins + 1u64
+    assert(spins > 0u64)
+    0

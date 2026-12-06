@@ -1,0 +1,14 @@
+// Reached through a generic function's body and a module.
+module io_hdr =
+    packed struct hdr =
+        tag: u8
+        size: u32
+
+let size_ptr = (h: io_hdr.hdr*, x: 'a) ->
+    let _ = x
+    &h.size
+
+let main = (args: str[]) ->
+    let mut h = io_hdr.hdr { tag = 1u8, size = 2u32 }
+    let p = size_ptr(&h, 0)
+    (i32) p[0]

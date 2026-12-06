@@ -1,0 +1,1 @@
+fixed array in field 'samples' of packed struct 'chunk' must have elements of alignment 1

@@ -331,8 +331,53 @@ static bool is_slice(Type *t) {
     return t && t->kind == TYPE_SLICE;
 }
 
+const StructField *facts_bits_field(Type *st, const char *name) {
+    if (!type_is_bits_struct(st)) return NULL;
+    for (int i = 0; i < st->struc.field_count; i++)
+        if (st->struc.fields[i].name == name) return &st->struc.fields[i];
+    return NULL;
+}
+
+bool facts_bits_store_checked(const StructField *f, const Expr *value) {
+    if (!f || !f->type || f->type->kind == TYPE_BOOL) return false;
+    int tw = type_fixed_int_bits(f->type);
+    if (f->bit_hi - f->bit_lo >= tw) return false;
+    return value->kind != EXPR_INT_LIT && value->kind != EXPR_CHAR_LIT;
+}
+
+/* The struct a field access reads from, in the governing context. */
+static Type *field_container(const Expr *f, Type *(*resolve)(Type *)) {
+    if (f->kind != EXPR_FIELD && f->kind != EXPR_DEREF_FIELD) return NULL;
+    Type *t = gov_type(f->field.object->type, resolve);
+    if (t && f->kind == EXPR_DEREF_FIELD && t->kind == TYPE_POINTER)
+        t = gov_type(t->pointer.pointee, resolve);
+    return t;
+}
+
+bool facts_lvalue_in_packed(const Expr *e, Type *(*resolve)(Type *)) {
+    while (e && (e->kind == EXPR_FIELD || e->kind == EXPR_DEREF_FIELD)) {
+        if (type_is_packed_struct(field_container(e, resolve))) return true;
+        if (e->kind == EXPR_DEREF_FIELD) return false;
+        e = e->field.object;
+    }
+    return false;
+}
+
 bool facts_guard_governs(const Expr *e, Type *(*resolve)(Type *)) {
     switch (e->kind) {
+    case EXPR_ASSIGN: { /* a bit field's range check */
+        const Expr *t = e->assign.target;
+        return facts_bits_store_checked(
+            facts_bits_field(field_container(t, resolve), t->field.name), e->assign.value);
+    }
+    case EXPR_STRUCT_LIT: {
+        Type *st = gov_type(e->type, resolve);
+        for (int i = 0; type_is_bits_struct(st) && i < e->struct_lit.field_count; i++)
+            if (facts_bits_store_checked(facts_bits_field(st, e->struct_lit.fields[i].name),
+                                         e->struct_lit.fields[i].value))
+                return true;
+        return false;
+    }
     case EXPR_CAST: {   /* float-to-int saturation */
         Type *from = gov_type(e->cast.operand->type, resolve);
         return from && type_is_float(from) && e->cast.target &&

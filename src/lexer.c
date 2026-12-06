@@ -160,6 +160,9 @@ static const struct { const char *kw; int klen; TokenKind kind; } KEYWORDS[] = {
     KW("error_name", TOK_ERROR_NAME),
     KW("atomic_load_acquire", TOK_ATOMIC_LOAD),
     KW("atomic_store_release", TOK_ATOMIC_STORE),
+    KW("volatile_load", TOK_VOLATILE_LOAD),
+    KW("volatile_store", TOK_VOLATILE_STORE),
+    KW("asm", TOK_ASM),
 };
 #undef KW
 #define KEYWORD_COUNT ((int)(sizeof KEYWORDS / sizeof KEYWORDS[0]))

@@ -1,0 +1,20 @@
+// A literal of constants is a constant: a module constant, folded values,
+// and a module field.
+
+struct mode_reg of u8 =
+    mode: u8 at 0..3
+    on: bool at 7
+
+module vga =
+    let width = 3u8
+    let text_mode = mode_reg { mode = width, on = true }
+
+let mut current = mode_reg { mode = 2u8 }
+
+let main = (args: str[]) ->
+    assert(vga.text_mode.mode == 3u8 && vga.text_mode.on)
+    assert(bit_cast(u8, vga.text_mode) == 0x83u8)
+    assert(current.mode == 2u8)
+    current.mode = 5u8
+    assert(current.mode == 5u8 && !current.on)
+    0

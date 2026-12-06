@@ -1,0 +1,5 @@
+let peek = (p: 'a*) -> volatile_load(p)
+
+let main = (args: str[]) ->
+    let mut x = 1
+    peek(&x)

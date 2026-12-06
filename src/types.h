@@ -71,6 +71,12 @@ struct StructField {
     const char *name;
     Type *type;
     SrcLoc loc;     /* source loc of the field name (editor go-to-definition); {0} if synthesized */
+    /* A bit-layout struct's field (`at lo..hi`): the half-open bit range in the
+     * backing integer, bit 0 its least significant. has_bits says `at` was
+     * written; pass1 rejects it on any other struct. */
+    bool has_bits;
+    int bit_lo, bit_hi;
+    SrcLoc bits_loc;
 };
 
 struct UnionVariant {
@@ -111,6 +117,9 @@ struct Type {
             const char *c_name;         /* C struct/union tag name for extern types, NULL for normal */
             bool is_c_union;            /* true for extern union (untagged C union layout) */
             bool is_tuple;              /* true for synthesized tuple structs (fields e0..eN-1, display "{...}") */
+            bool is_packed;             /* `packed struct`: no padding, alignment 1 */
+            Type *bits_repr;            /* `struct x of R`: a bit-layout struct, represented
+                                           as the integer R (fields carry bit ranges); else NULL */
             StructField *fields;
             int field_count;
             Type **type_args;
@@ -218,6 +227,10 @@ Type *type_slice_elem_read(Arena *a, Type *slice);
 
 /* Queries */
 bool type_is_integer(Type *t);
+/* A bit-layout struct (`struct x of R`): its value is the integer R. */
+bool type_is_bits_struct(Type *t);
+/* A `packed struct` (alignment 1, no padding). */
+bool type_is_packed_struct(Type *t);
 bool type_is_signed(Type *t);
 bool type_is_unsigned(Type *t);
 bool type_is_float(Type *t);

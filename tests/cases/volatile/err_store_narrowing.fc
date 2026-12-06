@@ -1,0 +1,4 @@
+let main = (args: str[]) ->
+    let mut x = 1u8
+    volatile_store(&x, 300u32)
+    0

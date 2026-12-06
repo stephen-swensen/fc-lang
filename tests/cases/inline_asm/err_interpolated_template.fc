@@ -1,0 +1,4 @@
+let main = (args: str[]) ->
+    let n = 3
+    asm("nop %d{n}")
+    0

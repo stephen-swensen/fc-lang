@@ -1,0 +1,3 @@
+let main = (args: str[]) ->
+    asm("nop", clobber("eax"), in("r", 1u32))
+    0

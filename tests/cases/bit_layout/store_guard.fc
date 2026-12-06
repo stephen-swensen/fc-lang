@@ -1,0 +1,10 @@
+// A value too wide for its field aborts at the store.
+
+struct s of u8 =
+    mode: u8 at 0..3
+
+let main = (args: str[]) ->
+    let mut x = s { }
+    let v = (u8) args.len + 7u8
+    x.mode = v
+    1   // not reached

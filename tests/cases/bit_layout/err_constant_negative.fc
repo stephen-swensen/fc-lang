@@ -1,0 +1,7 @@
+struct s of u8 =
+    d: i8 at 0..3
+
+let main = (args: str[]) ->
+    let mut x = s { }
+    x.d = -5i8
+    (i32) x.d

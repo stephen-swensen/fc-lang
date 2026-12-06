@@ -1,0 +1,8 @@
+// Reached through a module constant and a nested module.
+module hw =
+    struct r of u8 =
+        k: u8 at 0..2
+    module regs =
+        let bad = r { k = 4u8 }
+
+let main = (args: str[]) -> (i32) hw.regs.bad.k

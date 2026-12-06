@@ -1,0 +1,61 @@
+// Packed structs in every type shape: equality, options, results, unions,
+// slices, fixed arrays, generics, patterns, and a nested packed struct whose
+// fields are written with an ordered (side-effecting) value.
+
+packed struct inner =
+    x: u32
+    y: i16
+
+packed struct outer =
+    tag: u8
+    pos: inner
+    name: u8[3]
+    w: f64
+
+union shape =
+    | blob(outer)
+    | empty
+
+let mut calls = 0
+
+let next = () ->
+    calls = calls + 1
+    (u32) calls * 100u32
+
+let wrap = (v: 'a) -> some(v)
+
+let checked_copy = (o: outer) -> if o.tag == 0u8 then err(outer, 7) else ok(o)
+
+let main = (args: str[]) ->
+    let mut o = outer { tag = 1u8, pos = inner { x = 5u32, y = -2i16 }, name = u8[] { 97u8, 98u8, 99u8 }, w = 2.5 }
+    o.pos.x = next()
+    o.pos.y = (i16) next()
+    assert(o.pos.x == 100u32 && o.pos.y == 200i16 && calls == 2)
+    assert(o.name[2] == 99u8 && o.w == 2.5)
+
+    let copy = o
+    assert(copy == o)
+    let mut other = o
+    other.pos.y = 0i16
+    assert(other != o)
+
+    match wrap(o) with
+    | some({ pos = { x = 100u32 }, tag = t }) -> assert(t == 1u8)
+    | _ -> assert(false)
+
+    let s = shape.blob(o)
+    match s with
+    | blob({ w = w }) -> assert(w == 2.5)
+    | empty -> assert(false)
+
+    let xs = outer[] { o, other }
+    xs[1].pos.x = next()
+    assert(xs[1].pos.x == 300u32 && xs[0].pos.x == 100u32)
+
+    match checked_copy(o) with
+    | ok(v) -> assert(v.tag == 1u8)
+    | err(_) -> assert(false)
+
+    let n = o.name
+    assert(n.len == 3 && n[0] == 97u8)
+    0

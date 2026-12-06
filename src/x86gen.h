@@ -66,9 +66,11 @@ void x86gen_emit_unit(Program *prog, Obj *obj, MonoTable *mono,
  *   OPT_NULL (an option over a pointer, none = 0): the inner type
  *   OPT: flag offset, the inner type     RESULT: payload offset, has payload, type
  *   OPAQUE: name (a type shown by name only: deeper than the descriptor goes, or
- *           laid out by a C header) */
+ *           laid out by a C header)
+ *   BITS (a bit-layout struct): name, width of its integer, field count, then
+ *        per field: name, low bit, bit count, type */
 typedef enum {
     XD_INT = 1, XD_UINT, XD_FLOAT, XD_BOOL, XD_PTR, XD_FUNC, XD_STR, XD_CSTR, XD_SLICE,
     XD_ARRAY, XD_STRUCT, XD_TUPLE, XD_UNION, XD_ENUM, XD_OPT_NULL, XD_OPT, XD_RESULT,
-    XD_OPAQUE,
+    XD_OPAQUE, XD_BITS,
 } X86Desc;

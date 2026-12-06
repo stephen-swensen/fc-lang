@@ -1,0 +1,282 @@
+// flasma — a VGA plasma for DOS, written in FC with no C file.
+//
+// It drives the PC's hardware directly, which is what FC's hardware-access
+// features are for:
+//
+//   asm                 int 10h (video mode), outb/inb (VGA DAC, PIT)
+//   bit-layout structs  the VGA input status register (vsync) and the PIT
+//                       command register (latching the timer)
+//   volatile access     the BIOS tick counter and keyboard buffer, which the
+//                       BIOS's interrupt handlers change under the program
+//   packed structs      the BMP file header of a screenshot
+//
+// Keys: Esc quits, S or F12 saves SHOT.BMP. `flasma /shot` renders a fixed
+// number of frames, saves SHOT.BMP from what the hardware holds (VRAM and the
+// DAC, read back through its ports), and exits: check.sh compares that file
+// against a reference.
+//
+// Build with build.sh (fcc, then the DJGPP cross compiler); run in DOSBox
+// with CWSDPMI.EXE beside FLASMA.EXE.
+
+// ---------------------------------------------------------------------------
+// The C library and DJGPP's DPMI support
+// ---------------------------------------------------------------------------
+
+// DJGPP runs in protected mode; a "near pointer" window maps the first
+// megabyte (VRAM, the BIOS data area) into the program's address space at
+// conventional_base.
+module dpmi from "sys/nearptr.h" =
+    extern __djgpp_nearptr_enable as nearptr_enable: () -> i32
+    extern __djgpp_nearptr_disable as nearptr_disable: () -> void
+    extern __djgpp_conventional_base as conventional_base: i32
+
+module libc from "stdio.h" =
+    extern fopen: (const cstr, const cstr) -> any*! from errno(null)
+    extern fwrite: (const any*, usize, usize, any*) -> usize
+    extern fclose: (any*) -> i32
+
+module mem from "string.h" =
+    extern memcpy: (any*, const any*, usize) -> any*
+
+module libm from "math.h" =
+    extern sin: (f64) -> f64
+
+// ---------------------------------------------------------------------------
+// Ports and registers
+// ---------------------------------------------------------------------------
+
+module port =
+    let dac_read_index = 0x3c7u16      // DAC: next entry to read
+    let dac_write_index = 0x3c8u16     // DAC: next entry to write
+    let dac_data = 0x3c9u16            // DAC: red, green, blue of the entry
+    let input_status = 0x3dau16        // VGA input status #1
+    let pit_counter0 = 0x40u16         // PIT channel 0 count
+    let pit_control = 0x43u16          // PIT mode/command register
+
+// VGA input status #1 (port 3DAh). The other bits are unused.
+struct vga_input_status of u8 =
+    display_disabled: bool at 0
+    vretrace: bool at 3
+
+// The 8253/8254 timer's command register (port 43h).
+struct pit_command of u8 =
+    bcd: bool at 0
+    mode: u8 at 1..4
+    access: u8 at 4..6           // 0 = latch the count, 3 = low byte then high
+    channel: u8 at 6..8
+
+let outb = (p: u16, v: u8) -> asm("outb %0, %1", in("a", v), in("Nd", p))
+
+let inb = (p: u16) -> asm("inb %1, %0", out("a", u8), in("Nd", p))
+
+// INT 10h, AH = 0: set the video mode. The BIOS may change AX, so AX is an
+// output too.
+let set_video_mode = (mode: u8) -> let _ = asm("int $0x10", inout("a", (u16) mode))
+
+// ---------------------------------------------------------------------------
+// Low memory: VRAM and the BIOS data area
+// ---------------------------------------------------------------------------
+
+let low_mem = (addr: u32) -> (usize) (addr + (u32) dpmi.conventional_base)
+
+let screen_w = 320
+let screen_h = 200
+
+let vram = () -> u8[] { ptr = (u8*) low_mem(0xa0000u32), len = 64000 }
+
+// The BIOS timer interrupt adds one 18.2 times a second.
+let bios_ticks = () -> (const u32*) low_mem(0x46cu32)
+
+// The keyboard buffer: a ring of 16 words (ASCII code, scan code) from
+// offset 1Eh to 3Eh of segment 40h. The keyboard interrupt advances the
+// tail; reading a key advances the head.
+let kbd_head = () -> (u16*) low_mem(0x41au32)
+let kbd_tail = () -> (const u16*) low_mem(0x41cu32)
+
+let read_key = () ->
+    let head = kbd_head()
+    let h = volatile_load(head)
+    if h == volatile_load(kbd_tail()) then none(u16)
+    else
+        let key = volatile_load((const u16*) low_mem(0x400u32 + (u32) h))
+        volatile_store(head, if h + 2u16 >= 0x3eu16 then 0x1eu16 else h + 2u16)
+        some(key)
+
+// ---------------------------------------------------------------------------
+// Timing
+// ---------------------------------------------------------------------------
+
+// Latches PIT channel 0 and reads its count, which runs down from 65536 at
+// 1193182 Hz and wraps once per BIOS tick.
+let pit_count = () ->
+    outb(port.pit_control, bit_cast(u8, pit_command { channel = 0u8, access = 0u8 }))
+    let lo = inb(port.pit_counter0)
+    let hi = inb(port.pit_counter0)
+    ((u16) hi << 8) | (u16) lo
+
+// Time in PIT units (1/1193182 s): whole BIOS ticks, and the part of the
+// current one. A tick that lands between the two reads is read again.
+let pit_time = () ->
+    loop
+        let t = volatile_load(bios_ticks())
+        let c = pit_count()
+        if volatile_load(bios_ticks()) == t then
+            break ((u64) t << 16) + (u64) (0u16 - c)
+
+let micros = (units: u64) -> units * 1000000u64 / 1193182u64
+
+// Waits for the start of the next vertical retrace.
+let in_retrace = () -> bit_cast(vga_input_status, inb(port.input_status)).vretrace
+
+let wait_vsync = () ->
+    loop
+        if !in_retrace() then break
+    loop
+        if in_retrace() then break
+
+// ---------------------------------------------------------------------------
+// The plasma
+// ---------------------------------------------------------------------------
+
+let tau = 6.283185307179586
+
+// A sine table over one period, offset to 0..255.
+let make_sine = (sine: u8[]) ->
+    for i in 0..256 do
+        sine[i] = (u8) (127.5 + 127.5 * libm.sin((f64) i * tau / 256.0))
+
+// 256 colours of 6-bit red, green and blue, each a sine of its own period.
+let make_palette = (pal: u8[]) ->
+    for i in 0..256 do
+        let a = (f64) i * tau / 256.0
+        pal[i * 3] = (u8) (31.5 + 31.5 * libm.sin(a))
+        pal[i * 3 + 1] = (u8) (31.5 + 31.5 * libm.sin(a * 2.0 + 2.0))
+        pal[i * 3 + 2] = (u8) (31.5 + 31.5 * libm.sin(a * 3.0 + 4.0))
+
+// Programs all 256 DAC entries, the palette rotated by `shift`.
+let set_palette = (pal: const u8[], shift: i32) ->
+    outb(port.dac_write_index, 0u8)
+    for i in 0..256 do
+        let j = ((i + shift) & 255) * 3
+        outb(port.dac_data, pal[j])
+        outb(port.dac_data, pal[j + 1])
+        outb(port.dac_data, pal[j + 2])
+
+// Frame t of the plasma: four sine waves in x, y and x + y, summed.
+let render = (buf: u8[], sine: const u8[], t: i32) ->
+    for y in 0..screen_h do
+        let row = y * screen_w
+        let wy = (i32) sine[(y * 2 + t) & 255] + (i32) sine[(y + t * 3) & 255]
+        for x in 0..screen_w do
+            let v = wy + (i32) sine[(x + t * 2) & 255] + (i32) sine[(x + y - t) & 255]
+            buf[row + x] = (u8) (v >> 2)
+
+// ---------------------------------------------------------------------------
+// Screenshots
+// ---------------------------------------------------------------------------
+
+packed struct bmp_file_header =
+    magic: u8[2]
+    file_size: u32               // at offset 2: unaligned
+    reserved: u32
+    pixel_offset: u32
+
+struct bmp_info_header =
+    size: u32
+    width: i32
+    height: i32                  // negative: rows run top to bottom
+    planes: u16
+    bits_per_pixel: u16
+    compression: u32
+    image_size: u32
+    x_pixels_per_meter: i32
+    y_pixels_per_meter: i32
+    colors_used: u32
+    colors_important: u32
+
+let write_bytes = (f: any*, p: const any*, n: i64) ->
+    libc.fwrite(p, 1usize, (usize) n, f) == (usize) n
+
+// Saves what the hardware shows: VRAM, and the palette read back from the
+// DAC (6-bit entries; a BMP palette is blue, green, red, 0 at 8 bits).
+let save_bmp = (path: const cstr) ->
+    let mut pal = u8[] { len = 1024 }
+    outb(port.dac_read_index, 0u8)
+    for i in 0..256 do
+        let r = inb(port.dac_data)
+        let g = inb(port.dac_data)
+        let b = inb(port.dac_data)
+        pal[i * 4] = b << 2
+        pal[i * 4 + 1] = g << 2
+        pal[i * 4 + 2] = r << 2
+    let pixels = (u32) (screen_w * screen_h)
+    let offset = (u32) (size_of(bmp_file_header) + size_of(bmp_info_header)) + 1024u32
+    let fh = bmp_file_header { magic = u8[] { 66u8, 77u8 }, file_size = offset + pixels,
+                               pixel_offset = offset }
+    let ih = bmp_info_header { size = 40u32, width = screen_w, height = -screen_h,
+                               planes = 1u16, bits_per_pixel = 8u16, image_size = pixels,
+                               colors_used = 256u32 }
+    match libc.fopen(path, c"wb") with
+    | ok(f) ->
+        let screen = vram()
+        let written = write_bytes(f, &fh, size_of(bmp_file_header)) &&
+                 write_bytes(f, &ih, size_of(bmp_info_header)) &&
+                 write_bytes(f, pal.ptr, pal.len) &&
+                 write_bytes(f, screen.ptr, screen.len)
+        libc.fclose(f) == 0 && written
+    | err(_) -> false
+
+// ---------------------------------------------------------------------------
+// Main loop
+// ---------------------------------------------------------------------------
+
+let say = (s: const str) -> let _ = libc.fwrite(s.ptr, 1usize, (usize) s.len, stdout)
+
+let shot_frames = 16
+
+let main = (args: str[]) ->
+    let shot_mode = args.len > 1 && (args[1] == "/shot" || args[1] == "/SHOT")
+    if dpmi.nearptr_enable() == 0 then
+        say("flasma: the DPMI host refused near pointer access\n")
+        return 1
+    let mut sine = u8[] { len = 256 }
+    let mut pal = u8[] { len = 768 }
+    make_sine(sine)
+    make_palette(pal)
+    let buf = alloc(u8[] { len = 64000 })!
+    defer free(buf)
+    set_video_mode(0x13u8)
+    let screen = vram()
+    let start = pit_time()
+    let mut worst = 0u64
+    let mut frames = 0
+    let mut saved = 0
+    loop
+        let f0 = pit_time()
+        render(buf, sine, frames)
+        wait_vsync()
+        set_palette(pal, frames)
+        let _ = mem.memcpy(screen.ptr, buf.ptr, (usize) buf.len)
+        let dt = pit_time() - f0
+        if dt > worst then worst = dt
+        frames = frames + 1
+        if shot_mode && frames == shot_frames then
+            if save_bmp(c"SHOT.BMP") then saved = saved + 1
+            break
+        let quit = match read_key() with
+                   | some(k) ->
+                       let scan = k >> 8
+                       if scan == 0x01u16 then true            // Esc
+                       else if scan == 0x1fu16 || scan == 0x86u16 then   // S, F12
+                           if save_bmp(c"SHOT.BMP") then saved = saved + 1
+                           false
+                       else false
+                   | none -> false
+        if quit then break
+    let total = pit_time() - start
+    set_video_mode(0x03u8)
+    dpmi.nearptr_disable()
+    let per_frame = micros(total) / (u64) frames
+    say("flasma: %d{frames} frames, %d{per_frame} us per frame, worst %d{micros(worst)} us\n")
+    if saved > 0 then say("flasma: saved SHOT.BMP\n")
+    if shot_mode && saved == 0 then 1 else 0

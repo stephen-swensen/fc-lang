@@ -1,0 +1,27 @@
+// packed, at, of, out, inout and clobber are keywords only where the new
+// forms use them; elsewhere they stay ordinary names.
+
+struct span =
+    at: i32
+    of: i32
+
+struct packed =
+    out: i32
+    inout: i32
+    clobber: i32
+
+module limits =
+    struct flags of u8 =
+        on: bool at 0
+        level: u8 at 4..8
+    let full = flags { on = true, level = 15u8 }
+
+let main = (args: str[]) ->
+    let packed = 3
+    let at = span { at = 1, of = 2 }
+    let p = packed { out = packed, inout = at.at, clobber = at.of }
+    assert(p.out + p.inout + p.clobber == 6)
+    let out = (x: i32) -> x + 1
+    assert(out(1) == 2)
+    assert(limits.full.level == 15u8 && bit_cast(u8, limits.full) == 0xf1u8)
+    0

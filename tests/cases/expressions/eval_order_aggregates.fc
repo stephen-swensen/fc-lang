@@ -14,6 +14,10 @@ let bump_ptr = (c: i32*, p: i32*) ->
     *c = *c + 1
     p
 
+let bump_u32_ptr = (c: u32*, p: i32*) ->
+    *c = *c + 1u32
+    p
+
 let main = (args: str[]) ->
     // Struct literal: fields run in source order.
     let mut s = 0
@@ -39,10 +43,28 @@ let main = (args: str[]) ->
     assert(t2.a == 1 && t2.b == 50 && t2.c == 2)
     assert(m == 2)
 
-    // Raw slice literal: the ptr expression runs before the len expression.
+    // Raw slice literal: ptr and len run in their written order.
     let mut backing = i32[] { 0, 0, 0, 0, 0, 0, 0, 0 }
     let mut k = 0
     // ptr() bumps k 0->1, then len reads k == 1.  Reversed order would read 0.
     let sl = i32[] { ptr = bump_ptr(&k, backing.ptr), len = k }
     assert(k == 1 && sl.len == 1)
+
+    // Written len first: len runs before ptr.  bump returns 1, then ptr
+    // bumps k to 2; reversed order would give len 2.
+    let mut j = 0
+    let sl2 = i32[] { len = (i64) bump(&j), ptr = bump_ptr(&j, backing.ptr) }
+    assert(j == 2 && sl2.len == 1)
+
+    // A pure len written first still reads the value from before ptr runs.
+    let mut q = 3
+    let sl3 = i32[] { len = (i64) q, ptr = bump_ptr(&q, backing.ptr) }
+    assert(q == 4 && sl3.len == 3)
+
+    // An unsigned len needs no negative-length guard; the order holds
+    // without it, in both written orders.
+    let mut u = 3u32
+    let sl4 = i32[] { len = u, ptr = bump_ptr(&q, backing.ptr) }
+    let sl5 = i32[] { ptr = bump_u32_ptr(&u, backing.ptr), len = u }
+    assert(sl4.len == 3 && sl5.len == 4)
     0

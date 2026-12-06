@@ -1,0 +1,1 @@
+the asm constraint "I" takes only a compile-time constant: a literal, a module constant, an enum variant, size_of, a type property, or operators over them

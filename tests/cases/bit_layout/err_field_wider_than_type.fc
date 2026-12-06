@@ -1,0 +1,4 @@
+struct s of u16 =
+    a: u8 at 0..9
+
+let main = (args: str[]) -> 0

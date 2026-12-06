@@ -387,6 +387,7 @@ static void recover_progress(Parser *p, int guard_pos) {
 }
 
 static bool is_decl_start(TokenKind k);
+static bool at_packed_struct(Parser *p);
 
 /* Panic-mode skip for the top-level and module-body recovery loops: anchor on
    a declaration-starting keyword (hierarchical sync, as in the Dragon Book) so
@@ -395,7 +396,8 @@ static bool is_decl_start(TokenKind k);
    watchdog instead, since a statement keyword is not a reliable in-block
    anchor. Like recover_to, never crosses DEDENT/EOF. */
 static void recover_to_decl(Parser *p) {
-    while (!at_end_p(p) && !check(p, TOK_DEDENT) && !is_decl_start(current(p)->kind))
+    while (!at_end_p(p) && !check(p, TOK_DEDENT) && !is_decl_start(current(p)->kind) &&
+           !at_packed_struct(p))
         advance_p(p);
 }
 
@@ -1745,6 +1747,7 @@ static Expr *parse_slice_lit_braces(Parser *p, Type *elem_type, SrcLoc loc,
                                     bool const_head) {
     expect(p, TOK_LBRACE);
     Expr *ptr_val = NULL, *len_val = NULL;
+    bool len_first = false;     /* `len` written before `ptr` */
     bool more = true;   /* no field yet, or the last one ended with ',' */
     while (more && check(p, TOK_IDENT) && peek_at(p, 1)->kind == TOK_EQ) {
         Token *name = advance_p(p);
@@ -1758,8 +1761,10 @@ static Expr *parse_slice_lit_braces(Parser *p, Type *elem_type, SrcLoc loc,
                        "slice literal field must be 'ptr' or 'len', got '%s'", fn);
         else if (*slot)
             diag_error(loc_from_token(name), "slice literal field '%s' given twice", fn);
-        else
+        else {
+            if (slot == &len_val && !ptr_val) len_first = true;
             *slot = val;
+        }
         more = check(p, TOK_COMMA);
         if (more) advance_p(p);
     }
@@ -1785,6 +1790,7 @@ static Expr *parse_slice_lit_braces(Parser *p, Type *elem_type, SrcLoc loc,
         e->slice_lit.ptr_expr = ptr_val;
         e->slice_lit.len_expr = len_val;
         e->slice_lit.is_const = const_head;
+        e->slice_lit.len_first = len_first;
         return e;
     }
     if (const_head) {
@@ -2387,6 +2393,100 @@ static const char *str_tok_body(const Token *t, int *len) {
     return t->start + 1;
 }
 
+/* Whether the current token is the contextual word `w`. */
+static bool at_word(Parser *p, const char *w) {
+    size_t n = strlen(w);
+    return check(p, TOK_IDENT) && (size_t)current(p)->length == n &&
+           memcmp(current(p)->start, w, n) == 0;
+}
+
+/* A string literal an asm template or constraint is made of: its source
+ * text, or NULL after reporting what stood there instead. */
+static const char *asm_string(Parser *p, const char *what, int *len) {
+    Token *t = current(p);
+    if (t->kind == TOK_STRING_LIT) {
+        advance_p(p);
+        return str_tok_body(t, len);
+    }
+    diag_error(loc_from_token(t), "asm %s must be a string literal, got %s", what,
+        t->kind == TOK_INTERP_START ? "an interpolated string" : token_kind_name(t->kind));
+    *len = 0;
+    return NULL;
+}
+
+/* asm(template_line, ..., operand, ...): one or more template string
+ * literals, then out(c, T), inout(c, e), in(c, e) and clobber(r) operands.
+ * `out`, `inout` and `clobber` are contextual; pass2 judges their order. */
+static Expr *parse_asm(Parser *p, SrcLoc loc) {
+    advance_p(p);   /* asm */
+    expect(p, TOK_LPAREN);
+    int errs0 = diag_error_count();
+    const char **lines = NULL; int *lens = NULL; int nl = 0, nll = 0, cl = 0, cll = 0;
+    AsmOperand *ops = NULL; int nop = 0, cop = 0;
+    bool in_template = true;
+    while (!check(p, TOK_RPAREN) && !at_end_p(p)) {
+        SrcLoc oloc = loc_from_token(current(p));
+        if (in_template && check(p, TOK_STRING_LIT)) {
+            int len; const char *s = asm_string(p, "template", &len);
+            DA_APPEND(lines, nl, cl, s);
+            DA_APPEND(lens, nll, cll, len);
+        } else if (in_template && check(p, TOK_INTERP_START)) {
+            int len; asm_string(p, "template", &len);
+            break;
+        } else {
+            in_template = false;
+            AsmOperand op = { .loc = oloc };
+            if (at_word(p, "out")) op.kind = ASM_OUT;
+            else if (at_word(p, "inout")) op.kind = ASM_INOUT;
+            else if (check(p, TOK_IN)) op.kind = ASM_IN;
+            else if (at_word(p, "clobber")) op.kind = ASM_CLOBBER;
+            else if (nl == 0) {
+                diag_error(oloc, "asm template must be a string literal, got %s",
+                    token_kind_name(current(p)->kind));
+                break;
+            } else {
+                diag_error(oloc, "expected an asm operand (out, inout, in or clobber), got %s",
+                    token_kind_name(current(p)->kind));
+                break;
+            }
+            advance_p(p);
+            expect(p, TOK_LPAREN);
+            op.text = asm_string(p, op.kind == ASM_CLOBBER ? "clobber" : "constraint",
+                                 &op.text_len);
+            if (op.kind != ASM_CLOBBER) {
+                expect(p, TOK_COMMA);
+                if (op.kind == ASM_OUT) op.type = parse_type(p);
+                else op.value = parse_bracketed_expr(p, PREC_NONE + 1);
+            }
+            expect(p, TOK_RPAREN);
+            DA_APPEND(ops, nop, cop, op);
+        }
+        if (!check(p, TOK_COMMA)) break;
+        advance_p(p);
+    }
+    if (diag_error_count() > errs0) {
+        /* Recover at the closing parenthesis, so one bad operand reports once. */
+        int depth = 0;
+        while (!at_end_p(p) && !check(p, TOK_NEWLINE) &&
+               !(depth == 0 && check(p, TOK_RPAREN))) {
+            if (check(p, TOK_LPAREN)) depth++;
+            else if (check(p, TOK_RPAREN)) depth--;
+            advance_p(p);
+        }
+    }
+    expect(p, TOK_RPAREN);
+    if (nl == 0 && diag_error_count() == errs0)
+        diag_error(loc, "asm needs a template: one or more string literals before its operands");
+    Expr *e = alloc_expr(p, EXPR_ASM, loc);
+    e->asm_expr.lines = arena_dup(p->arena, lines, nl, sizeof *lines);
+    e->asm_expr.line_lens = arena_dup(p->arena, lens, nl, sizeof *lens);
+    e->asm_expr.line_count = nl;
+    e->asm_expr.ops = arena_dup(p->arena, ops, nop, sizeof *ops);
+    e->asm_expr.op_count = nop;
+    free(lines); free(lens); free(ops);
+    return e;
+}
+
 static Expr *parse_prefix(Parser *p) {
     Token *t = current(p);
     SrcLoc loc = loc_from_token(t);
@@ -2723,17 +2823,20 @@ static Expr *parse_prefix(Parser *p) {
         return e;
     }
 
-    case TOK_ATOMIC_LOAD: {
+    case TOK_ATOMIC_LOAD: case TOK_VOLATILE_LOAD: {
+        bool vol = t->kind == TOK_VOLATILE_LOAD;
         advance_p(p);
         expect(p, TOK_LPAREN);
         Expr *ptr = parse_bracketed_expr(p, PREC_NONE + 1);
         expect(p, TOK_RPAREN);
         Expr *e = alloc_expr(p, EXPR_ATOMIC_LOAD, loc);
         e->atomic_load.ptr = ptr;
+        e->atomic_load.is_volatile = vol;
         return e;
     }
 
-    case TOK_ATOMIC_STORE: {
+    case TOK_ATOMIC_STORE: case TOK_VOLATILE_STORE: {
+        bool vol = t->kind == TOK_VOLATILE_STORE;
         advance_p(p);
         expect(p, TOK_LPAREN);
         Expr *ptr = parse_bracketed_expr(p, PREC_NONE + 1);
@@ -2743,8 +2846,12 @@ static Expr *parse_prefix(Parser *p) {
         Expr *e = alloc_expr(p, EXPR_ATOMIC_STORE, loc);
         e->atomic_store.ptr = ptr;
         e->atomic_store.value = value;
+        e->atomic_store.is_volatile = vol;
         return e;
     }
+
+    case TOK_ASM:
+        return parse_asm(p, loc);
 
     case TOK_STATIC_ASSERT: {
         Expr *sa_cond; const char *sa_msg; SrcLoc sa_loc;
@@ -3748,6 +3855,27 @@ static void struct_body_line(Parser *p, void *ctx) {
     StructField f = { .name = tok_intern(p, ftok), .loc = tok_loc(p, ftok) };
     expect(p, TOK_COLON);
     f.type = parse_type_allowing_fixed_array(p);
+    /* `at k` or `at lo..hi`: a bit-layout struct's bit range. `at` is
+     * contextual; pass1 judges whether the struct may carry one. */
+    if (check(p, TOK_IDENT) && current(p)->length == 2 &&
+        memcmp(current(p)->start, "at", 2) == 0) {
+        f.bits_loc = tok_loc(p, current(p));
+        advance_p(p);
+        f.has_bits = true;
+        bool oor = false;
+        Token *lo = expect(p, TOK_INT_LIT);
+        uint64_t lov = lo->kind == TOK_INT_LIT ? parse_int_value(lo->start, lo->length, &oor) : 0;
+        uint64_t hiv = lov + 1;
+        if (check(p, TOK_DOTDOT)) {
+            advance_p(p);
+            Token *hi = expect(p, TOK_INT_LIT);
+            hiv = hi->kind == TOK_INT_LIT ? parse_int_value(hi->start, hi->length, &oor) : lov + 1;
+        }
+        /* Clamp what cannot be a bit number of any backing integer; pass1
+         * reports the range against the declared one. */
+        f.bit_lo = oor || lov > 1000 ? 1000 : (int)lov;
+        f.bit_hi = oor || hiv > 1000 ? 1000 : (int)hiv;
+    }
     DA_APPEND(b->fields, b->field_count, b->field_cap, f);
 }
 
@@ -3764,11 +3892,33 @@ static void parse_struct_body(Parser *p, Decl *d, bool allow_static_assert) {
     free(b.sas);
 }
 
+/* An `of R` clause (`enum e of u8`, `struct s of u8`): the fixed-width
+ * integer type R, or NULL when there is no clause. `of` is contextual. */
+static Type *parse_of_repr(Parser *p, const char *what, SrcLoc *where) {
+    if (!(check(p, TOK_IDENT) && current(p)->length == 2 &&
+          memcmp(current(p)->start, "of", 2) == 0))
+        return NULL;
+    advance_p(p);
+    Token *rt = expect(p, TOK_IDENT);
+    if (where) *where = tok_loc(p, rt);
+    if (rt->kind != TOK_IDENT) return NULL;
+    Type *r = type_from_name(rt->start, rt->length);
+    if (r && r->kind >= TYPE_INT8 && r->kind <= TYPE_UINT64) return r;
+    diag_error(loc_from_token(rt),
+        "%s repr must be a fixed-width integer type (i8..u64), got '%.*s'",
+        what, rt->length, rt->start);
+    return NULL;
+}
+
 static Decl *parse_struct_decl(Parser *p) {
     int errs0 = diag_error_count();
     SrcLoc loc = tok_loc(p, current(p));
     expect(p, TOK_STRUCT);
     const char *name = tok_intern(p, expect_name(p));
+    SrcLoc repr_loc = {0};
+    bool has_of = check(p, TOK_IDENT) && current(p)->length == 2 &&
+                  memcmp(current(p)->start, "of", 2) == 0;
+    Type *repr = parse_of_repr(p, "bit-layout struct", &repr_loc);
     expect(p, TOK_EQ);
 
     if (!decl_body_present(p, "struct", name, "field", loc, errs0))
@@ -3779,7 +3929,33 @@ static Decl *parse_struct_decl(Parser *p) {
     d->kind = DECL_STRUCT;
     d->loc = loc;
     d->struc.name = name;
+    d->struc.bits_repr = repr;
+    d->struc.bits_repr_loc = repr_loc;
     parse_struct_body(p, d, true);
+    /* A bad `of` type was reported; keep the fields' `at` ranges from
+     * drawing a second error. */
+    if (has_of && !repr)
+        for (int i = 0; i < d->struc.field_count; i++) d->struc.fields[i].has_bits = false;
+    return d;
+}
+
+/* packed struct <name> = ...: `packed` is contextual, a keyword only here. */
+static bool at_packed_struct(Parser *p) {
+    return check(p, TOK_IDENT) && current(p)->length == 6 &&
+           memcmp(current(p)->start, "packed", 6) == 0 &&
+           p->pos + 1 < p->token_count && p->tokens[p->pos + 1].kind == TOK_STRUCT;
+}
+
+static Decl *parse_packed_struct_decl(Parser *p) {
+    SrcLoc ploc = tok_loc(p, current(p));
+    advance_p(p);   /* packed */
+    Decl *d = parse_struct_decl(p);
+    if (d->kind == DECL_STRUCT) {
+        d->struc.is_packed = true;
+        if (d->struc.bits_repr)
+            diag_error(ploc, "a bit-layout struct is already its backing integer; "
+                "'packed' does not apply to it");
+    }
     return d;
 }
 
@@ -3897,22 +4073,7 @@ static Decl *parse_enum_decl(Parser *p) {
         diag_error(loc_from_token(current(p)), "enum types take no type parameters");
     }
 
-    Type *repr = NULL;
-    if (check(p, TOK_IDENT) && current(p)->length == 2 &&
-        memcmp(current(p)->start, "of", 2) == 0) {
-        advance_p(p);
-        Token *rt = expect(p, TOK_IDENT);
-        if (rt->kind == TOK_IDENT) {
-            Type *r = type_from_name(rt->start, rt->length);
-            if (r && r->kind >= TYPE_INT8 && r->kind <= TYPE_UINT64) {
-                repr = r;
-            } else {
-                diag_error(loc_from_token(rt),
-                    "enum repr must be a fixed-width integer type (i8..u64), got '%.*s'",
-                    rt->length, rt->start);
-            }
-        }
-    }
+    Type *repr = parse_of_repr(p, "enum", NULL);
 
     expect(p, TOK_EQ);
     if (!decl_body_present(p, "enum", name, "variant", loc, errs0))
@@ -4530,6 +4691,7 @@ static Decl *parse_decl(Parser *p, DeclList *out) {
         return d;
     }
     if (check(p, TOK_IMPORT)) return parse_import_decl(p, out);
+    if (at_packed_struct(p)) return add_parsed(out, parse_packed_struct_decl(p));
     for (size_t i = 0; i < sizeof DECL_PARSERS / sizeof DECL_PARSERS[0]; i++)
         if (check(p, DECL_PARSERS[i].keyword))
             return add_parsed(out, DECL_PARSERS[i].parse(p));
@@ -4641,7 +4803,8 @@ SessionItem *parse_session_input(Token *tokens, int count, const char *filename,
         int guard = p->pos;
         int errs = diag_error_count();
         SessionItem item = { 0 };
-        if (is_decl_start(current(p)->kind) && (!check(p, TOK_LET) || at_let_binding_decl(p))) {
+        if (at_packed_struct(p) ||
+            (is_decl_start(current(p)->kind) && (!check(p, TOK_LET) || at_let_binding_decl(p)))) {
             DeclList decls = {0};
             Decl *d = parse_decl(p, &decls);
             item.decl_count = decls.count;

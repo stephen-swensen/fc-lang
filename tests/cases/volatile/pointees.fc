@@ -1,0 +1,38 @@
+// Every pointee a volatile access takes: integers of each width, isize and
+// usize, bool, and a bit-layout struct; loads through const pointers;
+// values widen to the pointee.
+
+struct status of u16 =
+    ready: bool at 0
+    code: u8 at 8..16
+
+let mut regs = u32[] { 0u32, 0u32, 0u32 }
+
+let read_ro = (p: const u64*) -> volatile_load(p)
+
+let main = (args: str[]) ->
+    let mut a = 0i8
+    let mut b = 0u16
+    let mut c = 0i64
+    let mut d = 0usize
+    let mut e = 0isize
+    let mut f = false
+    let mut s = status { }
+    volatile_store(&a, -5i8)
+    volatile_store(&b, 200u8)          // widens to u16
+    volatile_store(&c, 7)              // i32 widens to i64
+    volatile_store(&d, 9usize)
+    volatile_store(&e, -3isize)
+    volatile_store(&f, true)
+    volatile_store(&s, status { ready = true, code = 0x42u8 })
+    assert(volatile_load(&a) == -5i8 && volatile_load(&b) == 200u16)
+    assert(volatile_load(&c) == 7i64 && volatile_load(&d) == 9usize)
+    assert(volatile_load(&e) == -3isize && volatile_load(&f))
+    let st = volatile_load(&s)
+    assert(st.ready && st.code == 0x42u8)
+    let mut w = 0x1234u64
+    assert(read_ro(&w) == 0x1234u64)
+    // Element and field places.
+    volatile_store(&regs[1], 77u32)
+    assert(volatile_load(&regs[1]) == 77u32 && regs[1] == 77u32)
+    0

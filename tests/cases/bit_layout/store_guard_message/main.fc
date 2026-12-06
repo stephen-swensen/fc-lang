@@ -1,0 +1,10 @@
+// The abort names the field, its width and the value.
+
+struct s of u16 =
+    level: i8 at 3..7
+
+let main = (args: str[]) ->
+    let mut x = s { }
+    let v = (i8) args.len + 7i8
+    x.level = v
+    1   // not reached

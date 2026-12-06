@@ -1,0 +1,5 @@
+packed struct chunk =
+    id: u8[4]
+    samples: i16[8]
+
+let main = (args: str[]) -> 0

@@ -628,6 +628,29 @@ static void show(Desc *d, const unsigned char *v) {
         if (v) fputs(n ? " }" : "}", stdout);
         return;
     }
+    case XD_BITS: {
+        /* Each field is extracted from the integer into a buffer of its own,
+         * sign-extended when its type is signed, and shown as that type. */
+        const char *name = desc_str(d, &nl);
+        if (v) printf("%.*s ", nl, name);
+        int w = (int)desc_num(d, 4);
+        uint64_t whole = v ? (uint64_t)load_int(v, w, false) : 0;
+        uint64_t n = desc_num(d, 4);
+        if (v) fputs("{", stdout);
+        for (uint64_t i = 0; i < n; i++) {
+            const char *fname = desc_str(d, &nl);
+            if (v) printf("%s%.*s = ", i ? ", " : " ", nl, fname);
+            int lo = (int)desc_num(d, 4), bits = (int)desc_num(d, 4);
+            uint64_t x = bits >= 64 ? whole >> lo : (whole >> lo) & ((1ull << bits) - 1);
+            if (d->d < d->end && *d->d == XD_INT && bits < 64 && (x >> (bits - 1)) & 1)
+                x |= ~0ull << bits;
+            unsigned char field[8];
+            memcpy(field, &x, 8);
+            show(d, v ? field : NULL);
+        }
+        if (v) fputs(n ? " }" : "}", stdout);
+        return;
+    }
     case XD_UNION: {
         const char *name = desc_str(d, &nl);
         int name_len = nl;
@@ -1005,6 +1028,9 @@ static void read_file_decls(const char *file) {
             if (t[i].col != 1) continue;
             int j = i + 1;
             if (t[i].kind == TOK_LET && t[j].kind == TOK_MUT && j + 1 < count) j++;
+            else if (t[i].kind == TOK_IDENT && t[i].length == 6 &&
+                     memcmp(t[i].start, "packed", 6) == 0 && t[j].kind == TOK_STRUCT &&
+                     j + 1 < count) j++;     /* packed struct name */
             else if (t[i].kind != TOK_LET && t[i].kind != TOK_STRUCT && t[i].kind != TOK_UNION &&
                      t[i].kind != TOK_ENUM && t[i].kind != TOK_MODULE &&
                      t[i].kind != TOK_ERROR_KW) continue;

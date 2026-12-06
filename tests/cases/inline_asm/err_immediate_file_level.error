@@ -1,0 +1,1 @@
+the asm constraint "i" takes only a compile-time constant; 'k' is a file-level binding (only a let inside a module is a constant)

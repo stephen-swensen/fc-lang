@@ -1,0 +1,50 @@
+// Inputs are evaluated in written order; a constant input is a literal, so
+// an immediate constraint takes it; floats, pointers, bool, enums and
+// bit-layout structs are operands.
+
+#if arch == "x86_64"
+enum color of u8 =
+    | red
+    | green = 7
+
+struct pair of u16 =
+    a: u8 at 0..8
+    b: u8 at 8..16
+
+module limits =
+    let step = 5u32
+
+let mut order = 0
+
+let tick = (n: i32) ->
+    order = order * 10 + n
+    (u32) n
+
+let main = (args: str[]) ->
+    let y = asm("movl %1, %0", "addl %2, %0", out("&r", u32), in("r", tick(1)), in("r", tick(2)))
+    assert(order == 12 && y == 3u32)
+    let z = asm("movl %1, %0", out("r", u32), in("i", limits.step * 3u32))
+    assert(z == 15u32)
+    let f = asm("addsd %1, %0", inout("x", 1.5), in("x", 2.25))
+    assert(f == 3.75)
+    let g = asm("addss %1, %0", inout("x", 1.5f32), in("x", 0.25f32))
+    assert(g == 1.75f32)
+    let mut cell = 0u32
+    asm("movl $9, (%0)", in("r", &cell))
+    assert(cell == 9u32)
+    let b = asm("movzbl %1, %0", out("r", u32), in("q", true))
+    assert(b == 1u32)
+    let c = asm("movzbl %1, %0", out("r", u32), in("q", color.green))
+    assert(c == 7u32)
+    let n = 3u8
+    let s = asm("movzbl %1, %0", out("r", u32), in("q", n + 1u8))
+    assert(s == 4u32)
+    let mut mem = 41u32
+    let m = asm("movl %1, %0", out("r", u32), in("m", mem))
+    assert(m == 41u32)
+    let p = asm("rolw $8, %0", inout("r", pair { a = 1u8, b = 2u8 }))
+    assert(p.a == 2u8 && p.b == 1u8)
+    0
+#else
+let main = (args: str[]) -> 0
+#end

@@ -1,0 +1,10 @@
+// char is an operand type in both directions.
+
+#if arch == "x86_64"
+let main = (args: str[]) ->
+    let c = asm("movb %1, %0", out("q", char), in("q", 'A'))
+    assert(c == 'A')
+    0
+#else
+let main = (args: str[]) -> 0
+#end

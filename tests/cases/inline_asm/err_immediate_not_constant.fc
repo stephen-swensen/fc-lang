@@ -1,0 +1,4 @@
+let main = (args: str[]) ->
+    let x = 5u64
+    let a = asm("mov %1, %0", out("r", u64), in("I", (usize)&x))
+    (i32)a

@@ -1,0 +1,10 @@
+// A constant expression is folded and checked like a literal.
+struct s of u8 =
+    n: u8 at 4..8
+
+module limits =
+    let base = 8u8
+
+let main = (args: str[]) ->
+    let x = s { n = limits.base * 2u8 }
+    (i32) x.n

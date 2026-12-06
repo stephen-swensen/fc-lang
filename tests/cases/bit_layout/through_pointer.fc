@@ -1,0 +1,46 @@
+// Fields read and written through a pointer, in a slice, in an option and
+// in a regular struct.
+
+struct flags of u16 =
+    ready: bool at 0
+    count: u8 at 1..9
+    level: i8 at 9..13
+
+struct holder =
+    tag: u8
+    f: flags
+    arr: flags[2]
+
+union event =
+    | changed(flags)
+    | idle
+
+let bump = (p: flags*) ->
+    p.count = p.count + 1u8
+    p.ready = true
+
+let main = (args: str[]) ->
+    let mut f = flags { count = 254u8, level = -8i8 }
+    bump(&f)
+    assert(f.count == 255u8 && f.ready && f.level == -8i8)
+
+    let mut h = holder { tag = 7u8, f = f, arr = flags[] { flags { level = 7i8 }, f } }
+    h.f.level = 3i8
+    h.arr[0].count = 9u8
+    assert(h.f.level == 3i8 && h.f.count == 255u8)
+    assert(h.arr[0].count == 9u8 && h.arr[0].level == 7i8 && h.arr[1].count == 255u8)
+
+    let xs = flags[] { flags { count = 1u8 }, flags { count = 2u8 } }
+    xs[1].level = -1i8
+    assert(xs[1].level == -1i8 && xs[1].count == 2u8)
+
+    let ev = event.changed(flags { count = 3u8 })
+    match ev with
+    | changed({ count = c }) -> assert(c == 3u8)
+    | idle -> assert(false)
+
+    let o = some(flags { ready = true })
+    match o with
+    | some(v) -> assert(v.ready)
+    | none -> assert(false)
+    0

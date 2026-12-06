@@ -1,0 +1,1 @@
+an out operand cannot have the constraint "i": it accepts only an immediate, and an instruction cannot write one

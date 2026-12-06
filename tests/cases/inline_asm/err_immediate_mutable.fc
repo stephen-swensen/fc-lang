@@ -1,0 +1,6 @@
+module hw =
+    let mut port = 3u8
+
+let main = (args: str[]) ->
+    asm("outb %%al, %0", in("N", hw.port), clobber("al"))
+    0

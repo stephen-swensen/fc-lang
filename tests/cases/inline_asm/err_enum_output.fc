@@ -1,0 +1,7 @@
+enum e =
+    | a
+    | b
+
+let main = (args: str[]) ->
+    let x = asm("nop", out("r", e))
+    0

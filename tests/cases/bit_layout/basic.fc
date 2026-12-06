@@ -1,0 +1,44 @@
+// A bit-layout struct is its backing integer: fields are bit ranges of it,
+// read by shift and mask and written without disturbing the other bits.
+
+struct status of u8 =
+    delta: i8 at 0..3
+    retrace: bool at 3
+    mode: u8 at 4..6
+
+struct reg of u32 =
+    lo: u16 at 0..16
+    mid: i32 at 16..28
+    flag: bool at 31
+
+let main = (args: str[]) ->
+    let mut s = status { retrace = true, mode = 2u8, delta = -3i8 }
+    assert(s.retrace && s.mode == 2u8 && s.delta == -3i8)
+    assert(bit_cast(u8, s) == 0x2du8)        // 0b0_010_1_101
+    assert(size_of(status) == 1)
+    s.mode = 3u8
+    s.delta = 3i8
+    s.retrace = false
+    assert(bit_cast(u8, s) == 0x33u8)
+    assert(!s.retrace && s.mode == 3u8 && s.delta == 3i8)
+
+    // Bits no field covers (bit 7 here) keep their value through stores.
+    let mut t = bit_cast(status, 0xffu8)
+    t.mode = 0u8
+    assert(bit_cast(u8, t) == 0xcfu8)
+    assert(t.delta == -1i8)                  // 0b111 sign-extends
+
+    // Signed field limits and a 32-bit backing.
+    let mut r = reg { lo = 65535u16, mid = -2048, flag = true }
+    assert(r.lo == 65535u16 && r.mid == -2048 && r.flag)
+    r.mid = 2047
+    assert(r.mid == 2047 && r.lo == 65535u16 && r.flag)
+    assert(bit_cast(u32, r) == 0x87ffffffu32)
+
+    // Omitted fields are zero; default is all zero; == compares the integer.
+    let z = status { mode = 1u8 }
+    assert(z.delta == 0i8 && !z.retrace)
+    assert(default(status) == status { })
+    assert(z != status { })
+    assert(z == bit_cast(status, 0x10u8))
+    0

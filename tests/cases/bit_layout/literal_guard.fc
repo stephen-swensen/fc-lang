@@ -1,0 +1,9 @@
+// A signed value outside its field's range aborts in a literal.
+
+struct s of u16 =
+    d: i8 at 0..4
+
+let main = (args: str[]) ->
+    let v = -9i8 + (i8) (args.len - 1)
+    let x = s { d = v }
+    (i32) x.d   // not reached

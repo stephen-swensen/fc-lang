@@ -1,0 +1,1 @@
+an asm operand must be an integer, float, pointer or bit-layout struct

@@ -1,0 +1,8 @@
+struct s of u8 =
+    on: bool at 0
+
+let main = (args: str[]) ->
+    let mut x = s { }
+    let q = &x
+    let p = &q.on
+    0

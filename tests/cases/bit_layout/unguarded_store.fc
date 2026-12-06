@@ -1,0 +1,15 @@
+// Under unguarded a store keeps the value's low bits: no check, the other
+// fields untouched.
+
+struct s of u8 =
+    lo: u8 at 0..3
+    hi: u8 at 3..8
+
+let main = (args: str[]) ->
+    let mut x = s { hi = 31u8 }
+    let v = (u8) args.len + 14u8     // 15: 0b1111
+    unguarded x.lo = v
+    assert(x.lo == 7u8 && x.hi == 31u8)
+    let y = unguarded s { lo = v, hi = v + 32u8 }
+    assert(y.lo == 7u8 && y.hi == 15u8)
+    0

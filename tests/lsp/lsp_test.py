@@ -1053,7 +1053,10 @@ BUILTIN_LINES = [
     "    assert(cur == 1)",                             # 15
     "    let h = stdout",                               # 16
     "    static_assert(1 < 2, \"ordered\")",            # 17
-    "    return 0",                                     # 18
+    "    volatile_store(&counter, 2)",                  # 18
+    "    let reg = volatile_load(&counter)",            # 19
+    "    let x = asm(\"nop\", inout(\"r\", reg))",      # 20
+    "    return x",                                     # 21
 ]
 BUILTINS = "\n".join(BUILTIN_LINES) + "\n"
 biuri = "file://" + os.path.join(bid, "doc.fc")
@@ -1072,6 +1075,9 @@ probes = [
     (30, 15, "assert",               "calls `abort()`"),
     (31, 16, "stdout",               "standard output stream"),
     (32, 17, "static_assert",        "at **compile time**"),
+    (33, 18, "volatile_store",       "exactly once"),
+    (34, 19, "volatile_load",        "memory-mapped device registers"),
+    (35, 20, "asm",                  "Inline assembly"),
 ]
 bm = [
     req(1, "initialize", {"capabilities": {}}),

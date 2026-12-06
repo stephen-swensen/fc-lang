@@ -1,0 +1,33 @@
+// An input under an immediate-only constraint ("i", "n", "N") may be any
+// compile-time constant, and both backends pass it as a literal: enum
+// variants, size_of and align_of, type properties, module constants, a const
+// type parameter, and arithmetic mixing them. "Nd" and "ri" also take a
+// variable.
+
+#if arch == "x86_64"
+enum mode of u8 =
+    | off = 0
+    | gfx = 19
+
+module hw =
+    let k = 40u32
+    let shift = 3
+
+let scaled = <'n>(x: u64) -> asm("lea %c1(%2), %0", out("r", u64), in("i", 'n * 2), in("r", x))
+
+let either = (x: u32) -> asm("mov %1, %0", out("r", u32), in("ri", x))
+
+let main = (args: str[]) ->
+    assert(asm("mov %1, %0", out("r", u32), in("i", mode.gfx)) == 19u32)
+    assert(asm("mov %1, %0", out("r", u64), in("i", size_of(u32) * 2)) == 8u64)
+    assert(asm("mov %1, %0", out("r", u32), in("n", (u32)mode.gfx + hw.k)) == 59u32)
+    assert(asm("shl %1, %0", inout("r", 5u32), in("N", hw.shift)) == 40u32)
+    assert(asm("mov %1, %0", out("r", i32), in("i", -7)) == -7)
+    assert(asm("mov %1, %0", out("r", u64), in("i", align_of(u64) + u32.bits)) == 40u64)
+    assert(asm("shl $%c1, %0", inout("r", 1u32), in("I", hw.shift + 1)) == 16u32)
+    assert(scaled<4>(100u64) == 108u64)
+    assert(either(5u32) == 5u32)
+    0
+#else
+let main = (args: str[]) -> 0
+#end

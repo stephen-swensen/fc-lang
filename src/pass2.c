@@ -599,6 +599,9 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
     case EXPR_ATOMIC_STORE:
     case EXPR_ERROR:
         return false;
+    /* An asm output's provenance is unknown, as a call's result is. */
+    case EXPR_ASM:
+        return false;
     }
     return false;
 }
@@ -1335,7 +1338,7 @@ static int sr_flow(Expr *e, const char *self, Type *ph) {
     case EXPR_INTERP_STRING: case EXPR_ASSIGN: case EXPR_SOME: case EXPR_OK:
     case EXPR_ERR: case EXPR_ERROR_NAME: case EXPR_LET_DESTRUCT:
     case EXPR_TYPE_VAR_REF: case EXPR_ASSERT:
-    case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE:
+    case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE: case EXPR_ASM:
         return SR_COMPLETE | sr_operand_exits(e, self, ph);
     }
     return SR_COMPLETE;
@@ -3460,10 +3463,12 @@ static Expr *wrap_widen(Arena *a, Expr *e, Type *target) {
     return cast;
 }
 
-/* Validate the operand of an atomic builtin: must be a pointer to an integer
- * type or bool (the only types with guaranteed lock-free, tear-free access).
- * Emits a diagnostic and returns false on violation. */
-static bool atomic_pointee_ok(Type *pt, SrcLoc loc, const char *op_name) {
+/* Validate the operand of an atomic or volatile builtin: must be a pointer to
+ * an integer type or bool (for the atomics, the only types with guaranteed
+ * lock-free, tear-free access; for volatile, the types a device register
+ * holds), and for volatile also a bit-layout struct, which is its backing
+ * integer. Emits a diagnostic and returns false on violation. */
+static bool atomic_pointee_ok(Type *pt, SrcLoc loc, const char *op_name, bool is_volatile) {
     if (pt->kind != TYPE_POINTER) {
         diag_error(loc, "%s requires a pointer operand, got %s", op_name, type_name(pt));
         return false;
@@ -3474,8 +3479,11 @@ static bool atomic_pointee_ok(Type *pt, SrcLoc loc, const char *op_name) {
             "type variable %s is not supported", op_name, type_name(cell));
         return false;
     }
+    if (is_volatile && type_is_bits_struct(cell)) return true;
     if (!type_is_integer(cell) && cell->kind != TYPE_BOOL) {
-        diag_error(loc, "%s requires a pointer to an integer or bool type, got %s",
+        diag_error(loc, is_volatile
+            ? "%s requires a pointer to an integer, bool or bit-layout struct type, got %s"
+            : "%s requires a pointer to an integer or bool type, got %s",
             op_name, type_name(pt));
         return false;
     }
@@ -3484,6 +3492,12 @@ static bool atomic_pointee_ok(Type *pt, SrcLoc loc, const char *op_name) {
 
 static Type *check_match(CheckCtx *ctx, Expr *e);
 static Type *bound_type(CheckCtx *ctx, Type *t, SrcLoc loc);
+static Type *check_asm(CheckCtx *ctx, Expr *e);
+static bool may_fold_const(Expr *e);
+/* A scalar integer value read from a literal, normalized to 64 bits. */
+typedef struct { uint64_t val; int width; bool is_signed; } ConstScalar;
+static bool const_read_scalar(Expr *e, ConstScalar *out);
+static Expr *const_make_int(CheckCtx *ctx, Type *t, uint64_t v, SrcLoc loc);
 
 /* ---- Generic unification ---- */
 
@@ -5416,6 +5430,10 @@ static bool expr_contains_control_flow(Expr *e) {
  * a bit_cast to bool could fabricate an invalid value. */
 static int bit_cast_scalar_bytes(Type *t) {
     if (!t) return 0;
+    /* A bit-layout struct is its backing integer, and every bit pattern of
+     * that integer is a value of the struct (no field type has invalid
+     * patterns). */
+    if (type_is_bits_struct(t)) return bit_cast_scalar_bytes(t->struc.bits_repr);
     switch (t->kind) {
     case TYPE_INT8:  case TYPE_UINT8:                     return 1;
     case TYPE_INT16: case TYPE_UINT16:                    return 2;
@@ -7283,8 +7301,52 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
  * the binding itself), so it takes that storage's provenance
  * (lvalue_storage_prov): returnable through a pointer parameter
  * or into heap/static memory, rejected when rooted on the stack. */
+/* The struct a field access reads from: the object's type, or for a field
+ * through a pointer the pointee. */
+static Type *field_container_type(Expr *f) {
+    Type *t = f->field.object ? f->field.object->type : NULL;
+    if (t && f->kind == EXPR_DEREF_FIELD && t->kind == TYPE_POINTER) t = t->pointer.pointee;
+    return t;
+}
+
+/* Whether every value of `t` may sit at any address: alignment 1. A
+ * conservative answer (false) only costs a rejected `&`. */
+static bool type_align_one(CheckCtx *ctx, Type *t) {
+    if (!t) return false;
+    if (t->kind == TYPE_STUB && t->stub.name) {
+        Symbol *s = resolve_type_symbol(ctx, t->stub.name);
+        if (!s || !s->type) return false;
+        t = s->type;
+    }
+    switch (t->kind) {
+    case TYPE_INT8: case TYPE_UINT8: case TYPE_BOOL:
+        return true;
+    case TYPE_ENUM:
+        return t->enu.repr && type_fixed_int_bits(t->enu.repr) == 8;
+    case TYPE_STRUCT:
+        return t->struc.is_packed ||
+               (t->struc.bits_repr && type_fixed_int_bits(t->struc.bits_repr) == 8);
+    case TYPE_FIXED_ARRAY:
+        return type_align_one(ctx, t->fixed_array.elem);
+    default:
+        return false;
+    }
+}
+
 static Type *check_address_of(CheckCtx *ctx, Expr *e, Type *ot) {
     Expr *operand = e->unary_prefix.operand;
+    if ((operand->kind == EXPR_FIELD || operand->kind == EXPR_DEREF_FIELD) &&
+        type_is_bits_struct(field_container_type(operand))) {
+        diag_error(e->loc, "cannot take address of bit field '%s': it is bits of an "
+            "integer, not an object; copy it to a local", operand->field.name);
+        return poison(e);
+    }
+    if (facts_lvalue_in_packed(operand, NULL) && !type_align_one(ctx, ot)) {
+        diag_error(e->loc, "cannot take address of '%s': it lies in a packed struct, so "
+            "a %s* to it may be unaligned; copy it to a local",
+            operand->field.name, type_name(ot));
+        return poison(e);
+    }
     /* Cannot take the address of an inline array field; use .ptr instead */
     if ((operand->kind == EXPR_FIELD || operand->kind == EXPR_DEREF_FIELD) &&
         operand->field.fixed_array_type) {
@@ -7618,6 +7680,37 @@ static Symbol *struct_lit_symbol(CheckCtx *ctx, Expr *e, bool *routed, SymbolTab
     return sym;
 }
 
+/* A constant stored into a bit field must fit its bits: report one that does
+ * not, and replace one that does by its literal, which needs no run-time
+ * check (facts_bits_store_checked). A value only known at run time is
+ * checked there (a guard). */
+static void bits_check_constant(CheckCtx *ctx, const StructField *f, Expr **slot) {
+    Type *ft = f ? f->type : NULL;
+    Expr *value = *slot;
+    if (!ft || !f->has_bits || ft->kind == TYPE_BOOL) return;
+    int w = f->bit_hi - f->bit_lo, tw = type_fixed_int_bits(ft);
+    if (tw == 0 || w >= tw || !may_fold_const(value)) return;
+    bool reported;
+    Expr *lit = fold_to_literal(ctx, value, false, &reported);
+    ConstScalar cs;
+    if (!lit || !const_read_scalar(lit, &cs)) return;
+    bool sgn = type_is_signed(ft);
+    int64_t lo = sgn ? -((int64_t)1 << (w - 1)) : 0;
+    uint64_t hi = sgn ? ((uint64_t)1 << (w - 1)) - 1 : ((uint64_t)1 << w) - 1;
+    bool neg = cs.is_signed && (int64_t)cs.val < 0;
+    bool fits = neg ? (int64_t)cs.val >= lo : cs.val <= hi;
+    if (fits) {
+        *slot = const_make_int(ctx, ft, cs.val, value->loc);
+        return;
+    }
+    if (neg)
+        diag_error(value->loc, "value %lld does not fit the %d-bit field '%s' (%lld..%llu)",
+            (long long)(int64_t)cs.val, w, f->name, (long long)lo, (unsigned long long)hi);
+    else
+        diag_error(value->loc, "value %llu does not fit the %d-bit field '%s' (%lld..%llu)",
+            (unsigned long long)cs.val, w, f->name, (long long)lo, (unsigned long long)hi);
+}
+
 static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
     if (e->type) return e->type;
     bool routed;
@@ -7739,6 +7832,11 @@ static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
     } else {
         e->type = st;
     }
+    if (type_is_bits_struct(st))
+        for (int i = 0; i < e->struct_lit.field_count; i++) {
+            const StructField *f = facts_bits_field(st, e->struct_lit.fields[i].name);
+            if (f) bits_check_constant(ctx, f, &e->struct_lit.fields[i].value);
+        }
     /* The struct points into the stack if any field does. Its element
      * provenance summarizes what its fields hold one level deeper: a struct
      * holding a stack slice of heap blocks is itself stack (the slice is) but
@@ -8276,6 +8374,11 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
         } else {
             diag_error(e->loc, "assignment type mismatch: %s vs %s", type_name(lt), type_name(vt));
         }
+    }
+    if (target->kind == EXPR_FIELD || target->kind == EXPR_DEREF_FIELD) {
+        const StructField *bf = facts_bits_field(field_container_type(target),
+                                                 target->field.name);
+        if (bf) bits_check_constant(ctx, bf, &e->assign.value);
     }
     if (is_write_through_const(e->assign.target)) {
         Symbol *roc = ro_const_on_path(e->assign.target);
@@ -9457,7 +9560,8 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
     case EXPR_ATOMIC_LOAD: {
         Type *pt = check_operand(ctx, e->atomic_load.ptr);
         if (type_is_error(pt)) { return poison(e); }
-        if (!atomic_pointee_ok(pt, e->loc, "atomic_load_acquire")) {
+        if (!atomic_pointee_ok(pt, e->loc, e->atomic_load.is_volatile
+                ? "volatile_load" : "atomic_load_acquire", e->atomic_load.is_volatile)) {
             return poison(e);
         }
         e->type = pt->pointer.pointee;
@@ -9469,9 +9573,10 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         Type *vt = check_operand(ctx, e->atomic_store.value);
         e->type = type_void();
         if (type_is_error(pt) || type_is_error(vt)) return e->type;
-        if (!atomic_pointee_ok(pt, e->loc, "atomic_store_release")) return e->type;
+        const char *op = e->atomic_store.is_volatile ? "volatile_store" : "atomic_store_release";
+        if (!atomic_pointee_ok(pt, e->loc, op, e->atomic_store.is_volatile)) return e->type;
         if (pt->is_const) {
-            diag_error(e->loc, "cannot atomic_store_release through const pointer");
+            diag_error(e->loc, "cannot %s through const pointer", op);
             return e->type;
         }
         Type *cell = pt->pointer.pointee;
@@ -9479,12 +9584,15 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
             if (type_can_widen(vt, cell)) {
                 e->atomic_store.value = wrap_widen(ctx->arena, e->atomic_store.value, cell);
             } else {
-                diag_error(e->loc, "atomic_store_release value type mismatch: %s vs %s",
-                    type_name(cell), type_name(vt));
+                diag_error(e->loc, "%s value type mismatch: %s vs %s",
+                    op, type_name(cell), type_name(vt));
             }
         }
         return e->type;
     }
+
+    case EXPR_ASM:
+        return check_asm(ctx, e);
 
     case EXPR_DEFER: {
         check_operand(ctx, e->defer_expr.value);
@@ -10881,6 +10989,238 @@ static void check_match_patterns(CheckCtx *ctx, Expr *e, Type *subj_type,
     free(arm_of);
 }
 
+/* Whether a value may be a compile-time constant: literals, module
+ * constants, type properties and operators over them. Judged before folding
+ * so that folding never reports (a mutable binding, say) on an operand that
+ * was never meant as a constant. Used where a constant is treated specially
+ * but not required: an asm input, a bit field's value. */
+static bool may_fold_const(Expr *e) {
+    switch (e->kind) {
+    case EXPR_INT_LIT: case EXPR_CHAR_LIT: case EXPR_BOOL_LIT:
+        return true;
+    case EXPR_UNARY_PREFIX:
+        return (e->unary_prefix.op == TOK_MINUS || e->unary_prefix.op == TOK_TILDE) &&
+               may_fold_const(e->unary_prefix.operand);
+    case EXPR_CAST:
+        return may_fold_const(e->cast.operand);
+    case EXPR_BINARY:
+        return may_fold_const(e->binary.left) && may_fold_const(e->binary.right);
+    case EXPR_IDENT: {
+        Symbol *s = e->ident.resolved_sym;
+        return s && s->decl && s->decl->kind == DECL_LET &&
+               s->decl->let.is_module_member && !s->decl->let.is_mut;
+    }
+    case EXPR_FIELD: {
+        if (e->field.is_type_property) return true;
+        Symbol *s = e->field.resolved_member;
+        return s && s->kind == DECL_LET && s->decl && s->decl->kind == DECL_LET &&
+               !s->decl->let.is_mut;
+    }
+    default:
+        return false;
+    }
+}
+
+/* What keeps `t` from being an asm operand's type, or NULL when it may be
+ * one. An output may not be bool or an enum, for bit_cast's reason: an
+ * instruction is not trusted to produce one of their few valid values. */
+static const char *asm_type_problem(Type *t, bool output) {
+    if (type_is_integer(t) || type_is_float(t) || t->kind == TYPE_POINTER ||
+        t->kind == TYPE_ANY_PTR || type_is_bits_struct(t))
+        return NULL;
+    if (t->kind == TYPE_BOOL || t->kind == TYPE_ENUM)
+        return output ? "an asm output cannot be %s: an instruction is not trusted to "
+                        "produce one of its valid values; take an integer and convert it"
+                      : NULL;
+    if (t->kind == TYPE_TYPE_VAR)
+        return "an asm operand needs a concrete type, not the type variable %s";
+    return "an asm operand must be an integer, float, pointer or bit-layout struct "
+           "(and an input may also be bool or an enum), got %s";
+}
+
+/* Whether every alternative of an asm constraint accepts only an immediate:
+ * GCC's generic `i` and `n` and the machine-defined integer ranges `I`
+ * through `P` (on x86 `N` is 0..255, `I` 0..31), with modifiers. `Nd`, `ri`
+ * and `g` can also take a register or memory, so they don't qualify. */
+static bool asm_constraint_immediate_only(const char *s, int n) {
+    bool any = false;
+    for (int i = 0; i < n; i++) {
+        if (strchr("inIJKLMNOP", s[i])) any = true;
+        else if (!strchr("&%?!*#, ", s[i])) return false;
+    }
+    return any;
+}
+
+/* Whether an asm input is a compile-time constant the C compiler can use as
+ * an immediate: a literal, a module constant, an enum variant, a C constant,
+ * size_of, align_of, a type property, a const type parameter, or operators
+ * over them. The first name that is none of these is stored to `*culprit`. */
+static bool asm_const_input(Expr *e, Expr **culprit) {
+    switch (e->kind) {
+    case EXPR_INT_LIT: case EXPR_CHAR_LIT: case EXPR_BOOL_LIT:
+    case EXPR_SIZE_OF: case EXPR_ALIGN_OF:
+        return true;
+    case EXPR_TYPE_VAR_REF:
+        return e->type_var_ref.is_const_param;
+    case EXPR_GUARD:
+        return asm_const_input(e->guard.body, culprit);
+    case EXPR_CAST:
+        return asm_const_input(e->cast.operand, culprit);
+    case EXPR_UNARY_PREFIX:
+        return (e->unary_prefix.op == TOK_MINUS || e->unary_prefix.op == TOK_TILDE ||
+                e->unary_prefix.op == TOK_BANG) &&
+               asm_const_input(e->unary_prefix.operand, culprit);
+    case EXPR_BINARY:
+        return const_binary_op_supported(e->binary.op) &&
+               asm_const_input(e->binary.left, culprit) &&
+               asm_const_input(e->binary.right, culprit);
+    case EXPR_IDENT: {
+        Symbol *s = e->ident.resolved_sym;
+        Decl *d = s ? s->decl : NULL;
+        if (d && d->kind == DECL_EXTERN && d->ext.type && d->ext.type->kind != TYPE_FUNC)
+            return true;
+        if (d && d->kind == DECL_LET && d->let.is_module_member && !d->let.is_mut)
+            return true;
+        if (!*culprit) *culprit = e;
+        return false;
+    }
+    case EXPR_FIELD: {
+        if (e->field.is_type_property || e->field.is_extern_const) return true;
+        if (e->field.is_variant_constructor && e->type && e->type->kind == TYPE_ENUM)
+            return true;
+        Symbol *s = e->field.resolved_member;
+        if (s && s->kind == DECL_LET && s->decl && s->decl->kind == DECL_LET &&
+            !s->decl->let.is_mut)
+            return true;
+        if (!*culprit && s && s->decl && s->decl->kind == DECL_LET) *culprit = e;
+        return false;
+    }
+    default:
+        return false;
+    }
+}
+
+/* asm(template..., out(c, T), inout(c, e), in(c, e), clobber(r)): the
+ * operands in GCC's numbering order, constraints written without their
+ * direction prefix, and the value: void, the one output, or a tuple of the
+ * outputs in written order. */
+static Type *check_asm(CheckCtx *ctx, Expr *e) {
+    int n = e->asm_expr.op_count;
+    Type **outs = arena_alloc(ctx->arena, sizeof(Type*) * (size_t)(n > 0 ? n : 1));
+    int nout = 0;
+    bool bad = false;
+    int phase = 0;
+    for (int i = 0; i < n; i++) {
+        AsmOperand *op = &e->asm_expr.ops[i];
+        int ph = op->kind == ASM_IN ? 1 : op->kind == ASM_CLOBBER ? 2 : 0;
+        if (ph < phase) {
+            diag_error(op->loc, "asm operands go in GCC's order: out and inout, then in, "
+                "then clobber; this %s operand follows an %s operand",
+                op->kind == ASM_OUT ? "out" : op->kind == ASM_INOUT ? "inout" : "in",
+                phase == 1 ? "in" : "clobber");
+            bad = true;
+        } else {
+            phase = ph;
+        }
+        if (op->text && op->text_len == 0) {
+            diag_error(op->loc, op->kind == ASM_CLOBBER ? "asm clobber names no register"
+                                                        : "asm constraint is empty");
+            bad = true;
+        } else if (op->text && op->kind != ASM_CLOBBER &&
+                   (op->text[0] == '=' || op->text[0] == '+')) {
+            diag_error(op->loc, "write the asm constraint without its '%c': %s supplies "
+                "the direction", op->text[0],
+                op->kind == ASM_IN ? "an in operand is an input and" : "the operand kind");
+            bad = true;
+        } else if (op->kind == ASM_CLOBBER && op->text &&
+                   ((op->text_len == 6 && memcmp(op->text, "memory", 6) == 0) ||
+                    (op->text_len == 2 && memcmp(op->text, "cc", 2) == 0))) {
+            diag_error(op->loc, "redundant clobber(\"%.*s\"): every asm already clobbers "
+                "\"memory\" and \"cc\"", op->text_len, op->text);
+            bad = true;
+        }
+        Type *t = NULL;
+        if (op->kind == ASM_OUT) {
+            t = op->type = resolve_type(ctx, op->type);
+        } else if (op->kind == ASM_INOUT || op->kind == ASM_IN) {
+            t = check_operand(ctx, op->value);
+        }
+        if (!t) continue;
+        if (type_is_error(t)) { bad = true; continue; }
+        const char *why = asm_type_problem(t, op->kind != ASM_IN);
+        if (why) {
+            diag_error(op->kind == ASM_OUT ? op->loc : op->value->loc, why, type_name(t));
+            bad = true;
+            continue;
+        }
+        Expr *culprit = NULL;
+        if (op->kind == ASM_IN && op->value->kind != EXPR_INT_LIT &&
+            asm_const_input(op->value, &culprit)) {
+            /* A constant input is passed as a literal, which an immediate
+             * constraint ("i", "n", the N of "Nd") requires even at -O0. A
+             * module constant is folded in even when the rest (an enum
+             * variant, size_of) stays for the backend, which reads those as
+             * constants but not a module constant's storage. */
+            int errs_before = diag_error_count();
+            Expr *f = const_fold_expr(ctx, op->value);
+            if (diag_error_count() != errs_before) { bad = true; continue; }
+            if (f && (f->kind == EXPR_INT_LIT || f->kind == EXPR_BOOL_LIT)) {
+                Expr *c = arena_alloc(ctx->arena, sizeof(Expr));
+                *c = *f;
+                c->loc = op->value->loc;
+                c->type = t;
+                if (c->kind == EXPR_INT_LIT) c->int_lit.lit_type = t;
+                op->value = c;
+            } else if (f) {
+                op->value = f;
+            }
+        }
+        if (op->text && op->kind != ASM_CLOBBER &&
+            asm_constraint_immediate_only(op->text, op->text_len)) {
+            /* The C compiler would reject these too, but in the generated
+             * code ("impossible constraint in 'asm'"), not at the operand. */
+            if (op->kind != ASM_IN) {
+                diag_error(op->loc, "an %s operand cannot have the constraint \"%.*s\": "
+                    "it accepts only an immediate, and an instruction cannot write one",
+                    op->kind == ASM_OUT ? "out" : "inout", op->text_len, op->text);
+                bad = true;
+                continue;
+            }
+            if (!asm_const_input(op->value, &culprit)) {
+                const char *name = NULL, *why = NULL;
+                if (culprit) {
+                    Symbol *cs = culprit->kind == EXPR_IDENT ? culprit->ident.resolved_sym
+                                                             : culprit->field.resolved_member;
+                    Decl *d = cs ? cs->decl : NULL;
+                    name = culprit->kind == EXPR_IDENT ? culprit->ident.name : culprit->field.name;
+                    if (d && d->kind == DECL_LET && d->let.is_mut)
+                        why = "is mutable";
+                    else if (culprit->kind == EXPR_IDENT && culprit->ident.is_local)
+                        why = "is a local value";
+                    else if (d && d->kind == DECL_LET && !d->let.is_module_member)
+                        why = "is a file-level binding (only a let inside a module is a constant)";
+                }
+                if (why)
+                    diag_error(op->value->loc, "the asm constraint \"%.*s\" takes only a "
+                        "compile-time constant; '%s' %s", op->text_len, op->text, name, why);
+                else
+                    diag_error(op->value->loc, "the asm constraint \"%.*s\" takes only a "
+                        "compile-time constant: a literal, a module constant, an enum "
+                        "variant, size_of, a type property, or operators over them",
+                        op->text_len, op->text);
+                bad = true;
+                continue;
+            }
+        }
+        if (op->kind != ASM_IN) outs[nout++] = t;
+    }
+    if (bad) return poison(e);
+    if (nout == 0) e->type = type_void();
+    else if (nout == 1) e->type = outs[0];
+    else e->type = resolve_type(ctx, type_tuple(ctx->arena, outs, nout));
+    return e->type;
+}
+
 static Type *check_match(CheckCtx *ctx, Expr *e) {
     ctx->in_projection_position = true;   /* its pieces are judged as bound */
     Type *subj_type = check_expr(ctx, e->match_expr.subject);
@@ -11223,6 +11563,7 @@ static Expr *const_clone_expr(CheckCtx *ctx, Expr *src) {
     case EXPR_IGNORE:
     case EXPR_ATOMIC_LOAD:
     case EXPR_ATOMIC_STORE:
+    case EXPR_ASM:
     case EXPR_GUARD:
     case EXPR_ERROR:
         break;
@@ -11244,8 +11585,6 @@ static Expr *const_clone_expr(CheckCtx *ctx, Expr *src) {
  * are evaluated by const_binary_op (types.c), which the context-free const
  * evaluator shares. */
 
-/* A scalar integer value read from a literal, normalized to 64 bits. */
-typedef struct { uint64_t val; int width; bool is_signed; } ConstScalar;
 
 /* Read a folded expr as a fixed-width int/bool/char literal value, or fail
  * (isize/usize, float, or non-literal operands are not host-evaluable). */
@@ -11988,6 +12327,34 @@ static void canonicalize_type_decl(CheckCtx *ctx, Decl *d) {
         canonicalize_decl_field_stubs(ctx, d);
 }
 
+/* A fixed array that lies in a packed struct is read through a slice view
+ * whose pointer is the array's address, which may be unaligned: only
+ * elements that sit at any address are allowed. That covers the struct's own
+ * fixed-array fields and those of the (unpacked) structs it holds by value.
+ * (A packed struct held by value is checked at its own declaration.) */
+static void check_packed_arrays(CheckCtx *ctx, Type *t, const char *field,
+                                const char *packed, SrcLoc loc, int depth) {
+    if (!t || type_is_error(t) || depth > 64) return;
+    if (t->kind == TYPE_STUB && t->stub.name) {
+        Symbol *s = resolve_type_symbol(ctx, t->stub.name);
+        t = s ? s->type : NULL;
+        if (!t) return;
+    }
+    if (t->kind == TYPE_FIXED_ARRAY) {
+        if (!type_align_one(ctx, t->fixed_array.elem)) {
+            diag_error(loc, "fixed array in field '%s' of packed struct '%s' must have "
+                "elements of alignment 1 (u8, i8, bool, a packed struct, ...): its slice "
+                "view's %s* may be unaligned", field, packed, type_name(t->fixed_array.elem));
+            return;
+        }
+        check_packed_arrays(ctx, t->fixed_array.elem, field, packed, loc, depth + 1);
+        return;
+    }
+    if (t->kind == TYPE_STRUCT && !t->struc.is_packed && !t->struc.bits_repr)
+        for (int i = 0; i < t->struc.field_count; i++)
+            check_packed_arrays(ctx, t->struc.fields[i].type, field, packed, loc, depth + 1);
+}
+
 /* Instantiate the generic types a struct's or union's field types name. A
  * pass of its own after canonicalize_type_decl: an instance is built from its
  * template's field types, which must be canonical by then, and the template
@@ -11995,6 +12362,10 @@ static void canonicalize_type_decl(CheckCtx *ctx, Decl *d) {
 static void instantiate_type_decl_fields(CheckCtx *ctx, Decl *d) {
     if (d->kind != DECL_EXTERN)
         for_each_member_type(ctx, d, instantiate_field_type);
+    if (d->kind == DECL_STRUCT && d->struc.is_packed)
+        for (int i = 0; i < d->struc.field_count; i++)
+            check_packed_arrays(ctx, d->struc.fields[i].type, d->struc.fields[i].name,
+                                mangled_source_name(d->struc.name), d->struc.fields[i].loc, 0);
 }
 
 /* Visit every struct, union and extern decl in a module, recursing into

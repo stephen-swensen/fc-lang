@@ -117,8 +117,7 @@ Enums are done (spec §Enums). Full record in the archive's enum declarations en
   extern-constant modules.
 
 Bit flags stay integers by design (a flag combination is outside any closed set).
-Bit-precise register fields belong to a packed-struct feature (see "Direct hardware
-access" below), not to enums.
+Bit-precise register fields are bit-layout structs (spec §Bit-layout structs), not enums.
 
 ---
 
@@ -287,37 +286,26 @@ alongside it (2026-11-29); neither miscompiles, but the first crashes.
 
 ---
 
-## Direct hardware access — `volatile`, inline asm, packed layouts
+## Direct hardware access — follow-ups
 
-FC's model of the machine is otherwise explicit (exact-width ints, defined two's-complement
-wrap, `size_of`/`align_of`, `bit_cast`, unchecked pointer arithmetic, acquire/release atomics),
-but the three tools for touching hardware *directly* are reachable only through C interop
-today. For the retro/embedded niche (`spec/niche.md`) — MMIO registers, framebuffers,
-interrupt handlers, port I/O — these are the first gaps a driver-level program hits. All
-three are open design questions; lay out the C/Rust/Zig precedents before deciding.
+`volatile_load`/`volatile_store`, `asm`, `packed struct` and bit-layout structs
+(`struct t of R` with `at` positions) are in the spec. Left out of the first version, each
+to be added when a program needs it:
 
-- **`volatile`** — no FC spelling exists. Today MMIO goes through an `extern` C helper or a
-  C-side `volatile` declaration, and a plain FC load/store through a held address may be
-  merged, hoisted, or elided by the C optimizer. Questions: type qualifier (C/Zig
-  `volatile T*`, composing with the existing `const` pointer machinery and its
-  `type_ident_eq` typedef-naming rules) vs. access intrinsics (Rust
-  `read_volatile`/`write_volatile` — no new type axis, every access spelled at the use site);
-  interaction with the module-constant freeze (which already stops at a held address) and
-  with escape analysis/provenance.
-- **Inline assembly** — none. Needed for port I/O (`in`/`out`), `cli`/`sti`, CPU-specific
-  instructions, and ISR prologues. Questions: GCC extended-asm passthrough (operands,
-  clobbers — ties FC to the gcc/clang dialect, which djgpp shares) vs. a narrower intrinsic
-  set; how operands name FC bindings given `_l_<name>_<id>` local mangling; whether it can
-  appear in `unguarded`-style lexical form only; portability across the C toolchains FC
-  targets (`spec/niche.md` dialect audit).
-- **Packed layouts / bit fields** — FC has no native `packed struct` and no bit fields; both
-  work only by declaring the type in a C header and mirroring it as an `extern struct`
-  (spec §Packed extern structs). Questions: a native `packed` modifier (the `&field`
-  restriction would move from the C compiler's `-Waddress-of-packed-member` to FC), native
-  bit-field declarations vs. leaving register fields to shift/mask code (the enum notes
-  above already route bit-precise register fields here, not to enums), and whether FC should
-  state struct field order/padding normatively rather than inheriting it from C.
-
+- **asm opt-outs** — every `asm` is volatile and clobbers memory and flags. Rust's `pure`,
+  `nomem` and `readonly` would let the optimizer move or drop one; measure a program that
+  pays for the barrier first (see *Don't duplicate the C optimizer*).
+- **asm forms** — `asm goto`, file-scope asm, named operands (`%[x]`), and an `interrupt`
+  function attribute (ISR prologues). Today a toolchain's ISR wrapper takes an FC function
+  (djgpp's `_go32_dpmi_allocate_iret_wrapper`).
+- **Enum fields in bit-layout structs** — left out because an enum field would make some bit
+  patterns invalid, which breaks `bit_cast`'s totality; reachable later through `enum_of`
+  on read.
+- **Volatile pointees** — floats, pointers and ordinary structs are rejected, as for the
+  atomics. A volatile struct copy has no defined access width, so it should stay out; a
+  pointer pointee (a DMA descriptor's next field) may be worth adding.
+- **Normative struct layout** — ordinary structs still inherit C's field order and padding;
+  whether the spec should state them normatively is open.
 ---
 
 ## `fcc` command line: `--emit` for the output kind

@@ -1,0 +1,37 @@
+// A packed struct has no padding: fields at consecutive byte offsets, size
+// the sum of the fields' sizes, alignment 1.
+
+packed struct bmp_file_header =
+    magic: u8[2]
+    size: u32
+    reserved: u32
+    offset: u32
+
+packed struct mixed =
+    a: u8
+    b: u64
+    c: u16
+    d: bool
+
+struct padded =
+    a: u8
+    b: u64
+
+struct holder =
+    tag: u8
+    h: mixed
+
+let main = (args: str[]) ->
+    assert(size_of(bmp_file_header) == 14)
+    assert(align_of(bmp_file_header) == 1)
+    assert(size_of(mixed) == 12)
+    assert(size_of(padded) == 16)
+    assert(size_of(holder) == 13)        // the packed member is byte-aligned
+    let mut m = mixed { a = 1u8, b = 0x1122334455667788u64, c = 0xbeefu16, d = true }
+    assert(m.b == 0x1122334455667788u64 && m.c == 0xbeefu16 && m.d)
+    m.b = m.b + 1u64
+    m.c = 7u16
+    assert(m.b == 0x1122334455667789u64 && m.c == 7u16 && m.a == 1u8)
+    let bytes = (u8*) (any*) &m
+    assert(bytes[1] == 0x89u8 && bytes[8] == 0x11u8 && bytes[9] == 7u8 && bytes[11] == 1u8)
+    0

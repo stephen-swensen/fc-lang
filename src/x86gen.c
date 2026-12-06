@@ -485,8 +485,13 @@ static bool type_valueless(Type *t) {
 
 typedef enum { VK_VOID, VK_INT, VK_FLOAT, VK_AGG } ValKind;
 
+/* A bit-layout struct is its backing integer; other types are themselves. */
+static Type *bits_as_int(Type *t) {
+    return t && t->kind == TYPE_STRUCT && t->struc.bits_repr ? t->struc.bits_repr : t;
+}
+
 static ValKind val_kind(Type *t) {
-    t = conc(t);
+    t = bits_as_int(conc(t));
     if (!t) return VK_VOID;
     switch (t->kind) {
     case TYPE_VOID: case TYPE_NEVER: case TYPE_UNRESOLVED:
@@ -507,7 +512,7 @@ static ValKind val_kind(Type *t) {
 
 /* Width in bytes and signedness of a VK_INT type. */
 static int int_width(Type *t) {
-    t = conc(t);
+    t = bits_as_int(conc(t));
     switch (t->kind) {
     case TYPE_INT8: case TYPE_UINT8: case TYPE_BOOL: return 1;
     case TYPE_INT16: case TYPE_UINT16: return 2;
@@ -518,7 +523,7 @@ static int int_width(Type *t) {
 }
 
 static bool int_signed(Type *t) {
-    t = conc(t);
+    t = bits_as_int(conc(t));
     if (t->kind == TYPE_ENUM) t = t->enu.repr ? t->enu.repr : type_int32();
     switch (t->kind) {
     case TYPE_INT8: case TYPE_INT16: case TYPE_INT32: case TYPE_INT64: case TYPE_ISIZE:
@@ -641,6 +646,7 @@ static Layout *agg_layout(Type *t) {
             L->fname[i] = t->struc.fields[i].name;
             int64_t s, a;
             ty_layout(ft, &s, &a);
+            if (t->struc.is_packed) a = 1;     /* no padding, byte-aligned */
             if (a > maxa) maxa = a;
             if (t->struc.is_c_union) {
                 L->off[i] = 0;
@@ -695,7 +701,7 @@ static Layout *agg_layout(Type *t) {
 }
 
 static void ty_layout(Type *t, int64_t *size, int64_t *align) {
-    t = conc(t);
+    t = bits_as_int(conc(t));
     if (!t) { *size = 0; *align = 1; return; }
     switch (t->kind) {
     case TYPE_INT8: case TYPE_UINT8: case TYPE_BOOL: *size = 1; *align = 1; return;
@@ -764,6 +770,24 @@ static bool field_info_x(Type *st, const char *name, int64_t *off, Type **ft, Ex
     st = conc(st);
     if (x) *x = NULL;
     if (!st || (st->kind != TYPE_STRUCT)) return false;
+    /* A bit-layout struct's field is a C bit field of its integer, at offset 0. */
+    if (st->struc.bits_repr) {
+        const StructField *f = facts_bits_field(st, name);
+        if (!f) return false;
+        *off = 0;
+        *ft = f->type;
+        if (x) {
+            ExtField *b = arena_alloc(g_arena, sizeof(ExtField));
+            memset(b, 0, sizeof *b);
+            b->special = b->is_bit = true;
+            b->bit_off = f->bit_lo;
+            b->bit_width = f->bit_hi - f->bit_lo;
+            b->csigned = type_is_signed(f->type);
+            b->ssize = int_width(st);
+            *x = b;
+        }
+        return true;
+    }
     Layout *L = agg_layout(st);
     for (int i = 0; i < L->n; i++) {
         if (L->fname[i] == name || strcmp(L->fname[i], name) == 0) {
@@ -839,6 +863,20 @@ static void classify_leaves(Type *t, int64_t off, char cls[2]) {
     }
 }
 
+/* Whether a packed struct holds a field (at any depth) off its natural
+ * alignment. The System V ABI passes such a struct in memory. */
+static bool has_misaligned_field(Type *t, int64_t base) {
+    t = conc(t);
+    if (!t || t->kind != TYPE_STRUCT || t->struc.bits_repr) return false;
+    Layout *L = agg_layout(t);
+    for (int i = 0; i < L->n; i++) {
+        int64_t at = base + L->off[i];
+        if (at % ty_align(L->ftype[i]) != 0) return true;
+        if (has_misaligned_field(L->ftype[i], at)) return true;
+    }
+    return false;
+}
+
 static Abi abi_classify(Type *t) {
     Abi a = { 0, { 0, 0 } };
     switch (val_kind(t)) {
@@ -849,7 +887,7 @@ static Abi abi_classify(Type *t) {
     }
     int64_t size = ty_size(t);
     if (size == 0) return a;
-    if (size > 16) { a.n = -1; return a; }
+    if (size > 16 || has_misaligned_field(t, 0)) { a.n = -1; return a; }
     char cls[2] = { 0, 0 };
     classify_leaves(t, 0, cls);
     a.n = size > 8 ? 2 : 1;
@@ -2327,6 +2365,16 @@ static void gen_field(Expr *e) {
         internal_error(e->loc, "no field '%s' in %s", e->field.name, type_name(ot));
         return;
     }
+    if (x && ot->struc.bits_repr) {     /* the integer is in %rax: shift and extend */
+        if (x->bit_off) shrq(IMM(x->bit_off), R(RAX));
+        int up = 64 - (int)x->bit_width;
+        if (up > 0) {
+            shlq(IMM(up), R(RAX));
+            (x->csigned ? sarq(IMM(up), R(RAX)) : shrq(IMM(up), R(RAX)));
+        }
+        normalize(ft);
+        return;
+    }
     if (x) { movq(R(RAX), R(RDX)); load_ext_field(ft, x, RDX, 0, off); return; }
     load_val(ft, M(RAX, off));
 }
@@ -3630,8 +3678,105 @@ static void gen_cast(Expr *e) {
  * Literals and constructors
  * ================================================================ */
 
+/* Check that the value in %rax (canonical, of the field's type) fits bit
+ * field `x`; fails as the C runtime's fc_bits_fit does. */
+static void bits_guard(ExtField *x, const char *field, SrcLoc loc) {
+    int w = (int)x->bit_width;
+    char *rest = str_sprintf(x->csigned ? "value %%lld does not fit the %d-bit field '%s'\n"
+                                        : "value %%llu does not fit the %d-bit field '%s'\n",
+                             w, field);
+    int m = msg_label(loc, rest);
+    free(rest);
+    int l = fail_begin();
+    movq(R(RAX), R(RDX));
+    fail_end(m);
+    if (x->csigned) {
+        int64_t hi = ((int64_t)1 << (w - 1)) - 1;
+        mov_imm_reg(hi, R(RCX));
+        cmpq(R(RCX), R(RAX));
+        jcc(CC_G, l);
+        mov_imm_reg(-hi - 1, R(RCX));
+        cmpq(R(RCX), R(RAX));
+        jcc(CC_L, l);
+    } else {
+        mov_imm_reg((int64_t)(((uint64_t)1 << w) - 1), R(RCX));
+        cmpq(R(RCX), R(RAX));
+        jcc(CC_A, l);
+    }
+}
+
+/* Whether a store of `value` into bit field `name` of `st` is checked here. */
+static bool bits_checked_here(Type *st, const char *name, Expr *value, Expr *governed) {
+    return facts_bits_store_checked(facts_bits_field(st, name), value) &&
+           !(g_guards_suppressed && facts_guard_governs(governed, subst_resolve));
+}
+
+/* A bit-layout struct literal: each field's bits stored into a zeroed slot in
+ * written order, then the integer loaded. */
+static void gen_bits_lit(Expr *e, Type *st) {
+    int32_t t = slot_alloc(8, 8);
+    movq(IMM(0), fp(t));
+    for (int i = 0; i < e->struct_lit.field_count; i++) {
+        int64_t off; Type *ft; ExtField *x;
+        const char *name = e->struct_lit.fields[i].name;
+        if (!field_info_x(st, name, &off, &ft, &x) || !x) {
+            internal_error(e->loc, "no bit field '%s'", name);
+            continue;
+        }
+        Expr *v = e->struct_lit.fields[i].value;
+        gen_expr(v);
+        if (bits_checked_here(st, name, v, e)) bits_guard(x, name, v->loc);
+        store_ext_field(x, RBP, t, t);
+    }
+    load_int(st, fp(t));
+}
+
+/* A store into a bit field: the containing integer is read, the field's bits
+ * replaced, and the integer written back (see the C backend's
+ * emit_bits_store). The target's place is found before the value. */
+static void gen_bits_store(Expr *e, Type *st) {
+    Expr *target = e->assign.target, *obj = target->field.object;
+    const char *name = target->field.name;
+    int64_t off; Type *ft; ExtField *x;
+    if (!field_info_x(st, name, &off, &ft, &x) || !x) {
+        internal_error(e->loc, "no bit field '%s'", name);
+        return;
+    }
+    bool check = bits_checked_here(st, name, e->assign.value, e);
+    Opnd m;
+    Type *mt;
+    if (target->kind == EXPR_FIELD && fixed_place(obj, &m, &mt) &&
+        (m.kind == OPND_REG || (m.kind == OPND_MEM && (m.base == RBP || m.base == RIP)))) {
+        gen_expr(e->assign.value);
+        if (check) bits_guard(x, name, e->assign.value->loc);
+        int up = 64 - (int)x->bit_width;
+        movq(R(RAX), R(RCX));
+        if (up > 0) { shlq(IMM(up), R(RCX)); shrq(IMM(up), R(RCX)); }
+        if (x->bit_off) shlq(IMM(x->bit_off), R(RCX));
+        load_int_to(st, m, R11);
+        uint64_t mask = (x->bit_width >= 64 ? ~0ULL : ((1ULL << x->bit_width) - 1)) << x->bit_off;
+        movabsq((int64_t)~mask, R(RDI));
+        andq(R(RDI), R(R11));
+        orq(R(RCX), R(R11));
+        movq(R(R11), R(RAX));
+        normalize(st);
+        store_at(st, m);
+        return;
+    }
+    if (target->kind == EXPR_FIELD) gen_addr(obj);
+    else gen_expr(obj);                 /* the pointer */
+    int32_t s = spill_push();
+    movq(R(RAX), fp(s));
+    gen_expr(e->assign.value);
+    if (check) bits_guard(x, name, e->assign.value->loc);
+    movq(fp(s), R(RDX));
+    spill_pop();
+    store_ext_field(x, RDX, 0, 0);
+}
+
 static void gen_struct_lit(Expr *e) {
     Type *st = conc(e->type);
+    if (st->struc.bits_repr) { gen_bits_lit(e, st); return; }
     Layout *L = agg_layout(st);
     int32_t t = temp_alloc(st);
     bool fixed = false;
@@ -3751,9 +3896,18 @@ static void gen_array_lit(Expr *e, bool dynamic) {
 
 static void gen_slice_lit(Expr *e) {
     int32_t t = slot_alloc(16, 8);
-    gen_expr(e->slice_lit.ptr_expr);
-    movq(R(RAX), fp(t));
-    gen_expr(e->slice_lit.len_expr);
+    /* ptr and len in their written order; the checks follow both */
+    if (e->slice_lit.len_first) {
+        gen_expr(e->slice_lit.len_expr);
+        movq(R(RAX), fp(t + 8));
+        gen_expr(e->slice_lit.ptr_expr);
+        movq(R(RAX), fp(t));
+        movq(fp(t + 8), R(RAX));
+    } else {
+        gen_expr(e->slice_lit.ptr_expr);
+        movq(R(RAX), fp(t));
+        gen_expr(e->slice_lit.len_expr);
+    }
     if (!e->slice_lit.len_nonneg) {
         int m = msg_label(e->loc, "slice literal length is negative: len=%lld\n");
         int l = fail_begin();
@@ -4566,6 +4720,7 @@ static void gen_assign(Expr *e) {
     if ((target->kind == EXPR_FIELD && !target->field.codegen_name) || target->kind == EXPR_DEREF_FIELD) {
         Type *st = conc(target->field.object->type);
         if (target->kind == EXPR_DEREF_FIELD) st = conc(st->pointer.pointee);
+        if (st->kind == TYPE_STRUCT && st->struc.bits_repr) { gen_bits_store(e, st); return; }
         int64_t off; Type *ft; ExtField *x;
         if (field_info_x(st, target->field.name, &off, &ft, &x) && x) {
             gen_expr(target->field.object);
@@ -5368,6 +5523,149 @@ static void gen_bit_cast(Expr *e) {
     }
 }
 
+/* ---- Inline asm ----
+ * The backend has no assembler for GCC's templates, so each asm expression is
+ * compiled by the C compiler into the shim: a function `fc_asm_<n>` taking
+ * one block of 8-byte operand slots (the operands in written order), which
+ * holds the same extended asm statement over locals loaded from and stored
+ * back to the block. GCC's asm may depend only on its operands, so moving it
+ * into a function of its own keeps its meaning, and the call is the memory
+ * barrier the C build's "memory" clobber is. A constant input is written into
+ * the shim as a literal, as the C build passes it, for immediate constraints. */
+static Buf g_inline_asm;    /* the shim's asm functions */
+static int g_inline_asm_n;
+
+/* The C type of an asm operand in the shim (x86-64). */
+static const char *inline_asm_ctype(Type *t) {
+    t = resolve_struct_stub(conc(t));
+    if (t->kind == TYPE_ENUM) t = t->enu.repr ? t->enu.repr : type_int32();
+    if (type_is_bits_struct(t)) t = t->struc.bits_repr;
+    switch (t->kind) {
+    case TYPE_INT8: return "int8_t";     case TYPE_UINT8: return "uint8_t";
+    case TYPE_INT16: return "int16_t";   case TYPE_UINT16: return "uint16_t";
+    case TYPE_INT32: return "int32_t";   case TYPE_UINT32: return "uint32_t";
+    case TYPE_INT64: case TYPE_ISIZE: return "int64_t";
+    case TYPE_UINT64: case TYPE_USIZE: return "uint64_t";
+    case TYPE_FLOAT32: return "float";   case TYPE_FLOAT64: return "double";
+    case TYPE_BOOL: return "_Bool";
+    default: return "void *";
+    }
+}
+
+/* Literal source text as a C string literal body (see decode_asm_lit). */
+static void inline_asm_lit(Buf *b, const char *s, int slen) {
+    int n = decode_asm_lit(s, slen, NULL);
+    unsigned char *bytes = xmalloc(n > 0 ? (size_t)n : 1);
+    decode_asm_lit(s, slen, bytes);
+    for (int i = 0; i < n; i++) {
+        unsigned char c = bytes[i];
+        if (c == '\\' || c == '"') buf_printf(b, "\\%c", c);
+        else if (c == '?') buf_puts(b, "\\?");
+        else if (c < 0x20 || c >= 0x7f) buf_printf(b, "\\%03o", c);
+        else buf_printf(b, "%c", c);
+    }
+    free(bytes);
+}
+
+/* An integer input whose value is known at compile time (a literal, an enum
+ * variant, a C constant, size_of, a type property, a const type parameter or
+ * operators over them), which the C build's compiler sees as a constant too. */
+static bool inline_asm_const(Expr *v, int64_t *iv) {
+    bool isf;
+    double fv;
+    if (val_kind(v->type) != VK_INT) return false;
+    return int_leaf(v, iv) || (const_num(v, &isf, iv, &fv) && !isf);
+}
+
+static void gen_inline_asm(Expr *e) {
+    int n = e->asm_expr.op_count;
+    AsmOperand *ops = e->asm_expr.ops;
+    int32_t blk = slot_alloc(8 * (n > 0 ? n : 1), 8);
+    for (int i = 0; i < n; i++) {
+        if (ops[i].kind != ASM_INOUT && ops[i].kind != ASM_IN) continue;
+        int64_t cv;
+        if (ops[i].kind == ASM_IN && inline_asm_const(ops[i].value, &cv)) continue;
+        gen_expr(ops[i].value);
+        store_val(ops[i].value->type, RBP, blk + 8 * i);
+    }
+    /* The shim's table keeps the name, so it lives in the arena. */
+    const char *name = arena_sprintf(g_arena, "fc_asm_%d", g_inline_asm_n++);
+    Buf *b = &g_inline_asm;
+    buf_printf(b, "static void %s(unsigned char *_b) {\n", name);
+    for (int i = 0; i < n; i++) {
+        AsmOperand *op = &ops[i];
+        Type *t = op->kind == ASM_OUT ? op->type : op->value ? op->value->type : NULL;
+        if (!t) continue;
+        const char *ct = inline_asm_ctype(t);
+        int64_t cv;
+        if (op->kind == ASM_OUT) buf_printf(b, "    %s _o%d;\n", ct, i);
+        else if (op->kind == ASM_INOUT || !inline_asm_const(op->value, &cv))
+            buf_printf(b, "    %s _o%d = *(%s *)(_b + %d);\n", ct, i, ct, 8 * i);
+    }
+    buf_puts(b, "    __asm__ __volatile__(\"");
+    for (int i = 0; i < e->asm_expr.line_count; i++) {
+        if (i > 0) buf_puts(b, "\\n\\t");
+        inline_asm_lit(b, e->asm_expr.lines[i], e->asm_expr.line_lens[i]);
+    }
+    buf_puts(b, "\" :");
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        if (ops[i].kind != ASM_OUT && ops[i].kind != ASM_INOUT) continue;
+        buf_printf(b, "%s \"%c", k++ ? "," : "", ops[i].kind == ASM_OUT ? '=' : '+');
+        inline_asm_lit(b, ops[i].text, ops[i].text_len);
+        buf_printf(b, "\"(_o%d)", i);
+    }
+    buf_puts(b, " :");
+    k = 0;
+    for (int i = 0; i < n; i++) {
+        if (ops[i].kind != ASM_IN) continue;
+        buf_printf(b, "%s \"", k++ ? "," : "");
+        inline_asm_lit(b, ops[i].text, ops[i].text_len);
+        Expr *v = ops[i].value;
+        const char *ct = inline_asm_ctype(v->type);
+        int64_t cv;
+        if (inline_asm_const(v, &cv))
+            buf_printf(b, "\"((%s)0x%llxULL)", ct, (unsigned long long)cv);
+        else
+            buf_printf(b, "\"(_o%d)", i);
+    }
+    buf_puts(b, " : \"memory\", \"cc\"");
+    for (int i = 0; i < n; i++) {
+        if (ops[i].kind != ASM_CLOBBER) continue;
+        buf_puts(b, ", \"");
+        inline_asm_lit(b, ops[i].text, ops[i].text_len);
+        buf_puts(b, "\"");
+    }
+    buf_puts(b, ");\n");
+    for (int i = 0; i < n; i++)
+        if (ops[i].kind == ASM_OUT || ops[i].kind == ASM_INOUT)
+            buf_printf(b, "    *(%s *)(_b + %d) = _o%d;\n",
+                inline_asm_ctype(ops[i].kind == ASM_OUT ? ops[i].type : ops[i].value->type),
+                8 * i, i);
+    buf_puts(b, "}\n");
+    leaq(fp(blk), R(RDI));
+    call_ind(RIPREL(xp_sym(shim_ref(name)), 0));
+    Type *rt = conc(e->type);
+    if (val_kind(rt) != VK_AGG || type_is_bits_struct(rt)) {
+        for (int i = 0; i < n; i++)
+            if (ops[i].kind == ASM_OUT || ops[i].kind == ASM_INOUT) {
+                load_val(rt, fp(blk + 8 * i));
+                break;
+            }
+        return;
+    }
+    Layout *L = agg_layout(rt);
+    int32_t t = temp_alloc(rt);
+    k = 0;
+    for (int i = 0; i < n && k < L->n; i++) {
+        if (ops[i].kind != ASM_OUT && ops[i].kind != ASM_INOUT) continue;
+        load_val(L->ftype[k], fp(blk + 8 * i));
+        store_val(L->ftype[k], RBP, t + L->off[k]);
+        k++;
+    }
+    leaq(fp(t), R(RAX));
+}
+
 static void gen_expr(Expr *e) {
     if (stack_exhausted(e)) return;
     switch (e->kind) {
@@ -5514,9 +5812,12 @@ static void gen_expr(Expr *e) {
         movq(fp(s), R(RDX));
         spill_pop();
         store_val(e->atomic_store.value->type, RDX, 0);
-        mfence();
+        /* Every access is a real memory operation here, so a volatile store
+         * is a plain one; a release store also orders what follows. */
+        if (!e->atomic_store.is_volatile) mfence();
         return;
     }
+    case EXPR_ASM: gen_inline_asm(e); return;
     case EXPR_ALLOC: gen_alloc(e); return;
     case EXPR_ASSIGN: gen_assign(e); return;
     case EXPR_LET: gen_let(e); return;
@@ -5803,7 +6104,7 @@ static bool pat_has_string(Pattern *p) {
  * cannot be missed. */
 static int ra_calls(Expr *e) {
     switch (e->kind) {
-    case EXPR_CALL: case EXPR_FREE: case EXPR_INTERP_STRING:
+    case EXPR_CALL: case EXPR_FREE: case EXPR_INTERP_STRING: case EXPR_ASM:
         return 1;
     case EXPR_ALLOC:
         return 2;
@@ -6771,6 +7072,7 @@ static bool const_num(Expr *e, bool *isf, int64_t *iv, double *fv) {
     case EXPR_SIZE_OF: *isf = false; *iv = ty_size(e->size_of_expr.target); return true;
     case EXPR_ALIGN_OF: *isf = false; *iv = ty_align(e->align_of_expr.target); return true;
     case EXPR_GUARD: return const_num(e->guard.body, isf, iv, fv);
+    case EXPR_TYPE_VAR_REF: *isf = false; return int_leaf(e, iv);
     case EXPR_FIELD:
         if (e->field.is_type_property) {
             char *endp;
@@ -6939,6 +7241,21 @@ static bool ser(Expr *e, Type *t, DataImg *img, int64_t off, Backings *sec) {
             if (is_extern) return false;
             img_reloc(img, off, asm_sym(ctramp_sym(sym, conc(e->unary_prefix.operand->type))), 0);
             g_img_has_reloc = true;
+            return true;
+        }
+        if (k == VK_INT && e->kind == EXPR_STRUCT_LIT && t->kind == TYPE_STRUCT &&
+            t->struc.bits_repr) {       /* a bit-layout literal of constants */
+            uint64_t word = 0;
+            for (int i = 0; i < e->struct_lit.field_count; i++) {
+                const StructField *f = facts_bits_field(t, e->struct_lit.fields[i].name);
+                bool fisf; int64_t fiv; double ffv;
+                if (!f || !const_num(e->struct_lit.fields[i].value, &fisf, &fiv, &ffv) || fisf)
+                    return false;
+                int w = f->bit_hi - f->bit_lo;
+                uint64_t mask = w >= 64 ? ~0ULL : ((1ULL << w) - 1);
+                word |= ((uint64_t)fiv & mask) << f->bit_lo;
+            }
+            img_put(img, off, word, int_width(t));
             return true;
         }
         bool isf; int64_t iv; double fv;
@@ -7265,6 +7582,20 @@ static void desc_type(Buf *b, Type *t, int depth) {
         desc_type(b, t->fixed_array.elem, depth + 1);
         return;
     case TYPE_STRUCT: {
+        if (t->struc.bits_repr) {
+            desc_byte(b, XD_BITS);
+            desc_str(b, type_name(t));
+            desc_num(b, (uint64_t)int_width(t), 4);
+            desc_num(b, (uint64_t)t->struc.field_count, 4);
+            for (int i = 0; i < t->struc.field_count; i++) {
+                const StructField *f = &t->struc.fields[i];
+                desc_str(b, f->name);
+                desc_num(b, (uint64_t)f->bit_lo, 4);
+                desc_num(b, (uint64_t)(f->bit_hi - f->bit_lo), 4);
+                desc_type(b, f->type, depth + 1);
+            }
+            return;
+        }
         Layout *L = agg_layout(t);
         if (L->ext || t->struc.is_c_union) {
             desc_byte(b, XD_OPAQUE);
@@ -7809,6 +8140,10 @@ static char *build_shim(int *len) {
     buf_puts(&src, "/* fcc native-backend shim */\n");
     if (g_cdefs.len) buf_put(&src, g_cdefs.p, g_cdefs.len);
     if (g_cincs.len) buf_put(&src, g_cincs.p, g_cincs.len);
+    if (g_inline_asm.len) {
+        buf_puts(&src, "#include <stdint.h>\n");
+        buf_put(&src, g_inline_asm.p, g_inline_asm.len);
+    }
     /* in a stable order, so the cache hits */
     const char **names = xcalloc(g_shim_used.n, sizeof(char*));
     size_t k = 0;
@@ -8280,6 +8615,8 @@ done:
     free(g_runtime_globals); g_runtime_globals = NULL; g_rg_n = g_rg_cap = 0;
     free(g_traces); g_traces = NULL; g_ntraces = g_traces_cap = 0;
     hmap_free(&g_shim_used);
+    buf_free(&g_inline_asm); g_inline_asm = (Buf){0};
+    g_inline_asm_n = 0;
     free_cenv();
     if (env_all != all) free(env_all);
     free(all);

@@ -1,0 +1,29 @@
+// Fields of alignment 1 in a packed struct may be addressed: bytes, bools,
+// fixed arrays of bytes, nested packed structs, and the packed struct itself.
+
+packed struct inner =
+    a: u8
+    b: u32
+
+packed struct rec =
+    tag: u8
+    flag: bool
+    name: u8[4]
+    in_rec: inner
+
+let set = (p: u8*, v: u8) ->
+    p[0] = v
+
+let set_inner = (p: inner*) ->
+    p.b = 77u32
+
+let main = (args: str[]) ->
+    let mut r = rec { tag = 1u8 }
+    set(&r.tag, 9u8)
+    set_inner(&r.in_rec)
+    let whole = &r
+    whole.name[1] = 5u8
+    assert(r.tag == 9u8 && r.in_rec.b == 77u32 && r.name[1] == 5u8)
+    let fp = &r.flag
+    assert(!fp[0])
+    0

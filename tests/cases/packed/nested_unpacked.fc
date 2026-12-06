@@ -1,0 +1,41 @@
+struct point =
+    x: u32
+    y: u32
+    tag: u8[3]
+
+packed struct px =
+    a: u8
+    b: u16
+
+packed struct rec =
+    tag: u8
+    pos: point
+    arr: u8[4]
+    pxs: px[3]
+
+let mut calls = 0u32
+
+let next = () ->
+    calls = calls + 1u32
+    calls
+
+let main = (args: str[]) ->
+    let mut r = rec { tag = 1u8, pos = point { x = 1u32, y = 2u32 } }
+    r.pos.x = next()
+    r.pos = point { x = next(), y = 9u32 }
+    let rs = rec[] { r, r }
+    rs[1].pos.y = next()
+    let p = &rs[1]
+    p.pos.x = next()
+    assert(r.pos.x == 2u32 && rs[1].pos.y == 3u32 && rs[1].pos.x == 4u32)
+    r.pos.tag = u8[] { (u8) next(), 7u8 }
+    assert(r.pos.tag[0] == 5u8 && r.pos.tag[1] == 7u8 && r.pos.tag[2] == 0u8)
+    p.pos.tag = u8[] { 1u8, 2u8, 3u8 }
+    assert(rs[1].pos.tag[2] == 3u8)
+    r.pxs = px[] { px { a = 1u8, b = (u16) next() } }
+    assert(r.pxs[0].b == 6u16 && r.pxs[1].b == 0u16 && r.pxs.len == 3)
+    r.pxs[2].b = (u16) next()
+    assert(r.pxs[2].b == 7u16)
+    let pp = r.pos
+    assert(pp.y == 9u32)
+    0

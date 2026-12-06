@@ -378,6 +378,14 @@ bool type_is_integer(Type *t) {
     return t->kind >= TYPE_INT8 && t->kind <= TYPE_USIZE;
 }
 
+bool type_is_bits_struct(Type *t) {
+    return t && t->kind == TYPE_STRUCT && t->struc.bits_repr != NULL;
+}
+
+bool type_is_packed_struct(Type *t) {
+    return t && t->kind == TYPE_STRUCT && t->struc.is_packed;
+}
+
 bool type_is_signed(Type *t) {
     return (t->kind >= TYPE_INT8 && t->kind <= TYPE_INT64) || t->kind == TYPE_ISIZE;
 }
@@ -1232,6 +1240,8 @@ bool type_needs_eq_func(Type *t) {
     if (!t) return false;
     switch (t->kind) {
     case TYPE_STRUCT:
+        /* A bit-layout struct is an integer: C's == */
+        return t->struc.bits_repr == NULL;
     case TYPE_UNION:
     case TYPE_SLICE:
     case TYPE_FUNC:
@@ -1650,6 +1660,8 @@ Type *type_substitute(Arena *a, Type *t, const char **var_names, Type **concrete
         ns->struc.c_name = t->struc.c_name;
         ns->struc.is_c_union = t->struc.is_c_union;
         ns->struc.is_tuple = t->struc.is_tuple;
+        ns->struc.is_packed = t->struc.is_packed;
+        ns->struc.bits_repr = t->struc.bits_repr;
         ns->struc.fields = fields;
         ns->struc.field_count = t->struc.field_count;
         ns->struc.type_args = new_targs;

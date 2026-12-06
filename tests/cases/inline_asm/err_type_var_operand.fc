@@ -1,0 +1,5 @@
+let f = (x: 'a) -> asm("nop", in("r", x))
+
+let main = (args: str[]) ->
+    f(1)
+    0

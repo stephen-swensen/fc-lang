@@ -1,0 +1,14 @@
+// A field of an unpacked struct inside a packed one, through a pointer.
+struct point =
+    x: i32
+    y: i32
+
+packed struct rec =
+    tag: u8
+    at: point
+
+let main = (args: str[]) ->
+    let mut r = rec { tag = 1u8, at = point { x = 1, y = 2 } }
+    let q = &r
+    let p = &q.at.x
+    p[0]

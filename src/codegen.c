@@ -71,6 +71,30 @@ static const char *path_cat(const char *base, const char *sep, const char *tail)
     return arena_sprintf(g_arena, "%s%s%s", base, sep, tail);
 }
 
+/* A field of a bit-layout struct, as codegen reads and writes it (see
+ * "Bit-layout structs" below). */
+typedef struct {
+    const StructField *f;
+    int lo, w;
+    Type *ft;               /* the field's type */
+    const char *U;          /* the unsigned C type of the backing's width */
+    uint64_t mask;          /* w low bits */
+} BitsAccess;
+
+/* The C expression for field `name` of the struct value at C path `expr`.
+ * A bit-layout struct's field is a shift and mask of the integer. */
+static bool bits_access(Type *st, const char *name, BitsAccess *ba);
+static void bits_read_affixes(const BitsAccess *ba, const char **pre, const char **post);
+static const char *struct_field_path(const char *expr, Type *st, const char *name) {
+    BitsAccess ba;
+    if (bits_access(st, name, &ba)) {
+        const char *pre, *post;
+        bits_read_affixes(&ba, &pre, &post);
+        return arena_sprintf(g_arena, "%s%s%s", pre, expr, post);
+    }
+    return path_cat(expr, ".", c_safe_ident(g_intern, name));
+}
+
 /* The C member holding a union's variant payloads. The inner union is named
  * because C lets an anonymous one's members share the enclosing struct's
  * namespace, where a variant literally named `tag` would duplicate the injected
@@ -247,6 +271,7 @@ static void emit_type(Type *t, FILE *out);
 static void emit_elem_type(Type *t, FILE *out);
 static void emit_indent(FILE *out);
 static void emit_expr(Expr *e, FILE *out);
+static void emit_asm(Expr *e, FILE *out);
 static Type *resolve_struct_stub(Type *t);
 static Type *instance_type(Type *t);
 static void emit_enum_variant_literal(Type *et, const char *vname, FILE *out);
@@ -255,6 +280,8 @@ static void emit_c_escaped(const char *text, int len, FILE *out);
 static const char *unsigned_counterpart(Type *t);
 static bool type_is_subint(Type *t);
 static void emit_loc_args(SrcLoc loc, FILE *out);
+static Type *subst_resolve(Type *t);
+static void emit_bits_lit(Expr *e, FILE *out);
 static void emit_loc_text(SrcLoc loc, FILE *out);
 
 /* ---- String literal decode / re-encode ----
@@ -306,6 +333,97 @@ static void emit_str_lit_body(const char *s, int slen, FILE *out) {
     decode_str_lit(s, slen, buf);
     for (int i = 0; i < n; i++) emit_c_byte(buf[i], false, out);
     free(buf);
+}
+
+/* Emit asm template or constraint source text as a C string literal body:
+ * FC's backslash escapes decoded, `%` kept as written (see decode_asm_lit). */
+static void emit_asm_lit_body(const char *s, int slen, FILE *out) {
+    int n = decode_asm_lit(s, slen, NULL);
+    unsigned char *buf = xmalloc(n > 0 ? (size_t)n : 1);
+    decode_asm_lit(s, slen, buf);
+    for (int i = 0; i < n; i++) emit_c_byte(buf[i], false, out);
+    free(buf);
+}
+
+/* ---- Bit-layout structs ----
+ * A bit-layout struct is its backing integer R in C (a typedef). A field is
+ * bits lo..lo+w of it, read by shift and mask in R's unsigned type U and
+ * written by read-modify-write. U narrower than int promotes to int, where
+ * every value stays below 2^(bits of U), so no shift overflows. */
+
+static const char *uint_c_of_bits(int bits) {
+    return bits <= 8 ? "uint8_t" : bits <= 16 ? "uint16_t" : bits <= 32 ? "uint32_t" : "uint64_t";
+}
+
+/* The C spelling of a bit field's type (an integer or bool). */
+static const char *bits_field_ctype(Type *t) {
+    switch (t->kind) {
+    case TYPE_INT8: return "int8_t";     case TYPE_UINT8: return "uint8_t";
+    case TYPE_INT16: return "int16_t";   case TYPE_UINT16: return "uint16_t";
+    case TYPE_INT32: return "int32_t";   case TYPE_UINT32: return "uint32_t";
+    case TYPE_INT64: return "int64_t";   case TYPE_UINT64: return "uint64_t";
+    default: return "bool";
+    }
+}
+
+/* The access to field `name` of `st`, when `st` is a bit-layout struct. */
+static bool bits_access(Type *st, const char *name, BitsAccess *ba) {
+    st = st ? subst_resolve(st) : NULL;
+    if (st && st->kind == TYPE_STUB) st = resolve_struct_stub(st);
+    const StructField *f = facts_bits_field(st, name);
+    if (!f) return false;
+    ba->f = f;
+    ba->lo = f->bit_lo;
+    ba->w = f->bit_hi - f->bit_lo;
+    ba->ft = f->type;
+    ba->U = uint_c_of_bits(type_fixed_int_bits(st->struc.bits_repr));
+    ba->mask = ba->w >= 64 ? UINT64_MAX : (((uint64_t)1 << ba->w) - 1);
+    return true;
+}
+
+/* The text before and after an object's C expression that reads the field:
+ * bool tests the bit, an unsigned field masks, a signed one sign-extends
+ * ((x ^ s) - s over the masked bits, in unsigned arithmetic). */
+static void bits_read_affixes(const BitsAccess *ba, const char **pre, const char **post) {
+    const char *U = ba->U;
+    if (ba->ft->kind == TYPE_BOOL) {
+        *pre = arena_sprintf(g_arena, "((((%s)(", U);
+        *post = arena_sprintf(g_arena, ") >> %d) & 1u) != 0)", ba->lo);
+    } else if (type_is_signed(ba->ft)) {
+        uint64_t s = (uint64_t)1 << (ba->w - 1);
+        *pre = arena_sprintf(g_arena, "((%s)((unsigned long long)((((%s)(",
+                             bits_field_ctype(ba->ft), U);
+        *post = arena_sprintf(g_arena, ") >> %d) & (%s)0x%llxULL) ^ (%s)0x%llxULL) - 0x%llxULL))",
+                              ba->lo, U, (unsigned long long)ba->mask, U,
+                              (unsigned long long)s, (unsigned long long)s);
+    } else {
+        *pre = arena_sprintf(g_arena, "((%s)(((%s)(", bits_field_ctype(ba->ft), U);
+        *post = arena_sprintf(g_arena, ") >> %d) & (%s)0x%llxULL))", ba->lo, U,
+                              (unsigned long long)ba->mask);
+    }
+}
+
+/* The field's bits of a value expression `v` (of the field's type), placed at
+ * their position: ((U)(v) & mask) << lo. */
+static void emit_bits_place(const BitsAccess *ba, const char *v, FILE *out) {
+    fprintf(out, "(((%s)(%s) & (%s)0x%llxULL) << %d)", ba->U, v, ba->U,
+            (unsigned long long)ba->mask, ba->lo);
+}
+
+/* The run-time check that the value in C variable `v` fits the field (see
+ * facts_bits_store_checked), as a statement. */
+static void emit_bits_guard(const BitsAccess *ba, const char *v, SrcLoc loc, FILE *out) {
+    if (type_is_signed(ba->ft)) {
+        long long hi = (long long)(((uint64_t)1 << (ba->w - 1)) - 1);
+        fprintf(out, "if (__builtin_expect(%s < -%lldLL - 1 || %s > %lldLL, 0)) fc_bits_fit(",
+                v, hi, v, hi);
+    } else {
+        fprintf(out, "if (__builtin_expect(%s > 0x%llxULL, 0)) fc_bits_fit_u(", v,
+                (unsigned long long)ba->mask);
+    }
+    emit_loc_args(loc, out);
+    fprintf(out, ", \"%s\", %d, (%s)%s); ", ba->f->name, ba->w,
+            type_is_signed(ba->ft) ? "long long" : "unsigned long long", v);
 }
 
 /* C name of a lifted lambda: pass2's lifted_name, plus the active
@@ -823,6 +941,7 @@ static int zero_agg_depth(Type *t) {
     switch (t->kind) {
     case TYPE_FIXED_ARRAY: return 1 + zero_agg_depth(t->fixed_array.elem);
     case TYPE_STRUCT:
+        if (t->struc.bits_repr) return 0;   /* an integer */
         return t->struc.field_count > 0
             ? 1 + zero_agg_depth(t->struc.fields[0].type) : 1;
     case TYPE_UNION:   return 1;  /* C repr: struct { tag; union {...} }; tag is scalar */
@@ -1299,7 +1418,7 @@ static bool expr_has_side_effects(Expr *e) {
     case EXPR_FUNC:
         return false;
     case EXPR_CALL: case EXPR_ASSIGN: case EXPR_ALLOC: case EXPR_FREE:
-    case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE:
+    case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE: case EXPR_ASM:
     case EXPR_ERR:   /* may abort via the zero-code guard */
         return true;
     /* Control flow and statements may contain anything. */
@@ -1486,7 +1605,7 @@ static bool expr_structurally_equal(Expr *a, Expr *b) {
     case EXPR_ERR: case EXPR_ERROR_NAME: case EXPR_LET: case EXPR_LET_DESTRUCT:
     case EXPR_TYPE_VAR_REF: case EXPR_ASSERT: case EXPR_STATIC_ASSERT:
     case EXPR_DEFER: case EXPR_IGNORE: case EXPR_ATOMIC_LOAD:
-    case EXPR_ATOMIC_STORE: case EXPR_GUARD: case EXPR_ERROR:
+    case EXPR_ATOMIC_STORE: case EXPR_ASM: case EXPR_GUARD: case EXPR_ERROR:
         return false;
     }
     return false;
@@ -1900,8 +2019,7 @@ static void emit_pat_predicate(Pattern *pat, const char *expr, Type *type, bool 
     }
     case PAT_STRUCT:
         for (int fi = 0; fi < pat->struc.field_count; fi++) {
-            const char *path = path_cat(expr, ".",
-                c_safe_ident(g_intern, pat->struc.fields[fi].name));
+            const char *path = struct_field_path(expr, type, pat->struc.fields[fi].name);
             emit_pat_predicate(pat->struc.fields[fi].pattern, path, pat->struc.fields[fi].resolved_type, first, out);
         }
         break;
@@ -2025,8 +2143,7 @@ static void emit_pat_bindings(Pattern *pat, const char *expr, Type *type, FILE *
     }
     case PAT_STRUCT:
         for (int fi = 0; fi < pat->struc.field_count; fi++) {
-            const char *path = path_cat(expr, ".",
-                c_safe_ident(g_intern, pat->struc.fields[fi].name));
+            const char *path = struct_field_path(expr, type, pat->struc.fields[fi].name);
             emit_pat_bindings(pat->struc.fields[fi].pattern, path, pat->struc.fields[fi].resolved_type, out);
         }
         break;
@@ -3541,6 +3658,10 @@ static void emit_match(Expr *e, FILE *out) {
 /* A struct literal as a compound literal, or field by field when a field is
  * a fixed array. */
 static void emit_struct_lit(Expr *e, FILE *out) {
+    if (type_is_bits_struct(e->type)) {
+        emit_bits_lit(e, out);
+        return;
+    }
     /* Use the resolved type name (handles mangled module types) */
     const char *sname = (e->type && e->type->kind == TYPE_STRUCT)
         ? aggregate_c_name(e->type) : e->struct_lit.type_name;
@@ -3929,6 +4050,15 @@ static void emit_field(Expr *e, FILE *out) {
         emit_fixed_array_view(e, ".", out);
         return;
     }
+    BitsAccess ba;
+    if (bits_access(e->field.object->type, e->field.name, &ba)) {
+        const char *pre, *post;
+        bits_read_affixes(&ba, &pre, &post);
+        fputs(pre, out);
+        emit_expr(e->field.object, out);
+        fputs(post, out);
+        return;
+    }
     /* Option .is_some / .is_none synthetic fields */
     if (e->field.object->type && e->field.object->type->kind == TYPE_OPTION) {
         Type *opt_type = e->field.object->type;
@@ -4264,23 +4394,150 @@ static void emit_for(Expr *e, FILE *out) {
 
 /* An assignment, including a slice into a fixed-array field (copied with a
  * length check). */
+/* A store into a bit field: the value (checked to fit unless that is known
+ * statically or `unguarded` drops it), then a read-modify-write of the
+ * integer that holds the field, so the other fields and the uncovered bits
+ * keep their values. The target's subexpressions are evaluated before the
+ * value, as for every assignment: when that order matters, through the
+ * containing integer's address, copied with memcpy since it may lie unaligned
+ * in a packed struct. */
+static void emit_bits_store(Expr *e, const BitsAccess *ba, FILE *out) {
+    Expr *target = e->assign.target, *obj = target->field.object;
+    bool deref = target->kind == EXPR_DEREF_FIELD;
+    bool guard = facts_bits_store_checked(ba->f, e->assign.value) &&
+                 !(g_guards_suppressed && facts_guard_governs(e, subst_resolve));
+    bool ordered = !g_const_context &&
+        (expr_has_side_effects(e->assign.value) || expr_has_side_effects(obj) ||
+         (expr_may_abort(obj) && expr_may_abort(e->assign.value)));
+    int tid = g_temp_counter++;
+    char *v = arena_sprintf(g_arena, "_bv%d", tid);
+    Type *bt = deref ? subst_resolve(obj->type)->pointer.pointee : obj->type;
+    uint64_t clear = ~(ba->mask << ba->lo);
+    fprintf(out, "({ ");
+    if (ordered) {
+        fprintf(out, "unsigned char *_bp%d = (unsigned char *)%s(", tid, deref ? "" : "&");
+        emit_expr(obj, out);
+        fprintf(out, "); ");
+    }
+    fprintf(out, "%s %s = ", bits_field_ctype(ba->ft), v);
+    emit_expr(e->assign.value, out);
+    fprintf(out, "; ");
+    if (guard) emit_bits_guard(ba, v, e->loc, out);
+    if (ordered) {
+        emit_type(bt, out);
+        fprintf(out, " _bw%d; memcpy(&_bw%d, _bp%d, sizeof _bw%d); _bw%d = (", tid, tid, tid, tid, tid);
+        emit_type(bt, out);
+        fprintf(out, ")(((%s)_bw%d & (%s)0x%llxULL) | ", ba->U, tid, ba->U,
+                (unsigned long long)clear);
+        emit_bits_place(ba, v, out);
+        fprintf(out, "); memcpy(_bp%d, &_bw%d, sizeof _bw%d); })", tid, tid, tid);
+        return;
+    }
+    const char *lhs_open = deref ? "(*(" : "(";
+    const char *lhs_close = deref ? "))" : ")";
+    fprintf(out, "%s", lhs_open);
+    emit_expr(obj, out);
+    fprintf(out, "%s = (", lhs_close);
+    emit_type(bt, out);
+    fprintf(out, ")(((%s)%s", ba->U, lhs_open);
+    emit_expr(obj, out);
+    fprintf(out, "%s & (%s)0x%llxULL) | ", lhs_close, ba->U, (unsigned long long)clear);
+    emit_bits_place(ba, v, out);
+    fprintf(out, "); })");
+}
+
+/* A bit-layout struct literal: the fields' bits ORed into the backing
+ * integer, an omitted field zero. Values are evaluated in written order into
+ * temporaries, each checked to fit, unless they are all literals (a constant,
+ * as a module constant's initializer needs). */
+static void emit_bits_lit(Expr *e, FILE *out) {
+    Type *st = e->type;
+    int n = e->struct_lit.field_count;
+    bool all_lit = true;
+    for (int i = 0; i < n; i++) {
+        Expr *v = e->struct_lit.fields[i].value;
+        if (v->kind != EXPR_INT_LIT && v->kind != EXPR_BOOL_LIT && v->kind != EXPR_CHAR_LIT)
+            all_lit = false;
+    }
+    int tid = g_temp_counter++;
+    if (!all_lit && !g_const_context) {
+        fprintf(out, "({ ");
+        bool unguarded = g_guards_suppressed && facts_guard_governs(e, subst_resolve);
+        for (int i = 0; i < n; i++) {
+            BitsAccess ba;
+            if (!bits_access(st, e->struct_lit.fields[i].name, &ba)) continue;
+            char *v = arena_sprintf(g_arena, "_bf%d_%d", tid, i);
+            fprintf(out, "%s %s = ", bits_field_ctype(ba.ft), v);
+            emit_expr(e->struct_lit.fields[i].value, out);
+            fprintf(out, "; ");
+            if (!unguarded && facts_bits_store_checked(ba.f, e->struct_lit.fields[i].value))
+                emit_bits_guard(&ba, v, e->struct_lit.fields[i].value->loc, out);
+        }
+    }
+    fprintf(out, "((");
+    emit_type(st, out);
+    fprintf(out, ")(0");
+    for (int i = 0; i < n; i++) {
+        BitsAccess ba;
+        if (!bits_access(st, e->struct_lit.fields[i].name, &ba)) {
+            internal_error(e->loc, "no bit field '%s'", e->struct_lit.fields[i].name);
+            continue;
+        }
+        fprintf(out, " | ");
+        if (!all_lit && !g_const_context) {
+            emit_bits_place(&ba, arena_sprintf(g_arena, "_bf%d_%d", tid, i), out);
+        } else {
+            fprintf(out, "(((%s)(", ba.U);
+            emit_expr(e->struct_lit.fields[i].value, out);
+            fprintf(out, ") & (%s)0x%llxULL) << %d)", ba.U, (unsigned long long)ba.mask, ba.lo);
+        }
+    }
+    fprintf(out, "))");
+    if (!all_lit && !g_const_context) fprintf(out, "; })");
+}
+
 static void emit_assign(Expr *e, FILE *out) {
     /* Assignment to a fixed-array field: length-checked memcpy. */
     Expr *target = e->assign.target;
+    if (target->kind == EXPR_FIELD || target->kind == EXPR_DEREF_FIELD) {
+        Type *ct = subst_resolve(target->field.object->type);
+        if (ct && target->kind == EXPR_DEREF_FIELD && ct->kind == TYPE_POINTER)
+            ct = ct->pointer.pointee;
+        BitsAccess ba;
+        if (bits_access(ct, target->field.name, &ba)) {
+            emit_bits_store(e, &ba, out);
+            return;
+        }
+    }
     if ((target->kind == EXPR_FIELD || target->kind == EXPR_DEREF_FIELD) &&
         target->field.fixed_array_type) {
         Type *fat = target->field.fixed_array_type;
         int tid = g_temp_counter++;
         bool deref = target->kind == EXPR_DEREF_FIELD;
+        /* In a packed struct, the containing struct's address may be
+         * unaligned: the field is addressed directly, as a pointer to its
+         * elements, which have alignment 1 (pass2 requires that there). */
+        bool bytes = facts_lvalue_in_packed(target->field.object, subst_resolve);
+        const char *fld = bytes ? "" : arena_sprintf(g_arena, "->%s",
+                                         c_safe_ident(g_intern, target->field.name));
         fprintf(out, "({ ");
         /* Evaluate the destination object once and before the source
          * (left-to-right) by hoisting a pointer to the containing struct.
          * For a field through a pointer (EXPR_DEREF_FIELD) the object is
          * already a pointer; otherwise take its address. */
-        emit_type(target->field.object->type, out);
-        if (deref) fprintf(out, " _ao%d = (", tid);
-        else       fprintf(out, " *_ao%d = &(", tid);
-        emit_expr(target->field.object, out);
+        if (bytes) {
+            emit_type(fat->fixed_array.elem, out);
+            fprintf(out, " *_ao%d = (", tid);
+            emit_type(fat->fixed_array.elem, out);
+            fprintf(out, " *)(void *)&(");
+            emit_expr(target->field.object, out);
+            fprintf(out, "%s%s", deref ? "->" : ".", c_safe_ident(g_intern, target->field.name));
+        } else {
+            emit_type(target->field.object->type, out);
+            if (deref) fprintf(out, " _ao%d = (", tid);
+            else       fprintf(out, " *_ao%d = &(", tid);
+            emit_expr(target->field.object, out);
+        }
         fprintf(out, "); ");
         /* Evaluate source slice */
         emit_type(e->assign.value->type, out);
@@ -4295,15 +4552,14 @@ static void emit_assign(Expr *e, FILE *out) {
                 target->field.name,
                 (long long)fixarr_size(fat), tid);
         /* memcpy the data */
-        fprintf(out, "memcpy(_ao%d->%s, _fas%d.ptr, fc_to_size(_fas%d.len) * sizeof(",
-                tid, c_safe_ident(g_intern, target->field.name), tid, tid);
+        fprintf(out, "memcpy(_ao%d%s, _fas%d.ptr, fc_to_size(_fas%d.len) * sizeof(",
+                tid, fld, tid, tid);
         emit_type(fat->fixed_array.elem, out);
         fprintf(out, ")); ");
         /* Zero-fill remainder */
-        fprintf(out, "if (_fas%d.len < %lld) memset(_ao%d->%s + _fas%d.len, 0, "
+        fprintf(out, "if (_fas%d.len < %lld) memset(_ao%d%s + _fas%d.len, 0, "
                      "fc_to_size(%lld - _fas%d.len) * sizeof(",
-                tid, (long long)fixarr_size(fat), tid,
-                c_safe_ident(g_intern, target->field.name),
+                tid, (long long)fixarr_size(fat), tid, fld,
                 tid, (long long)fixarr_size(fat), tid);
         emit_type(fat->fixed_array.elem, out);
         fprintf(out, ")); })");
@@ -4339,6 +4595,20 @@ static void emit_assign(Expr *e, FILE *out) {
     bool struct_field = st && st->kind == TYPE_STRUCT && !st->struc.is_tuple;
     bool ordered = !g_const_context &&
         (effects || (expr_may_abort(target) && expr_may_abort(e->assign.value)));
+    if (ordered && struct_field && facts_lvalue_in_packed(target->field.object, subst_resolve)) {
+        /* A field of a struct that lies in a packed struct: the containing
+         * struct's address may be unaligned, so the field is addressed as
+         * bytes and the value copied in. */
+        int tid = g_temp_counter++;
+        fprintf(out, "({ unsigned char *_ao%d = (unsigned char *)&(", tid);
+        emit_expr(target, out);
+        fprintf(out, "); ");
+        emit_type(e->assign.value->type, out);
+        fprintf(out, " _av%d = ", tid);
+        emit_expr(e->assign.value, out);
+        fprintf(out, "; memcpy(_ao%d, &_av%d, sizeof _av%d); })", tid, tid, tid);
+        return;
+    }
     if (ordered && struct_field) {
         /* A field: the containing struct's address first, then the value,
          * then the store through it. A C bit field has no address of its
@@ -4720,6 +4990,19 @@ static void emit_expr(Expr *e, FILE *out) {
             emit_fixed_array_view(e, "->", out);
             break;
         }
+        {
+            Type *pt = subst_resolve(e->field.object->type);
+            BitsAccess ba;
+            if (pt && pt->kind == TYPE_POINTER &&
+                bits_access(pt->pointer.pointee, e->field.name, &ba)) {
+                const char *pre, *post;
+                bits_read_affixes(&ba, &pre, &post);
+                fprintf(out, "%s(*(", pre);
+                emit_expr(e->field.object, out);
+                fprintf(out, "))%s", post);
+                break;
+            }
+        }
         /* Slice .len read through a pointer: same widening as the value form. */
         if (e->field.object->type && e->field.object->type->kind == TYPE_POINTER &&
             e->field.object->type->pointer.pointee &&
@@ -4968,29 +5251,33 @@ static void emit_expr(Expr *e, FILE *out) {
         bool cap = !g_const_context && g_len_repr < 64 && !len_is_lit;
         Type *ptr_type = e->slice_lit.ptr_expr->type;
         bool const_ptr = ptr_type && ptr_type->kind == TYPE_POINTER && ptr_type->is_const;
-        /* The guard hoists len into a temp; to keep ptr-before-len source order
-         * (left-to-right) we then hoist ptr first.  Also sequence when both
-         * operands have side effects even without the guard. */
-        bool seq = guard || cap || (!g_const_context &&
-                             ((expr_has_side_effects(e->slice_lit.ptr_expr) &&
-                               expr_has_side_effects(e->slice_lit.len_expr)) ||
-                              (expr_may_abort(e->slice_lit.ptr_expr) &&
-                               expr_may_abort(e->slice_lit.len_expr))));
+        /* The guard hoists len into a temp, so ptr is hoisted too, the two in
+         * their written order (left to right). Without the guard they are
+         * still hoisted when C's unspecified initializer order could show:
+         * one has side effects (which the other may observe), or both have
+         * checks that may fail. */
+        Expr **ops[2] = { &e->slice_lit.ptr_expr, &e->slice_lit.len_expr };
+        bool seq = guard || cap || (!g_const_context && seq_needed(ops, 2));
         if (seq) {
             int tid = g_temp_counter++;
             fprintf(out, "({ ");
-            /* ptr first (left-to-right) */
-            emit_elem_type(e->slice_lit.elem_type, out);
-            fprintf(out, " *_sp%d = ", tid);
-            if (const_ptr) {
-                fprintf(out, "(");
-                emit_elem_type(e->slice_lit.elem_type, out);
-                fprintf(out, "*)");
+            for (int k = 0; k < 2; k++) {
+                if ((k == 0) == e->slice_lit.len_first) {
+                    fprintf(out, "int64_t _sll%d = (", tid);
+                    emit_expr(e->slice_lit.len_expr, out);
+                    fprintf(out, "); ");
+                } else {
+                    emit_elem_type(e->slice_lit.elem_type, out);
+                    fprintf(out, " *_sp%d = ", tid);
+                    if (const_ptr) {
+                        fprintf(out, "(");
+                        emit_elem_type(e->slice_lit.elem_type, out);
+                        fprintf(out, "*)");
+                    }
+                    emit_expr(e->slice_lit.ptr_expr, out);
+                    fprintf(out, "; ");
+                }
             }
-            emit_expr(e->slice_lit.ptr_expr, out);
-            fprintf(out, "; int64_t _sll%d = (", tid);
-            emit_expr(e->slice_lit.len_expr, out);
-            fprintf(out, "); ");
             if (guard) {
                 fprintf(out, "if (__builtin_expect(_sll%d < 0, 0)) fc_neg_len(", tid);
                 emit_loc_args(e->loc, out);
@@ -5279,6 +5566,15 @@ static void emit_expr(Expr *e, FILE *out) {
 
     case EXPR_ATOMIC_LOAD: {
         Type *cell = e->atomic_load.ptr->type->pointer.pointee;
+        if (e->atomic_load.is_volatile) {
+            /* One access through a volatile-qualified lvalue (C11 6.7.3p7). */
+            fprintf(out, "(*(");
+            emit_type(cell, out);
+            fprintf(out, " volatile const*)(");
+            emit_expr(e->atomic_load.ptr, out);
+            fprintf(out, "))");
+            break;
+        }
         fprintf(out, "({ _Static_assert(__atomic_always_lock_free(sizeof(");
         emit_type(cell, out);
         fprintf(out, "), 0), \"FC atomics require lock-free access for this type on the target\"); "
@@ -5290,16 +5586,41 @@ static void emit_expr(Expr *e, FILE *out) {
 
     case EXPR_ATOMIC_STORE: {
         Type *cell = e->atomic_store.ptr->type->pointer.pointee;
-        fprintf(out, "({ _Static_assert(__atomic_always_lock_free(sizeof(");
-        emit_type(cell, out);
-        fprintf(out, "), 0), \"FC atomics require lock-free access for this type on the target\"); "
-                     "__atomic_store_n((");
-        emit_expr(e->atomic_store.ptr, out);
-        fprintf(out, "), (");
-        emit_expr(e->atomic_store.value, out);
-        fprintf(out, "), __ATOMIC_RELEASE); })");
+        /* C leaves unspecified the order of an assignment's two sides and of
+         * a call's arguments; FC evaluates the pointer first. */
+        Expr **ops[2] = { &e->atomic_store.ptr, &e->atomic_store.value };
+        SeqOperands sq = seq_operands(ops, 2);
+        if (sq.active) {
+            fprintf(out, "({ ");
+            seq_hoist(sq.slots, sq.n, sq.scratch, sq.saved, out);
+        }
+        if (e->atomic_store.is_volatile) {
+            fprintf(out, "((void)(*(");
+            emit_type(cell, out);
+            fprintf(out, " volatile*)(");
+            emit_expr(e->atomic_store.ptr, out);
+            fprintf(out, ") = (");
+            emit_expr(e->atomic_store.value, out);
+            fprintf(out, ")))");
+        } else {
+            fprintf(out, "({ _Static_assert(__atomic_always_lock_free(sizeof(");
+            emit_type(cell, out);
+            fprintf(out, "), 0), \"FC atomics require lock-free access for this type on the target\"); "
+                         "__atomic_store_n((");
+            emit_expr(e->atomic_store.ptr, out);
+            fprintf(out, "), (");
+            emit_expr(e->atomic_store.value, out);
+            fprintf(out, "), __ATOMIC_RELEASE); })");
+        }
+        if (sq.active) {
+            fprintf(out, "; })");
+            seq_restore(sq.slots, sq.n, sq.saved);
+        }
         break;
     }
+
+    case EXPR_ASM:
+        emit_asm(e, out); break;
 
     case EXPR_ALLOC:
         emit_alloc(e, out); break;
@@ -5367,6 +5688,99 @@ static void emit_expr(Expr *e, FILE *out) {
         internal_error(e->loc, "destructuring let emitted as an expression");
         break;
     }
+}
+
+/* asm(...): a GNU extended asm statement, always volatile and clobbering
+ * "memory" and "cc", inside a statement expression whose value is the
+ * outputs. Each output is a fresh temporary (an inout one starts as its
+ * operand's value); the inputs follow FC's left-to-right order. */
+static void emit_asm(Expr *e, FILE *out) {
+    int n = e->asm_expr.op_count;
+    int base = g_temp_counter;
+    g_temp_counter += n;
+    fprintf(out, "({ ");
+    int nin = 0, nout = 0;
+    for (int i = 0; i < n; i++) {
+        AsmOperand *op = &e->asm_expr.ops[i];
+        if (op->kind == ASM_OUT) {
+            emit_type(op->type, out);
+            fprintf(out, " _ao%d; ", base + i);
+        } else if (op->kind == ASM_INOUT) {
+            emit_type(op->value->type, out);
+            fprintf(out, " _ao%d = ", base + i);
+            emit_expr(op->value, out);
+            fprintf(out, "; ");
+        } else if (op->kind == ASM_IN) {
+            nin++;
+        }
+    }
+    Expr ***slots = arena_alloc(g_arena, sizeof(Expr**) * (size_t)(nin > 0 ? nin : 1));
+    for (int i = 0, k = 0; i < n; i++)
+        if (e->asm_expr.ops[i].kind == ASM_IN) slots[k++] = &e->asm_expr.ops[i].value;
+    SeqOperands sq = seq_operands(slots, nin);
+    if (sq.active) seq_hoist(sq.slots, sq.n, sq.scratch, sq.saved, out);
+    fprintf(out, "__asm__ __volatile__(\"");
+    for (int i = 0; i < e->asm_expr.line_count; i++) {
+        if (i > 0) fprintf(out, "\\n\\t");
+        emit_asm_lit_body(e->asm_expr.lines[i], e->asm_expr.line_lens[i], out);
+    }
+    fprintf(out, "\" :");
+    for (int i = 0; i < n; i++) {
+        AsmOperand *op = &e->asm_expr.ops[i];
+        if (op->kind != ASM_OUT && op->kind != ASM_INOUT) continue;
+        fprintf(out, "%s \"%c", nout++ ? "," : "", op->kind == ASM_OUT ? '=' : '+');
+        emit_asm_lit_body(op->text, op->text_len, out);
+        fprintf(out, "\"(_ao%d)", base + i);
+    }
+    fprintf(out, " :");
+    for (int i = 0, k = 0; i < n; i++) {
+        AsmOperand *op = &e->asm_expr.ops[i];
+        if (op->kind != ASM_IN) continue;
+        fprintf(out, "%s \"", k++ ? "," : "");
+        emit_asm_lit_body(op->text, op->text_len, out);
+        fprintf(out, "\"(");
+        /* An input is converted to its FC type: C gives a literal, `true`,
+         * an enum constant and a promoted narrow operation the type int,
+         * and the operand's type picks the register name (%al, not %eax). A
+         * memory-only operand needs the lvalue itself. */
+        bool mem_only = op->text_len > 0;
+        for (int c = 0; c < op->text_len; c++)
+            if (!strchr("moV<>", op->text[c])) mem_only = false;
+        if (!mem_only) {
+            fprintf(out, "(");
+            emit_type(op->value->type, out);
+            fprintf(out, ")(");
+        }
+        emit_expr(op->value, out);
+        fprintf(out, mem_only ? ")" : "))");
+    }
+    fprintf(out, " : \"memory\", \"cc\"");
+    for (int i = 0; i < n; i++) {
+        AsmOperand *op = &e->asm_expr.ops[i];
+        if (op->kind != ASM_CLOBBER) continue;
+        fprintf(out, ", \"");
+        emit_asm_lit_body(op->text, op->text_len, out);
+        fprintf(out, "\"");
+    }
+    fprintf(out, "); ");
+    if (sq.active) seq_restore(sq.slots, sq.n, sq.saved);
+    if (nout == 1) {
+        for (int i = 0; i < n; i++)
+            if (e->asm_expr.ops[i].kind == ASM_OUT || e->asm_expr.ops[i].kind == ASM_INOUT)
+                fprintf(out, "_ao%d; ", base + i);
+    } else if (nout > 1) {
+        fprintf(out, "(");
+        emit_type(e->type, out);
+        fprintf(out, "){");
+        for (int i = 0, k = 0; i < n; i++) {
+            AsmOperand *op = &e->asm_expr.ops[i];
+            if (op->kind != ASM_OUT && op->kind != ASM_INOUT) continue;
+            fprintf(out, "%s .e%d = _ao%d", k ? "," : "", k, base + i);
+            k++;
+        }
+        fprintf(out, " }; ");
+    }
+    fprintf(out, "})");
 }
 
 /* Check if a top-level decl is a function (its init expr is EXPR_FUNC) */
@@ -5466,7 +5880,15 @@ static void emit_func_decl(Decl *d, FILE *out) {
     }
 }
 
+/* A struct's typedef. A bit-layout struct is its backing integer, so the
+ * typedef is its whole definition. */
 static void emit_struct_forward(Decl *d, FILE *out) {
+    if (d->struc.bits_repr) {
+        fprintf(out, "typedef ");
+        emit_type(d->struc.bits_repr, out);
+        fprintf(out, " %s;\n", d->struc.name);
+        return;
+    }
     fprintf(out, "typedef struct %s %s;\n", d->struc.name, d->struc.name);
 }
 
@@ -5484,8 +5906,9 @@ static void emit_struct_field(Type *ft, const char *name, FILE *out) {
 
 /* The C definition of a struct (a declaration's, or a generic instance's under
  * its instance name). */
-static void emit_struct_def(const char *name, StructField *fields, int n, FILE *out) {
-    fprintf(out, "struct %s {", name);
+static void emit_struct_def(const char *name, StructField *fields, int n, bool packed,
+                            FILE *out) {
+    fprintf(out, packed ? "struct __attribute__((packed)) %s {" : "struct %s {", name);
     for (int i = 0; i < n; i++)
         emit_struct_field(fields[i].type, c_safe_ident(g_intern, fields[i].name), out);
     fprintf(out, " };\n");
@@ -6699,6 +7122,20 @@ static const struct { const char *name; const char *text; } STDIO_HELPERS[] = {
         "            file, line, idx, len);\n"
         "    FC_ABORT();\n"
         "}\n" },
+    { "fc_bits_fit",
+        "__attribute__((cold, noreturn, unused))\n"
+        "static void fc_bits_fit(const char *file, int line, const char *field, int width, long long v) {\n"
+        "    fprintf(stderr, \"%s:%d: value %lld does not fit the %d-bit field '%s'\\n\",\n"
+        "            file, line, v, width, field);\n"
+        "    FC_ABORT();\n"
+        "}\n" },
+    { "fc_bits_fit_u",
+        "__attribute__((cold, noreturn, unused))\n"
+        "static void fc_bits_fit_u(const char *file, int line, const char *field, int width, unsigned long long v) {\n"
+        "    fprintf(stderr, \"%s:%d: value %llu does not fit the %d-bit field '%s'\\n\",\n"
+        "            file, line, v, width, field);\n"
+        "    FC_ABORT();\n"
+        "}\n" },
     { "fc_oob_sub",
         "__attribute__((cold, noreturn, unused))\n"
         "static void fc_oob_sub(const char *file, int line, long long lo, long long hi, long long len) {\n"
@@ -7356,8 +7793,9 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
         if (s->decl) {
             Decl *d = s->decl;
             if (d->kind == DECL_STRUCT) {
-                if (!d->struc.is_extern)
-                    emit_struct_def(d->struc.name, d->struc.fields, d->struc.field_count, out);
+                if (!d->struc.is_extern && !d->struc.bits_repr)
+                    emit_struct_def(d->struc.name, d->struc.fields, d->struc.field_count,
+                                    d->struc.is_packed, out);
             } else if (d->kind == DECL_UNION) {
                 emit_union_def(d->unio.name, d->unio.variants, d->unio.variant_count, out);
             }
@@ -7365,7 +7803,8 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
             MonoInstance *inst = s->mi;
             Type *ct = inst->concrete_type;
             if (inst->decl_kind == DECL_STRUCT)
-                emit_struct_def(inst->mangled_name, ct->struc.fields, ct->struc.field_count, out);
+                emit_struct_def(inst->mangled_name, ct->struc.fields, ct->struc.field_count,
+                                ct->struc.is_packed, out);
             else if (inst->decl_kind == DECL_UNION)
                 emit_union_def(inst->mangled_name, ct->unio.variants, ct->unio.variant_count, out);
         }

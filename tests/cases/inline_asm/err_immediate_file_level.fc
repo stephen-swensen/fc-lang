@@ -1,0 +1,5 @@
+let k = 40u32
+
+let main = (args: str[]) ->
+    let a = asm("mov %1, %0", out("r", u32), in("i", k))
+    (i32)a

@@ -68,6 +68,9 @@ typedef enum {
     TOK_ERROR_NAME,     /* error_name: declared-error name lookup */
     TOK_ATOMIC_LOAD,    /* atomic_load_acquire */
     TOK_ATOMIC_STORE,   /* atomic_store_release */
+    TOK_VOLATILE_LOAD,  /* volatile_load */
+    TOK_VOLATILE_STORE, /* volatile_store */
+    TOK_ASM,            /* asm */
     /* String interpolation */
     TOK_INTERP_START,       /* leading text of interpolated string */
     TOK_CINTERP_START,      /* leading text of interpolated cstring */

@@ -1,0 +1,4 @@
+struct s of u32 =
+    a: f32 at 0..32
+
+let main = (args: str[]) -> 0

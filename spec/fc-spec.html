@@ -499,6 +499,8 @@ The generated C uses the following extensions beyond the C11 standard:
 - **`__builtin_expect`** — emitted in slice/option bounds checks to hint the failure branch as cold.
 - **`__builtin_add_overflow`, `__builtin_sub_overflow`, `__builtin_mul_overflow`** — emitted for arithmetic inside a `checked` region, which must detect overflow (a checked negation is `0 - x`); see §Checked arithmetic.
 - **`__atomic_load_n`, `__atomic_store_n`, `__atomic_always_lock_free`** — the lowering of `atomic_load_acquire` and `atomic_store_release`, and the `_Static_assert` that rejects a target where they would not be lock-free (see §Atomics & Memory Model).
+- **`__asm__ __volatile__`** — GCC extended asm, the lowering of `asm` (see §Inline Assembly).
+- **`__attribute__((packed))`** — the layout of a `packed struct` (see §Packed structs).
 - **`#pragma GCC optimize("no-reorder-blocks-and-partition")`** — emitted only under `--backtraces`, and read only by GCC, so a function's cold path is not moved out of its body where the backtrace could not attribute it (see §Backtraces).
 
 All of these are supported by GCC (all versions supporting C11) and Clang (all versions). They are also supported by all GCC-based cross-compilation toolchains.
@@ -693,7 +695,7 @@ The following are **reserved words** and may not be used as identifiers:
 
 The following are **reserved identifiers** — built-in compile-time operators that may not be shadowed by user-defined bindings:
 
-`alloc`, `alloca`, `free`, `size_of`, `align_of`, `bit_cast`, `enum_of`, `default`, `assert`, `static_assert`, `error_name`, `atomic_load_acquire`, `atomic_store_release`
+`alloc`, `alloca`, `free`, `size_of`, `align_of`, `bit_cast`, `enum_of`, `default`, `assert`, `static_assert`, `error_name`, `atomic_load_acquire`, `atomic_store_release`, `volatile_load`, `volatile_store`, `asm`
 
 The following are **built-in globals** — predefined identifiers typed `any*` that refer to the standard C streams:
 
@@ -1029,7 +1031,7 @@ let p = (i32*) (usize) raw_u64        // a u64 address reaches a pointer via usi
 
 ### Unguarded blocks
 
-FC inserts a handful of **runtime guards** to make defined what C leaves undefined: float-to-integer saturation, the integer divide-by-zero check, and slice bounds checks. On a hot path the programmer often already knows the precondition holds. `unguarded` opts out of these guards for a lexically-scoped expression; `guarded` opts back in. They are expressions with the same two layouts as `loop` and `if … then` — an indented block whose value is its last expression, or a one-line inline form:
+FC inserts a handful of **runtime guards** to make defined what C leaves undefined, or to stop a silent loss: float-to-integer saturation, the integer divide-by-zero check, slice bounds checks, and the range check of a value stored into a bit field. On a hot path the programmer often already knows the precondition holds. `unguarded` opts out of these guards for a lexically-scoped expression; `guarded` opts back in. They are expressions with the same two layouts as `loop` and `if … then` — an indented block whose value is its last expression, or a one-line inline form:
 
 ```fc
 let n = unguarded (i32) f     // bare truncation, no saturation (UB if f out of range/nan)
@@ -1044,7 +1046,7 @@ The guard axis is one of two orthogonal lexical context axes; the overflow axis 
 
 The governing idea: **the operation's spelling states intent; the guard context states whether the precondition is verified or trusted.** `s[i]` always means "index"; `(i32) f` always means "narrow." Whether each is checked at runtime or taken on faith is decided by the enclosing `guarded`/`unguarded` context.
 
-**`unguarded` governs exactly three guards** — float→int saturation, integer divide-by-zero (`/` and `%`), and slice bounds (index and subslice). For an in-range, finite, non-zero operand the result is identical to the guarded form; otherwise it is **undefined behavior** (exactly C's semantics). It governs nothing else. In particular, **option and result unwrap `x!` is always checked** — its tag test is a software invariant, not a range guard, and skipping it would resurrect the null-dereference class that options exist to remove. `unguarded x!` is therefore a redundant-marker error (below), not an unchecked unwrap.
+**`unguarded` governs exactly four guards** — float→int saturation, integer divide-by-zero (`/` and `%`), slice bounds (index and subslice), and the fit check of a bit-field store (§Bit-layout structs). For an in-range, finite, non-zero operand the result is identical to the guarded form; otherwise the first three are **undefined behavior** (exactly C's semantics), and an unguarded bit-field store keeps the value's low bits, which never reach another field. It governs nothing else. In particular, **option and result unwrap `x!` is always checked** — its tag test is a software invariant, not a range guard, and skipping it would resurrect the null-dereference class that options exist to remove. `unguarded x!` is therefore a redundant-marker error (below), not an unchecked unwrap.
 
 **Guard is not overflow.** `unguarded` removes *precondition* checks only; it never changes an operation's *result*. A `+` inside an `unguarded` region still wraps, and `unguarded (a / b)` still upholds the defined `min / -1` wrap — integer overflow is governed by the separate overflow axis (`checked`/`unchecked`, [below](#checked-arithmetic)), never by guards. So `unguarded` on a divide drops exactly the divide-by-zero check and nothing else, keeping division consistent with every other operator (the always-correct `min / -1` and `min % -1` results cost one predictable branch, negligible beside the divide itself). (A bare `unguarded (a + b)` is itself a redundant-marker error — `+` is not a guarded operation, so the marker has nothing to toggle.)
 
@@ -2945,7 +2947,93 @@ ptr.x      // field access through a pointer — `.` auto-derefs one level
 
 The auto-deref is a single level only (a pure front-end desugar, no runtime cost). For a pointer-to-pointer (`T**`), dereference the extra level explicitly and let `.` take the last one: `(*pp).x` (equivalently `(**pp).x`). There is no `->` operator — writing `ptr->x` is a compile error that points you to `.`.
 
-Structs may be allocated on the stack or heap. Memory layout is identical to the equivalent C struct in declaration order — FC defers entirely to the C compiler for field alignment and padding. This means FC structs and their C equivalents are always ABI-compatible.
+Structs may be allocated on the stack or heap. Memory layout is identical to the equivalent C struct in declaration order — FC defers entirely to the C compiler for field alignment and padding. This means FC structs and their C equivalents are always ABI-compatible. Two layout modifiers change that layout on request: a **packed struct** has no padding, and a **bit-layout struct** places its fields at declared bit positions of one integer.
+
+### Packed structs
+
+`packed struct` declares a struct whose fields sit at consecutive byte offsets, in declared order, with no padding between them or after the last. It is the layout of file formats and wire protocols, whose headers put a 4-byte field at offset 2:
+
+```fc
+packed struct bmp_file_header =
+    magic: u8[2]           // offset 0
+    file_size: u32         // offset 2: not 4-byte aligned
+    reserved: u32          // offset 6
+    pixel_offset: u32      // offset 10; size_of(bmp_file_header) is 14
+```
+
+`size_of` is the sum of the fields' sizes and `align_of` is 1, so a packed struct may sit at any address: inside another struct without padding before it, or overlaid on a byte buffer (`(bmp_file_header*) buf.ptr`). `packed` is a keyword only directly before `struct`; elsewhere it is an ordinary name.
+
+Apart from its layout a packed struct is an ordinary struct. Construction, field reads and writes, `default`, `==`, patterns and destructuring, generic type parameters, use as a field, slice element, option or union payload, and passing by value or by pointer all work unchanged. A field of any type may be packed, including a struct that is not itself packed.
+
+**Addresses.** A field of a packed struct may be at an address its type's alignment does not allow, and a pointer to it would claim an alignment the address lacks. So `&` on a field that lies in a packed struct is a compile error unless the field's type has alignment 1 (`u8`, `i8`, `bool`, `char`, a packed struct, a bit-layout struct of `u8`, or a fixed array of one of these). That includes a field of an unpacked struct held by value in a packed one (`&rec.pos.x`). Copy the field to a local instead:
+
+```fc
+let mut size = h.file_size     // copy out
+size = size + 1u32
+h.file_size = size             // copy back
+```
+
+The packed struct itself has alignment 1, so `&h` is always allowed. A pointer dereference starts afresh: `p.file_size` through a `bmp_file_header*` reads the field at its offset from wherever `p` points.
+
+**Fixed-array fields.** A fixed-array field is read through a slice view whose pointer is the array's address (§Fixed-Size Inline Arrays), so the same rule applies to its elements: a fixed array that lies in a packed struct, directly or inside an unpacked struct the packed one holds by value, must have elements of alignment 1. `name: u8[4]` is allowed; `samples: i16[8]` is a compile error at the declaration.
+
+**Byte order** is the target's. A packed struct overlaid on a file or a network buffer reads multi-byte fields in the target's byte order, as the same struct does in C: BMP is little-endian, so a BMP header overlays correctly on x86 and ARM but not on a big-endian 68000. A program that must read a format on either byte order assembles each field from bytes with shifts.
+
+**ABI.** A packed struct passed to or returned from a C function follows the C compiler's rules for the same `__attribute__((packed))` struct: on x86-64 System V, one whose fields are not all at offsets their types' alignment allows is passed in memory.
+
+> **Transpilation**
+> `packed struct t` emits `struct __attribute__((packed)) t { ... }`. The C compiler generates the unaligned loads and stores. FC itself checks the address rules above, so the emitted C never takes a misaligned field address.
+
+### Bit-layout structs
+
+A **bit-layout struct** is an integer whose bit ranges are named fields. The `of` clause names the integer, as it names an enum's representation, and each field gives its bit position with `at`:
+
+```fc
+struct pit_command of u8 =      // the PC's timer command register, port 43h
+    bcd: bool at 0
+    mode: u8 at 1..4            // bits 1, 2 and 3
+    access: u8 at 4..6
+    channel: u8 at 6..8
+
+struct vga_input_status of u8 = // port 3DAh; bits 1, 2 and 4..7 are unused
+    display_disabled: bool at 0
+    vretrace: bool at 3
+```
+
+**Declaration.**
+
+- The backing integer `R` (after `of`) is a fixed-width integer type, `i8`–`u64`. `isize` and `usize` are excluded for the reason enums exclude them: the layout is a contract, and a target-defined width would break it.
+- Every field has a position: `at k` is the single bit `k`, and `at lo..hi` is the bits `lo` up to but not including `hi`, the half-open range of every FC range. Bit 0 is the least significant bit of `R`'s *value*, whatever the target's byte order.
+- A field's type is a fixed-width integer type or `bool`. A `bool` field is exactly one bit. An integer field's range may not be wider than its type (`u8 at 0..9` is an error), and may be narrower: a signed field's top bit is its sign bit, and reading it sign-extends.
+- Ranges must lie within `R` and must not overlap. Bits that no field covers are allowed; they are the register's reserved bits.
+- `at` is accepted only in a bit-layout struct, and a bit-layout struct takes no type parameters. A struct cannot be both packed and bit-layout. `of` and `at` are keywords only in these positions.
+
+**Representation.** A bit-layout struct *is* `R`: `size_of` and `align_of` are `R`'s, it is passed to and returned from functions, C ones included, exactly as `R` is, and it is a valid pointee of `volatile_load` and `volatile_store` and an operand of `asm`. Every bit pattern of `R` is a value of the struct, since every field type accepts every pattern of its bits, so `bit_cast` converts between the struct and `R` in both directions:
+
+```fc
+let status = bit_cast(vga_input_status, inb(0x3DAu16))
+if status.vretrace then ...
+let raw = bit_cast(u8, pit_command { channel = 0u8, access = 3u8, mode = 2u8 })   // 0x34
+```
+
+**Operations.** A bit-layout struct supports the struct operations, with these meanings:
+
+- **Literal**: `pit_command { mode = 2u8, access = 3u8 }`. An omitted field is zero, as are the bits no field covers. Values are evaluated in written order.
+- **Field read**: `c.mode` is the field's bits as its type; a signed field sign-extends.
+- **Field write**: `c.mode = 3u8` replaces the field's bits and keeps every other bit of the integer, other fields and uncovered bits alike. The usual rules apply: the root binding must be `let mut` (§One rule, three knobs), and a write through a `pit_command*` changes the integer it points to.
+- `default` is zero, `==` compares the integers, and struct patterns and destructuring match on field values (`| { vretrace = true } -> ...`). A bit-layout struct may be a type argument, a field, a slice element and an option or union payload.
+
+**A value that does not fit its field.** A field holds fewer bits than its type, so a store could lose bits. FC never loses them silently:
+
+- A constant that does not fit (a literal, a module constant, a type property, or operators over them) is a **compile error**: `value 9 does not fit the 3-bit field 'mode' (0..7)`. For a signed field the range is two's complement over the field's width: `-4..3` for 3 bits.
+- A value known only at run time is checked when it is stored, by a literal or an assignment, and one that does not fit **aborts**: `file.fc:12: value 9 does not fit the 3-bit field 'mode'`.
+
+The width is declared away from the store, so a truncation at the store would be a loss nobody wrote. A store that means to truncate says so, as `c.mode = v & 7u8`; the C compiler then proves the check true and removes it. The check is a runtime guard, governed by `unguarded` (§Unguarded blocks): under `unguarded` it is not made, and the value's low bits are stored, so a value that does not fit still never reaches another field.
+
+**Not addressable.** A field is bits of an integer, not an object, so `&c.mode` is a compile error. Copy the field to a local to take an address.
+
+> **Transpilation**
+> A bit-layout struct emits as `typedef R t;` and is the integer in C. A read is a shift and a mask (`(uint8_t)(((uint8_t)(c) >> 1) & 0x7)`), and a write a read-modify-write of the integer (`c = (c & ~0x0e) | ((v & 0x7) << 1)`) after the fit check. A literal of constants is a constant expression, so a module-level bit-layout constant needs no startup code.
 
 ---
 
@@ -3611,6 +3699,8 @@ let py = &y    // y is a let binding — py inferred as const i32* (read-only)
 
 This is a rule about the *binding*, not the value: the contents of a `let` value are independently assignable and addressable — `p.x = 10` and `&p.x` (a writable `i32*`) are fine on a `let` struct (as are `b[0] = 10` and `&b[0]` on a `let` slice, and `t[0] = 10` and `&t[0]` on a `let` tuple), because a field or element write is not a reassignment of the binding.
 
+Two kinds of field have no address of their own type: a field of a bit-layout struct, which is bits of an integer, and a field that lies in a packed struct, unless its type has alignment 1 (§Packed structs). `&` on either is a compile error.
+
 `const T*` here means no writes *through this pointer* — not that the value never changes (§The const qualifier). An immutable **global or module-level** `let` is addressable the same way, yielding a `const T*` with static provenance (so it may be returned). Taking an address **through a const path** is likewise a read-only address, not an error: `&(cp.field)` where `cp` is a `const T*` yields a `const F*`.
 
 **Taking the address of a function** — `&f` yields a plain C function pointer to a **static** function's code (§Static functions), typed `any*`: a declared function, an extern, a non-capturing lambda literal (`&((a: i32) -> a * 2)`), or a `let` bound to one. As in C, `&` of a function names its code, not a binding's storage, so a `let`'s read-only address rule plays no part, and the pointer has static lifetime: it may be returned or stored anywhere. Any other function value is an error — a `let mut` binding (it may be reassigned, even to a capturing closure), a parameter, a struct field, a call's result — because its function is known only at run time, and C has no way to call a value it cannot name. A capturing closure is rejected for the same reason: a C function pointer has no channel for its context. For an FC function the pointer is its trampoline, which drops the hidden context argument a C caller does not pass (§C Interop); for an extern it is the C symbol itself. Taking `&f` twice, or of an alias of `f`, yields the same pointer.
@@ -3957,6 +4047,7 @@ module m =
 - `T[N]` is valid only in struct field declarations (including extern structs) and as a `size_of`/`align_of` operand. It cannot appear as a function parameter type, return type, binding type, or cast target.
 - A fixed array must be the **outermost** type of the field it declares: `T[N]` cannot be the element, pointee, or payload of another type constructor. `u8[2][3]`, `u8[2][]`, `u8[2]*`, `u8[2]?` and `u8[2]!` are all compile errors. The element type is unrestricted, so a fixed array *of* a composite (`i32[][3]`, `i32*[2]`, `i32?[2]`) is fine — it is the fixed array that may not be nested, not the element that must be scalar. For a multi-dimensional buffer, declare the inner array as its own struct and make a fixed array of that.
 - `&s.data` is a compile error — use `s.data.ptr` for the raw pointer.
+- A fixed array that lies in a packed struct must have elements of alignment 1, since its slice view's pointer may be unaligned (§Packed structs).
 
 ### size_of
 
@@ -4004,7 +4095,7 @@ let g    = (u32) f             // 1          — the value, converted
 let back = bit_cast(f32, bits)  // 1.0f32     — round-trips exactly
 ```
 
-**Both types must be equal-size fixed-width scalars** — a fixed-width integer (`i8`…`i64`, `u8`…`u64`), a float (`f32`, `f64`), or `char`. A size mismatch is a **compile error**, not a runtime check:
+**Both types must be equal-size fixed-width scalars** — a fixed-width integer (`i8`…`i64`, `u8`…`u64`), a float (`f32`, `f64`), `char`, or a bit-layout struct (§Bit-layout structs), which is its backing integer. A size mismatch is a **compile error**, not a runtime check:
 
 ```fc
 let x = bit_cast(u32, some_f64)   // compile error: u32 is 4 bytes, f64 is 8
@@ -4016,7 +4107,7 @@ That property is what makes `bit_cast` **statically total**: once the sizes matc
 
 It lowers to a C11 union type-pun, which compilers fold to a plain register move — genuinely zero-cost, and **defined** (unlike a `*(u32*)&f` pointer-cast, which is a strict-aliasing violation that an optimizing compiler may miscompile).
 
-**Aggregates are not supported** — `bit_cast` operates only on scalars. A struct or fixed array can carry padding whose bytes are indeterminate, and a whole-value reinterpretation would fold that padding into the result. The uses that motivate an aggregate reinterpretation are already covered without one: overlay a struct on a byte buffer with a pointer cast (`(header*) buf.ptr`), and pack a small struct into an integer with explicit shifts (which are also endianness-explicit):
+**Aggregates are not supported** — `bit_cast` operates only on scalars (a bit-layout struct is one: it has no padding, and every bit pattern of its integer is a value). A struct or fixed array can carry padding whose bytes are indeterminate, and a whole-value reinterpretation would fold that padding into the result. The uses that motivate an aggregate reinterpretation are already covered without one: overlay a struct on a byte buffer with a pointer cast (`(header*) buf.ptr`), and pack a small struct into an integer with explicit shifts (which are also endianness-explicit):
 
 ```fc
 let packed = (u32) c.r | ((u32) c.g << 8) | ((u32) c.b << 16) | ((u32) c.a << 24)
@@ -5834,6 +5925,8 @@ let v = atomic_load_acquire(p)      // atomic load with acquire ordering
 atomic_store_release(p, v)          // atomic store with release ordering
 ```
 
+Atomics order memory between threads. Memory that hardware or an interrupt changes, such as a device register, is read and written with the volatile builtins instead (§Volatile Access), which make every access happen but order nothing between threads.
+
 Both builtins operate **through a pointer to a plain object** — there is no atomic type. The pointee must be an integer type (`i8`–`i64`, `u8`–`u64`, `isize`, `usize`) or `bool`. Any other pointee — floats, structs, pointers, `any*`, type variables — is a compile error. `atomic_load_acquire(p)` returns the pointee type; `atomic_store_release(p, v)` is void, and `v` widens implicitly to the pointee type under the standard lossless-widening rules. Loading through a `const` pointer is permitted (a load is a read); storing through one is a compile error.
 
 ### Ordering semantics
@@ -5888,6 +5981,115 @@ Indices grow monotonically and wrap via `%`; unsigned subtraction `t - h` yields
 
 > **Transpilation**
 > `atomic_load_acquire(p)` emits `__atomic_load_n(p, __ATOMIC_ACQUIRE)` and `atomic_store_release(p, v)` emits `__atomic_store_n(p, v, __ATOMIC_RELEASE)` — GCC/clang builtins that operate on plain objects, the same primitives C compilers use to implement `<stdatomic.h>`. Each use site also emits `_Static_assert(__atomic_always_lock_free(sizeof(T), 0), ...)`, which is how a non-lock-free target is rejected at C compile time.
+
+## Volatile Access
+
+A compiler may keep a value it has read in a register and skip reading it again, drop a store that a later store overwrites, and move loads and stores. That is sound for ordinary memory, which changes only when the program writes it. It is wrong for a **device register**, whose value the hardware changes and whose reads and writes are themselves actions (reading a FIFO register pops it), and for memory something outside the program's flow writes: a counter an interrupt advances, a flag a signal handler sets. The volatile builtins read and write such memory exactly as written:
+
+```fc
+let v = volatile_load(p)        // one read of *p
+volatile_store(p, v)            // one write of *p
+```
+
+Like the atomics, they work **through a pointer to a plain object**; volatility belongs to the access, not to the object, and there is no volatile type. The same memory may be read plainly in one place and volatilely in another.
+
+- `p` is a `T*`, or for `volatile_load` a `const T*` (a load is a read; storing through a `const` pointer is a compile error).
+- The pointee `T` is an integer type (`i8`–`i64`, `u8`–`u64`, `isize`, `usize`), `bool`, or a bit-layout struct (§Bit-layout structs), which is an integer. Any other pointee — floats, structs, pointers, `any*`, type variables — is a compile error: a device register is an integer, and a volatile access of an aggregate would have no defined width.
+- `volatile_load(p)` returns `T`; `volatile_store(p, v)` is void, and `v` widens to `T` under the lossless-widening rules. The pointer is evaluated before the value.
+
+**Semantics.** Each volatile access is performed exactly once, at its place in the program, as one access of `T`'s width where the target has an instruction for it. The compiler does not remove, repeat, merge or split one, and keeps volatile accesses in program order with respect to each other. That is all a volatile access promises:
+
+- It is **not atomic** and orders nothing between threads; it does not order plain accesses either. For communication between threads use `atomic_load_acquire` and `atomic_store_release` (§Atomics & Memory Model).
+- A value wider than the target's widest access (a `u64` on a 16-bit target) takes several bus cycles; another agent may change it between them.
+
+The classic case is a poll. Here the BIOS advances a tick counter in memory 18.2 times a second, and the loop waits for it to move:
+
+```fc
+let wait_tick = (ticks: const u32*) ->
+    let start = volatile_load(ticks)
+    loop
+        if volatile_load(ticks) != start then break
+```
+
+With a plain read `*ticks`, an optimizing C compiler reads the counter once, sees that nothing in the loop writes it, and turns the loop into one that never ends.
+
+**What does not need volatile.** A store to memory the program reads back, or hands to a device later, is already performed: the compiler removes only stores it can prove nothing observes. A framebuffer the display hardware scans out needs ordinary stores, and making each pixel store volatile only slows the loop. Volatile is for memory whose *value* changes outside the program, or where the *access itself* has an effect.
+
+Register blocks combine volatile access with `.` through a pointer and with `&` on a field:
+
+```fc
+struct uart_regs =
+    data: u32
+    status: uart_status          // a bit-layout struct of u32
+    control: u32
+
+let uart0 = (uart_regs*) 0x4000c000usize
+
+let put = (c: u8) ->
+    loop
+        if !volatile_load(&uart0.status).tx_full then break
+    volatile_store(&uart0.data, c)
+```
+
+> **Transpilation**
+> `volatile_load(p)` emits `(*(T volatile const*)(p))` and `volatile_store(p, v)` emits `(*(T volatile*)(p) = (v))`, C's volatile access, with the pointer evaluated before the value.
+
+## Inline Assembly
+
+`asm` puts machine instructions in the middle of an expression: port I/O, interrupt and system instructions, timestamp counters, and instructions the language has no operator for.
+
+```fc
+let outb = (port: u16, v: u8) -> asm("outb %0, %1", in("a", v), in("Nd", port))
+let inb = (port: u16) -> asm("inb %1, %0", out("a", u8), in("Nd", port))
+let rdtsc = () ->
+    let { lo, hi } = asm("rdtsc", out("a", u32), out("d", u32))
+    ((u64) hi << 32) | (u64) lo
+```
+
+The form is `asm(template, ..., operand, ...)`.
+
+**Template.** One or more string literals, each one line of assembly; the lines are joined with newlines. The text is the C compiler's assembler template, unchanged: GCC's syntax (AT&T on x86 by default), `%0`, `%1`, ... name the operands in order, modifiers such as `%b0` and `%w1` select a register's size, and `%%` is a single `%` (`%%eax` names the register). FC's own string escapes (`\n`, `\t`, `\xNN`) apply as in any literal, but a template is never interpolated, so there is no FC meaning of `%` to escape: the text reaches the assembler exactly as written. An interpolated string is not a template (a compile error).
+
+**Operands** follow the template, in this order, so that their numbering is their written order:
+
+| Operand | Meaning |
+|---|---|
+| `out(c, T)` | An output of type `T`. Its final value is a result of the `asm`. |
+| `inout(c, e)` | Starts as the value of `e`; its final value is a result. |
+| `in(c, e)` | An input, the value of `e`. |
+| `clobber(r)` | Register `r` is changed by the instructions. |
+
+Outputs (`out` and `inout`, in any mix) come first, then inputs, then clobbers; any other order is a compile error. `c` is a GCC operand constraint (`"r"` any register, `"a"` the accumulator, `"N"` an 8-bit constant, `"i"` an immediate, `"m"` memory, `"x"` an SSE register, and so on) written **without** a direction prefix: the operand kind supplies GCC's `=` or `+`, so a constraint that starts with either is a compile error. An early-clobber output keeps its `&`: `out("&r", u32)`.
+
+**Operand types.** Integers (`char` included), floats, pointers, `any*` and bit-layout structs may be outputs and inputs. `bool` and enums may be inputs but not outputs, for the reason `bit_cast` does not produce them: an instruction is not trusted to leave one of their few valid bit patterns. Slices, options, results, ordinary structs and type variables are compile errors; pass their parts instead. An input is passed as its FC type, which sets the size of the register an instruction names (`%al` for a `u8`).
+
+**Value.** With no outputs an `asm` is `void`; with one, its value is that output; with several, a tuple of them in written order, which a destructuring `let` takes apart.
+
+**Evaluation.** Inputs and `inout` initial values are evaluated left to right before the instructions run. An input that is a compile-time constant (a literal, a module constant, an enum variant, a C constant, `size_of`, `align_of`, a type property, a const type parameter, or operators over them) is passed as a literal, which constraints that demand an immediate require.
+
+**Immediates.** A constraint whose every alternative accepts only an immediate (`"i"`, `"n"`, and the machine-defined integer ranges `"I"` through `"P"`, such as x86's `"N"` for 0 to 255) takes only a compile-time constant as an input, and an output can't have one, since an instruction cannot write to a constant. Either is a compile error at the operand. A constraint that also allows a register or memory (`"Nd"`, `"ri"`, `"g"`) takes any value. A file-level `let` is not a constant (§Module constants are read-only), so an immediate comes from a literal or a module:
+
+```fc
+module port =
+    let com1 = 0x3F8u16
+    let shift = 3
+
+let scale = (x: u32) -> asm("shl %1, %0", inout("r", x), in("N", port.shift))
+let lea8 = (p: u64) -> asm("lea %c1(%2), %0", out("r", u64), in("i", size_of(u64)), in("r", p))
+```
+
+The `c` modifier (`%c1`) prints a constant without the `$` that marks an AT&T immediate, for an address displacement.
+
+**Ordering.** Every `asm` is treated as having effects the compiler cannot see: it is never removed or merged, even when its outputs are unused, and it is ordered with respect to all memory accesses — memory is consistent before it and re-read after it — and it clobbers the condition flags. So `clobber("memory")` and `clobber("cc")` are redundant, and redundant markers are compile errors (as `unguarded` around nothing guarded is). A register the instructions change must be an output or a clobber; a register named as an input must hold the same value afterwards. Interrupt-calling instructions break this most often: `int $0x10` may change AX, so AX is an `inout`, not an `in`:
+
+```fc
+let set_video_mode = (mode: u16) -> let _ = asm("int $0x10", inout("a", mode))
+```
+
+**Portability.** A template is for one instruction set, so a program that runs on several targets selects its `asm` per target with `#if arch == "x86_64"` (§Conditional Compilation), as it selects its extern bindings. The native backend accepts host (x86-64) templates.
+
+> **Transpilation**
+> An `asm` emits a GCC extended asm statement, `__asm__ __volatile__("template" : outputs : inputs : "memory", "cc", clobbers)`, inside a statement expression whose value is the output or the tuple of outputs. The native backend compiles each `asm` into a small C function, through the same C compiler it uses for extern headers, and calls it.
 
 # PART 8 — C Interop
 
@@ -6045,7 +6247,7 @@ match ts with                                        // pattern matching
 
 #### Packed extern structs
 
-FC has no native `packed struct` keyword. Packed layouts (no padding between fields, alignment 1) are accessed by declaring the type in a C header with `__attribute__((packed))` and mirroring the field layout in an `extern struct`. The C compiler handles all unaligned-access codegen — FC just emits ordinary field references.
+A packed C type that a header already declares with `__attribute__((packed))` is mirrored by an `extern struct`, like any C struct. (A packed layout FC itself defines is a `packed struct`, §Packed structs; the extern route is for types that belong to a C library.) The C compiler handles all unaligned-access codegen — FC just emits ordinary field references.
 
 ```c
 // my_proto.h
@@ -6085,14 +6287,14 @@ tmp = tmp + 1u32           // mutate the local
 h.seq = tmp                // copy back
 ```
 
-This is the same restriction a native `packed struct` keyword would impose, just enforced by the C compiler instead of by FC.
+This is the restriction a `packed struct` has (§Packed structs), where FC reports it itself; for an extern struct FC does not know the C layout, so the C compiler reports it.
 
 **Recommended practice:**
 - Add a `_Static_assert(sizeof(struct foo) == N, ...)` in the C header so size drift between the C definition and the FC mirror is caught at compile time. Field reordering is not caught automatically — keep the two declarations side by side.
 
 #### Bit fields
 
-C bit fields follow the same pattern — declare them in a C header, mirror them in an `extern struct`, and access them like ordinary fields. FC needs no awareness of the bit widths: since the C compiler owns the struct definition, it emits the shift/mask code for every read and write automatically.
+C bit fields follow the same pattern — declare them in a C header, mirror them in an `extern struct`, and access them like ordinary fields. FC needs no awareness of the bit widths: since the C compiler owns the struct definition, it emits the shift/mask code for every read and write automatically. C leaves the placement of bit fields to the implementation, so this route describes whatever the C compiler chose; a register or format layout that FC defines, with fixed bit positions and checked stores, is a bit-layout struct (§Bit-layout structs).
 
 ```c
 // reg.h
@@ -6766,7 +6968,7 @@ hljs.registerLanguage('fc', function(hljs) {
       },
       {
         className: 'keyword',
-        begin: '\\b(let|mut|const|struct|union|enum|error|module|namespace|import|from|as|extern|private|define|match|with|when|if|then|else|for|in|loop|do|break|continue|return|defer|ignore|guarded|unguarded|checked|unchecked|default|some|ok|err|alloc|alloca|free|size_of|align_of|assert|static_assert|error_name|enum_of|bit_cast|atomic_load_acquire|atomic_store_release)\\b'
+        begin: '\\b(let|mut|const|struct|union|enum|error|module|namespace|import|from|as|extern|private|define|match|with|when|if|then|else|for|in|loop|do|break|continue|return|defer|ignore|guarded|unguarded|checked|unchecked|default|some|ok|err|alloc|alloca|free|size_of|align_of|assert|static_assert|error_name|enum_of|bit_cast|atomic_load_acquire|atomic_store_release|volatile_load|volatile_store|asm)\\b'
       },
       { className: 'literal', begin: '\\b(true|false|none|void)\\b' }
     ]

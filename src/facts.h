@@ -8,7 +8,8 @@
 
 /* The operations the two markers govern. `unguarded` switches off the
  * value-precondition guards: float-to-int saturation, the integer
- * divide/modulo zero check, and slice indexing and subslice bounds.
+ * divide/modulo zero check, slice indexing and subslice bounds, and the range
+ * check of a value stored into a bit field.
  * `checked` switches on the data-loss traps: integer `+ - *`, signed `/` (at
  * MIN / -1), signed negation, a lossy integer narrowing cast, and the
  * truncating string form (a `%.Ns` interpolation segment). pass2 rejects a marker whose body has none of the operations it
@@ -21,6 +22,20 @@
  * is accepted, and is a no-op in the instances where nothing is governed);
  * codegen's substitution in an instance, where the type is concrete. */
 bool facts_guard_governs(const Expr *e, Type *(*resolve)(Type *));
+
+/* The field `name` of bit-layout struct `st` (NULL when `st` is not one or
+ * has no such field). */
+const StructField *facts_bits_field(Type *st, const char *name);
+
+/* Whether storing `value` into bit field `f` checks that it fits: the field
+ * is narrower than its type and the value is not a literal (pass2 judged
+ * those, and folds a constant value to one). */
+bool facts_bits_store_checked(const StructField *f, const Expr *value);
+
+/* Whether the lvalue `e` lies inside a packed struct, so its address may be
+ * unaligned: a field of one, or a field of a struct that is itself such a
+ * field. A pointer dereference starts over (its target is aligned). */
+bool facts_lvalue_in_packed(const Expr *e, Type *(*resolve)(Type *));
 bool facts_overflow_governs(const Expr *e, Type *(*resolve)(Type *));
 
 /* True if an interpolated string's buffer size is not a compile-time constant:

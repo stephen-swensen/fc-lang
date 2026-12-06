@@ -64,6 +64,10 @@ A complete inventory of the language and its tooling. For the rationale behind a
 - **Two orthogonal opt-out axes** — `unguarded`/`guarded` toggles precondition checks; `checked`/`unchecked` toggles overflow detection. A marker that would change nothing is a compile error
 - **`assert`** and single-line abort diagnostics on any runtime failure
 - **Atomics** — `atomic_load_acquire` / `atomic_store_release` through plain pointers, for sharing memory with C-created threads
+- **Volatile access** — `volatile_load` / `volatile_store` through plain pointers, for device registers and memory changed outside the program
+- **Inline assembly** — `asm("inb %1, %0", out("a", u8), in("Nd", port))`: GCC templates and constraints, outputs as the value (a tuple for several), always volatile
+- **Packed structs** — `packed struct` for file and wire layouts, with unaligned field addresses rejected by the compiler
+- **Bit-layout structs** — `struct t of u8 =` with `mode: u8 at 1..4`: named bit ranges of one integer, checked stores, `bit_cast` to and from the integer
 
 ## Program structure
 

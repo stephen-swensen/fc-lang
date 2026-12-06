@@ -1,0 +1,4 @@
+struct s of usize =
+    a: u8 at 0..3
+
+let main = (args: str[]) -> 0

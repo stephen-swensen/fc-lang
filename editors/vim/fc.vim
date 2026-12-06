@@ -17,6 +17,9 @@ syn keyword fcKeyword guarded unguarded checked unchecked
 syn keyword fcBuiltin alloc free size_of align_of default assert some ok err
 syn keyword fcBuiltin error_name enum_of bit_cast alloca static_assert
 syn keyword fcBuiltin atomic_load_acquire atomic_store_release
+syn keyword fcBuiltin volatile_load volatile_store asm
+" packed is a keyword only before struct.
+syn match fcKeyword "\<packed\ze\s\+struct\>"
 
 " Boolean and none literals
 syn keyword fcBoolean true false

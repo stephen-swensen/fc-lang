@@ -142,6 +142,32 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "or `bool`. Lowers to `__atomic_store_n(p, v, __ATOMIC_RELEASE)`.\n\n"
       "The reading side uses `atomic_load_acquire`." },
 
+    { "volatile_load", "volatile_load(p: T*) -> T",
+      "Reads `*p` exactly once, where the program says, as one access of `T`'s width: the "
+      "compiler never removes, merges, splits or reorders it with other volatile accesses. "
+      "For memory-mapped device registers and memory changed outside the program (a signal "
+      "handler, a DMA engine). `T` is an integer, `bool` or a bit-layout struct. Provides no "
+      "inter-thread ordering: use `atomic_load_acquire` for that.\n\n"
+      "Lowers to `*(T volatile const*)p`." },
+
+    { "volatile_store", "volatile_store(p: T*, v: T) -> void",
+      "Writes `v` into `*p` exactly once, where the program says, as one access of `T`'s "
+      "width; never removed, merged or reordered with other volatile accesses. `T` is an "
+      "integer, `bool` or a bit-layout struct; `v` widens to it. A `const` pointer is "
+      "rejected. Provides no inter-thread ordering: use `atomic_store_release` for that.\n\n"
+      "Lowers to `*(T volatile*)p = v`." },
+
+    { "asm", "asm(\"template\", ..., out(c, T), inout(c, x), in(c, x), clobber(r))",
+      "Inline assembly. The templates are the compiler's assembler text, verbatim (AT&T syntax "
+      "on x86; `%0`.. name operands, `%%` is a literal `%`), one line per string. Operands "
+      "follow in order: outputs (`out(constraint, type)`, `inout(constraint, value)`), then "
+      "inputs (`in(constraint, value)`), then clobbered registers (`clobber(\"reg\")`). "
+      "Constraints are GCC's, without `=`/`+`.\n\n"
+      "The result is `void`, the one output's type, or a tuple of the outputs. Every `asm` is "
+      "volatile and clobbers memory and the flags: it is never removed, and memory is "
+      "consistent around it.\n\n"
+      "```fc\nlet outb = (port: u16, v: u8) -> asm(\"outb %0, %1\", in(\"a\", v), in(\"Nd\", port))\n```" },
+
     { "stdin", "stdin: any*",
       "The process's standard input stream as an opaque `any*` (a C `FILE*`). Pass it to extern C "
       "I/O functions that expect a `FILE*`; it cannot be dereferenced in FC." },

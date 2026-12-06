@@ -65,8 +65,9 @@ typedef enum {
     EXPR_STATIC_ASSERT,  /* compile-time predicate; statement position, emits nothing */
     EXPR_DEFER,
     EXPR_IGNORE,       /* ignore expr: evaluate for effect, yield void */
-    EXPR_ATOMIC_LOAD,   /* atomic_load_acquire(p) */
-    EXPR_ATOMIC_STORE,  /* atomic_store_release(p, v) */
+    EXPR_ATOMIC_LOAD,   /* atomic_load_acquire(p) or volatile_load(p) */
+    EXPR_ATOMIC_STORE,  /* atomic_store_release(p, v) or volatile_store(p, v) */
+    EXPR_ASM,           /* asm("template", ..., out(c, T), inout(c, e), in(c, e), clobber(r)) */
     EXPR_GUARD,         /* guarded/unguarded (precondition guards) or checked/unchecked (overflow) */
     EXPR_ERROR,         /* parse-error placeholder; carries only kind+loc. Exists only when
                            diag_error_count()>0, so it never reaches codegen. pass2 types it
@@ -128,6 +129,18 @@ typedef struct StaticAssert {
                                condition is evaluated in the i64 const domain
                                (const_type_eval), concrete or not */
 } StaticAssert;
+
+/* One operand of an asm expression. */
+typedef enum { ASM_OUT, ASM_INOUT, ASM_IN, ASM_CLOBBER } AsmOpKind;
+
+typedef struct AsmOperand {
+    AsmOpKind kind;
+    const char *text;   /* the constraint (or clobbered register) literal's source text */
+    int text_len;
+    Type *type;         /* ASM_OUT: the declared type (resolved by pass2) */
+    Expr *value;        /* ASM_IN / ASM_INOUT: the operand's value */
+    SrcLoc loc;
+} AsmOperand;
 
 typedef struct FieldPattern {
     const char *name;       /* struct field name */
@@ -355,6 +368,8 @@ struct Expr {
             Expr *ptr_expr;
             Expr *len_expr;
             bool  is_const;     /* written `const T[] { ... }`: a read-only view */
+            bool  len_first;    /* written `{ len = ..., ptr = ... }`: len is
+                                 * evaluated first */
             bool  len_nonneg;   /* pass2 proved len >= 0, so codegen skips the
                                  * negative-length runtime guard */
         } slice_lit;
@@ -483,11 +498,23 @@ struct Expr {
         /* EXPR_IGNORE */
         struct { Expr *value; } ignore_expr;
 
-        /* EXPR_ATOMIC_LOAD: atomic_load_acquire(p) */
-        struct { Expr *ptr; } atomic_load;
+        /* EXPR_ATOMIC_LOAD: atomic_load_acquire(p), or volatile_load(p) when
+         * is_volatile: one load through a pointer to a plain object */
+        struct { Expr *ptr; bool is_volatile; } atomic_load;
 
-        /* EXPR_ATOMIC_STORE: atomic_store_release(p, v) */
-        struct { Expr *ptr; Expr *value; } atomic_store;
+        /* EXPR_ATOMIC_STORE: atomic_store_release(p, v), or volatile_store(p, v)
+         * when is_volatile */
+        struct { Expr *ptr; Expr *value; bool is_volatile; } atomic_store;
+
+        /* EXPR_ASM: the template's string literals (source text, joined with
+         * "\n\t" when emitted) and the operands in written order. */
+        struct {
+            const char **lines;
+            int *line_lens;
+            int line_count;
+            AsmOperand *ops;
+            int op_count;
+        } asm_expr;
     };
 };
 
@@ -702,6 +729,10 @@ struct Decl {
             const char *c_name;     /* C struct/union tag name for extern types, NULL for normal */
             bool is_extern;         /* true for extern struct/union declarations */
             bool is_c_union;        /* true for extern union (untagged C union layout) */
+            bool is_packed;         /* `packed struct` */
+            Type *bits_repr;        /* `struct x of R`: the backing integer, else NULL */
+            SrcLoc bits_repr_loc;
+            bool layout_checked;    /* pass1's validate_struct_layout has run */
             StructField *fields;
             int field_count;
             const char **type_params;   /* type var names, e.g. ["'a", "'b"] */

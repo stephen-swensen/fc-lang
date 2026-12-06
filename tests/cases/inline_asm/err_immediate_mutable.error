@@ -1,0 +1,1 @@
+the asm constraint "N" takes only a compile-time constant; 'port' is mutable

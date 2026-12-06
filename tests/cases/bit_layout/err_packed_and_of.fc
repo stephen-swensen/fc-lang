@@ -1,0 +1,4 @@
+packed struct s of u8 =
+    a: u8 at 0..3
+
+let main = (args: str[]) -> 0

@@ -1,0 +1,23 @@
+// Struct patterns and destructuring over bit fields.
+
+struct pit_command of u8 =
+    bcd: bool at 0
+    mode: u8 at 1..4
+    access: u8 at 4..6
+    channel: u8 at 6..8
+
+let describe = (c: pit_command) ->
+    match c with
+    | { channel = 0u8, mode = 3u8 } -> 1
+    | { channel = 2u8, access = a } -> 10 + (i32) a
+    | { bcd = true } -> 100
+    | _ -> 0
+
+let main = (args: str[]) ->
+    assert(describe(pit_command { channel = 0u8, mode = 3u8, access = 3u8 }) == 1)
+    assert(describe(pit_command { channel = 2u8, access = 2u8 }) == 12)
+    assert(describe(pit_command { channel = 1u8, bcd = true }) == 100)
+    assert(describe(pit_command { channel = 1u8 }) == 0)
+    let { mode = m, access = a } = pit_command { mode = 6u8, access = 1u8 }
+    assert(m == 6u8 && a == 1u8)
+    0

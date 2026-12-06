@@ -1,0 +1,3 @@
+let main = (args: str[]) ->
+    asm(in("r", 1u32))
+    0

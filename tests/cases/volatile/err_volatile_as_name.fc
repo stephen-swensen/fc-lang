@@ -1,0 +1,3 @@
+let main = (args: str[]) ->
+    let volatile_load = 1
+    volatile_load

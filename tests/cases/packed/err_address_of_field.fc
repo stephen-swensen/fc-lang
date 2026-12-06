@@ -1,0 +1,8 @@
+packed struct hdr =
+    tag: u8
+    size: u32
+
+let main = (args: str[]) ->
+    let mut h = hdr { tag = 1u8, size = 2u32 }
+    let p = &h.size
+    (i32) p[0]

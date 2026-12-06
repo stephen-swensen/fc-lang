@@ -1,0 +1,14 @@
+// A bit-layout struct is a volatile access's pointee: one load or store of
+// the whole integer.
+
+struct status of u8 =
+    busy: bool at 0
+    code: u8 at 4..8
+
+let main = (args: str[]) ->
+    let mut reg = status { code = 9u8 }
+    let s = volatile_load(&reg)
+    assert(s.code == 9u8 && !s.busy)
+    volatile_store(&reg, status { busy = true, code = 3u8 })
+    assert(reg.busy && reg.code == 3u8)
+    0

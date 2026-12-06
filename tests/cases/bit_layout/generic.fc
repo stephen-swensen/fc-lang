@@ -1,0 +1,21 @@
+// A bit-layout struct as a generic type argument and as a generic's field.
+
+struct ctl of u8 =
+    on: bool at 0
+    speed: u8 at 1..4
+
+struct boxed =
+    value: 'a
+    n: i32
+
+let id = (x: 'a) -> x
+
+let main = (args: str[]) ->
+    let c = id(ctl { on = true, speed = 5u8 })
+    assert(c.on && c.speed == 5u8)
+    let mut b = boxed { value = c, n = 1 }
+    b.value.speed = 2u8
+    assert(b.value.speed == 2u8 && b.value.on)
+    let cs = ctl[] { c, b.value }
+    assert(cs[0] != cs[1])
+    0

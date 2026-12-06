@@ -1,0 +1,21 @@
+// atomic_store_release evaluates its pointer before its value, as every FC
+// operation evaluates its operands left to right.
+
+let mut cells = u32[] { 0u32, 0u32 }
+let mut trace = 0
+
+let cell = (i: i64) ->
+    trace = trace * 10 + 1
+    &cells[i]
+
+let value = (v: u32) ->
+    trace = trace * 10 + 2
+    v
+
+let main = (args: str[]) ->
+    atomic_store_release(cell(1), value(5u32))
+    assert(trace == 12 && cells[1] == 5u32)
+    trace = 0
+    let v = atomic_load_acquire(cell(1))
+    assert(trace == 1 && v == 5u32)
+    0

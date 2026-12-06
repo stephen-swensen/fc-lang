@@ -50,6 +50,22 @@ struct nbits =
     static_assert('n % 8 == 0, "nbits width must be a multiple of 8")
     bytes: u8['n / 8]
 
+// Packed structs — fields at consecutive byte offsets, no padding (file and
+// wire headers). size_of is the sum of the fields; &h.size is an error,
+// since the address may be unaligned.
+packed struct wav_chunk =
+    id: u8[4]
+    size: u32
+
+// Bit-layout structs — named bit ranges of one integer (the `of` type).
+// `at k` is one bit, `at lo..hi` is half-open. Stores keep the other bits,
+// and a value too wide for its field is a compile error (or an abort).
+struct pit_command of u8 =
+    bcd: bool at 0
+    mode: u8 at 1..4
+    access: u8 at 4..6
+    channel: u8 at 6..8
+
 // Error groups — named i32 error codes for the result type T!. A group is a
 // pseudo-module of constants (not a type): the compiler assigns each declared
 // error a unique code (sorted fully-qualified names, numbered from 65536;
@@ -945,6 +961,40 @@ let main = (args: str[]) ->
     let mut ready = false
     atomic_store_release(&ready, true)
     assert(atomic_load_acquire(&ready))
+
+    // --------------------------------------------------------
+    // Direct hardware access
+    // --------------------------------------------------------
+
+    // Volatile — one read or write, exactly where written, never cached or
+    // merged. For device registers and memory changed outside the program
+    // (an interrupt, a signal handler). Not a threading tool: no ordering.
+    let mut reg = 0u32
+    volatile_store(&reg, 0x80u32)
+    assert(volatile_load(&reg) == 0x80u32)
+
+    // Packed structs lay out without padding
+    let chunk = wav_chunk { id = u8[] { 82u8, 73u8, 70u8, 70u8 }, size = 36u32 }
+    assert(size_of(wav_chunk) == 8 && chunk.id[0] == 82u8)
+
+    // Bit-layout structs: read, write, and convert to and from the integer
+    let mut cmd = pit_command { channel = 0u8, access = 3u8, mode = 2u8 }
+    assert(bit_cast(u8, cmd) == 0x34u8)
+    cmd.mode = 3u8                                 // the other bits are kept
+    assert(cmd.mode == 3u8 && cmd.access == 3u8)
+    let latched = bit_cast(pit_command, 0x00u8)
+    match latched with
+    | { access = 0u8 } -> assert(latched.channel == 0u8)
+    | _ -> assert(false)
+
+#if arch == "x86_64"
+    // Inline assembly — GCC's template text and constraints; outputs are the
+    // value (a tuple for several). Always volatile, clobbers memory and flags.
+    let sum = asm("addl %1, %0", inout("r", 40u32), in("r", 2u32))
+    assert(sum == 42u32)
+    let { lo, hi } = asm("rdtsc", out("a", u32), out("d", u32))
+    assert(((u64) hi << 32 | (u64) lo) > 0u64)
+#end
 
     // --------------------------------------------------------
     // Generics

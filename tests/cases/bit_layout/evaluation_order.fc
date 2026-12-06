@@ -1,0 +1,28 @@
+// A bit-layout literal evaluates its values in written order; a store
+// evaluates the target's place before the value.
+
+struct pair of u8 =
+    a: u8 at 0..4
+    b: u8 at 4..8
+
+let mut trace = 0
+
+let note = (v: u8) ->
+    trace = trace * 10 + (i32) v
+    v
+
+let mut cells = pair[] { pair { }, pair { } }
+
+let pick = (i: i64) ->
+    trace = trace * 10 + 9
+    i
+
+let main = (args: str[]) ->
+    let p = pair { b = note(2u8), a = note(1u8) }
+    assert(trace == 21)
+    assert(p.a == 1u8 && p.b == 2u8)
+    trace = 0
+    cells[pick(1)].b = note(5u8)
+    assert(trace == 95)
+    assert(cells[1].b == 5u8 && cells[1].a == 0u8)
+    0

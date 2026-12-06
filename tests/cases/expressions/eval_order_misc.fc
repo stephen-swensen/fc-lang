@@ -1,0 +1,67 @@
+// Indexing and sub-slicing a call result, interpolation segments, and the
+// length of alloc/alloca evaluate left to right, each exactly once.
+let mut trace = 0
+let mut fails = 0
+let mut cells = i32[] { 10, 20, 30 }
+
+let t = (n: i32) ->
+    trace = trace * 10 + n
+    n
+
+let tl = (n: i32) ->
+    trace = trace * 10 + n
+    (i64) n
+
+let get = (n: i32) ->
+    trace = trace * 10 + n
+    cells
+
+let str_len = (s: str) -> s.len
+
+let check = (name: const str, want: i32) ->
+    // A failure counts toward main's exit code; `name` says which check.
+    if trace != want then
+        fails = fails + 1
+    trace = 0
+
+let main = (args: str[]) ->
+    trace = 0
+    let z = alloca(i32[] { len = tl(3) })
+    check("alloca zero slice len once", 3)
+    let _ = z
+    let z2 = alloc(i32[] { len = tl(3) })!
+    check("alloc zero slice len once", 3)
+    let _ = z2
+    let z5 = alloca(u8, (usize) t(3))
+    check("alloca count", 3)
+    let _ = z5
+    let _ = get(1)[t(2)]
+    check("call result index", 12)
+    let _ = get(1)[t(0)..t(2)]
+    check("call result subslice", 102)
+    let _ = get(1)[t(1)..]
+    check("open subslice", 11)
+    get(1)[t(2)] = t(3)
+    check("index assign on call", 123)
+    let s = "%d{t(1)}%d{t(2)}%d{t(3)}%d{t(4)}%d{t(5)}"
+    check("interp 5", 12345)
+    let _ = s
+    let _ = alloca("%d{t(1)} %d{t(2)}")
+    check("alloca interp", 12)
+    let _ = alloc("%d{t(1)} %d{t(2)}")!
+    check("alloc interp", 12)
+    let _ = str_len("%d{t(1)}%d{t(2)}")
+    check("interp arg", 12)
+    let _ = get(1).len + (i64) t(2)
+    check("field of call", 12)
+    let _ = cells[t(1)] == cells[t(2)]
+    check("index ==", 12)
+    let _ = t(1) != t(2)
+    check("!=", 12)
+    let _ = { t(1), t(2) } == { t(3), t(4) }
+    check("tuple ==", 1234)
+    let _ = some(t(1)) != some(t(2))
+    check("option !=", 12)
+    let _ = !(t(1) > t(2))
+    check("not compare", 12)
+    fails

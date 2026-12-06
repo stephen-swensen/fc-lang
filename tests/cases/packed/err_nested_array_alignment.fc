@@ -1,0 +1,9 @@
+// A fixed array in an unpacked struct held by a packed one is misplaced too.
+struct vec3 =
+    xyz: f32[3]
+
+packed struct rec =
+    tag: u8
+    v: vec3
+
+let main = (args: str[]) -> 0

@@ -1,0 +1,1 @@
+the asm constraint "n" takes only a compile-time constant; 'x' is a local value

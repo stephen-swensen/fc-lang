@@ -371,6 +371,69 @@ script("structs, unions, enums, tuples, options, results", """\
     val errv: i32! = err(7)
     """)
 
+script("bit-layout structs show their fields, not bytes", """\
+    struct pit of u8 =
+        bcd: bool at 0
+        mode: u8 at 1..4
+        access: u8 at 4..6
+    let mut q = pit { mode = 3u8, access = 2u8 }
+    q.mode = 7u8
+    q
+    bit_cast(u8, q)
+    some(q)
+    struct sgn of u16 =
+        a: i8 at 0..3
+        b: i16 at 3..16
+    sgn { a = -3i8, b = -1000i16 }
+    """, """\
+    struct pit
+    val q: pit = pit { bcd = false, mode = 3, access = 2 }
+    val it: pit = pit { bcd = false, mode = 7, access = 2 }
+    val it: u8 = 46
+    val it: pit? = some(pit { bcd = false, mode = 7, access = 2 })
+    struct sgn
+    val it: sgn = sgn { a = -3, b = -1000 }
+    """)
+
+script("packed structs, in a module too", """\
+    packed struct hdr =
+        tag: u8
+        size: u32
+    size_of(hdr)
+    let h = hdr { tag = 1u8, size = 0x01020304u32 }
+    module wire =
+        packed struct pair =
+            a: u8
+            b: u16
+    size_of(wire.pair)
+    hdr[] { h, hdr { tag = 2u8, size = 7u32 } }
+    """, """\
+    struct hdr
+    val it: i64 = 5
+    val h: hdr = hdr { tag = 1, size = 16909060 }
+    module wire
+    val it: i64 = 3
+    val it: hdr[] = { hdr { tag = 1, size = 16909060 }, hdr { tag = 2, size = 7 } }
+    """)
+
+script("volatile access and inline asm", """\
+    let mut x = 5u32
+    volatile_store(&x, 7u32)
+    volatile_load(&x)
+    let r = asm("mov %1, %0", "add $1, %0", out("r", u32), in("r", 41u32))
+    let twice = (v: u32) -> asm("lea (%1,%1), %0", out("r", u32), in("r", v))
+    twice(21u32)
+    let { a, b } = asm("mov %2, %0", "mov %3, %1", out("r", u8), out("r", u16), in("r", 1u8), in("r", 2u16))
+    """, """\
+    val x: u32 = 5
+    val it: u32 = 7
+    val r: u32 = 42
+    val twice: (u32) -> u32
+    val it: u32 = 42
+    val a: u8 = 1
+    val b: u16 = 2
+    """)
+
 script("slices and strings", """\
     let xs = i32[] { 4, 5, 6 }
     xs[0] = 9
@@ -872,6 +935,19 @@ t.expect("a line that opens a block reads to a blank line; Ctrl+C discards it", 
     "val f: (i32) -> i32",
     "val it: i32 = 8",
     "stdin:1:1: error: undefined name 'p'",
+])
+
+t = Term()
+t.send("packed struct hdr =\n")
+t.send("    tag: u8\n")
+t.send("    size: u32\n")
+t.send("\n")
+t.send("size_of(hdr)\n")
+t.send("\x04")
+t.finish()
+t.expect("a packed struct typed at the prompt reads to a blank line", [
+    "struct hdr",
+    "val it: i64 = 5",
 ])
 
 t = Term()

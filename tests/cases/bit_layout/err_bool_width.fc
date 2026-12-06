@@ -1,0 +1,4 @@
+struct s of u16 =
+    a: bool at 4..6
+
+let main = (args: str[]) -> 0
