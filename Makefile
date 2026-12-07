@@ -234,6 +234,14 @@ test-native-cc: $(BIN)
 	@echo "=== Testing the native backend, linked by cc ==="
 	@NATIVE=cc CC=gcc $(RUN_TESTS)
 
+# The suite as Windows programs, from Linux: fcc emits C for Windows, the
+# mingw-w64 cross compiler builds each test (against UCRT, as MSYS2's UCRT64
+# does) and Wine runs it. Needs gcc-mingw-w64-x86-64 and wine. CI runs the
+# suite on a Windows runner as well.
+test-wine: $(BIN)
+	@echo "=== Testing the Windows build under Wine ==="
+	@WINE=1 CC= $(RUN_TESTS)
+
 test-clang: $(BIN)
 	@echo "=== Testing with clang ==="
 	@CC=clang $(RUN_TESTS)
@@ -368,6 +376,7 @@ help:
 	@echo "  make test-native  Run tests through the native backend and its linker (Linux x86-64)"
 	@echo "  make test-native-cc  Same, with cc linking the native objects"
 	@echo "  make test-native-len16  The native suite with --len-repr 16"
+	@echo "  make test-wine    Run tests as Windows programs under Wine (needs mingw-w64, wine)"
 	@echo "  make test-x86asm  Check the native backend's instruction encoder against GNU as"
 	@echo "  make test-lsp     Run the LSP server wire tests (needs python3)"
 	@echo "  make test-repl    Run the interactive session's tests (needs python3)"
@@ -380,6 +389,6 @@ help:
 .PHONY: all dev clean install uninstall install-vscode uninstall-vscode \
         check check-full check-ascii check-warnings check-keywords check-examples \
         test-lsp test-repl test-vscode asan test-asan test-all-len16 \
-        test-gcc test-clang test-gcc-O2 test-clang-O2 test-native test-native-cc test-x86asm \
+        test-gcc test-clang test-gcc-O2 test-clang-O2 test-native test-native-cc test-x86asm test-wine \
         test-gcc-len16 test-clang-len16 test-native-len16 \
         test-all test-all-O2 help print-bin

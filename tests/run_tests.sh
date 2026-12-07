@@ -8,8 +8,10 @@
 # pattern over category/test_name), JOBS (parallel jobs, default nproc),
 # KEEP=1 (keep the work directory with every test's C file and output), FCC
 # (the compiler to test, default the one `make` builds), FC_TEST_MEM_CAP_KB
-# (the memory cap on fcc in KB, default 3 GB; 0 lifts it). Run it from the
-# repository root.
+# (the memory cap on fcc in KB, default 3 GB; 0 lifts it), WINE=1 (test the
+# Windows build from Linux: fcc targets Windows, CC defaults to the mingw-w64
+# cross compiler, and each test runs under Wine). Run it from the repository
+# root.
 #
 # `run_tests.sh --list` prints the selected tests instead of running them, one
 # per line: name|fcc arguments|error file|expected_exit file|stderr_contains
@@ -25,6 +27,22 @@ LIST_ONLY=""
 [ "${1:-}" = "--list" ] && LIST_ONLY=1
 
 FCC="${FCC:-$(make -s print-bin)}"
+# WINE=1: the host's fcc emits C for Windows (the flags it would detect on a
+# MinGW host, given ahead of a test's own flags, which override them), the
+# cross compiler builds .exe files, and Wine runs them, from a prefix of its
+# own so the user's ~/.wine is left alone. The cross compiler defaults to the
+# POSIX thread model, as MSYS2's gcc uses: winpthreads supplies clock_gettime.
+RUNNER=""
+EXE=""
+FCC_TARGET_ARGS=""
+if [ -n "${WINE:-}" ]; then
+    CC="${CC:-x86_64-w64-mingw32-gcc-posix}"
+    FCC_TARGET_ARGS="--no-auto-detect --flag os=windows --flag arch=x86_64 --flag env=gnu"
+    RUNNER="wine"
+    EXE=".exe"
+    export WINEPREFIX="${WINEPREFIX:-${XDG_CACHE_HOME:-$HOME/.cache}/fc-lang-wine}"
+    export WINEDEBUG="${WINEDEBUG:--all}"
+fi
 CC="${CC:-cc}"
 TESTDIR="tests/cases"
 TMPDIR=$(mktemp -d)
@@ -41,6 +59,7 @@ IS_WINDOWS=""
 case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*) EXTRA_LIBS="-lws2_32"; IS_WINDOWS=1 ;;
 esac
+[ -n "${WINE:-}" ] && { EXTRA_LIBS="-lws2_32"; IS_WINDOWS=1; }
 
 # Optimized-C run detection. The -O2 test targets (test-*-O2) set CC_OPT=-O2;
 # the default runs leave it empty (the transpiled C is built unoptimized). This
@@ -76,7 +95,7 @@ run_one_test() {
 
     local slug="${test_display//\//_}"
     local c_file="$TMPDIR/${slug}.c"
-    local bin_file="$TMPDIR/${slug}"
+    local bin_file="$TMPDIR/${slug}${EXE}"
     local out="$TMPDIR/results/$slug"
 
     if [ -z "$fc_args" ]; then
@@ -88,8 +107,8 @@ run_one_test() {
     # a test can carry local .h files.
     local src_dir
     src_dir="$(dirname "$(echo $fc_args | awk '{print $1}')")"
-    local fcc_cmd="$FCC $fc_args${FCC_EXTRA_ARGS:+ $FCC_EXTRA_ARGS} -o $c_file"
-    local cc_cmd="$CC -std=c11 -Wall -Werror${CC_OPT:+ $CC_OPT} -I $src_dir -o $bin_file $c_file -lm${EXTRA_LIBS:+ $EXTRA_LIBS}"
+    local fcc_cmd="$FCC${FCC_TARGET_ARGS:+ $FCC_TARGET_ARGS} $fc_args${FCC_EXTRA_ARGS:+ $FCC_EXTRA_ARGS} -o $c_file"
+    local cc_cmd="$CC${CC_TARGET:+ $CC_TARGET} -std=c11 -Wall -Werror${CC_OPT:+ $CC_OPT} -I $src_dir -o $bin_file $c_file -lm${EXTRA_LIBS:+ $EXTRA_LIBS}"
     # NATIVE=1: the native backend writes the executable itself (no C
     # compilation, no assembler, no linker). NATIVE=cc: it writes an object
     # file, which cc links, the check on fcc's linker.
@@ -108,7 +127,7 @@ run_one_test() {
         local t="/tmp/fc_$slug"
         echo "    rerun: ${fcc_cmd//$TMPDIR\/${slug}/$t}"
         if [ "$1" != fcc ] && [ "$cc_cmd" = true ]; then echo "           $t"
-        elif [ "$1" != fcc ]; then echo "           ${cc_cmd//$TMPDIR\/${slug}/$t} && $t"
+        elif [ "$1" != fcc ]; then echo "           ${cc_cmd//$TMPDIR\/${slug}/$t} && ${RUNNER:+$RUNNER }$t$EXE"
         fi
     }
 
@@ -172,7 +191,7 @@ run_one_test() {
     local stderr_file="$TMPDIR/${slug}.run_stderr"
     local actual_exit expected_exit=0
     set +e
-    { "$bin_file" > /dev/null 2>"$stderr_file"; actual_exit=$?; } 2>/dev/null
+    { $RUNNER "$bin_file" > /dev/null 2>"$stderr_file"; actual_exit=$?; } 2>/dev/null
     set -e
     [ -f "$expected_exit_file" ] && expected_exit=$(tr -d '[:space:]' < "$expected_exit_file")
     if ! exit_matches "$expected_exit" "$actual_exit"; then
@@ -212,7 +231,30 @@ run_one_test() {
 }
 
 export -f run_one_test exit_matches
-export FCC CC CC_OPT FCC_EXTRA_ARGS TMPDIR EXTRA_LIBS IS_WINDOWS NATIVE
+# WINE=1 setup: check the tools and create the Wine prefix once, before the
+# tests run in parallel. FC on Windows requires the UCRT C runtime (as MSYS2's
+# UCRT64 environment provides); a cross compiler that defaults to the older
+# msvcrt, as Debian's and Ubuntu's mingw-w64 do, is switched to UCRT with a
+# specs file that links -lucrt in its place and defines _UCRT. Wine finds the
+# cross compiler's winpthreads DLL through WINEPATH.
+CC_TARGET=""
+if [ -n "${WINE:-}" ] && [ -z "$LIST_ONLY" ]; then
+    command -v "$CC" >/dev/null || { echo "WINE=1: $CC not found (apt install gcc-mingw-w64-x86-64)"; exit 1; }
+    command -v wine >/dev/null || { echo "WINE=1: wine not found (apt install wine64)"; exit 1; }
+    wineboot -i >/dev/null 2>&1 || true
+    # Kept beside the prefix rather than in the work directory, so a failed
+    # test's rerun commands still work after the run.
+    if "$CC" -dumpspecs | grep -q -- -lmsvcrt; then
+        mkdir -p "$WINEPREFIX"
+        "$CC" -dumpspecs | sed -e 's/-lmsvcrt/-lucrt/g' \
+            -e '/^\*cpp:$/{n;s/^/-D_UCRT -D__MSVCRT_VERSION__=0xE00 /}' > "$WINEPREFIX/ucrt.specs"
+        CC_TARGET="-specs=$WINEPREFIX/ucrt.specs"
+    fi
+    dll=$("$CC" -print-file-name=libwinpthread-1.dll)
+    [ -f "$dll" ] && export WINEPATH="$(winepath -w "$(dirname "$dll")")${WINEPATH:+;$WINEPATH}"
+fi
+
+export FCC CC CC_OPT CC_TARGET FCC_TARGET_ARGS FCC_EXTRA_ARGS TMPDIR EXTRA_LIBS IS_WINDOWS NATIVE RUNNER EXE
 
 # List every test, one per line: name|fcc args|error|exit|stderr_contains|skip.
 # The last field names why this run skips the test, or is empty.

@@ -31,7 +31,7 @@ exit code.
 | Command | What it does |
 |---------|--------------|
 | `make check` | The quick tier, under a minute: the source checks, `test-gcc`, `test-native`, `test-lsp` and `test-repl`, run side by side. Run this while working and before sending a change. |
-| `make check-full` | `make check` with the suite under clang, both suites with `--len-repr 16` (`test-all`, `test-all-len16`) and the native backend with `--len-repr 16` (`test-native-len16`), a few minutes. CI (`.github/workflows/check.yml`) runs it and `test-vscode` on every push. Run it locally too when a change shapes the emitted C (`src/codegen.c` and what feeds it) or touches slice code: clang's warnings and 16-bit lengths are where the C backend's output most often differs. |
+| `make check-full` | `make check` with the suite under clang, both suites with `--len-repr 16` (`test-all`, `test-all-len16`) and the native backend with `--len-repr 16` (`test-native-len16`), a few minutes. CI (`.github/workflows/check.yml`) runs it and `test-vscode` on every push, and on a Windows runner (MSYS2 UCRT64) builds `fcc` and runs `check-examples`, `test-gcc` and `test-lsp`. Run it locally too when a change shapes the emitted C (`src/codegen.c` and what feeds it) or touches slice code: clang's warnings and 16-bit lengths are where the C backend's output most often differs. |
 | `make check-ascii`, `check-warnings`, `check-keywords`, `check-examples` | The source checks: `src/` is ASCII; the compiler builds warning-free under gcc and clang; every hand-kept keyword list (token names, the spec, both editor grammars) matches the lexer's table, and every built-in operator has hover text (`tools/check-keywords.py`); `spec/examples.fc` compiles and runs. |
 | `make test-all` | The suite under gcc and clang, in parallel. |
 | `make test-gcc` / `make test-clang` | One compiler. |
@@ -41,6 +41,7 @@ exit code.
 | `make test-x86asm` | The native backend's instruction encoder against GNU `as`: every form it offers, encoded both ways and compared byte for byte (`tests/x86asm_test.c`). `make test-native` runs it too. |
 | `make test-all-O2` (and `test-gcc-O2`, `test-clang-O2`) | Compile the generated C at `-O2`, which surfaces undefined behavior the optimizer exploits. |
 | `make test-all-len16` (and `test-gcc-len16`, `test-clang-len16`) | The whole suite with 16-bit stored slice lengths (`--len-repr 16`). Keep these green when touching slice code. |
+| `make test-wine` | The suite as Windows programs, from Linux: `fcc` targets Windows, the mingw-w64 cross compiler builds each test against UCRT, and Wine runs it (needs the `gcc-mingw-w64-x86-64` and `wine` packages). Run it after changing Windows-specific code: a stdlib `#if os == "windows"` branch or the C emitted for Windows. It tests the programs `fcc` produces, not `fcc` running on Windows, which CI covers. |
 | `make test-lsp` | Language server tests (needs `python3`). |
 | `make test-repl` | Interactive session tests (`fcc --interactive`; needs `python3`, Linux x86-64). |
 | `make test-asan` | The compiler suite (gcc), the language server tests and the interactive session tests against the `make asan` build. Slower; run it after changing memory handling. |

@@ -1,7 +1,9 @@
-# Build fcc and run `make check-full` (the compiler suite under gcc and clang,
-# --len-repr 16, the native backend, the language-server and
-# interactive-session tests, and the consistency checks) and the VSCode extension smoke test on every push and
-# pull request.
+# On every push and pull request: on Linux, build fcc and run `make check-full`
+# (the compiler suite under gcc and clang, --len-repr 16, the native backend,
+# the language-server and interactive-session tests, and the consistency
+# checks) and the VSCode extension smoke test; on Windows, build fcc under
+# MSYS2 UCRT64 and run the language tour, the compiler suite under gcc and the
+# language-server tests.
 name: check
 
 on:
@@ -19,3 +21,26 @@ jobs:
         run: make check-full
       - name: VSCode extension
         run: make test-vscode
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      # The sources and the tests' expected outputs are LF; keep them so.
+      - name: Keep LF line endings
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            make
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-python
+      - name: Build
+        run: make CC=gcc
+      - name: Check
+        run: make CC=gcc check-examples test-gcc test-lsp

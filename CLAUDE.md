@@ -31,8 +31,10 @@ assistant.
   presenting a final summary of compiler changes. Run `make check-full` (adds
   clang and 16-bit slice lengths; CI runs it on every push) when the change
   shapes the emitted C or touches slice code. Also run `make test-asan` after
-  changing memory handling and `make test-vscode` after changing
-  `editors/vscode/extension.js`. Changes only to `demos/` or `spec/` (other
+  changing memory handling, `make test-vscode` after changing
+  `editors/vscode/extension.js`, and `make test-wine` after changing
+  Windows-specific code (a stdlib `#if os == "windows"` branch, the C emitted
+  for Windows). Changes only to `demos/` or `spec/` (other
   than `spec/examples.fc`) don't need the suite. `FILTER=regex` narrows any
   suite target to the tests whose category/name matches.
 - `spec/fc-spec.html` and `src/` are the only authorities on the language.
