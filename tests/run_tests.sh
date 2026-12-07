@@ -334,7 +334,9 @@ list_tests() {
 }
 
 test_list="$TMPDIR/test_list"
-list_tests | awk -F'|' -v pat="${FILTER:-}" 'pat == "" || $1 ~ pat' > "$test_list"
+# WINE=1 also runs the language tour, which `make check-examples` covers on
+# the host.
+{ list_tests; [ -n "${WINE:-}" ] && echo "spec/examples|spec/examples.fc||||"; true; } | awk -F'|' -v pat="${FILTER:-}" 'pat == "" || $1 ~ pat' > "$test_list"
 
 if [ -n "$LIST_ONLY" ]; then
     awk -F'|' '$6 == "" && $2 != "" { print $1 "|" $2 "|" $3 "|" $4 "|" $5 }' "$test_list"

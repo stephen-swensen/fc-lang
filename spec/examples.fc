@@ -174,11 +174,14 @@ module c_time from "time.h" define "_POSIX_C_SOURCE" "200809L" =
         tv_sec: i64
         tv_nsec: i64
 
-// Extern unions — C's untagged unions (fields overlap, no tag)
+// Extern unions — C's untagged unions (fields overlap, no tag). sigval is
+// POSIX, so Windows builds leave it out.
+#if os != "windows"
 module c_signal from "signal.h" define "_POSIX_C_SOURCE" "200809L" =
     extern union sigval =              // extern union
         sival_int: i32
         sival_ptr: any*
+#end
 
 // Variadic functions — ... for untyped trailing args
 module c_stdio from "stdio.h" =
@@ -1117,12 +1120,14 @@ let main = (args: str[]) ->
     assert(default(c_time.timespec).tv_sec == 0)
     assert(size_of(c_time.timespec) == 16i64)
 
+#if os != "windows"
     // Extern unions — untagged, fields overlap in memory
     let sv = c_signal.sigval { sival_int = 42 }
     assert(sv.sival_int == 42)
     let mut sv2 = default(c_signal.sigval)
     sv2.sival_int = 99
     assert(sv2.sival_int == 99)
+#end
 
     // Variadic extern functions
     let mut strbuf = u8[] { len = 64 }

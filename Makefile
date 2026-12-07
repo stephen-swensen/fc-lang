@@ -235,8 +235,8 @@ test-native-cc: $(BIN)
 	@NATIVE=cc CC=gcc $(RUN_TESTS)
 
 # The suite as Windows programs, from Linux: fcc emits C for Windows, the
-# mingw-w64 cross compiler builds each test (against UCRT, as MSYS2's UCRT64
-# does) and Wine runs it. Needs gcc-mingw-w64-x86-64 and wine. CI runs the
+# mingw-w64 cross compiler builds each test and the language tour (against
+# UCRT, as MSYS2's UCRT64 does) and Wine runs it. Needs gcc-mingw-w64-x86-64 and wine. CI runs the
 # suite on a Windows runner as well.
 test-wine: $(BIN)
 	@echo "=== Testing the Windows build under Wine ==="
