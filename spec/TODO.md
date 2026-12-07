@@ -97,9 +97,6 @@ The clocks are `time_ms`/`time_ns` (wall) and `monotonic_ms`/`monotonic_ns`, eac
 `extern struct` the program declares itself, and file timestamps can be an `i64` of
 nanoseconds as well.
 
-- **Run the Windows branch on Windows.** It was only compiled, with gcc and clang
-  `-Wall -Werror`, against a stub `windows.h` carrying the real prototypes. Nothing
-  has run on MSYS2 yet.
 - **Precise wall clock on Windows**: `GetSystemTimeAsFileTime` updates only every
   1–15.6 ms, so `time_ns` there is no finer than `time_ms`. `GetSystemTimePreciseAsFileTime`
   (Windows 8+) is under a microsecond, but MinGW declares it only for

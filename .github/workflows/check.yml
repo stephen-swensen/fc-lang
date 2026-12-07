@@ -2,8 +2,9 @@
 # (the compiler suite under gcc and clang, --len-repr 16, the native backend,
 # the language-server and interactive-session tests, and the consistency
 # checks) and the VSCode extension smoke test; on Windows, build fcc under
-# MSYS2 UCRT64 and run the language tour, the compiler suite under gcc and the
-# language-server tests.
+# MSYS2 UCRT64 and run the language tour and the compiler suite under gcc. The
+# language-server tests stay Linux-only: on Windows the server analyses each
+# document alone (docs/ARCHITECTURE.md), and they test multi-file units.
 name: check
 
 on:
@@ -43,4 +44,4 @@ jobs:
       - name: Build
         run: make CC=gcc
       - name: Check
-        run: make CC=gcc check-examples test-gcc test-lsp
+        run: make CC=gcc check-examples test-gcc
