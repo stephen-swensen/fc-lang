@@ -133,14 +133,14 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
     { "atomic_load_acquire", "atomic_load_acquire(p: T*) -> T",
       "Atomically reads `*p` with **acquire** ordering: writes another thread released before "
       "storing to `*p` become visible afterward. `T` must be a lock-free integer "
-      "(enforced by a `_Static_assert`), `bool`, enum or bit-layout struct. Lowers to "
+      "(enforced by a `_Static_assert`), `bool`, enum, bit-layout struct or pointer. Lowers to "
       "`__atomic_load_n(p, __ATOMIC_ACQUIRE)`.\n\n"
       "Pair with `atomic_store_release` to hand data between threads without a lock." },
 
     { "atomic_store_release", "atomic_store_release(p: T*, v: T) -> void",
       "Atomically writes `v` into `*p` with **release** ordering: writes this thread made before "
       "it are visible to any thread that later acquire-loads `*p`. `T` must be a lock-free integer, "
-      "`bool`, enum or bit-layout struct. Lowers to `__atomic_store_n(p, v, __ATOMIC_RELEASE)`.\n\n"
+      "`bool`, enum, bit-layout struct or pointer. Lowers to `__atomic_store_n(p, v, __ATOMIC_RELEASE)`.\n\n"
       "The reading side uses `atomic_load_acquire`." },
 
     { "atomic_fetch_add", "atomic_fetch_add(p: T*, v: T) -> T",
@@ -157,13 +157,13 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
     { "atomic_exchange", "atomic_exchange(p: T*, v: T) -> T",
       "Atomically stores `v` into `*p` and returns the value it replaced: snapshot-and-reset "
       "(`atomic_exchange(&count, 0u32)`), or a one-shot claim (`!atomic_exchange(&taken, true)`). "
-      "`T` is a lock-free integer, `bool`, enum or bit-layout struct. Both an acquire load and a "
-      "release store. Lowers to `__atomic_exchange_n(p, v, __ATOMIC_ACQ_REL)`." },
+      "`T` is a lock-free integer, `bool`, enum, bit-layout struct or pointer. Both an acquire load "
+      "and a release store. Lowers to `__atomic_exchange_n(p, v, __ATOMIC_ACQ_REL)`." },
 
     { "atomic_compare_exchange", "atomic_compare_exchange(p: T*, expected: T, desired: T) -> T",
       "Atomically stores `desired` into `*p` if `*p` equals `expected`, and returns the value it "
       "found: the exchange happened exactly when the result equals `expected`. `T` is a "
-      "lock-free integer, `bool`, enum or bit-layout struct. On success both an acquire load and "
+      "lock-free integer, `bool`, enum, bit-layout struct or pointer. On success both an acquire load and "
       "a release store; on failure an acquire load. Lowers to "
       "`__atomic_compare_exchange_n` (strong).\n\n"
       "A retry loop feeds the returned value back in as the next `expected`." },

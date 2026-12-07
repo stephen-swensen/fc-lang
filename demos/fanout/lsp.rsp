@@ -11,3 +11,4 @@ main.fc
 ../../stdlib/sys.fc
 ../../stdlib/math.fc
 ../../stdlib/text.fc
+../../stdlib/thread.fc

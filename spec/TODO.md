@@ -121,30 +121,11 @@ Bit-precise register fields are bit-layout structs (spec §Bit-layout structs), 
 
 ---
 
-## Atomic pointer publication — `T*` / `any*` pointees for the atomic builtins
+## Concurrency — follow-ups
 
-The atomic builtins (archive: "Concurrency primitives") accept only integer, `bool`, enum
-and bit-layout cells. The one common lock-free idiom that restriction blocks is
-**pointer publication**: release-store a `T*` into a shared cell and let the other thread
-acquire-load it — the "swap in the new state and let the consumer pick it up" pattern
-(double-buffer swaps, hot-reload handoffs). Workarounds exist and are honest — publish an index
-into a known array (indices are integers), or pass the pointer through a one-slot SPSC ring as
-ordinary slot payload — so this is not urgent, but it's the first gap a user is likely to hit.
-
-Implementation is small (the same two builtins, one more pointee category; `__atomic_load_n`/
-`__atomic_store_n` already handle pointer types). The deferred work is **escape analysis**:
-a release-store of a pointer is a store through a pointer, so the provenance rules need answers —
-minimally, reject storing a `PROV_STACK` pointer into a cell that may outlive the frame (mirror
-the existing "cannot store stack pointer in heap struct" rule), and decide what provenance an
-acquire-loaded pointer carries (`PROV_UNKNOWN` is the conservative answer). Don't ship the
-pointee expansion without closing the escape rules — conservative-but-complete.
-
-## Atomic read-modify-write — follow-ups
-
-`atomic_fetch_add`, `atomic_fetch_sub`, `atomic_exchange` and `atomic_compare_exchange`
-(strong, by value: it returns the value it found) are in the spec (§Atomics & Memory Model),
-all acquire-release, on integer cells (the fetch ops) and integer, `bool`, enum and bit-layout
-cells (exchange and compare-exchange). Left out, each to be added when a program needs it:
+The atomics (loads, stores and the four read-modify-writes, on integer, `bool`, enum,
+bit-layout and pointer cells) and `std::thread` (spawn/join, mutex, condition variable) are
+in the spec. Left out, each to be added when a program needs it:
 
 - **Bitwise RMWs** (`fetch_and`/`fetch_or`/`fetch_xor`) — a pending-events bit mask that
   producers set and a consumer drains is the common case; a compare-exchange loop does it
@@ -152,9 +133,13 @@ cells (exchange and compare-exchange). Left out, each to be added when a program
 - **Weak compare-exchange** — may fail spuriously, which saves an inner loop on LL/SC targets
   (ARM, RISC-V) inside a retry loop. Its result could no longer be judged by comparing with
   `expected`, so it would need a different return shape; measure first.
-- **Pointer cells** — see the pointer publication item above; exchange and compare-exchange
-  would follow the loads and stores there (the pointer steal: swap an empty marker into a
-  list head and take the list).
+- **Memory reclamation for lock-free structures** — popping one heap node from a shared list
+  needs hazard pointers or epochs, which in turn want sequentially consistent fences. FC
+  programs use index pools with tagged heads, or take whole lists by exchange, instead.
+- **Thread results through `join`** — `spawn` takes `('a) -> void`, and results come back
+  through a pointer in the argument. Returning a value through `join` needs the handle to
+  carry the result type, and a `void` instantiation to work.
+- **Timed waits, try-lock, thread-local storage, detaching** — none has had a use yet.
 
 ## Discarded pure value as a no-op error — extend the self-assignment rule
 

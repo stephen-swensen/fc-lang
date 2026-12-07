@@ -1,0 +1,204 @@
+namespace std::
+
+// Threads: starting and joining them (spawn, join), a mutex and a condition
+// variable for threads that must wait for each other (lock, unlock, wait,
+// signal, broadcast), and the processor count and a yield for sizing and
+// spinning (cpu_count, yield). Memory the threads share is read and written
+// with the atomic builtins or under a mutex; see the spec's §Atomics &
+// Memory Model.
+//
+// spawn runs f(arg) on a new thread. It copies arg into storage the thread
+// owns, so a value argument (an index, a small struct) is safe however the
+// spawning code goes on. A pointer argument points where it points: the
+// thread may use it only while the memory stays live, which for the address
+// of a local means joining before the local's function returns. f should be
+// a declared function. A capturing lambda keeps its captures in the block
+// that created it, which a loop body leaves (and reuses) every iteration;
+// state a thread needs goes in arg instead. Every spawned thread is joined
+// exactly once.
+//
+// A mutex and a condition variable are plain values whose zero value is
+// ready to use, so default(thread.mutex), a zero-initialized field, or an
+// alloc'd struct needs no setup and no teardown. Neither may be copied once
+// in use: share them by pointer. Unlock with defer, so every exit path
+// releases the lock:
+//
+// ```fc
+// thread.lock(&q.mutex)
+// defer thread.unlock(&q.mutex)
+// ```
+//
+// wait may return without a signal (a spurious wakeup, on every platform),
+// so it belongs in a loop that rechecks the condition it waits for.
+//
+// Each name presents one FC signature over per-platform implementations —
+// Win32 on Windows, POSIX threads elsewhere.
+module thread =
+    // A thread spawn started; join waits for it to finish.
+    struct handle =
+        id: usize       // the pthread_t, or the Win32 thread HANDLE
+
+    // A mutual-exclusion lock. The zero value is unlocked. The storage is
+    // sized for the largest platform lock FC targets (glibc's 40 or 48
+    // bytes, a Windows SRWLOCK's 8).
+    struct mutex =
+        os_state: u64[8]
+
+    // A condition variable, waited on under a mutex. The zero value is ready.
+    struct cond =
+        os_state: u64[8]
+
+    // What a new thread runs: f, and its own copy of arg.
+    private struct start =
+        f: ('a) -> void
+        arg: 'a
+
+#if os == "windows"
+    private module w from "windows.h" define "WIN32_LEAN_AND_MEAN" "1" =
+        extern WaitForSingleObject as wait_for: (any*, u32) -> u32
+        extern CloseHandle as close_handle: (any*) -> i32
+        extern INFINITE as infinite: u32
+        extern AcquireSRWLockExclusive as srw_lock: (any*) -> void
+        extern ReleaseSRWLockExclusive as srw_unlock: (any*) -> void
+        extern SleepConditionVariableSRW as cv_sleep: (any*, any*, u32, u32) -> i32
+        extern WakeConditionVariable as cv_wake: (any*) -> void
+        extern WakeAllConditionVariable as cv_wake_all: (any*) -> void
+        extern GetActiveProcessorCount as active_processors: (u16) -> u32
+        extern ALL_PROCESSOR_GROUPS as all_groups: u16
+        extern SwitchToThread as switch_to_thread: () -> i32
+
+    // _beginthreadex rather than CreateThread: it sets up the C runtime's
+    // per-thread state. It returns the HANDLE as an integer, 0 on failure,
+    // with the reason in errno.
+    private module crt from "process.h" =
+        extern _beginthreadex as begin_thread: (any*, u32, (any*) -> u32, any*, u32, any*) -> usize
+
+    private module er from "errno.h" =
+        extern _errno as loc: () -> i32*
+#else
+    private module p from "pthread.h" =
+        extern pthread_create: (any*, any*, (any*) -> any*, any*) -> void! from status
+        extern pthread_join: (usize, any*) -> void! from status
+        extern pthread_mutex_lock: (any*) -> void! from status
+        extern pthread_mutex_unlock: (any*) -> void! from status
+        extern pthread_cond_wait: (any*, any*) -> void! from status
+        extern pthread_cond_signal: (any*) -> void! from status
+        extern pthread_cond_broadcast: (any*) -> void! from status
+
+    private module sch from "sched.h" =
+        extern sched_yield: () -> i32
+
+    private module u from "unistd.h" =
+        extern sysconf: (i32) -> i64
+        extern _SC_NPROCESSORS_ONLN as nprocessors_onln: i32
+#end
+
+    private module ec from "errno.h" =
+        extern ENOMEM as enomem: i32
+
+    // Starts a thread running f(arg).
+    // f: ('a) -> void — the thread's work, normally a declared function.
+    // arg: 'a — copied for the thread; a pointer must stay valid until join.
+    // returns: handle! — ok(handle) to pass to join; err(code) with the
+    //   platform's code (EAGAIN when out of threads or memory) if no thread
+    //   started.
+    let spawn = (f: ('a) -> void, arg: 'a) ->
+        match alloc(start<'a>) with
+        | none -> err(handle, ec.enomem)
+        | some(s) ->
+            s.f = f
+            s.arg = arg
+#if os == "windows"
+            let entry = (raw: any*) ->
+                let st = (start<'a>*) raw
+                st.f(st.arg)
+                free(st)
+                0u32
+            let id = crt.begin_thread(default(any*), 0u32, entry, (any*) s, 0u32, default(any*))
+            if id == 0usize then
+                free(s)
+                err(handle, *er.loc())
+            else ok(handle { id = id })
+#else
+            let entry = (raw: any*) ->
+                let st = (start<'a>*) raw
+                st.f(st.arg)
+                free(st)
+                default(any*)
+            let mut h = handle { id = 0usize }
+            match p.pthread_create((any*) &h.id, default(any*), entry, (any*) s) with
+            | ok -> ok(h)
+            | err(e) ->
+                free(s)
+                err(handle, e)
+#end
+
+    // Waits for a thread to finish. Each handle is joined exactly once.
+    let join = (t: handle) ->
+#if os == "windows"
+        assert(w.wait_for((any*) t.id, w.infinite) == 0u32)
+        assert(w.close_handle((any*) t.id) != 0)
+#else
+        p.pthread_join(t.id, default(any*))!
+#end
+
+    // Takes the lock, waiting while another thread holds it. Not reentrant:
+    // a thread that locks a mutex it already holds deadlocks.
+    let lock = (m: mutex*) ->
+#if os == "windows"
+        w.srw_lock((any*) m)
+#else
+        p.pthread_mutex_lock((any*) m)!
+#end
+
+    // Releases a lock the calling thread holds.
+    let unlock = (m: mutex*) ->
+#if os == "windows"
+        w.srw_unlock((any*) m)
+#else
+        p.pthread_mutex_unlock((any*) m)!
+#end
+
+    // Releases m, which the caller holds, sleeps until c is signaled, and
+    // takes m again before returning. May also return spuriously, so call it
+    // in a loop that rechecks the awaited condition.
+    let wait = (c: cond*, m: mutex*) ->
+#if os == "windows"
+        assert(w.cv_sleep((any*) c, (any*) m, w.infinite, 0u32) != 0)
+#else
+        p.pthread_cond_wait((any*) c, (any*) m)!
+#end
+
+    // Wakes one thread waiting on c, if any.
+    let signal = (c: cond*) ->
+#if os == "windows"
+        w.cv_wake((any*) c)
+#else
+        p.pthread_cond_signal((any*) c)!
+#end
+
+    // Wakes every thread waiting on c.
+    let broadcast = (c: cond*) ->
+#if os == "windows"
+        w.cv_wake_all((any*) c)
+#else
+        p.pthread_cond_broadcast((any*) c)!
+#end
+
+    // The number of processors available to run threads, at least 1.
+    let cpu_count = () ->
+#if os == "windows"
+        let n = (i32) w.active_processors(w.all_groups)
+#else
+        let n = (i32) u.sysconf(u.nprocessors_onln)
+#end
+        if n < 1 then 1 else n
+
+    // Offers the rest of the calling thread's time slice to other threads,
+    // for a loop that spins while it waits.
+    let yield = () ->
+#if os == "windows"
+        ignore w.switch_to_thread()
+#else
+        ignore sch.sched_yield()
+#end

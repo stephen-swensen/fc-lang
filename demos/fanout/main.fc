@@ -13,21 +13,13 @@
 //   costliest    a compare-exchange loop keeps the most expensive row; the
 //                cell is a bit-layout struct, so row and cost change as one
 //
-// FC has no threads of its own. The workers are POSIX threads, started
-// through extern declarations of pthread.h.
+// The workers are started and joined with std::thread.
 
 import io from std::
 import sys from std::
 import math from std::
 import text from std::
-
-module pt from "pthread.h" =
-    extern pthread_create: (u64*, any*, (any*) -> any*, any*) -> i32
-    extern pthread_join: (u64, any*) -> i32
-
-module unistd from "unistd.h" =
-    extern sysconf: (i32) -> i64
-    extern _SC_NPROCESSORS_ONLN as nprocessors_onln: i32
+import thread from std::
 
 let width = 96
 let height = 40
@@ -55,7 +47,7 @@ let mut iterations = 0u64
 let mut costliest = row_cost { row = 0u16, iters = 0u64 }
 
 struct worker =
-    thread: u64
+    handle: thread.handle
     rows: i32
 
 let mut workers = worker[] { len = 16 }
@@ -97,8 +89,7 @@ let note_cost = (c: row_cost) ->
         if seen == cur then break
         cur = seen
 
-let work = (arg: any*) ->
-    let w = (worker*) arg
+let work = (w: worker*) ->
     loop
         let y = atomic_fetch_add(&next_row, 1u32)
         if y >= (u32) height then break
@@ -107,7 +98,6 @@ let work = (arg: any*) ->
         w.rows = w.rows + 1
         atomic_fetch_add(&iterations, cost)
         atomic_fetch_add(&rows_done, 1u32)
-    arg
 
 let thread_count = (args: str[]) ->
     if args.len > 1 then
@@ -115,15 +105,14 @@ let thread_count = (args: str[]) ->
         | ok(n) -> if n < 1 then 1 else if n > max_threads then max_threads else n
         | err(_) -> 4
     else
-        let n = (i32) unistd.sysconf(unistd.nprocessors_onln)
-        if n < 1 then 1 else if n > max_threads then max_threads else n
+        let n = thread.cpu_count()
+        if n > max_threads then max_threads else n
 
 let main = (args: str[]) ->
     let n = thread_count(args)
     io.write("fanout: %d{height} rows on %d{n} threads\n", stdout)
     let t0 = sys.monotonic_ns()
-    for t in 0..n do
-        assert(pt.pthread_create(&workers[t].thread, default(any*), work, &workers[t]) == 0)
+    for t in 0..n do workers[t].handle = thread.spawn(work, &workers[t])!
 
     // The progress meter: the main thread only reads and resets.
     let tick_ms = 100
@@ -138,7 +127,7 @@ let main = (args: str[]) ->
         ignore io.flush(stdout)
         if done == height then break
 
-    for t in 0..n do assert(pt.pthread_join(workers[t].thread, default(any*)) == 0)
+    for t in 0..n do thread.join(workers[t].handle)
     let ms = (sys.monotonic_ns() - t0) / 1000000i64
     io.write("\n\n", stdout)
     for y in 0..height do

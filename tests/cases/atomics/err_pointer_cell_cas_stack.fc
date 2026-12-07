@@ -1,0 +1,6 @@
+let mut slot = none(i32*)
+
+let main = (args: str[]) ->
+    let mut x = 1
+    let _ = atomic_compare_exchange(&slot, none(i32*), some(&x))
+    0

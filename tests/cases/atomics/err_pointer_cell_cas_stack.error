@@ -1,0 +1,1 @@
+atomic_compare_exchange cannot store stack-allocated i32*? in static memory

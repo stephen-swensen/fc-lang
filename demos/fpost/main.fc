@@ -20,19 +20,12 @@
 // waits on an empty pool, and adds them to the shared totals with
 // atomic_fetch_add when it finishes, then counts itself done the same way.
 //
-// FC has no threads of its own. The producers are POSIX threads, started
-// through extern declarations of pthread.h.
+// The producers are started and joined with std::thread.
 
 import io from std::
 import sys from std::
 import text from std::
-
-module pt from "pthread.h" =
-    extern pthread_create: (u64*, any*, (any*) -> any*, any*) -> i32
-    extern pthread_join: (u64, any*) -> i32
-
-module sched from "sched.h" =
-    extern sched_yield: () -> i32
+import thread from std::
 
 let max_producers = 8
 let per_producer = 250000
@@ -55,7 +48,7 @@ struct counts =
     dry: u64            // pops that found the pool empty
 
 struct producer =
-    thread: u64
+    handle: thread.handle
     id: i32
     counts: counts
 
@@ -95,21 +88,19 @@ let pop = (head: stack_head*, c: counts*) ->
         c.retries = c.retries + 1u64
         cur = seen
 
-let produce = (arg: any*) ->
-    let p = (producer*) arg
+let produce = (p: producer*) ->
     for k in 0..per_producer do
         let slot = loop
             match pop(&free_list, &p.counts) with
             | some(i) -> break i
             | none ->
                 p.counts.dry = p.counts.dry + 1u64
-                ignore sched.sched_yield()
+                thread.yield()
         slots[(i64) slot] = message { sender = p.id, seq = k, payload = payload_of(p.id, k) }
         push(&mailbox, slot, &p.counts)
     atomic_fetch_add(&total_retries, p.counts.retries)
     atomic_fetch_add(&total_dry, p.counts.dry)
-    atomic_fetch_add(&producers_done, 1)
-    arg
+    ignore atomic_fetch_add(&producers_done, 1)
 
 let fail = (what: const str) ->
     io.write(alloca("fpost: FAILED: %s{what}\n"), stderr)
@@ -131,7 +122,7 @@ let main = (args: str[]) ->
     let t0 = sys.monotonic_ns()
     for t in 0..n do
         producers[t].id = (i32) t
-        assert(pt.pthread_create(&producers[t].thread, default(any*), produce, &producers[t]) == 0)
+        producers[t].handle = thread.spawn(produce, &producers[t])!
 
     // The consumer.
     let mut expect_seq = i32[] { len = 8 }
@@ -146,7 +137,7 @@ let main = (args: str[]) ->
         let taken = atomic_exchange(&mailbox, stack_head { top = empty, tag = 0u16 })
         if taken.top == empty then
             if finished then break
-            ignore sched.sched_yield()
+            thread.yield()
         else
             // Reverse the taken stack into posting order.
             let mut prev = empty
@@ -175,7 +166,7 @@ let main = (args: str[]) ->
                 push(&free_list, cur, &mine)
                 cur = below
 
-    for t in 0..n do assert(pt.pthread_join(producers[t].thread, default(any*)) == 0)
+    for t in 0..n do thread.join(producers[t].handle)
     let ms = (sys.monotonic_ns() - t0) / 1000000i64
 
     let mut want = 0u64

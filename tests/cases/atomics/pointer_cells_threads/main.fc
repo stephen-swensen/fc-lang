@@ -1,0 +1,59 @@
+// A pointer cell under contention: four threads push heap nodes onto one
+// list head (a node*?) with compare-exchange loops while the main thread
+// repeatedly takes the whole list with atomic_exchange. Taking everything at
+// once, rather than popping one node, is safe without a memory-reclamation
+// scheme: no thread ever reads a node another thread may free. Every node
+// arrives exactly once.
+
+import thread from std::
+
+struct node =
+    producer: i32
+    seq: i32
+    below: node*?
+
+let per_thread = 5000
+
+let mut head = none(node*)
+let mut finished = 0
+
+let produce = (id: i32) ->
+    for k in 0..per_thread do
+        let n = alloc(node)!
+        n.producer = id
+        n.seq = k
+        let mut cur = atomic_load_acquire(&head)
+        loop
+            n.below = cur
+            let seen = atomic_compare_exchange(&head, cur, some(n))
+            if seen == cur then break
+            cur = seen
+    ignore atomic_fetch_add(&finished, 1)
+
+let main = (args: str[]) ->
+    let mut hs = thread.handle[] { len = 4 }
+    for t in 0..4 do hs[t] = thread.spawn(produce, (i32) t)!
+    let mut seen = i32[] { len = 4 }
+    let mut total = 0
+    loop
+        let done = atomic_load_acquire(&finished) == 4
+        let mut cur = atomic_exchange(&head, none(node*))
+        // Each batch lists newest first, so a producer's sequence numbers fall.
+        let mut last = i32[] { len = 4 }
+        for t in 0..4 do last[t] = i32.max
+        loop
+            match cur with
+            | some(n) ->
+                assert(n.seq < last[n.producer])
+                last[n.producer] = n.seq
+                seen[n.producer] = seen[n.producer] + 1
+                total = total + 1
+                cur = n.below
+                free(n)
+            | none -> break
+        if done then break
+        thread.yield()
+    for t in 0..4 do thread.join(hs[t])
+    assert(total == 4 * per_thread)
+    for t in 0..4 do assert(seen[t] == per_thread)
+    0

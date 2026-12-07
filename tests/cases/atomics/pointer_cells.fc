@@ -1,0 +1,64 @@
+// Pointer cells: T*, any* and pointer options (none is null) through the
+// atomic load, store, exchange and compare-exchange. A stack of heap nodes
+// whose head is a node*? is the pattern: push and pop by compare-exchange,
+// and take the whole list at once by exchanging in none.
+
+struct node =
+    value: i32
+    below: node*?
+
+let mut head = none(node*)
+
+let push = (v: i32) ->
+    let n = alloc(node)!
+    n.value = v
+    let mut cur = atomic_load_acquire(&head)
+    loop
+        n.below = cur
+        let seen = atomic_compare_exchange(&head, cur, some(n))
+        if seen == cur then break
+        cur = seen
+
+let take_all = () -> atomic_exchange(&head, none(node*))
+
+let main = (args: str[]) ->
+    for i in 1..5 do push(i)
+    let mut sum = 0
+    let mut order = 0
+    let mut cur = take_all()
+    loop
+        match cur with
+        | some(n) ->
+            sum = sum + n.value
+            order = order * 10 + n.value
+            cur = n.below
+            free(n)
+        | none -> break
+    assert(sum == 10 && order == 4321)
+    assert(atomic_load_acquire(&head) == none(node*))
+
+    // Plain pointer and any* cells, local and heap.
+    let a = alloc(i32)!
+    let b = alloc(i32)!
+    let mut p = a
+    assert(atomic_exchange(&p, b) == a && p == b)
+    assert(atomic_compare_exchange(&p, a, a) == b && p == b)
+    assert(atomic_compare_exchange(&p, b, a) == b && p == a)
+    let box = alloc(any*)!
+    atomic_store_release(box, (any*) b)
+    assert(atomic_load_acquire(box) == (any*) b)
+    let mut cp = (const i32*) a
+    atomic_store_release(&cp, (const i32*) b)
+    assert(atomic_load_acquire(&cp) == (const i32*) b)
+
+    // A stack address may go into a local cell.
+    let mut x = 7
+    let mut local = none(i32*)
+    atomic_store_release(&local, some(&x))
+    match atomic_load_acquire(&local) with
+    | some(q) -> assert(*q == 7)
+    | none -> assert(false)
+    free(box)
+    free(a)
+    free(b)
+    0

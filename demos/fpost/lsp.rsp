@@ -10,3 +10,4 @@ main.fc
 ../../stdlib/io.fc
 ../../stdlib/sys.fc
 ../../stdlib/text.fc
+../../stdlib/thread.fc

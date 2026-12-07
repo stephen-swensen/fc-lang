@@ -1,0 +1,1 @@
+atomic_store_release cannot store stack-allocated i32*? in static memory

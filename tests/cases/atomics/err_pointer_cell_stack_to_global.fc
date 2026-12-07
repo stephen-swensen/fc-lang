@@ -1,0 +1,6 @@
+let mut shared = none(i32*)
+
+let main = (args: str[]) ->
+    let mut x = 1
+    atomic_store_release(&shared, some(&x))
+    0

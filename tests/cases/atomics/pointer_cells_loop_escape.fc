@@ -1,0 +1,31 @@
+// A value read from an atomic cell inside a loop is stack-derived only if the
+// cell is on the stack: a global or heap cell never holds a stack address,
+// so its loads may be stored into heap memory, while a load from a local
+// cell holding &x may not.
+
+struct node =
+    below: node*?
+
+let mut head = none(node*)
+
+struct list =
+    top: node*?
+
+let main = (args: str[]) ->
+    let l = alloc(list)!
+    l.top = none(node*)
+    for i in 0..3 do
+        let n = alloc(node)!
+        let mut cur = atomic_load_acquire(&head)
+        loop
+            n.below = cur
+            let seen = atomic_compare_exchange(&head, cur, some(n))
+            if seen == cur then break
+            cur = seen
+        let mut lcur = atomic_load_acquire(&l.top)
+        loop
+            n.below = lcur
+            let seen = atomic_compare_exchange(&l.top, lcur, some(n))
+            if seen == lcur then break
+            lcur = seen
+    0

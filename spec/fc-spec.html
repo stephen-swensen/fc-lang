@@ -5923,7 +5923,7 @@ let p = alloc(point3d)!
 
 ## Atomics & Memory Model
 
-FC has no threads of its own — no spawn, no join, no async. But FC programs routinely share memory with threads created by C libraries: an SDL audio callback, a pthread worker, an OS timer. The atomic builtins exist for exactly this boundary — they let threads communicate through shared memory with defined behavior, without locks.
+The language has no threads of its own — no spawn keyword, no async. Threads come from the standard library, which starts and joins them and provides a mutex and a condition variable (§std::thread), or from C libraries: an SDL audio callback, an OS timer. The atomic builtins let those threads communicate through shared memory with defined behavior, without locks.
 
 ```fc
 let v = atomic_load_acquire(p)                        // atomic load with acquire ordering
@@ -5940,10 +5940,32 @@ Atomics order memory between threads. They are also the tool for memory a progra
 
 The atomic builtins operate **through a pointer to a plain object**, the *cell* — there is no atomic type. The cell's type must be:
 
-- for `atomic_load_acquire`, `atomic_store_release`, `atomic_exchange` and `atomic_compare_exchange`: an integer type (`i8`–`i64`, `u8`–`u64`, `isize`, `usize`), `bool`, an enum, or a bit-layout struct (§Bit-layout structs). Each is one integer underneath, and two of its values are equal exactly when their bits are.
+- for `atomic_load_acquire`, `atomic_store_release`, `atomic_exchange` and `atomic_compare_exchange`: an integer type (`i8`–`i64`, `u8`–`u64`, `isize`, `usize`), `bool`, an enum, a bit-layout struct (§Bit-layout structs), or a pointer: `T*`, `any*`, or a pointer option `T*?` or `any*?`, whose `none` is the null pointer. Each is one machine word or less, and two of its values are equal exactly when their bits are.
 - for `atomic_fetch_add` and `atomic_fetch_sub`: an integer type.
 
-Any other cell type — floats, structs, pointers, `any*`, type variables — is a compile error. `atomic_load_acquire(p)` returns the cell type and `atomic_store_release(p, v)` is void; each read-modify-write returns the value the cell held immediately before it. The operands `v`, `expected` and `desired` widen to the cell type under the standard lossless-widening rules. Loading through a `const` pointer is permitted (a load is a read); every other atomic builtin writes the cell, and a `const` pointer to it is a compile error. The pointer is evaluated first, then the operands, left to right.
+Any other cell type — floats, ordinary structs, slices, function values, type variables — is a compile error. `atomic_load_acquire(p)` returns the cell type and `atomic_store_release(p, v)` is void; each read-modify-write returns the value the cell held immediately before it. The operands `v`, `expected` and `desired` widen to the cell type under the standard lossless-widening rules. Loading through a `const` pointer is permitted (a load is a read); every other atomic builtin writes the cell, and a `const` pointer to it is a compile error. The pointer is evaluated first, then the operands, left to right.
+
+**Pointer cells and escape.** An atomic write is a store through a pointer, and escape analysis judges it as one: writing a stack address — the address of a local, a stack slice's pointer — into a cell in heap or static memory is a compile error, as `heap_node.next = &local` is. A value read from a cell carries the provenance a plain `*p` read does. So a lock-free list of heap nodes needs nothing special:
+
+```fc
+struct node =
+    value: i32
+    below: node*?
+
+let mut head = none(node*)
+
+let push = (n: node*) ->
+    let mut cur = atomic_load_acquire(&head)
+    loop
+        n.below = cur
+        let seen = atomic_compare_exchange(&head, cur, some(n))
+        if seen == cur then break
+        cur = seen
+
+let take_all = () -> atomic_exchange(&head, none(node*))   // the whole list, newest first
+```
+
+Taking the whole list with one exchange is safe as written. Popping a single node is not, without more: between one thread's load of `head` and its compare-exchange, another thread may pop that node and free it, and the first thread then reads freed memory to find the node below. A pool of slots addressed by index, reused but never freed, avoids that, with a tag in the head against a slot's reuse (§Several writers below).
 
 ### Read-modify-write
 
@@ -6829,6 +6851,60 @@ Environment variables, process control, clocks, sleeping, the process id, and th
 **Clocks.** There are two clocks, each read as an `i64` in milliseconds or in nanoseconds; the suffix names the unit, not the resolution, which is the platform's. The **wall clock**, `time_ms` and `time_ns`, counts from the Unix epoch (1970-01-01 00:00:00 UTC) and jumps when the system time is set. In nanoseconds it covers the years 1677 to 2262; in milliseconds, about 292 million years either side of 1970. The **monotonic clock**, `monotonic_ms` and `monotonic_ns`, never goes backwards, but it counts from an unspecified point, typically when the machine started, so a single reading means nothing: only the difference between two readings in the same process does. It is the clock for measuring elapsed time. Whether it advances while the machine is suspended depends on the platform. A reading is one integer rather than a seconds-and-nanoseconds pair so that elapsed time is plain subtraction, `t1 - t0`, which a pair could only offer through a function call. The wall clock is C11 `timespec_get` and the monotonic clock POSIX `clock_gettime(CLOCK_MONOTONIC)`; on Windows they are `GetSystemTimeAsFileTime` and `QueryPerformanceCounter`.
 
 **Sleeping.** `sleep_ms` and `sleep_ns` suspend the calling thread for at least the given duration, and a duration of zero or less returns at once. A signal handler that interrupts the sleep doesn't cut it short; the sleep resumes for the time left. Windows sleeps in whole milliseconds, so there `sleep_ns` rounds up.
+
+## std::thread
+
+Threads, and the two primitives for threads that must wait for each other. Each function has one signature over per-platform implementations: POSIX threads on Linux, Win32 on Windows.
+
+```fc
+import thread from std::
+
+let h = thread.spawn(f, arg)!     // runs f(arg) on a new thread; h is a thread.handle
+thread.join(h)                     // waits for it to finish
+thread.lock(&m)                    // m: thread.mutex
+thread.unlock(&m)
+thread.wait(&c, &m)                // c: thread.cond; releases m while asleep
+thread.signal(&c)                  // wakes one waiter
+thread.broadcast(&c)               // wakes them all
+let n = thread.cpu_count()         // processors available, at least 1
+thread.yield()                     // gives up the rest of the time slice
+```
+
+**Starting and joining.** `spawn(f: ('a) -> void, arg: 'a)` runs `f(arg)` on a new thread and returns a `thread.handle!`; a failure carries the platform's code, passed through raw (`EAGAIN` when out of threads or memory). `spawn` copies `arg` into storage the new thread owns, so a value argument — an index, a small struct — is the thread's own whatever the spawning code does next. A pointer argument is a pointer: what it points at must stay live while the thread uses it, which for the address of a local means joining before the local's function returns. `f` is normally a declared function: a capturing lambda's context lives in the block that created it (§Closures & Capture), and a loop body leaves that block, and reuses it, every iteration, so state a thread needs goes in `arg`. Every spawned thread is joined exactly once; there is no detaching.
+
+```fc
+struct band =
+    lo: i32
+    hi: i32
+    out: i64*
+
+let render = (b: band) -> ...
+
+let mut sums = i64[] { len = 4 }
+let mut hs = thread.handle[] { len = 4 }
+for t in 0..4 do hs[t] = thread.spawn(render, band { lo = t * 100, hi = t * 100 + 100, out = &sums[t] })!
+for t in 0..4 do thread.join(hs[t])
+```
+
+**Mutexes and condition variables.** `thread.mutex` and `thread.cond` are plain values whose zero value is ready to use: `default(thread.mutex)`, a field of a zero-initialized struct, or a field of an `alloc`'d struct needs no setup and no teardown. Once in use, neither may be copied; threads share them by pointer. A mutex is not reentrant: locking one the calling thread already holds deadlocks. `defer` releases a lock on every exit path:
+
+```fc
+thread.lock(&q.m)
+defer thread.unlock(&q.m)
+```
+
+`wait` releases the mutex, sleeps until the condition variable is signaled, and takes the mutex again before returning. It may also return without a signal — a spurious wakeup, on every platform — so it belongs in a loop that rechecks what it waits for:
+
+```fc
+thread.lock(&q.m)
+loop
+    if q.count > 0 then break
+    thread.wait(&q.nonempty, &q.m)
+let item = take(q)
+thread.unlock(&q.m)
+```
+
+Memory that threads share is read and written either under a mutex or with the atomic builtins (§Atomics & Memory Model); unlocking a mutex is a release and locking it an acquire, so everything written before an unlock is visible to the next thread that locks. A data race is undefined behavior.
 
 ## std::math
 

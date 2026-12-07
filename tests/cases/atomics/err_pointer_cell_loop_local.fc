@@ -1,0 +1,12 @@
+struct node =
+    below: i32*?
+
+let main = (args: str[]) ->
+    let n = alloc(node)!
+    let mut x = 1
+    let mut local = some(&x)
+    let mut cur = none(i32*)
+    for i in 0..2 do
+        n.below = cur
+        cur = atomic_load_acquire(&local)
+    0

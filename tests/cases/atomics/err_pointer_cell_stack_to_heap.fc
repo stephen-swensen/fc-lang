@@ -1,0 +1,6 @@
+let main = (args: str[]) ->
+    let cell = alloc(i32*)!
+    let mut x = 1
+    let _ = atomic_exchange(cell, &x)
+    free(cell)
+    0

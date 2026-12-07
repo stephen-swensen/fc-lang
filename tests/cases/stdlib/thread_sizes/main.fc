@@ -1,0 +1,17 @@
+// thread.mutex and thread.cond reserve storage for the platform's lock and
+// condition variable: at least their size and alignment.
+
+import thread from std::
+
+module os from "os_sizes.h" =
+    extern OS_MUTEX_BYTES as mutex_bytes: i64
+    extern OS_MUTEX_ALIGN as mutex_align: i64
+    extern OS_COND_BYTES as cond_bytes: i64
+    extern OS_COND_ALIGN as cond_align: i64
+
+let main = (args: str[]) ->
+    assert(size_of(thread.mutex) >= os.mutex_bytes)
+    assert(align_of(thread.mutex) >= os.mutex_align)
+    assert(size_of(thread.cond) >= os.cond_bytes)
+    assert(align_of(thread.cond) >= os.cond_align)
+    0

@@ -11,8 +11,8 @@ they are most often used for:
 | `iterations` | `atomic_exchange` | **Snapshot and reset.** Each tick the main thread swaps the count for zero, giving the work done since the last tick. A load followed by a store could lose what a worker added in between. |
 | `costliest` | `atomic_compare_exchange` | **A running maximum**, by a compare-exchange loop. The cell is a bit-layout struct (`row` and `iters` in one `u64`), so the row and its cost change together. |
 
-FC has no threads of its own; the workers are POSIX threads started through
-an `extern` declaration of `pthread_create`.
+The workers are started and joined with `std::thread`, so the demo runs on
+Linux and Windows alike.
 
 ## Running
 
@@ -23,4 +23,4 @@ an `extern` declaration of `pthread_create`.
 
 The run ends with the time taken and how many rows each thread claimed. With
 one thread per CPU the total is bounded by the costliest row, which one
-thread renders alone. Linux only.
+thread renders alone.

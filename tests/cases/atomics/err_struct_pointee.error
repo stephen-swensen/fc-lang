@@ -1,1 +1,1 @@
-atomic_store_release requires a pointer to an integer, bool, enum or bit-layout struct type, got point*
+atomic_store_release requires a pointer to an integer, bool, enum, bit-layout struct or pointer type, got point*

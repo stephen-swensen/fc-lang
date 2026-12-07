@@ -3,9 +3,7 @@
 // compare-exchange loop, and share a spin lock taken by exchange. Plain
 // load+add+store would lose updates here; the totals come out exact.
 
-module pt from "pthread.h" =
-    extern pthread_create: (u64*, any*, (any*) -> any*, any*) -> i32
-    extern pthread_join: (u64, any*) -> i32
+import thread from std::
 
 let threads = 4
 let rounds = 5000
@@ -31,7 +29,7 @@ let lock = (p: bool*) ->
 
 let unlock = (p: bool*) -> atomic_store_release(p, false)
 
-let worker = (arg: any*) ->
+let worker = (id: i32) ->
     for i in 0..rounds do
         atomic_fetch_add(&hits, 1u64)
         let item = atomic_fetch_add(&next_item, 1u32)
@@ -40,14 +38,11 @@ let worker = (arg: any*) ->
         lock(&locked)
         guarded_total = guarded_total + 1i64
         unlock(&locked)
-    arg
 
 let main = (args: str[]) ->
-    let ids = u64[] { len = 4 }
-    for t in 0..threads do
-        assert(pt.pthread_create(&ids[t], default(any*), worker, default(any*)) == 0)
-    for t in 0..threads do
-        assert(pt.pthread_join(ids[t], default(any*)) == 0)
+    let mut hs = thread.handle[] { len = 4 }
+    for t in 0..threads do hs[t] = thread.spawn(worker, t)!
+    for t in 0..threads do thread.join(hs[t])
     let total = (u64) (threads * rounds)
     assert(hits == total)
     assert((u64) next_item == total)

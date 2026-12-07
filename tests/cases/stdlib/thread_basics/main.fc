@@ -1,0 +1,89 @@
+// std::thread: spawn copies its argument for the thread (a value, a struct,
+// a pointer), join waits; a mutex serializes a read-modify-write that is
+// not atomic; a condition variable hands work over a bounded queue.
+
+import thread from std::
+
+struct range =
+    lo: i64
+    hi: i64
+    out: i64*
+
+let sum_range = (r: range) ->
+    let mut s = 0i64
+    for i in r.lo..r.hi do s = s + i
+    *r.out = s
+
+struct counter =
+    m: thread.mutex
+    total: i64
+
+let bump = (c: counter*) ->
+    for i in 0..10000 do
+        thread.lock(&c.m)
+        defer thread.unlock(&c.m)
+        c.total = c.total + 1i64
+
+// A one-slot mailbox: the producer waits for it to be empty, the consumer
+// for it to be full.
+struct mailbox =
+    m: thread.mutex
+    changed: thread.cond
+    full: bool
+    value: i32
+    done: bool
+
+let produce = (b: mailbox*) ->
+    for i in 1..101 do
+        thread.lock(&b.m)
+        loop
+            if !b.full then break
+            thread.wait(&b.changed, &b.m)
+        b.value = i
+        b.full = true
+        thread.broadcast(&b.changed)
+        thread.unlock(&b.m)
+    thread.lock(&b.m)
+    loop
+        if !b.full then break
+        thread.wait(&b.changed, &b.m)
+    b.done = true
+    thread.signal(&b.changed)
+    thread.unlock(&b.m)
+
+let main = (args: str[]) ->
+    assert(thread.cpu_count() >= 1)
+    thread.yield()
+
+    // Value arguments: each thread gets its own copy of its range.
+    let mut parts = i64[] { len = 4 }
+    let mut hs = thread.handle[] { len = 4 }
+    for t in 0..4 do
+        hs[t] = thread.spawn(sum_range, range { lo = t * 250, hi = (t + 1) * 250, out = &parts[t] })!
+    for t in 0..4 do thread.join(hs[t])
+    assert(parts[0] + parts[1] + parts[2] + parts[3] == 499500i64)
+
+    // A mutex around a plain read-modify-write.
+    let c = alloc(counter)!
+    for t in 0..4 do hs[t] = thread.spawn(bump, c)!
+    for t in 0..4 do thread.join(hs[t])
+    assert(c.total == 40000i64)
+    free(c)
+
+    // A condition variable.
+    let b = alloc(mailbox)!
+    let h = thread.spawn(produce, b)!
+    let mut sum = 0
+    thread.lock(&b.m)
+    loop
+        if b.done then break
+        if b.full then
+            sum = sum + b.value
+            b.full = false
+            thread.broadcast(&b.changed)
+        else thread.wait(&b.changed, &b.m)
+    thread.unlock(&b.m)
+    thread.join(h)
+    assert(sum == 5050)
+    free(b)
+    0

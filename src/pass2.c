@@ -471,6 +471,49 @@ static void find_local_use(Expr *e, void *search) {
     expr_for_each_child(e, find_local_use, search);
 }
 
+static bool expr_may_yield_stack(const Pretaint *pt, Expr *e);
+
+/* Could the storage lvalue `lv` names be on the stack? A binding declared at
+ * global scope is not; a field or element reached through a pointer or slice
+ * binding lives where that binding points; anything else is assumed to be. A
+ * name the loop body binds is the body's local, whatever an outer scope holds
+ * under it. */
+static bool lvalue_may_be_stack(const Pretaint *pt, Expr *lv) {
+    switch (lv->kind) {
+    case EXPR_IDENT: {
+        if (name_set_has(&pt->body_names, lv->ident.name)) return true;
+        bool global = false;
+        Type *t = scope_lookup_capture(pt->scope, lv->ident.name, NULL, NULL, NULL,
+                                       &global, NULL, NULL);
+        return !(t && global);
+    }
+    case EXPR_FIELD: case EXPR_DEREF_FIELD: case EXPR_INDEX: {
+        Expr *o = lv->kind == EXPR_INDEX ? lv->index.object : lv->field.object;
+        if (o->kind != EXPR_IDENT || name_set_has(&pt->body_names, o->ident.name)) return true;
+        Type *t = scope_lookup_capture(pt->scope, o->ident.name, NULL, NULL, NULL,
+                                       NULL, NULL, NULL);
+        if (!t) return true;
+        if (t->kind == TYPE_POINTER || t->kind == TYPE_SLICE) return expr_may_yield_stack(pt, o);
+        return lvalue_may_be_stack(pt, o);
+    }
+    case EXPR_UNARY_PREFIX:
+        if (lv->unary_prefix.op == TOK_STAR)
+            return expr_may_yield_stack(pt, lv->unary_prefix.operand);
+        return true;
+    default:
+        return true;
+    }
+}
+
+/* Could the cell an atomic reaches through `p` hold a stack address? Only a
+ * cell on the stack can: an atomic write, like an assignment, never puts a
+ * stack address in heap or static memory. */
+static bool atomic_cell_may_hold_stack(const Pretaint *pt, Expr *p) {
+    if (p->kind == EXPR_UNARY_PREFIX && p->unary_prefix.op == TOK_AMP)
+        return lvalue_may_be_stack(pt, p->unary_prefix.operand);
+    return expr_may_yield_stack(pt, p);
+}
+
 /* Could evaluating `e` produce a value with stack provenance? A syntactic
  * over-approximation, used only by the pre-taint, so it must not depend on
  * type information pass2 has not computed yet. Every kind is listed, so a new
@@ -508,7 +551,9 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
             return expr_may_yield_stack(pt, e->unary_prefix.operand);
         return false;
     case EXPR_ATOMIC_LOAD:
-        return expr_may_yield_stack(pt, e->atomic_load.ptr);
+        return atomic_cell_may_hold_stack(pt, e->atomic_load.ptr);
+    case EXPR_ATOMIC_RMW:       /* yields the cell's old value, as a load does */
+        return atomic_cell_may_hold_stack(pt, e->atomic_rmw.ptr);
     case EXPR_BINARY:
         /* Pointer arithmetic stays in its operand's buffer. */
         if (e->binary.op == TOK_PLUS || e->binary.op == TOK_MINUS)
@@ -597,7 +642,6 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
     case EXPR_DEFER:
     case EXPR_IGNORE:
     case EXPR_ATOMIC_STORE:
-    case EXPR_ATOMIC_RMW:     /* an integer, bool, enum or bit-layout value */
     case EXPR_ERROR:
         return false;
     /* An asm output's provenance is unknown, as a call's result is. */
@@ -3469,8 +3513,9 @@ typedef enum {
     CELL_VOLATILE,  /* volatile_load/_store: an integer, bool or bit-layout struct,
                      * the types a device register holds */
     CELL_ATOMIC,    /* the atomic loads, stores, exchanges and compare-exchanges: an
-                     * integer, bool, enum or bit-layout struct, each one lock-free
-                     * integer underneath whose equality compares its bits */
+                     * integer, bool, enum or bit-layout struct, or a pointer (T*,
+                     * any*, or a pointer option, null for none), each one
+                     * lock-free word whose equality compares its bits */
     CELL_ARITH,     /* atomic_fetch_add/_sub: an integer */
 } CellKind;
 
@@ -3490,12 +3535,15 @@ static bool atomic_pointee_ok(Type *pt, SrcLoc loc, const char *op_name, CellKin
     bool ok = type_is_integer(cell);
     if (kind != CELL_ARITH)
         ok = ok || cell->kind == TYPE_BOOL || type_is_bits_struct(cell);
-    if (kind == CELL_ATOMIC) ok = ok || cell->kind == TYPE_ENUM;
+    if (kind == CELL_ATOMIC)
+        ok = ok || cell->kind == TYPE_ENUM || cell->kind == TYPE_POINTER ||
+             cell->kind == TYPE_ANY_PTR ||
+             (cell->kind == TYPE_OPTION && option_inner_is_null_sentinel(cell->option.inner));
     if (!ok) {
         diag_error(loc, "%s requires a pointer to %s, got %s", op_name,
             kind == CELL_ARITH ? "an integer type"
             : kind == CELL_VOLATILE ? "an integer, bool or bit-layout struct type"
-            : "an integer, bool, enum or bit-layout struct type",
+            : "an integer, bool, enum, bit-layout struct or pointer type",
             type_name(pt));
         return false;
     }
@@ -3509,6 +3557,15 @@ static void atomic_operand_fit(CheckCtx *ctx, Expr **slot, Type *vt, Type *cell,
     if (type_eq(cell, vt)) return;
     if (type_can_widen(vt, cell)) *slot = wrap_widen(ctx->arena, *slot, cell);
     else diag_error(loc, "%s %s type mismatch: %s vs %s", op, what, type_name(cell), type_name(vt));
+}
+
+/* An atomic write of v into the cell p points at escapes as `*p = v` does: a
+ * stack address may not land in heap or static memory. */
+static void atomic_store_escape(Expr *p, Expr *v, const char *op, SrcLoc loc) {
+    if (v->prov != PROV_STACK || !type_has_provenance(v->type)) return;
+    if (p->prov == PROV_HEAP || p->prov == PROV_STATIC)
+        diag_error(loc, "%s cannot store stack-allocated %s in %s memory", op,
+                   type_name(v->type), p->prov == PROV_HEAP ? "heap-allocated" : "static");
 }
 
 static Type *check_atomic_rmw(CheckCtx *ctx, Expr *e) {
@@ -3530,6 +3587,8 @@ static Type *check_atomic_rmw(CheckCtx *ctx, Expr *e) {
     atomic_operand_fit(ctx, &e->atomic_rmw.value, vt, cell, op,
                        rop == RMW_CAS ? "expected value" : "value", e->loc);
     if (dt) atomic_operand_fit(ctx, &e->atomic_rmw.desired, dt, cell, op, "desired value", e->loc);
+    atomic_store_escape(e->atomic_rmw.ptr, dt ? e->atomic_rmw.desired : e->atomic_rmw.value,
+                        op, e->loc);
     e->type = cell;
     return e->type;
 }
@@ -9627,6 +9686,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         }
         atomic_operand_fit(ctx, &e->atomic_store.value, vt, pt->pointer.pointee, op, "value",
                            e->loc);
+        atomic_store_escape(e->atomic_store.ptr, e->atomic_store.value, op, e->loc);
         return e->type;
     }
 

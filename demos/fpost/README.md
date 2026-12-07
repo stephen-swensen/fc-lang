@@ -22,7 +22,8 @@ The slots are linked by index, and two lock-free stacks share the links:
 Each producer counts its failed compare-exchanges and its waits on an empty
 pool privately, and adds them to shared totals with `atomic_fetch_add` when it
 finishes. The pattern follows the spec's lock-free stack (§Atomics & Memory
-Model, "Several writers").
+Model, "Several writers"). The producers are started and joined with
+`std::thread`.
 
 ## Running
 
@@ -37,4 +38,4 @@ exchange, and how often a compare-exchange had to retry. It exits 1 with a
 
 A 16-bit tag repeats after 65,536 pops. A thread would have to stall across
 exactly that many pops between its load and its compare-exchange for the tag
-to miss a change. Linux only.
+to miss a change.
