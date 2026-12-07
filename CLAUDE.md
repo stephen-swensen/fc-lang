@@ -19,8 +19,13 @@ assistant.
 
 - Commit only when the user explicitly asks you to, and never invoke
   `/commit` on your own. Commit messages carry no Claude attribution (no
-  `Co-Authored-By` line). The user may also commit or change branches
-  outside the session, so don't assume the repository state stays put.
+  `Co-Authored-By` line). Likewise never push, and never run a git command
+  that discards or hides work (`git stash`, `reset --hard`, `checkout --`
+  or `restore` over local changes, `clean`, `rebase`, `commit --amend`,
+  `branch -D`, force pushes) unless the user explicitly asks for that
+  command; use a worktree when a clean checkout is needed. The user may
+  also commit or change branches outside the session, so don't assume the
+  repository state stays put.
 - Run `make check` (the quick tier: the suite under gcc and through the
   native backend, the LSP and session tests, `spec/examples.fc`) before
   presenting a final summary of compiler changes. Run `make check-full` (adds
