@@ -1,0 +1,6 @@
+let swap_in = (p: const u32*) -> atomic_exchange(p, 1u32)
+
+let main = (args: str[]) ->
+    let mut x = 0u32
+    let _ = swap_in(&x)
+    0

@@ -597,6 +597,7 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
     case EXPR_DEFER:
     case EXPR_IGNORE:
     case EXPR_ATOMIC_STORE:
+    case EXPR_ATOMIC_RMW:     /* an integer, bool, enum or bit-layout value */
     case EXPR_ERROR:
         return false;
     /* An asm output's provenance is unknown, as a call's result is. */
@@ -1338,7 +1339,7 @@ static int sr_flow(Expr *e, const char *self, Type *ph) {
     case EXPR_INTERP_STRING: case EXPR_ASSIGN: case EXPR_SOME: case EXPR_OK:
     case EXPR_ERR: case EXPR_ERROR_NAME: case EXPR_LET_DESTRUCT:
     case EXPR_TYPE_VAR_REF: case EXPR_ASSERT:
-    case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE: case EXPR_ASM:
+    case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE: case EXPR_ATOMIC_RMW: case EXPR_ASM:
         return SR_COMPLETE | sr_operand_exits(e, self, ph);
     }
     return SR_COMPLETE;
@@ -3463,31 +3464,74 @@ static Expr *wrap_widen(Arena *a, Expr *e, Type *target) {
     return cast;
 }
 
-/* Validate the operand of an atomic or volatile builtin: must be a pointer to
- * an integer type or bool (for the atomics, the only types with guaranteed
- * lock-free, tear-free access; for volatile, the types a device register
- * holds), and for volatile also a bit-layout struct, which is its backing
- * integer. Emits a diagnostic and returns false on violation. */
-static bool atomic_pointee_ok(Type *pt, SrcLoc loc, const char *op_name, bool is_volatile) {
+/* What an atomic or volatile builtin accepts behind its pointer. */
+typedef enum {
+    CELL_VOLATILE,  /* volatile_load/_store: an integer, bool or bit-layout struct,
+                     * the types a device register holds */
+    CELL_ATOMIC,    /* the atomic loads, stores, exchanges and compare-exchanges: an
+                     * integer, bool, enum or bit-layout struct, each one lock-free
+                     * integer underneath whose equality compares its bits */
+    CELL_ARITH,     /* atomic_fetch_add/_sub: an integer */
+} CellKind;
+
+/* Validate the pointer operand of an atomic or volatile builtin against
+ * `kind`. Emits a diagnostic and returns false on violation. */
+static bool atomic_pointee_ok(Type *pt, SrcLoc loc, const char *op_name, CellKind kind) {
     if (pt->kind != TYPE_POINTER) {
         diag_error(loc, "%s requires a pointer operand, got %s", op_name, type_name(pt));
         return false;
     }
     Type *cell = pt->pointer.pointee;
     if (cell->kind == TYPE_TYPE_VAR) {
-        diag_error(loc, "%s requires a pointer to a concrete integer or bool type; "
+        diag_error(loc, "%s requires a pointer to a concrete type; "
             "type variable %s is not supported", op_name, type_name(cell));
         return false;
     }
-    if (is_volatile && type_is_bits_struct(cell)) return true;
-    if (!type_is_integer(cell) && cell->kind != TYPE_BOOL) {
-        diag_error(loc, is_volatile
-            ? "%s requires a pointer to an integer, bool or bit-layout struct type, got %s"
-            : "%s requires a pointer to an integer or bool type, got %s",
-            op_name, type_name(pt));
+    bool ok = type_is_integer(cell);
+    if (kind != CELL_ARITH)
+        ok = ok || cell->kind == TYPE_BOOL || type_is_bits_struct(cell);
+    if (kind == CELL_ATOMIC) ok = ok || cell->kind == TYPE_ENUM;
+    if (!ok) {
+        diag_error(loc, "%s requires a pointer to %s, got %s", op_name,
+            kind == CELL_ARITH ? "an integer type"
+            : kind == CELL_VOLATILE ? "an integer, bool or bit-layout struct type"
+            : "an integer, bool, enum or bit-layout struct type",
+            type_name(pt));
         return false;
     }
     return true;
+}
+
+/* Fit an atomic builtin's operand *slot (of type vt) to the cell type: equal,
+ * or widened under the lossless rules. */
+static void atomic_operand_fit(CheckCtx *ctx, Expr **slot, Type *vt, Type *cell,
+                               const char *op, const char *what, SrcLoc loc) {
+    if (type_eq(cell, vt)) return;
+    if (type_can_widen(vt, cell)) *slot = wrap_widen(ctx->arena, *slot, cell);
+    else diag_error(loc, "%s %s type mismatch: %s vs %s", op, what, type_name(cell), type_name(vt));
+}
+
+static Type *check_atomic_rmw(CheckCtx *ctx, Expr *e) {
+    static const char *names[] = { "atomic_fetch_add", "atomic_fetch_sub",
+                                   "atomic_exchange", "atomic_compare_exchange" };
+    AtomicRmwOp rop = e->atomic_rmw.op;
+    const char *op = names[rop];
+    Type *pt = check_operand(ctx, e->atomic_rmw.ptr);
+    Type *vt = check_operand(ctx, e->atomic_rmw.value);
+    Type *dt = e->atomic_rmw.desired ? check_operand(ctx, e->atomic_rmw.desired) : NULL;
+    if (type_is_error(pt) || type_is_error(vt) || (dt && type_is_error(dt))) return poison(e);
+    bool arith = rop == RMW_FETCH_ADD || rop == RMW_FETCH_SUB;
+    if (!atomic_pointee_ok(pt, e->loc, op, arith ? CELL_ARITH : CELL_ATOMIC)) return poison(e);
+    if (pt->is_const) {
+        diag_error(e->loc, "cannot %s through const pointer", op);
+        return poison(e);
+    }
+    Type *cell = pt->pointer.pointee;
+    atomic_operand_fit(ctx, &e->atomic_rmw.value, vt, cell, op,
+                       rop == RMW_CAS ? "expected value" : "value", e->loc);
+    if (dt) atomic_operand_fit(ctx, &e->atomic_rmw.desired, dt, cell, op, "desired value", e->loc);
+    e->type = cell;
+    return e->type;
 }
 
 static Type *check_match(CheckCtx *ctx, Expr *e);
@@ -9561,7 +9605,8 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         Type *pt = check_operand(ctx, e->atomic_load.ptr);
         if (type_is_error(pt)) { return poison(e); }
         if (!atomic_pointee_ok(pt, e->loc, e->atomic_load.is_volatile
-                ? "volatile_load" : "atomic_load_acquire", e->atomic_load.is_volatile)) {
+                ? "volatile_load" : "atomic_load_acquire",
+                e->atomic_load.is_volatile ? CELL_VOLATILE : CELL_ATOMIC)) {
             return poison(e);
         }
         e->type = pt->pointer.pointee;
@@ -9574,22 +9619,19 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         e->type = type_void();
         if (type_is_error(pt) || type_is_error(vt)) return e->type;
         const char *op = e->atomic_store.is_volatile ? "volatile_store" : "atomic_store_release";
-        if (!atomic_pointee_ok(pt, e->loc, op, e->atomic_store.is_volatile)) return e->type;
+        if (!atomic_pointee_ok(pt, e->loc, op,
+                e->atomic_store.is_volatile ? CELL_VOLATILE : CELL_ATOMIC)) return e->type;
         if (pt->is_const) {
             diag_error(e->loc, "cannot %s through const pointer", op);
             return e->type;
         }
-        Type *cell = pt->pointer.pointee;
-        if (!type_eq(cell, vt)) {
-            if (type_can_widen(vt, cell)) {
-                e->atomic_store.value = wrap_widen(ctx->arena, e->atomic_store.value, cell);
-            } else {
-                diag_error(e->loc, "%s value type mismatch: %s vs %s",
-                    op, type_name(cell), type_name(vt));
-            }
-        }
+        atomic_operand_fit(ctx, &e->atomic_store.value, vt, pt->pointer.pointee, op, "value",
+                           e->loc);
         return e->type;
     }
+
+    case EXPR_ATOMIC_RMW:
+        return check_atomic_rmw(ctx, e);
 
     case EXPR_ASM:
         return check_asm(ctx, e);
@@ -11563,6 +11605,7 @@ static Expr *const_clone_expr(CheckCtx *ctx, Expr *src) {
     case EXPR_IGNORE:
     case EXPR_ATOMIC_LOAD:
     case EXPR_ATOMIC_STORE:
+    case EXPR_ATOMIC_RMW:
     case EXPR_ASM:
     case EXPR_GUARD:
     case EXPR_ERROR:

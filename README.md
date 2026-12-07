@@ -50,6 +50,14 @@ Smaller programs in [`demos/`](demos/) round out the surface:
 - **`foregon-frail`** (~2300 lines) and **`foregon-deluxe`** (~3600 lines) —
   two Oregon Trail remakes, raylib: one on the 1978 teletype rules, one in the
   style of the early-90s versions.
+- **`flasma`** (~280 lines) — VGA plasma for DOS with no C file: port I/O and
+  `int 10h` through `asm`, the VGA and timer registers as bit-layout structs,
+  BIOS memory through `volatile_load`, and a BMP screenshot through
+  `packed struct`.
+- **`fanout`** (~150 lines) and **`fpost`** (~200 lines) — threads sharing
+  memory through atomics: a parallel Mandelbrot renderer that claims work
+  with `atomic_fetch_add`, and a lock-free multi-producer mailbox built on
+  `atomic_compare_exchange` and `atomic_exchange`.
 - **`fello`** (5 lines) — hello world, kept as a measuring stick.
 
 `fing` and `furl` cover `std::net`, which wolf-fc doesn't use.

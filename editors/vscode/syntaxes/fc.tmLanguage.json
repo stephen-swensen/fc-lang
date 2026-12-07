@@ -70,7 +70,7 @@
         },
         {
           "name": "support.function.builtin.fc",
-          "match": "\\b(alloc|alloca|free|size_of|align_of|default|assert|static_assert|some|ok|err|error_name|enum_of|bit_cast|atomic_load_acquire|atomic_store_release|volatile_load|volatile_store|asm)\\b"
+          "match": "\\b(alloc|alloca|free|size_of|align_of|default|assert|static_assert|some|ok|err|error_name|enum_of|bit_cast|atomic_load_acquire|atomic_store_release|atomic_fetch_add|atomic_fetch_sub|atomic_exchange|atomic_compare_exchange|volatile_load|volatile_store|asm)\\b"
         }
       ]
     },

@@ -353,6 +353,28 @@ void x_test(Code *c, int w, Opnd src, Opnd dst) {
     bad("test");
 }
 
+/* A register-to-memory read-modify-write, with GNU as's prefix order: the
+ * operand-size prefix, then lock. */
+static void rmw(Code *c, const char *what, int w, bool lock, const char *op, int oplen,
+                Opnd src, Opnd dst) {
+    if (src.kind != OPND_REG || dst.kind != OPND_MEM) bad(what);
+    if (w == 2) c1(c, 0x66);
+    if (lock) c1(c, 0xF0);
+    op_rm(c, 0, w == 8, op, oplen, src.base, w == 1, dst, false, 0);
+}
+
+void x_xadd(Code *c, int w, Opnd src, Opnd dst) {
+    rmw(c, "xadd", w, true, w == 1 ? "\x0f\xc0" : "\x0f\xc1", 2, src, dst);
+}
+
+void x_xchg(Code *c, int w, Opnd src, Opnd dst) {
+    rmw(c, "xchg", w, false, w == 1 ? "\x86" : "\x87", 1, src, dst);
+}
+
+void x_cmpxchg(Code *c, int w, Opnd src, Opnd dst) {
+    rmw(c, "cmpxchg", w, true, w == 1 ? "\x0f\xb0" : "\x0f\xb1", 2, src, dst);
+}
+
 void x_lea(Code *c, Opnd mem, Opnd dst) {
     if (mem.kind != OPND_MEM || dst.kind != OPND_REG) bad("lea");
     op_rm(c, 0, true, "\x8d", 1, dst.base, false, mem, false, 0);

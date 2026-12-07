@@ -1,0 +1,52 @@
+// The read-modify-writes on every kind of cell: each integer width, signed
+// and unsigned, wrapping at both ends; bool, enum and bit-layout cells for
+// exchange and compare-exchange; and the atomic load and store on enum and
+// bit-layout cells. Each returns the value the cell held before.
+
+enum state of u8 =
+    | idle
+    | loading
+    | ready
+
+struct slot_ref of u32 =
+    idx: u16 at 0..16
+    tag: u16 at 16..32
+
+let main = (args: str[]) ->
+    let mut n = 10u32
+    assert(atomic_fetch_add(&n, 5u32) == 10u32)
+    assert(atomic_fetch_sub(&n, 3u32) == 15u32)
+    assert(n == 12u32)
+    assert(atomic_fetch_sub(&n, 13u32) == 12u32)
+    assert(n == 4294967295u32)
+    let mut b = 250u8
+    assert(atomic_fetch_add(&b, 10u8) == 250u8)
+    assert(b == 4u8)
+    let mut s8 = -128i8
+    assert(atomic_fetch_sub(&s8, 1i8) == -128i8)
+    assert(s8 == 127i8)
+    let mut w = 7i64
+    assert(atomic_fetch_add(&w, 3) == 7i64)
+    assert(w == 10i64)
+    let mut flag = false
+    assert(!atomic_exchange(&flag, true))
+    assert(atomic_exchange(&flag, true))
+    let mut st = state.idle
+    assert(atomic_compare_exchange(&st, state.idle, state.loading) == state.idle)
+    assert(st == state.loading)
+    assert(atomic_compare_exchange(&st, state.idle, state.ready) == state.loading)
+    assert(st == state.loading)
+    assert(atomic_load_acquire(&st) == state.loading)
+    atomic_store_release(&st, state.ready)
+    let mut r = slot_ref { idx = 3u16, tag = 0u16 }
+    let old = r
+    let seen = atomic_compare_exchange(&r, old, slot_ref { idx = 9u16, tag = old.tag + 1u16 })
+    assert(seen == old)
+    assert(r.idx == 9u16 && r.tag == 1u16)
+    let mut h = 5u16
+    assert(atomic_exchange(&h, 6u16) == 5u16)
+    let mut q = 1i16
+    assert(atomic_compare_exchange(&q, 1i16, -2i16) == 1i16)
+    assert(q == -2i16)
+    assert(atomic_compare_exchange(&q, 1i16, 5i16) == -2i16)
+    0

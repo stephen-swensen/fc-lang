@@ -1,0 +1,4 @@
+let main = (args: str[]) ->
+    let mut flag = false
+    let _ = atomic_fetch_add(&flag, true)
+    0

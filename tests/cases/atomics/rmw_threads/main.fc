@@ -1,0 +1,57 @@
+// The read-modify-writes under real contention: four threads add to one
+// counter, claim work items by index, keep a running maximum with a
+// compare-exchange loop, and share a spin lock taken by exchange. Plain
+// load+add+store would lose updates here; the totals come out exact.
+
+module pt from "pthread.h" =
+    extern pthread_create: (u64*, any*, (any*) -> any*, any*) -> i32
+    extern pthread_join: (u64, any*) -> i32
+
+let threads = 4
+let rounds = 5000
+
+let mut hits = 0u64
+let mut next_item = 0u32
+let mut done_items = u8[] { len = 4 * 5000 }
+let mut high = 0u32
+let mut locked = false
+let mut guarded_total = 0i64
+
+let atomic_max = (p: u32*, v: u32) ->
+    let mut cur = atomic_load_acquire(p)
+    loop
+        if cur >= v then break
+        let seen = atomic_compare_exchange(p, cur, v)
+        if seen == cur then break
+        cur = seen
+
+let lock = (p: bool*) ->
+    loop
+        if !atomic_exchange(p, true) then break
+
+let unlock = (p: bool*) -> atomic_store_release(p, false)
+
+let worker = (arg: any*) ->
+    for i in 0..rounds do
+        atomic_fetch_add(&hits, 1u64)
+        let item = atomic_fetch_add(&next_item, 1u32)
+        done_items[(i64) item] = done_items[(i64) item] + 1u8
+        atomic_max(&high, item)
+        lock(&locked)
+        guarded_total = guarded_total + 1i64
+        unlock(&locked)
+    arg
+
+let main = (args: str[]) ->
+    let ids = u64[] { len = 4 }
+    for t in 0..threads do
+        assert(pt.pthread_create(&ids[t], default(any*), worker, default(any*)) == 0)
+    for t in 0..threads do
+        assert(pt.pthread_join(ids[t], default(any*)) == 0)
+    let total = (u64) (threads * rounds)
+    assert(hits == total)
+    assert((u64) next_item == total)
+    for d in done_items do assert(d == 1u8)
+    assert((u64) high == total - 1u64)
+    assert(guarded_total == (i64) total)
+    0

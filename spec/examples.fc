@@ -952,15 +952,27 @@ let main = (args: str[]) ->
     assert(default(bool) == false)
     assert(default(i32?).is_none)
 
-    // Atomics — load-acquire / store-release through a pointer to a plain
-    // integer or bool. For publishing data to threads created by C libraries
-    // (FC itself has no threads). See spec §Atomics & Memory Model.
+    // Atomics — through a pointer to a plain integer, bool, enum or
+    // bit-layout struct. For sharing memory with threads created by C
+    // libraries (FC itself has no threads) and with interrupt handlers.
+    // See spec §Atomics & Memory Model.
     let mut shared = 0usize
     atomic_store_release(&shared, 42usize)              // release: publishes prior writes
     assert(atomic_load_acquire(&shared) == 42usize)     // acquire: sees published writes
     let mut ready = false
     atomic_store_release(&ready, true)
     assert(atomic_load_acquire(&ready))
+
+    // Read-modify-writes: one indivisible step, so concurrent writers never
+    // lose an update. Each yields the value the cell held before.
+    let mut hits = 0u32
+    assert(atomic_fetch_add(&hits, 5u32) == 0u32)       // add
+    assert(atomic_fetch_sub(&hits, 2u32) == 5u32)       // subtract
+    assert(atomic_exchange(&hits, 0u32) == 3u32)        // snapshot and reset
+    // compare-exchange stores only if the cell holds the expected value,
+    // and yields what it found: it exchanged when that equals expected
+    assert(atomic_compare_exchange(&hits, 0u32, 7u32) == 0u32 && hits == 7u32)
+    assert(atomic_compare_exchange(&hits, 0u32, 9u32) == 7u32 && hits == 7u32)
 
     // --------------------------------------------------------
     // Direct hardware access

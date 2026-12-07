@@ -1,0 +1,1 @@
+atomic_exchange requires a pointer to an integer, bool, enum or bit-layout struct type, got f64*

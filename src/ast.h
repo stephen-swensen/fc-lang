@@ -67,6 +67,8 @@ typedef enum {
     EXPR_IGNORE,       /* ignore expr: evaluate for effect, yield void */
     EXPR_ATOMIC_LOAD,   /* atomic_load_acquire(p) or volatile_load(p) */
     EXPR_ATOMIC_STORE,  /* atomic_store_release(p, v) or volatile_store(p, v) */
+    EXPR_ATOMIC_RMW,    /* atomic_fetch_add/_sub(p, v), atomic_exchange(p, v),
+                         * atomic_compare_exchange(p, expected, desired) */
     EXPR_ASM,           /* asm("template", ..., out(c, T), inout(c, e), in(c, e), clobber(r)) */
     EXPR_GUARD,         /* guarded/unguarded (precondition guards) or checked/unchecked (overflow) */
     EXPR_ERROR,         /* parse-error placeholder; carries only kind+loc. Exists only when
@@ -132,6 +134,7 @@ typedef struct StaticAssert {
 
 /* One operand of an asm expression. */
 typedef enum { ASM_OUT, ASM_INOUT, ASM_IN, ASM_CLOBBER } AsmOpKind;
+typedef enum { RMW_FETCH_ADD, RMW_FETCH_SUB, RMW_EXCHANGE, RMW_CAS } AtomicRmwOp;
 
 typedef struct AsmOperand {
     AsmOpKind kind;
@@ -505,6 +508,11 @@ struct Expr {
         /* EXPR_ATOMIC_STORE: atomic_store_release(p, v), or volatile_store(p, v)
          * when is_volatile */
         struct { Expr *ptr; Expr *value; bool is_volatile; } atomic_store;
+
+        /* EXPR_ATOMIC_RMW: a read-modify-write of *ptr, yielding the value
+         * *ptr held before it. `value` is the operand (the expected value for
+         * a compare-exchange), `desired` the compare-exchange's new value. */
+        struct { Expr *ptr; Expr *value; Expr *desired; AtomicRmwOp op; } atomic_rmw;
 
         /* EXPR_ASM: the template's string literals (source text, joined with
          * "\n\t" when emitted) and the operands in written order. */

@@ -101,6 +101,11 @@ void x_movx(Code *c, int sw, int dw, bool sign, Opnd src, Opnd dst);
 void x_setcc(Code *c, Cond cc, Opnd dst);
 void x_cmov(Code *c, Cond cc, int w, Opnd src, Opnd dst);
 void x_btc(Code *c, int w, int bit, Opnd dst);
+/* The atomic read-modify-writes, register src and memory dst: lock xadd,
+ * xchg (locked without a prefix), and lock cmpxchg (compares with %rax). */
+void x_xadd(Code *c, int w, Opnd src, Opnd dst);
+void x_xchg(Code *c, int w, Opnd src, Opnd dst);
+void x_cmpxchg(Code *c, int w, Opnd src, Opnd dst);
 void x_sse(Code *c, SseOp op, Opnd src, Opnd dst);
 void x_op0(Code *c, Op0 op);
 

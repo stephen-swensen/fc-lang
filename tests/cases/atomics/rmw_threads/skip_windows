@@ -1,0 +1,1 @@
+POSIX threads (pthread.h), which MSYS2/UCRT does not provide by default.

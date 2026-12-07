@@ -1,0 +1,54 @@
+// The read-modify-writes evaluate the pointer, then the value, then (for a
+// compare-exchange) the desired value, left to right; and they nest, one
+// inside another's operand.
+
+let mut cells = u32[] { 0u32, 0u32 }
+let mut trace = 0
+
+let cell = (i: i64) ->
+    trace = trace * 10 + 1
+    &cells[i]
+
+let value = (v: u32) ->
+    trace = trace * 10 + 2
+    v
+
+let desired = (v: u32) ->
+    trace = trace * 10 + 3
+    v
+
+let main = (args: str[]) ->
+    assert(atomic_fetch_add(cell(0), value(4u32)) == 0u32)
+    assert(trace == 12 && cells[0] == 4u32)
+    trace = 0
+    assert(atomic_fetch_sub(cell(0), value(1u32)) == 4u32)
+    assert(trace == 12 && cells[0] == 3u32)
+    trace = 0
+    assert(atomic_exchange(cell(1), value(9u32)) == 0u32)
+    assert(trace == 12 && cells[1] == 9u32)
+    trace = 0
+    assert(atomic_compare_exchange(cell(1), value(9u32), desired(7u32)) == 9u32)
+    assert(trace == 123 && cells[1] == 7u32)
+    trace = 0
+    assert(atomic_compare_exchange(cell(1), value(9u32), desired(8u32)) == 7u32)
+    assert(trace == 123 && cells[1] == 7u32)
+
+    // Nested: the inner one completes before the outer one reads its cell.
+    let mut a = 1u32
+    let mut b = 10u32
+    assert(atomic_fetch_add(&a, atomic_fetch_add(&b, 5u32)) == 1u32)
+    assert(a == 11u32 && b == 15u32)
+    let seen = atomic_compare_exchange(&a, atomic_exchange(&b, 0u32) - 4u32,
+                                       atomic_compare_exchange(&b, 0u32, 3u32) + 100u32)
+    assert(seen == 11u32 && a == 100u32 && b == 3u32)
+
+    // Expression positions: a condition, a match subject, a discarded result.
+    if atomic_compare_exchange(&a, 100u32, 1u32) == 100u32 then a = a + 1u32
+    assert(a == 2u32)
+    let what = match atomic_exchange(&a, 0u32) with
+    | 2u32 -> "two"
+    | _ -> "other"
+    assert(what == "two")
+    atomic_fetch_add(&a, 1u32)
+    assert(a == 1u32)
+    0

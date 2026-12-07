@@ -1,0 +1,4 @@
+let main = (args: str[]) ->
+    let mut x = 0u8
+    let _ = atomic_compare_exchange(&x, 0u8, 300u16)
+    0

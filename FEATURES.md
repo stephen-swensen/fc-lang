@@ -63,7 +63,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 - **Defined behavior by default** — bounds-checked slice access, divide-by-zero checks, float→int saturation, wrapping signed overflow, masked shift amounts, deterministic left-to-right evaluation
 - **Two orthogonal opt-out axes** — `unguarded`/`guarded` toggles precondition checks; `checked`/`unchecked` toggles overflow detection. A marker that would change nothing is a compile error
 - **`assert`** and single-line abort diagnostics on any runtime failure
-- **Atomics** — `atomic_load_acquire` / `atomic_store_release` through plain pointers, for sharing memory with C-created threads
+- **Atomics** — `atomic_load_acquire` / `atomic_store_release` and the read-modify-writes `atomic_fetch_add`, `atomic_fetch_sub`, `atomic_exchange` and `atomic_compare_exchange`, through plain pointers, for sharing memory with C-created threads and interrupt handlers
 - **Volatile access** — `volatile_load` / `volatile_store` through plain pointers, for device registers and memory changed outside the program
 - **Inline assembly** — `asm("inb %1, %0", out("a", u8), in("Nd", port))`: GCC templates and constraints, outputs as the value (a tuple for several), always volatile
 - **Packed structs** — `packed struct` for file and wire layouts, with unaligned field addresses rejected by the compiler

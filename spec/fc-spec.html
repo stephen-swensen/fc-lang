@@ -498,7 +498,7 @@ The generated C uses the following extensions beyond the C11 standard:
 - **`__attribute__`** — every emitted helper is marked `static __attribute__((unused))` (so unreferenced helpers stay warning-clean); the runtime also uses `((constructor))`, `((cold))`, `((noinline))`, and `((noreturn))` on a few internal functions.
 - **`__builtin_expect`** — emitted in slice/option bounds checks to hint the failure branch as cold.
 - **`__builtin_add_overflow`, `__builtin_sub_overflow`, `__builtin_mul_overflow`** — emitted for arithmetic inside a `checked` region, which must detect overflow (a checked negation is `0 - x`); see §Checked arithmetic.
-- **`__atomic_load_n`, `__atomic_store_n`, `__atomic_always_lock_free`** — the lowering of `atomic_load_acquire` and `atomic_store_release`, and the `_Static_assert` that rejects a target where they would not be lock-free (see §Atomics & Memory Model).
+- **`__atomic_load_n`, `__atomic_store_n`, `__atomic_fetch_add`, `__atomic_fetch_sub`, `__atomic_exchange_n`, `__atomic_compare_exchange_n`, `__atomic_always_lock_free`** — the lowering of the atomic builtins, and the `_Static_assert` that rejects a target where they would not be lock-free (see §Atomics & Memory Model).
 - **`__asm__ __volatile__`** — GCC extended asm, the lowering of `asm` (see §Inline Assembly).
 - **`__attribute__((packed))`** — the layout of a `packed struct` (see §Packed structs).
 - **`#pragma GCC optimize("no-reorder-blocks-and-partition")`** — emitted only under `--backtraces`, and read only by GCC, so a function's cold path is not moved out of its body where the backtrace could not attribute it (see §Backtraces).
@@ -695,7 +695,7 @@ The following are **reserved words** and may not be used as identifiers:
 
 The following are **reserved identifiers** — built-in compile-time operators that may not be shadowed by user-defined bindings:
 
-`alloc`, `alloca`, `free`, `size_of`, `align_of`, `bit_cast`, `enum_of`, `default`, `assert`, `static_assert`, `error_name`, `atomic_load_acquire`, `atomic_store_release`, `volatile_load`, `volatile_store`, `asm`
+`alloc`, `alloca`, `free`, `size_of`, `align_of`, `bit_cast`, `enum_of`, `default`, `assert`, `static_assert`, `error_name`, `atomic_load_acquire`, `atomic_store_release`, `atomic_fetch_add`, `atomic_fetch_sub`, `atomic_exchange`, `atomic_compare_exchange`, `volatile_load`, `volatile_store`, `asm`
 
 The following are **built-in globals** — predefined identifiers typed `any*` that refer to the standard C streams:
 
@@ -1798,7 +1798,7 @@ Widening applies only where there is a single **anchor** — a type written some
 - **option payloads** — the `x` in `some(x)`, against an option type
 - **slice indices and subslice bounds**
 - **`for`-range endpoints**
-- the value stored by **`atomic_store_release`**
+- the value operands of the **atomic builtins** (`atomic_store_release` and the read-modify-writes)
 
 In positions where multiple value-producing sites symmetrically determine a result type, no widening occurs and all sites must have identical types:
 
@@ -5923,16 +5923,52 @@ let p = alloc(point3d)!
 
 ## Atomics & Memory Model
 
-FC has no threads of its own — no spawn, no join, no async. But FC programs routinely share memory with threads created by C libraries: an SDL audio callback, a pthread worker, an OS timer. The atomic builtins exist for exactly this boundary — they let two threads communicate through shared memory with defined behavior, without locks.
+FC has no threads of its own — no spawn, no join, no async. But FC programs routinely share memory with threads created by C libraries: an SDL audio callback, a pthread worker, an OS timer. The atomic builtins exist for exactly this boundary — they let threads communicate through shared memory with defined behavior, without locks.
 
 ```fc
-let v = atomic_load_acquire(p)      // atomic load with acquire ordering
-atomic_store_release(p, v)          // atomic store with release ordering
+let v = atomic_load_acquire(p)                        // atomic load with acquire ordering
+atomic_store_release(p, v)                            // atomic store with release ordering
+let n = atomic_fetch_add(p, 1u32)                     // add; yields the value before
+let m = atomic_fetch_sub(p, 1u32)                     // subtract; yields the value before
+let old = atomic_exchange(p, 0u32)                    // store; yields the value replaced
+let seen = atomic_compare_exchange(p, old, old + 1u32) // store only if *p == old; yields what it found
 ```
 
-Atomics order memory between threads. Memory that hardware or an interrupt changes, such as a device register, is read and written with the volatile builtins instead (§Volatile Access), which make every access happen but order nothing between threads.
+Atomics order memory between threads. They are also the tool for memory a program shares with an interrupt or signal handler that interrupts it: each atomic access is one indivisible operation that the handler cannot split, a read-modify-write included. Memory that only the hardware changes, such as a device register, is read and written with the volatile builtins instead (§Volatile Access), which make every access happen but are neither indivisible as a read-modify-write nor ordered between threads.
 
-Both builtins operate **through a pointer to a plain object** — there is no atomic type. The pointee must be an integer type (`i8`–`i64`, `u8`–`u64`, `isize`, `usize`) or `bool`. Any other pointee — floats, structs, pointers, `any*`, type variables — is a compile error. `atomic_load_acquire(p)` returns the pointee type; `atomic_store_release(p, v)` is void, and `v` widens implicitly to the pointee type under the standard lossless-widening rules. Loading through a `const` pointer is permitted (a load is a read); storing through one is a compile error.
+### Cells
+
+The atomic builtins operate **through a pointer to a plain object**, the *cell* — there is no atomic type. The cell's type must be:
+
+- for `atomic_load_acquire`, `atomic_store_release`, `atomic_exchange` and `atomic_compare_exchange`: an integer type (`i8`–`i64`, `u8`–`u64`, `isize`, `usize`), `bool`, an enum, or a bit-layout struct (§Bit-layout structs). Each is one integer underneath, and two of its values are equal exactly when their bits are.
+- for `atomic_fetch_add` and `atomic_fetch_sub`: an integer type.
+
+Any other cell type — floats, structs, pointers, `any*`, type variables — is a compile error. `atomic_load_acquire(p)` returns the cell type and `atomic_store_release(p, v)` is void; each read-modify-write returns the value the cell held immediately before it. The operands `v`, `expected` and `desired` widen to the cell type under the standard lossless-widening rules. Loading through a `const` pointer is permitted (a load is a read); every other atomic builtin writes the cell, and a `const` pointer to it is a compile error. The pointer is evaluated first, then the operands, left to right.
+
+### Read-modify-write
+
+A read-modify-write reads the cell and writes it as one indivisible step: no other access to the cell comes between its read and its write. So two threads that each `atomic_fetch_add(&count, 1u32)` always raise `count` by two, where a load, an add and a store could lose one of the increments.
+
+- **`atomic_fetch_add(p, v)`** and **`atomic_fetch_sub(p, v)`** replace `*p` with `*p + v` and `*p - v`, wrapping on overflow in two's complement, signed cells included. They are never overflow-checked; a counter that must not wrap is updated with a compare-exchange loop whose new value is computed by checked arithmetic.
+- **`atomic_exchange(p, v)`** stores `v` and returns the value it replaced.
+- **`atomic_compare_exchange(p, expected, desired)`** stores `desired` if `*p` equals `expected`, and stores nothing otherwise. Either way it returns the value it found, so it exchanged exactly when the result equals `expected`. It never fails spuriously: when the cell equals `expected`, the exchange happens.
+
+```fc
+let hits = atomic_exchange(&counter, 0u32)       // snapshot and reset; adders lose nothing
+if !atomic_exchange(&claimed, true) then setup() // exactly one caller runs setup
+```
+
+Every other read-modify-write — and, or, maximum — is a compare-exchange loop, which feeds the value it found back in as the next `expected`:
+
+```fc
+let atomic_max = (p: u32*, v: u32) ->
+    let mut cur = atomic_load_acquire(p)
+    loop
+        if cur >= v then break
+        let seen = atomic_compare_exchange(p, cur, v)
+        if seen == cur then break
+        cur = seen
+```
 
 ### Ordering semantics
 
@@ -5940,14 +5976,17 @@ FC adopts the acquire/release subset of the C11 memory model. The language offer
 
 - **`atomic_store_release(p, v)`** — a *release store*. All memory writes made by this thread before the store (plain or atomic) become visible to any thread that subsequently acquire-loads the same location and sees the stored value.
 - **`atomic_load_acquire(p)`** — an *acquire load*. If it observes a value written by a release store, then all writes that preceded that store are visible to this thread after the load.
+- **A read-modify-write** is both: its read is an acquire load and its write a release store. A compare-exchange that finds a value other than `expected` writes nothing and is an acquire load alone.
 
 This release/acquire pair is the publication idiom: prepare data with ordinary writes, then release-store a flag or index; the other thread acquire-loads the flag, and once it sees the new value, the prepared data is safely readable with ordinary reads. The data being published never needs atomic access itself — only the flag does.
 
-There are no relaxed or sequentially-consistent orderings, no read-modify-write operations (`fetch_add`, `compare_exchange`, `exchange`), and no standalone fences. These belong to multi-producer designs (shared counters, MPMC queues) and are deliberately out of scope; the supported pair is complete for single-producer/single-consumer communication. If they are ever added, they will be new names — the semantics of these two builtins will not change.
+All writes to one cell, by stores and read-modify-writes in every thread, occur in a single total order, and each read-modify-write reads the value written immediately before its own write in that order. Read-modify-writes therefore never lose each other's updates, and they carry publication along: a thread that acquire-loads a value written by any read-modify-write in a chain sees every write that preceded each release in the chain.
+
+There are no relaxed or sequentially-consistent orderings, no standalone fences, and no weak (spuriously failing) compare-exchange. The load and store pair is complete for single-producer/single-consumer communication; the read-modify-writes add what several writers of one cell need: shared counters, claim flags, lock-free stacks and multi-producer queues. Anything added later will be a new name; the semantics of these builtins will not change.
 
 ### Tearing and alignment
 
-An atomic load or store on a permitted type is **all-or-nothing**: a concurrent reader sees either the old value or the new value, never a mix of bytes. FC guarantees natural alignment for all declared objects, struct fields, and heap allocations, so every addressable integer or bool is a valid atomic target. The compiler enforces the guarantee per use: if the target platform cannot perform a lock-free atomic access for the pointee's size, the generated C fails to compile rather than silently degrading to a locked implementation.
+An atomic access on a permitted type is **all-or-nothing**: a concurrent reader sees either the old value or the new value, never a mix of bytes. FC guarantees natural alignment for all declared objects, the fields of ordinary structs, and heap allocations, and rejects `&` on a field that may be misaligned in a packed struct (§Packed structs), so every pointer a program obtains to a permitted type is a valid atomic target. The compiler enforces the guarantee per use: if the target platform cannot perform a lock-free atomic access for the cell's size, the generated C fails to compile rather than silently degrading to a locked implementation.
 
 ### Data races
 
@@ -5984,8 +6023,44 @@ let dequeue = (r: ring*) ->
 
 Indices grow monotonically and wrap via `%`; unsigned subtraction `t - h` yields the correct count even across `usize` overflow.
 
+### Several writers
+
+When several threads write one cell, the writers coordinate through read-modify-writes. A free list of pool slots that any thread may take from and return to is a lock-free stack. Its head holds the top slot's index; a pop replaces the head with the slot below it, a push with the new slot, each by a compare-exchange that succeeds only if no other thread changed the head in between. An index alone is not enough: between one thread's load of the head and its compare-exchange, other threads may pop that slot, pop the next, and push the first back, leaving a head equal to the one loaded but a different slot below it (the *ABA problem*). So the head is a bit-layout struct (§Bit-layout structs) carrying a tag that every pop bumps, and a compare-exchange compares both:
+
+```fc
+struct stack_head of u32 =
+    top: u16 at 0..16       // the top slot's index, or empty
+    tag: u16 at 16..32      // bumped by every pop
+
+let empty = 0xffffu16
+
+struct free_list =
+    next: u16[]             // next[i]: the slot below slot i
+    head: stack_head
+
+let push = (f: free_list*, i: u16) ->
+    let mut cur = atomic_load_acquire(&f.head)
+    loop
+        atomic_store_release(&f.next[(i64) i], cur.top)
+        let seen = atomic_compare_exchange(&f.head, cur, stack_head { top = i, tag = cur.tag })
+        if seen == cur then break
+        cur = seen
+
+let pop = (f: free_list*) ->
+    let mut cur = atomic_load_acquire(&f.head)
+    loop
+        if cur.top == empty then break none(u16)
+        let below = atomic_load_acquire(&f.next[(i64) cur.top])
+        let seen = atomic_compare_exchange(&f.head, cur,
+                                           stack_head { top = below, tag = cur.tag + 1u16 })
+        if seen == cur then break some(cur.top)
+        cur = seen
+```
+
+The `next` entries are atomic too: a pop reads its slot's entry while another thread may be pushing that slot back and writing it, and a plain access there would be a data race. The pop that does read a stale entry fails its compare-exchange, because the tag has moved on.
+
 > **Transpilation**
-> `atomic_load_acquire(p)` emits `__atomic_load_n(p, __ATOMIC_ACQUIRE)` and `atomic_store_release(p, v)` emits `__atomic_store_n(p, v, __ATOMIC_RELEASE)` — GCC/clang builtins that operate on plain objects, the same primitives C compilers use to implement `<stdatomic.h>`. Each use site also emits `_Static_assert(__atomic_always_lock_free(sizeof(T), 0), ...)`, which is how a non-lock-free target is rejected at C compile time.
+> `atomic_load_acquire(p)` emits `__atomic_load_n(p, __ATOMIC_ACQUIRE)` and `atomic_store_release(p, v)` emits `__atomic_store_n(p, v, __ATOMIC_RELEASE)` — GCC/clang builtins that operate on plain objects, the same primitives C compilers use to implement `<stdatomic.h>`. `atomic_fetch_add`, `atomic_fetch_sub` and `atomic_exchange` emit `__atomic_fetch_add`, `__atomic_fetch_sub` and `__atomic_exchange_n` with `__ATOMIC_ACQ_REL`. `atomic_compare_exchange(p, e, d)` copies `e` into a temporary `t`, emits `__atomic_compare_exchange_n(p, &t, d, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)` (the strong form, which leaves the value it found in `t`), and yields `t`. Each use site also emits `_Static_assert(__atomic_always_lock_free(sizeof(T), 0), ...)`, which is how a non-lock-free target is rejected at C compile time.
 
 ## Volatile Access
 
@@ -6005,6 +6080,7 @@ Like the atomics, they work **through a pointer to a plain object**; volatility 
 **Semantics.** Each volatile access is performed exactly once, at its place in the program, as one access of `T`'s width where the target has an instruction for it. The compiler does not remove, repeat, merge or split one, and keeps volatile accesses in program order with respect to each other. That is all a volatile access promises:
 
 - It is **not atomic** and orders nothing between threads; it does not order plain accesses either. For communication between threads use `atomic_load_acquire` and `atomic_store_release` (§Atomics & Memory Model).
+- A `volatile_load` and a `volatile_store` of the same cell are two accesses, and an interrupt or signal handler can run between them. A cell that the program and a handler both update — the program draining a tick count the timer interrupt adds to — needs an atomic read-modify-write: the handler's `atomic_fetch_add(&ticks, 1u32)` against the program's `atomic_exchange(&ticks, 0u32)` loses no tick.
 - A value wider than the target's widest access (a `u64` on a 16-bit target) takes several bus cycles; another agent may change it between them.
 
 The classic case is a poll. Here the BIOS advances a tick counter in memory 18.2 times a second, and the loop waits for it to move:
@@ -6973,7 +7049,7 @@ hljs.registerLanguage('fc', function(hljs) {
       },
       {
         className: 'keyword',
-        begin: '\\b(let|mut|const|struct|union|enum|error|module|namespace|import|from|as|extern|private|define|match|with|when|if|then|else|for|in|loop|do|break|continue|return|defer|ignore|guarded|unguarded|checked|unchecked|default|some|ok|err|alloc|alloca|free|size_of|align_of|assert|static_assert|error_name|enum_of|bit_cast|atomic_load_acquire|atomic_store_release|volatile_load|volatile_store|asm)\\b'
+        begin: '\\b(let|mut|const|struct|union|enum|error|module|namespace|import|from|as|extern|private|define|match|with|when|if|then|else|for|in|loop|do|break|continue|return|defer|ignore|guarded|unguarded|checked|unchecked|default|some|ok|err|alloc|alloca|free|size_of|align_of|assert|static_assert|error_name|enum_of|bit_cast|atomic_load_acquire|atomic_store_release|atomic_fetch_add|atomic_fetch_sub|atomic_exchange|atomic_compare_exchange|volatile_load|volatile_store|asm)\\b'
       },
       { className: 'literal', begin: '\\b(true|false|none|void)\\b' }
     ]

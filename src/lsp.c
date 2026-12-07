@@ -906,6 +906,7 @@ static void find_in_expr(Expr *e, void *find_ctx) {
         case EXPR_STATIC_ASSERT:
         case EXPR_ATOMIC_LOAD:
         case EXPR_ATOMIC_STORE:
+        case EXPR_ATOMIC_RMW:
         case EXPR_ASM:
             consider_builtin(c, e);   /* the keyword */
             break;

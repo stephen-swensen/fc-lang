@@ -1,0 +1,51 @@
+// A lock-free stack of pool indices (a free list), the compare-exchange
+// pattern from the spec: the head is a bit-layout struct holding the top
+// index and a tag that every pop bumps, so a head that was popped and pushed
+// back between a reader's load and its compare-exchange no longer compares
+// equal (the ABA problem). Single-threaded here; demos/fpost runs it on
+// several threads.
+
+struct stack_head of u32 =
+    top: u16 at 0..16       // the top node's index, or empty
+    tag: u16 at 16..32      // bumped by every pop
+
+let empty = 0xffffu16
+
+struct free_list =
+    next: u16[]             // next[i]: the node below node i
+    head: stack_head
+
+let push = (f: free_list*, i: u16) ->
+    let mut cur = atomic_load_acquire(&f.head)
+    loop
+        atomic_store_release(&f.next[(i64) i], cur.top)
+        let seen = atomic_compare_exchange(&f.head, cur, stack_head { top = i, tag = cur.tag })
+        if seen == cur then break
+        cur = seen
+
+let pop = (f: free_list*) ->
+    let mut cur = atomic_load_acquire(&f.head)
+    loop
+        if cur.top == empty then break none(u16)
+        let below = atomic_load_acquire(&f.next[(i64) cur.top])
+        let seen = atomic_compare_exchange(&f.head, cur,
+                                           stack_head { top = below, tag = cur.tag + 1u16 })
+        if seen == cur then break some(cur.top)
+        cur = seen
+
+let main = (args: str[]) ->
+    let f = alloc(free_list)!
+    f.next = alloc(u16[] { len = 8 })!
+    f.head = stack_head { top = empty, tag = 0u16 }
+    for i in 0..8 do push(f, (u16) i)
+    let mut order = 0
+    loop
+        match pop(f) with
+        | some(i) -> order = order * 10 + (i32) i
+        | none -> break
+    assert(order == 76543210)
+    assert(f.head.tag == 8u16)
+    push(f, 3u16)
+    assert(pop(f) == some(3u16))
+    assert(pop(f) == none(u16))
+    0

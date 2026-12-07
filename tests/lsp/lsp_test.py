@@ -1056,7 +1056,11 @@ BUILTIN_LINES = [
     "    volatile_store(&counter, 2)",                  # 18
     "    let reg = volatile_load(&counter)",            # 19
     "    let x = asm(\"nop\", inout(\"r\", reg))",      # 20
-    "    return x",                                     # 21
+    "    let a = atomic_fetch_add(&counter, 1)",        # 21
+    "    let b = atomic_fetch_sub(&counter, 1)",        # 22
+    "    let c = atomic_exchange(&counter, 0)",         # 23
+    "    let e = atomic_compare_exchange(&counter, 0, 1)", # 24
+    "    return x + a + b + c + e",                     # 25
 ]
 BUILTINS = "\n".join(BUILTIN_LINES) + "\n"
 biuri = "file://" + os.path.join(bid, "doc.fc")
@@ -1078,6 +1082,10 @@ probes = [
     (33, 18, "volatile_store",       "exactly once"),
     (34, 19, "volatile_load",        "memory-mapped device registers"),
     (35, 20, "asm",                  "Inline assembly"),
+    (36, 21, "atomic_fetch_add",     "update to `*p` is lost"),
+    (37, 22, "atomic_fetch_sub",     "subtracts `v` from `*p`"),
+    (38, 23, "atomic_exchange",      "snapshot-and-reset"),
+    (39, 24, "atomic_compare_exchange", "exchange happened exactly when"),
 ]
 bm = [
     req(1, "initialize", {"capabilities": {}}),

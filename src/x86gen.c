@@ -5577,6 +5577,38 @@ static bool inline_asm_const(Expr *v, int64_t *iv) {
     return int_leaf(v, iv) || (const_num(v, &isf, iv, &fv) && !isf);
 }
 
+/* An atomic read-modify-write: the pointer, then the operands, in written
+ * order, and one locked instruction, which leaves the value *p held before
+ * in %rax (cmpxchg leaves it there whether or not it stored). On x86 every
+ * locked instruction is a full barrier, so acquire-release needs no fence. */
+static void gen_atomic_rmw(Expr *e) {
+    Type *cell = e->type;
+    int w = int_width(cell);
+    AtomicRmwOp op = e->atomic_rmw.op;
+    gen_expr(e->atomic_rmw.ptr);
+    int32_t sp = spill_push();
+    movq(R(RAX), fp(sp));
+    gen_expr(e->atomic_rmw.value);
+    if (op == RMW_CAS) {
+        int32_t sv = spill_push();
+        movq(R(RAX), fp(sv));
+        gen_expr(e->atomic_rmw.desired);
+        movq(R(RAX), R(RCX));
+        movq(fp(sv), R(RAX));
+        spill_pop();
+        movq(fp(sp), R(RDX));
+        spill_pop();
+        x_cmpxchg(g_cur, w, R(RCX), M(RDX, 0));
+    } else {
+        movq(fp(sp), R(RDX));
+        spill_pop();
+        if (op == RMW_FETCH_SUB) negq(R(RAX));
+        if (op == RMW_EXCHANGE) x_xchg(g_cur, w, R(RAX), M(RDX, 0));
+        else x_xadd(g_cur, w, R(RAX), M(RDX, 0));
+    }
+    normalize(cell);
+}
+
 static void gen_inline_asm(Expr *e) {
     int n = e->asm_expr.op_count;
     AsmOperand *ops = e->asm_expr.ops;
@@ -5817,6 +5849,7 @@ static void gen_expr(Expr *e) {
         if (!e->atomic_store.is_volatile) mfence();
         return;
     }
+    case EXPR_ATOMIC_RMW: gen_atomic_rmw(e); return;
     case EXPR_ASM: gen_inline_asm(e); return;
     case EXPR_ALLOC: gen_alloc(e); return;
     case EXPR_ASSIGN: gen_assign(e); return;
@@ -6128,7 +6161,8 @@ static int ra_calls(Expr *e) {
     case EXPR_DEFAULT: case EXPR_ASSIGN: case EXPR_SOME: case EXPR_OK: case EXPR_ERR:
     case EXPR_ERROR_NAME: case EXPR_DEREF_FIELD: case EXPR_LET: case EXPR_LET_DESTRUCT:
     case EXPR_TYPE_VAR_REF: case EXPR_ASSERT: case EXPR_STATIC_ASSERT: case EXPR_DEFER:
-    case EXPR_IGNORE: case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE: case EXPR_GUARD:
+    case EXPR_IGNORE: case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE: case EXPR_ATOMIC_RMW:
+    case EXPR_GUARD:
     case EXPR_ERROR:
         return 0;
     }

@@ -173,6 +173,11 @@ bool expr_any_child(Expr *e, ExprPredFn pred, void *ctx) {
         CHILD(e->atomic_store.ptr);
         CHILD(e->atomic_store.value);
         break;
+    case EXPR_ATOMIC_RMW:
+        CHILD(e->atomic_rmw.ptr);
+        CHILD(e->atomic_rmw.value);
+        if (e->atomic_rmw.desired) CHILD(e->atomic_rmw.desired);
+        break;
     case EXPR_ASM:
         for (int i = 0; i < e->asm_expr.op_count; i++)
             if (e->asm_expr.ops[i].value) CHILD(e->asm_expr.ops[i].value);

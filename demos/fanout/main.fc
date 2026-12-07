@@ -1,0 +1,152 @@
+// fanout — a Mandelbrot set rendered in the terminal by a pool of threads.
+//
+// The threads coordinate through four shared cells, each updated by one of
+// FC's atomic read-modify-writes:
+//
+//   next_row     atomic_fetch_add claims the next row to render: every row
+//                is rendered exactly once, by whichever thread asks first
+//   rows_done    atomic_fetch_add counts finished rows for the progress bar
+//   iterations   the workers atomic_fetch_add each row's cost, and the main
+//                thread atomic_exchange's it to zero every tick: snapshot
+//                and reset, so the meter shows work per tick and no
+//                worker's addition falls between the read and the reset
+//   costliest    a compare-exchange loop keeps the most expensive row; the
+//                cell is a bit-layout struct, so row and cost change as one
+//
+// FC has no threads of its own. The workers are POSIX threads, started
+// through extern declarations of pthread.h.
+
+import io from std::
+import sys from std::
+import math from std::
+import text from std::
+
+module pt from "pthread.h" =
+    extern pthread_create: (u64*, any*, (any*) -> any*, any*) -> i32
+    extern pthread_join: (u64, any*) -> i32
+
+module unistd from "unistd.h" =
+    extern sysconf: (i32) -> i64
+    extern _SC_NPROCESSORS_ONLN as nprocessors_onln: i32
+
+let width = 96
+let height = 40
+let max_iter = 400000
+let max_threads = 16
+let palette = " .,:;-=+*%#@"
+
+// The view: the whole set. Each pixel inside it runs the full max_iter
+// iterations and most outside it escape within a few dozen, so rows through
+// the middle cost thousands of times what the top and bottom rows do, and a
+// fixed split of rows among threads would leave most of them idle.
+let center_re = -0.65
+let center_im = 0.0
+let span_re = 3.1
+
+// A row's cost, kept as one integer so a compare-exchange replaces the row
+// and its cost together.
+struct row_cost of u64 =
+    row: u16 at 0..16
+    iters: u64 at 16..64
+
+let mut next_row = 0u32
+let mut rows_done = 0u32
+let mut iterations = 0u64
+let mut costliest = row_cost { row = 0u16, iters = 0u64 }
+
+struct worker =
+    thread: u64
+    rows: i32
+
+let mut workers = worker[] { len = 16 }
+let mut image = u8[] { len = 96 * 40 }
+
+// Renders row y into the image and returns its total iteration count.
+let render_row = (y: i32) ->
+    // Terminal cells are about twice as tall as wide.
+    let span_im = span_re * (f64) (height * 2) / (f64) width
+    let ci = center_im + span_im * ((f64) y / (f64) height - 0.5)
+    let mut total = 0u64
+    for x in 0..width do
+        let cr = center_re + span_re * ((f64) x / (f64) width - 0.5)
+        let mut zr = 0.0
+        let mut zi = 0.0
+        let mut i = 0
+        loop
+            if i == max_iter || zr * zr + zi * zi > 4.0 then break
+            let t = zr * zr - zi * zi + cr
+            zi = 2.0 * zr * zi + ci
+            zr = t
+            i = i + 1
+        total = total + (u64) i
+        // Inside the set is blank; outside, one shade per doubling of the
+        // iterations it took to escape.
+        let shade = if i == max_iter then ' '
+                    else
+                        let k = 1 + (i64) math.log2((f64) i)
+                        palette[if k < palette.len then k else palette.len - 1]
+        image[y * width + x] = shade
+    total
+
+// Raises costliest to c if c cost more: the compare-exchange loop.
+let note_cost = (c: row_cost) ->
+    let mut cur = atomic_load_acquire(&costliest)
+    loop
+        if cur.iters >= c.iters then break
+        let seen = atomic_compare_exchange(&costliest, cur, c)
+        if seen == cur then break
+        cur = seen
+
+let work = (arg: any*) ->
+    let w = (worker*) arg
+    loop
+        let y = atomic_fetch_add(&next_row, 1u32)
+        if y >= (u32) height then break
+        let cost = render_row((i32) y)
+        note_cost(row_cost { row = (u16) y, iters = cost })
+        w.rows = w.rows + 1
+        atomic_fetch_add(&iterations, cost)
+        atomic_fetch_add(&rows_done, 1u32)
+    arg
+
+let thread_count = (args: str[]) ->
+    if args.len > 1 then
+        match text.parse_i32(args[1]) with
+        | ok(n) -> if n < 1 then 1 else if n > max_threads then max_threads else n
+        | err(_) -> 4
+    else
+        let n = (i32) unistd.sysconf(unistd.nprocessors_onln)
+        if n < 1 then 1 else if n > max_threads then max_threads else n
+
+let main = (args: str[]) ->
+    let n = thread_count(args)
+    io.write("fanout: %d{height} rows on %d{n} threads\n", stdout)
+    let t0 = sys.monotonic_ns()
+    for t in 0..n do
+        assert(pt.pthread_create(&workers[t].thread, default(any*), work, &workers[t]) == 0)
+
+    // The progress meter: the main thread only reads and resets.
+    let tick_ms = 100
+    let mut bar = u8[] { len = 40 }
+    loop
+        sys.sleep_ms((i64) tick_ms)
+        let per_tick = atomic_exchange(&iterations, 0u64)
+        let done = (i32) atomic_load_acquire(&rows_done)
+        for i in 0..bar.len do bar[i] = if i * (i64) height < (i64) done * bar.len then '#' else '-'
+        let mips = per_tick / (u64) (tick_ms * 1000)
+        io.write(alloca("\r[%s{(const str) bar}] %2d{done}/%d{height} rows  %5d{mips} M iter/s"), stdout)
+        ignore io.flush(stdout)
+        if done == height then break
+
+    for t in 0..n do assert(pt.pthread_join(workers[t].thread, default(any*)) == 0)
+    let ms = (sys.monotonic_ns() - t0) / 1000000i64
+    io.write("\n\n", stdout)
+    for y in 0..height do
+        io.write((const str) image[y * width .. (y + 1) * width], stdout)
+        io.write("\n", stdout)
+
+    io.write("\n%d{ms} ms. Rows claimed per thread:", stdout)
+    for t in 0..n do io.write(" %d{workers[t].rows}", stdout)
+    let worst = atomic_load_acquire(&costliest)
+    io.write("\nCostliest row: %d{worst.row}, %d{worst.iters} iterations\n", stdout)
+    0

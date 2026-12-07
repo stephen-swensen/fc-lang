@@ -123,8 +123,8 @@ Bit-precise register fields are bit-layout structs (spec §Bit-layout structs), 
 
 ## Atomic pointer publication — `T*` / `any*` pointees for the atomic builtins
 
-`atomic_load_acquire` / `atomic_store_release` (archive: "Concurrency primitives") accept
-only integer and `bool` pointees. The one common lock-free idiom that restriction blocks is
+The atomic builtins (archive: "Concurrency primitives") accept only integer, `bool`, enum
+and bit-layout cells. The one common lock-free idiom that restriction blocks is
 **pointer publication**: release-store a `T*` into a shared cell and let the other thread
 acquire-load it — the "swap in the new state and let the consumer pick it up" pattern
 (double-buffer swaps, hot-reload handoffs). Workarounds exist and are honest — publish an index
@@ -139,58 +139,22 @@ the existing "cannot store stack pointer in heap struct" rule), and decide what 
 acquire-loaded pointer carries (`PROV_UNKNOWN` is the conservative answer). Don't ship the
 pointee expansion without closing the escape rules — conservative-but-complete.
 
-## Atomic `fetch_add` — first read-modify-write op (shared counters across threads)
+## Atomic read-modify-write — follow-ups
 
-The shipped acquire/release pair is complete for single-writer communication (SPSC rings,
-flags, published values): a single writer can do plain read-modify-write on its own cell. The
-model breaks the moment **two threads increment the same counter** — shared stats, refcounts on
-buffers co-owned with an audio thread — where load+add+store loses increments. The only
-workaround inside the current model is restructuring to single-writer ownership, which is often
-the better design but not always available.
+`atomic_fetch_add`, `atomic_fetch_sub`, `atomic_exchange` and `atomic_compare_exchange`
+(strong, by value: it returns the value it found) are in the spec (§Atomics & Memory Model),
+all acquire-release, on integer cells (the fetch ops) and integer, `bool`, enum and bit-layout
+cells (exchange and compare-exchange). Left out, each to be added when a program needs it:
 
-`atomic_fetch_add(p, v)` (returning the prior value) is the smallest RMW that closes this:
-emit `__atomic_fetch_add(p, v, __ATOMIC_ACQ_REL)`, same builtin wiring pattern as the existing
-pair, same integer pointees (`bool` excluded), same lock-free static assert. Spec work: extend
-§Atomics & Memory Model with RMW semantics — an acq_rel RMW is both an acquire load and a
-release store, and the modification order of a single cell is total. Naming should follow the
-established explicit-ordering convention. CAS / `exchange` stay out of this item — see the
-separate TODO below; don't bundle them in "while we're at it".
-
-## Atomic exchange and compare-and-swap — complete the RMW set
-
-FC is a general-purpose systems language, so the standard lock-free toolkit should eventually
-be complete regardless of any one program's needs. These two close it out:
-
-**`atomic_exchange(p, v)`** — unconditionally store `v`, return the prior value. Not a niche
-op: it's the idiomatic **snapshot-and-reset counter** (`let hits = atomic_exchange(&counter, 0)`
-— a stats thread drains the count while writers keep `fetch_add`-ing, no lost increments), the
-one-shot claim flag (`if !atomic_exchange(&claimed, true) then /* we got here first */`), and —
-once pointer pointees land (TODO above) — the pointer steal (swap an empty marker into
-`queue_head` and take the list that was there). Simpler than CAS (no comparison, no failure path: it's an unconditional acq_rel RMW)
-and useful independently; it can ship with `fetch_add` rather than waiting for CAS.
-
-**`atomic_compare_exchange(p, expected, desired)`** — conditional RMW, the primitive for
-**multi-producer/multi-consumer structures** (several threads enqueueing into one ring,
-lock-free freelists/stacks, claim-a-slot protocols) and any "only update if unchanged"
-protocol. Design questions to settle:
-
-- **Result shape.** Two viable signatures, both expressible in FC: mirror C by taking
-  `expected: T*` and writing the observed value back through the pointer (FC pointers serve as
-  out-params; returns `bool` success), or take `expected` by value and return the observed
-  value, with the caller comparing to detect success. The pointer form is one call per retry
-  loop iteration; the by-value form is the simpler signature. Pick one — shipping both is the
-  kind of API surface FC avoids (no overloading).
-- **Weak vs strong.** Spurious-failure weak CAS only matters as a perf refinement inside retry
-  loops; ship strong-only (`__atomic_compare_exchange_n(..., false, ...)`), add weak later if
-  ever demanded.
-- **Failure-path ordering.** C11 lets the comparison-failed load use a weaker ordering; with
-  FC's one-ordering-per-op convention, the failure load is simply acquire — document it, no knob.
-
-Both follow the established builtin pattern (`__atomic_exchange_n` /
-`__atomic_compare_exchange_n` with acq_rel orderings, integer pointees, lock-free static
-assert). Spec work extends the RMW section from the `fetch_add` item: exchange and CAS-success
-are acq_rel RMWs in the cell's total modification order; CAS-failure is an acquire load with
-no store.
+- **Bitwise RMWs** (`fetch_and`/`fetch_or`/`fetch_xor`) — a pending-events bit mask that
+  producers set and a consumer drains is the common case; a compare-exchange loop does it
+  today, at the cost of retries under contention.
+- **Weak compare-exchange** — may fail spuriously, which saves an inner loop on LL/SC targets
+  (ARM, RISC-V) inside a retry loop. Its result could no longer be judged by comparing with
+  `expected`, so it would need a different return shape; measure first.
+- **Pointer cells** — see the pointer publication item above; exchange and compare-exchange
+  would follow the loads and stores there (the pointer steal: swap an empty marker into a
+  list head and take the list).
 
 ## Discarded pure value as a no-op error — extend the self-assignment rule
 

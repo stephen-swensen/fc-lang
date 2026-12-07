@@ -1409,7 +1409,7 @@ static bool expr_has_side_effects(Expr *e) {
     case EXPR_FUNC:
         return false;
     case EXPR_CALL: case EXPR_ASSIGN: case EXPR_ALLOC: case EXPR_FREE:
-    case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE: case EXPR_ASM:
+    case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE: case EXPR_ATOMIC_RMW: case EXPR_ASM:
     case EXPR_ERR:   /* may abort via the zero-code guard */
         return true;
     /* Control flow and statements may contain anything. */
@@ -1596,7 +1596,8 @@ static bool expr_structurally_equal(Expr *a, Expr *b) {
     case EXPR_ERR: case EXPR_ERROR_NAME: case EXPR_LET: case EXPR_LET_DESTRUCT:
     case EXPR_TYPE_VAR_REF: case EXPR_ASSERT: case EXPR_STATIC_ASSERT:
     case EXPR_DEFER: case EXPR_IGNORE: case EXPR_ATOMIC_LOAD:
-    case EXPR_ATOMIC_STORE: case EXPR_ASM: case EXPR_GUARD: case EXPR_ERROR:
+    case EXPR_ATOMIC_STORE: case EXPR_ATOMIC_RMW: case EXPR_ASM: case EXPR_GUARD:
+    case EXPR_ERROR:
         return false;
     }
     return false;
@@ -5607,6 +5608,42 @@ static void emit_expr(Expr *e, FILE *out) {
             fprintf(out, "; })");
             seq_restore(sq.slots, sq.n, sq.saved);
         }
+        break;
+    }
+
+    case EXPR_ATOMIC_RMW: {
+        Type *cell = e->atomic_rmw.ptr->type->pointer.pointee;
+        AtomicRmwOp op = e->atomic_rmw.op;
+        /* The pointer, then the operands, in written order. */
+        Expr **ops[3] = { &e->atomic_rmw.ptr, &e->atomic_rmw.value, &e->atomic_rmw.desired };
+        SeqOperands sq = seq_operands(ops, op == RMW_CAS ? 3 : 2);
+        fprintf(out, "({ ");
+        if (sq.active) seq_hoist(sq.slots, sq.n, sq.scratch, sq.saved, out);
+        fprintf(out, "_Static_assert(__atomic_always_lock_free(sizeof(");
+        emit_type(cell, out);
+        fprintf(out, "), 0), \"FC atomics require lock-free access for this type on the target\"); ");
+        if (op == RMW_CAS) {
+            /* The builtin leaves the value it found in the expected slot,
+             * whether or not it stored: that value is the result. */
+            char nm[24];
+            snprintf(nm, sizeof nm, "_ce%d", g_temp_counter++);
+            emit_type(cell, out);
+            fprintf(out, " %s = (", nm);
+            emit_expr(e->atomic_rmw.value, out);
+            fprintf(out, "); (void)__atomic_compare_exchange_n((");
+            emit_expr(e->atomic_rmw.ptr, out);
+            fprintf(out, "), &%s, (", nm);
+            emit_expr(e->atomic_rmw.desired, out);
+            fprintf(out, "), 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE); %s; })", nm);
+        } else {
+            fprintf(out, "%s((", op == RMW_FETCH_ADD ? "__atomic_fetch_add"
+                               : op == RMW_FETCH_SUB ? "__atomic_fetch_sub" : "__atomic_exchange_n");
+            emit_expr(e->atomic_rmw.ptr, out);
+            fprintf(out, "), (");
+            emit_expr(e->atomic_rmw.value, out);
+            fprintf(out, "), __ATOMIC_ACQ_REL); })");
+        }
+        if (sq.active) seq_restore(sq.slots, sq.n, sq.saved);
         break;
     }
 

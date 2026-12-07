@@ -64,6 +64,10 @@ const char *token_kind_name(TokenKind kind) {
     case TOK_ERROR_NAME:    return "'error_name'";
     case TOK_ATOMIC_LOAD:   return "'atomic_load_acquire'";
     case TOK_ATOMIC_STORE:  return "'atomic_store_release'";
+    case TOK_ATOMIC_FETCH_ADD: return "'atomic_fetch_add'";
+    case TOK_ATOMIC_FETCH_SUB: return "'atomic_fetch_sub'";
+    case TOK_ATOMIC_EXCHANGE: return "'atomic_exchange'";
+    case TOK_ATOMIC_CAS:    return "'atomic_compare_exchange'";
     case TOK_VOLATILE_LOAD: return "'volatile_load'";
     case TOK_VOLATILE_STORE: return "'volatile_store'";
     case TOK_ASM:           return "'asm'";

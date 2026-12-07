@@ -68,6 +68,10 @@ typedef enum {
     TOK_ERROR_NAME,     /* error_name: declared-error name lookup */
     TOK_ATOMIC_LOAD,    /* atomic_load_acquire */
     TOK_ATOMIC_STORE,   /* atomic_store_release */
+    TOK_ATOMIC_FETCH_ADD, /* atomic_fetch_add */
+    TOK_ATOMIC_FETCH_SUB, /* atomic_fetch_sub */
+    TOK_ATOMIC_EXCHANGE,  /* atomic_exchange */
+    TOK_ATOMIC_CAS,       /* atomic_compare_exchange */
     TOK_VOLATILE_LOAD,  /* volatile_load */
     TOK_VOLATILE_STORE, /* volatile_store */
     TOK_ASM,            /* asm */

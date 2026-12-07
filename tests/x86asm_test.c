@@ -312,6 +312,24 @@ static void mul_ext(void) {
     }
 }
 
+/* The atomic read-modify-writes: every register, at every width, into
+ * every memory form. */
+static void atomics(void) {
+    static const int ws[] = { 1, 2, 4, 8 };
+    for (int wi = 0; wi < 4; wi++) {
+        int w = ws[wi];
+        for (int r = 0; r < 16; r++) {
+            Opnd m = g_mem[(r * 3 + wi) % g_nmem];
+            x_xadd(&g_c, w, R((Reg)r), m);
+            item("lock xadd%c %s, %s", sfx(w), T(R((Reg)r), w), T(m, w));
+            x_xchg(&g_c, w, R((Reg)r), m);
+            item("xchg%c %s, %s", sfx(w), T(R((Reg)r), w), T(m, w));
+            x_cmpxchg(&g_c, w, R((Reg)r), m);
+            item("lock cmpxchg%c %s, %s", sfx(w), T(R((Reg)r), w), T(m, w));
+        }
+    }
+}
+
 static void sse(void) {
     static const char *const names[] = {
         [SSE_MOVSS] = "movss", [SSE_MOVSD] = "movsd", [SSE_MOVAPS] = "movaps", [SSE_XORPS] = "xorps",
@@ -408,6 +426,7 @@ int main(void) {
     test_lea();
     shifts_unary();
     mul_ext();
+    atomics();
     sse();
     misc();
 

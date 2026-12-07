@@ -2850,6 +2850,30 @@ static Expr *parse_prefix(Parser *p) {
         return e;
     }
 
+    case TOK_ATOMIC_FETCH_ADD: case TOK_ATOMIC_FETCH_SUB:
+    case TOK_ATOMIC_EXCHANGE: case TOK_ATOMIC_CAS: {
+        AtomicRmwOp op = t->kind == TOK_ATOMIC_FETCH_ADD ? RMW_FETCH_ADD
+                       : t->kind == TOK_ATOMIC_FETCH_SUB ? RMW_FETCH_SUB
+                       : t->kind == TOK_ATOMIC_EXCHANGE ? RMW_EXCHANGE : RMW_CAS;
+        advance_p(p);
+        expect(p, TOK_LPAREN);
+        Expr *ptr = parse_bracketed_expr(p, PREC_NONE + 1);
+        expect(p, TOK_COMMA);
+        Expr *value = parse_bracketed_expr(p, PREC_NONE + 1);
+        Expr *desired = NULL;
+        if (op == RMW_CAS) {
+            expect(p, TOK_COMMA);
+            desired = parse_bracketed_expr(p, PREC_NONE + 1);
+        }
+        expect(p, TOK_RPAREN);
+        Expr *e = alloc_expr(p, EXPR_ATOMIC_RMW, loc);
+        e->atomic_rmw.ptr = ptr;
+        e->atomic_rmw.value = value;
+        e->atomic_rmw.desired = desired;
+        e->atomic_rmw.op = op;
+        return e;
+    }
+
     case TOK_ASM:
         return parse_asm(p, loc);
 
