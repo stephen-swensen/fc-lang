@@ -5552,11 +5552,11 @@ static const char *inline_asm_ctype(Type *t) {
     }
 }
 
-/* Literal source text as a C string literal body (see decode_asm_lit). */
+/* Literal source text as a C string literal body. */
 static void inline_asm_lit(Buf *b, const char *s, int slen) {
-    int n = decode_asm_lit(s, slen, NULL);
+    int n = decode_str_lit(s, slen, NULL);
     unsigned char *bytes = xmalloc(n > 0 ? (size_t)n : 1);
-    decode_asm_lit(s, slen, bytes);
+    decode_str_lit(s, slen, bytes);
     for (int i = 0; i < n; i++) {
         unsigned char c = bytes[i];
         if (c == '\\' || c == '"') buf_printf(b, "\\%c", c);

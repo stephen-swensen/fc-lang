@@ -174,7 +174,7 @@ let summarise = (label: const str, v: f64[], n: i64) ->
     let med = v[n / 2i64]
     let lo = v[n / 10i64]
     let hi = v[n - 1i64 - n / 10i64]
-    ignore io.write(alloca("%s{label}: %d{(i32) n} patches, median %.1f{med} dBFS, middle 80%% spans %.1f{hi - lo} dB (%.1f{lo} to %.1f{hi}), full range %.1f{v[n - 1i64] - v[0i64]} dB\n"), stdout)
+    ignore io.write(alloca("%s{label}: %d{(i32) n} patches, median %.1f{med} dBFS, middle 80% spans %.1f{hi - lo} dB (%.1f{lo} to %.1f{hi}), full range %.1f{v[n - 1i64] - v[0i64]} dB\n"), stdout)
 
 // The bank named as the first argument, or the built-in one. Its own function
 // because a `match` inside an `if` inside a `match` is more nesting than the

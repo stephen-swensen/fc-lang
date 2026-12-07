@@ -832,6 +832,7 @@ The following escape sequences are valid in `str`, `cstr`, and `char` literals:
 | `\"` | double quote (in string literals) |
 | `\'` | single quote (in char literals) |
 | `\0` | null byte (0x00) |
+| `\%` | percent sign; never begins an interpolation segment |
 | `\xNN` | arbitrary byte value, exactly two hex digits |
 
 All three literal forms share the same escape set. An unrecognized escape sequence is a compile error.
@@ -867,7 +868,6 @@ The compiler validates that each format specifier is compatible with the express
 | `%c` | `char` | single character |
 | `%p` | any pointer type | pointer address |
 | `%T` | any type | compile-time type name |
-| `%%` | — | literal `%`, no expression |
 
 The `%T` format emits the compile-time type name of the expression as a string literal. The expression is type-checked but **not evaluated** at runtime — only its static type is used. This is useful for debugging inferred types. For example, `"%T{x}"` where `x` is an `i32` produces `"i32"`. Since the type name is a compile-time constant, `%T` segments always contribute a fixed number of bytes to the buffer size.
 
@@ -911,13 +911,18 @@ let c = alloca("hello %s{name}")     // dynamic stack: dies at function return
 
 #### Escape rules
 
-`%%` produces a literal `%` character, in every string literal — `str` or `cstr`, with interpolation segments or without. Bare `{` and `}` are not special — interpolation is only triggered by the `%spec{` pattern.
+Interpolation is triggered only by the `%spec{` pattern. Every other `%` is literal text, as are bare `{` and `}`. Where a literal `%` would otherwise begin a segment, write it as the escape `\%` (§Escape Sequences), which is a single `%` in every literal, `str` or `cstr`, with interpolation segments or without.
 
 ```fc
-"100%%"                    // "100%"
-"braces { } are literal"   // "braces { } are literal"
+"100%"                     // "100%"
+"%%"                       // "%%" — two bytes
 "use %d format"            // static — %d not followed by {
+"\%d{x}"                   // "%d{x}" — five bytes, no segment
+"%d{x}%"                   // "5%" when x is 5
+"braces { } are literal"   // "braces { } are literal"
 ```
+
+Because a `%` needs no escape outside that one pattern, a `cstr` meant as a C format string is written as C writes it: `printf(c"%d%%\n", n)` hands `printf` exactly the bytes `%d%%\n`.
 
 #### cstr Interpolation
 
@@ -6048,7 +6053,7 @@ let rdtsc = () ->
 
 The form is `asm(template, ..., operand, ...)`.
 
-**Template.** One or more string literals, each one line of assembly; the lines are joined with newlines. The text is the C compiler's assembler template, unchanged: GCC's syntax (AT&T on x86 by default), `%0`, `%1`, ... name the operands in order, modifiers such as `%b0` and `%w1` select a register's size, and `%%` is a single `%` (`%%eax` names the register). FC's own string escapes (`\n`, `\t`, `\xNN`) apply as in any literal, but a template is never interpolated, so there is no FC meaning of `%` to escape: the text reaches the assembler exactly as written. An interpolated string is not a template (a compile error).
+**Template.** One or more string literals, each one line of assembly; the lines are joined with newlines. The text is the C compiler's assembler template, unchanged: GCC's syntax (AT&T on x86 by default), `%0`, `%1`, ... name the operands in order, modifiers such as `%b0` and `%w1` select a register's size, and `%%` is a single `%` (`%%eax` names the register). FC's string escapes (`\n`, `\t`, `\xNN`, `\%`) apply as in any literal; a template is never interpolated, so once they are decoded the text reaches the C compiler exactly as written. An interpolated string is not a template (a compile error).
 
 **Operands** follow the template, in this order, so that their numbering is their written order:
 

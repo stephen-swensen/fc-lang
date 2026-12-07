@@ -111,7 +111,7 @@
     },
     "char": {
       "name": "string.quoted.single.fc",
-      "match": "'(?:\\\\x[0-9a-fA-F]{2}|\\\\[ntr\\\\'\"0]|[^'\\\\])'"
+      "match": "'(?:\\\\x[0-9a-fA-F]{2}|\\\\[ntr\\\\'\"0%]|[^'\\\\])'"
     },
     "strings": {
       "patterns": [
@@ -121,15 +121,14 @@
           "end": "\"",
           "patterns": [
             { "include": "#escape" },
-            { "include": "#interpolation" },
-            { "name": "constant.character.escape.fc", "match": "%%" }
+            { "include": "#interpolation" }
           ]
         }
       ]
     },
     "escape": {
       "name": "constant.character.escape.fc",
-      "match": "\\\\(x[0-9a-fA-F]{2}|[ntr\\\\'\"0])"
+      "match": "\\\\(x[0-9a-fA-F]{2}|[ntr\\\\'\"0%])"
     },
     "interpolation": {
       "name": "meta.interpolation.fc",

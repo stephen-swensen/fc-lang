@@ -154,8 +154,8 @@ bool interp_conv_is_unsigned(char conv, Type *t) {
     }
 }
 
-/* Bytes a literal segment contributes to the formatted output: each `%%` folds
- * to one `%`, and a backslash escape counts as the single byte it denotes. */
+/* Bytes a literal segment contributes to the formatted output: a backslash
+ * escape (`\%` included) counts as the single byte it denotes. */
 int interp_literal_len(InterpSegment *seg) {
     return decode_str_lit(seg->text, seg->text_length, NULL);
 }

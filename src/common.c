@@ -32,6 +32,7 @@ int simple_escape_byte(char c) {
     case '\\': return '\\';
     case '"':  return '"';
     case '\'': return '\'';
+    case '%':  return '%';
     default:   return -1;
     }
 }
@@ -99,14 +100,11 @@ int interp_spec_scan(const char *text, InterpSpec *out) {
  * rejected malformed escapes, so every input decodes. Writes to `out` when
  * non-NULL and always returns the byte count, so the same routine sizes a
  * buffer and fills it. */
-static int decode_lit(const char *s, int slen, unsigned char *out, bool percent_escape) {
+int decode_str_lit(const char *s, int slen, unsigned char *out) {
     int n = 0;
     for (int i = 0; i < slen; i++) {
         unsigned char b;
-        if (percent_escape && s[i] == '%' && i + 1 < slen && s[i + 1] == '%') {
-            b = '%';
-            i++;
-        } else if (s[i] == '\\' && i + 1 < slen) {
+        if (s[i] == '\\' && i + 1 < slen) {
             i++;
             if (s[i] == 'x' && i + 2 < slen) {
                 b = (unsigned char)((hex_digit_val(s[i + 1]) << 4) |
@@ -123,14 +121,6 @@ static int decode_lit(const char *s, int slen, unsigned char *out, bool percent_
         n++;
     }
     return n;
-}
-
-int decode_str_lit(const char *s, int slen, unsigned char *out) {
-    return decode_lit(s, slen, out, true);
-}
-
-int decode_asm_lit(const char *s, int slen, unsigned char *out) {
-    return decode_lit(s, slen, out, false);
 }
 
 _Noreturn void out_of_memory(void) {

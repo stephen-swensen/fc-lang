@@ -35,7 +35,7 @@ let main = (args: str[]) ->
 
     // INT_MIN/-1 under `unguarded` (unchecked default): the wrap is kept (defined),
     // not bare/UB — overflow semantics are governed by the overflow axis, not by
-    // `unguarded`. min / -1 == min, min %% -1 == 0. Runtime operands so it is real.
+    // `unguarded`. min / -1 == min, min % -1 == 0. Runtime operands so it is real.
     let ms = i8[]{-128i8, -1i8}
     assert((unguarded (ms[0] / ms[1])) == -128i8)
     assert((unguarded (ms[0] % ms[1])) == 0i8)

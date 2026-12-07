@@ -52,20 +52,17 @@ syn match fcFloat "\<[0-9][0-9_]*\.[0-9][0-9_]*\%(f32\|f64\)\=\>"
 syn match fcCharLit "'\%([^'\\]\|\\[ntr\\'\"0]\|\\x[0-9a-fA-F]\{2}\)'"
 
 " String literals
-syn region fcString start=+"+ skip=+\\\\\|\\"+ end=+"+ contains=fcEscape,fcInterp,fcPercentEsc
+syn region fcString start=+"+ skip=+\\\\\|\\"+ end=+"+ contains=fcEscape,fcInterp
 " C-string literals
-syn region fcCString start=+c"+ skip=+\\\\\|\\"+ end=+"+ contains=fcEscape,fcInterp,fcPercentEsc
+syn region fcCString start=+c"+ skip=+\\\\\|\\"+ end=+"+ contains=fcEscape,fcInterp
 
 " Escape sequences within strings
-syn match fcEscape contained "\\[ntr\\'\"0]"
+syn match fcEscape contained "\\[ntr\\'\"0%]"
 syn match fcEscape contained "\\x[0-9a-fA-F]\{2}"
 
 " String interpolation: %d{expr}, %s{expr}, %04x{expr}, etc.
 syn match fcInterp contained "%[-+ 0#]*\d*\%(\.\d*\)\=[diuxXofeEgGscpT]{"
 syn match fcInterp contained "}"
-
-" Percent escape
-syn match fcPercentEsc contained "%%"
 
 " Operators. Every operator links to the same highlight group, so a multi-char
 " operator whose characters are already covered by the single-char class (==, ->,
@@ -114,7 +111,6 @@ hi def link fcString        String
 hi def link fcCString       String
 hi def link fcEscape        SpecialChar
 hi def link fcInterp        SpecialChar
-hi def link fcPercentEsc    SpecialChar
 hi def link fcComment       Comment
 hi def link fcBlockComment  Comment
 hi def link fcTodo          Todo

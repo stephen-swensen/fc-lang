@@ -8,7 +8,7 @@ struct box =
 
 module m =
     let greeting = box { data = "hi" }
-    let escaped = box { data = "a\x41%%" }
+    let escaped = box { data = "a\x41\%" }
     let empty = box { data = "" }
 
 let fill = (b: box*, s: const str) ->

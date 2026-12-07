@@ -13,13 +13,13 @@ let main = (args: str[]) ->
     let xs = i8[]{-127i8, -1i8}
     assert((checked (xs[0] / xs[1])) == 127i8)
 
-    // modulo (incl. min %% -1) and unsigned divide can't overflow: unaffected by
+    // modulo (incl. min % -1) and unsigned divide can't overflow: unaffected by
     // checked. The leading signed divide gives the block a governed op.
     let r = checked
         let governed = 100i32 / 7i32       // signed divide -> gives `checked` an effect
         assert(governed == 14)
         assert(17i32 % 5i32 == 2)          // ordinary modulo
-        assert((-128i8) % (-1i8) == 0i8)   // min %% -1 == 0, never an overflow
+        assert((-128i8) % (-1i8) == 0i8)   // min % -1 == 0, never an overflow
         assert(200u8 / 3u8 == 66u8)        // unsigned divide, never overflows
         assert(200u8 % 3u8 == 2u8)         // unsigned modulo
         governed

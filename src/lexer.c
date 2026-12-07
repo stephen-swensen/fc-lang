@@ -405,12 +405,8 @@ static Token scan_string_body(Lexer *l, TokenKind tok_kind) {
             continue;
         }
         if (peek(l) == '%') {
-            /* Check for %% (literal percent escape) */
-            if (l->current[1] == '%') {
-                advance(l); advance(l); /* consume both % */
-                continue;
-            }
-            /* Check for %spec{ (interpolation start) */
+            /* A `%` starts an interpolation only as %spec{; any other `%` is
+             * literal text (and `\%`, consumed above, never starts one). */
             int spec_len = check_interp_spec(l->current + 1);
             if (spec_len > 0) {
                 /* Found interpolation: emit the text before it */
@@ -939,7 +935,7 @@ static Token *filter_conditionals(Lexer *l, Token *tokens, int count,
 #define EMBED_MAX_BYTES (256 << 20)
 
 /* Bytes as the body of an FC string literal: printable ASCII as itself, with
- * `\`, `"` and `%` escaped (`%%`, so no `%...{` reads as an interpolation),
+ * `\`, `"` and `%` escaped (`\%`, so no `%...{` reads as an interpolation),
  * every other byte as \xNN. Interned, so the text lives as long as the AST
  * that points into it. */
 static const char *literal_text(Lexer *l, const unsigned char *b, int n, int *out_len) {
@@ -948,7 +944,7 @@ static const char *literal_text(Lexer *l, const unsigned char *b, int n, int *ou
     for (int i = 0; i < n; i++) {
         unsigned char c = b[i];
         if (c == '\\' || c == '"') { buf[k++] = '\\'; buf[k++] = (char)c; }
-        else if (c == '%') { buf[k++] = '%'; buf[k++] = '%'; }
+        else if (c == '%') { buf[k++] = '\\'; buf[k++] = '%'; }
         else if (c >= 0x20 && c < 0x7f) buf[k++] = (char)c;
         else {
             static const char hex[] = "0123456789abcdef";

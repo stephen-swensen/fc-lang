@@ -1,0 +1,27 @@
+// `\%` keeps a `%spec{` out of interpolation; `%%` is two literal `%` bytes,
+// so `%%d{x}` is a literal `%` followed by a segment. A cstr meant as a C
+// format string reaches the C function exactly as written.
+module c from "stdio.h" =
+    extern snprintf: (cstr, usize, const cstr, ...) -> i32
+
+let main = (args: str[]) ->
+    let x = 5
+    let a = "\%d{x}"
+    assert(a.len == 5)
+    assert(a[0] == 37 && a[1] == 100 && a[2] == 123)
+
+    let b = "%%d{x}"
+    assert(b.len == 2)
+    assert(b[0] == 37 && b[1] == 53)
+
+    let p = "100%%"
+    assert(p.len == 5)
+
+    let e = "%d{x}\%"
+    assert(e.len == 2 && e[1] == 37)
+
+    let buf = u8[] { len = 16 }
+    let n = c.snprintf((cstr)buf.ptr, 16usize, c"%d%%", x)
+    assert(n == 2)
+    assert(buf[0] == 53 && buf[1] == 37 && buf[2] == 0)
+    0

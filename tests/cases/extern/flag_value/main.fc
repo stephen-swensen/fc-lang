@@ -19,7 +19,7 @@ let main = (args: str[]) ->
     // The value is the literal's bytes: no escape or interpolation reading.
     let p = #flag pct
     assert(p.len == 7)
-    assert(p == "50%%d{x}")
+    assert(p == "50\%d{x}")
 
     let s = alloca("v%s{#flag ver}")
     assert(s == "v1.2.3")

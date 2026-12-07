@@ -169,9 +169,9 @@ asm(template_line, …, operand, …)
   (one instruction per string, as in Rust). They must be plain literals:
   interpolation, `#flag` and `#embed` are compile errors. The template is
   **GCC's template text**. `%0`, `%b0`, `%w1` and `%%eax` mean what GCC's
-  documentation says, because FC's `%%` escape exists only to keep a `%` out
-  of interpolation, and a template can't interpolate. FC's backslash escapes
-  (`\n`, `\t`, `\xNN`) still apply.
+  documentation says: a `%` is literal in any FC string unless it begins a
+  `%spec{` segment, and a template can't interpolate. FC's backslash escapes
+  (`\n`, `\t`, `\xNN`, `\%`) still apply.
 - **Operands**, in this order (so GCC's positional numbering is exactly the
   written order):
   - `out(c, T)`: a fresh output of type `T`, and its value is the result.
@@ -485,9 +485,8 @@ Each phase lands with its tests, spec section and both backends, and leaves
 ## Decisions for the user
 
 1. **Volatile as access builtins, not a type qualifier**: recommended above.
-2. **Asm templates are GCC's text verbatim** (FC's `%%` escape doesn't apply,
-   because templates can't interpolate), versus making users double every
-   `%%`.
+2. **Asm templates are GCC's text verbatim** (FC's `\%` is the only
+   percent escape, and a bare `%` is literal), so `%%eax` is written as in C.
 3. **Asm is always volatile with `memory`+`cc` clobbers, with no opt-outs in
    v1.**
 4. **Bit fields by explicit position** (`at lo..hi`, half-open) rather than

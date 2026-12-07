@@ -145,7 +145,7 @@ int64_t fc_len_max(void);         /* INT16_MAX / INT32_MAX / INT64_MAX */
 /* The value of hex digit `c` (0-15), or -1 when it is not one. */
 int hex_digit_val(char c);
 
-/* The byte a single-character escape (`\n` `\t` `\r` `\0` `\\` `\"` `\'`)
+/* The byte a single-character escape (`\n` `\t` `\r` `\0` `\\` `\"` `\'` `\%`)
  * denotes, `c` being the character after the backslash; -1 when `c` is none of
  * them. `\x` with exactly two hex digits is the one other escape. The lexer
  * admits exactly these and decode_str_lit decodes them. */
@@ -193,16 +193,11 @@ typedef enum {
 /* The class of conversion character `conv`; false when it is not one. */
 bool interp_conv_class(char conv, InterpConvClass *out);
 
-/* Decoded byte length of string-literal source text (escapes collapsed, `%%`
- * read as `%`); when `out` is non-NULL, also writes the bytes. pass2's
- * capacity checks and codegen's emission both use this one routine, so a
- * length always matches the bytes emitted. */
+/* Decoded byte length of string-literal source text (escapes collapsed);
+ * when `out` is non-NULL, also writes the bytes. pass2's capacity checks and
+ * codegen's emission both use this one routine, so a length always matches
+ * the bytes emitted. Asm templates and constraints decode the same way. */
 int decode_str_lit(const char *s, int slen, unsigned char *out);
-/* Decode an asm template or constraint literal: as decode_str_lit, except
- * that `%%` stays two bytes. The text is GCC's, where `%%` is its own escape;
- * FC's `%%` exists only to keep a `%` out of interpolation, which a template
- * does not have. */
-int decode_asm_lit(const char *s, int slen, unsigned char *out);
 
 /* ---- C identifier hygiene ---- */
 

@@ -1,5 +1,6 @@
 // Inline assembly: outputs, inouts, inputs, clobbers, the value (void, one
 // output, a tuple of outputs), multi-line templates and %% for a register.
+// FC's escapes apply to a template as to any literal: `\%` is one `%`.
 
 #if arch == "x86_64"
 let add = (x: u32, y: u32) -> asm("addl %1, %0", inout("r", x), in("r", y))
@@ -20,6 +21,8 @@ let main = (args: str[]) ->
     asm("nop", "nop")
     let x = asm("movl $7, %%eax", "movl %%eax, %0", out("r", u32), clobber("eax"))
     assert(x == 7u32)
+    let y = asm("movl $8, \%0", out("r", u32))
+    assert(y == 8u32)
     let wide = asm("movabsq $0x123456789, %0", out("r", u64))
     assert(wide == 0x123456789u64)
     let neg = asm("negq %0", inout("r", 5i64))

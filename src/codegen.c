@@ -335,15 +335,6 @@ static void emit_str_lit_body(const char *s, int slen, FILE *out) {
     free(buf);
 }
 
-/* Emit asm template or constraint source text as a C string literal body:
- * FC's backslash escapes decoded, `%` kept as written (see decode_asm_lit). */
-static void emit_asm_lit_body(const char *s, int slen, FILE *out) {
-    int n = decode_asm_lit(s, slen, NULL);
-    unsigned char *buf = xmalloc(n > 0 ? (size_t)n : 1);
-    decode_asm_lit(s, slen, buf);
-    for (int i = 0; i < n; i++) emit_c_byte(buf[i], false, out);
-    free(buf);
-}
 
 /* ---- Bit-layout structs ----
  * A bit-layout struct is its backing integer R in C (a typedef). A field is
@@ -5722,14 +5713,14 @@ static void emit_asm(Expr *e, FILE *out) {
     fprintf(out, "__asm__ __volatile__(\"");
     for (int i = 0; i < e->asm_expr.line_count; i++) {
         if (i > 0) fprintf(out, "\\n\\t");
-        emit_asm_lit_body(e->asm_expr.lines[i], e->asm_expr.line_lens[i], out);
+        emit_str_lit_body(e->asm_expr.lines[i], e->asm_expr.line_lens[i], out);
     }
     fprintf(out, "\" :");
     for (int i = 0; i < n; i++) {
         AsmOperand *op = &e->asm_expr.ops[i];
         if (op->kind != ASM_OUT && op->kind != ASM_INOUT) continue;
         fprintf(out, "%s \"%c", nout++ ? "," : "", op->kind == ASM_OUT ? '=' : '+');
-        emit_asm_lit_body(op->text, op->text_len, out);
+        emit_str_lit_body(op->text, op->text_len, out);
         fprintf(out, "\"(_ao%d)", base + i);
     }
     fprintf(out, " :");
@@ -5737,7 +5728,7 @@ static void emit_asm(Expr *e, FILE *out) {
         AsmOperand *op = &e->asm_expr.ops[i];
         if (op->kind != ASM_IN) continue;
         fprintf(out, "%s \"", k++ ? "," : "");
-        emit_asm_lit_body(op->text, op->text_len, out);
+        emit_str_lit_body(op->text, op->text_len, out);
         fprintf(out, "\"(");
         /* An input is converted to its FC type: C gives a literal, `true`,
          * an enum constant and a promoted narrow operation the type int,
@@ -5759,7 +5750,7 @@ static void emit_asm(Expr *e, FILE *out) {
         AsmOperand *op = &e->asm_expr.ops[i];
         if (op->kind != ASM_CLOBBER) continue;
         fprintf(out, ", \"");
-        emit_asm_lit_body(op->text, op->text_len, out);
+        emit_str_lit_body(op->text, op->text_len, out);
         fprintf(out, "\"");
     }
     fprintf(out, "); ");

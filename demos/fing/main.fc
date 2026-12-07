@@ -150,7 +150,7 @@ let main = (args: str[]) ->
     // Summary
     io.write(alloca("\n--- %s{host} fing statistics ---\n"), stdout)
     let loss = if sent > 0 then (sent - received) * 100 / sent else 0
-    io.write("%d{sent} packets transmitted, %d{received} received, %d{loss}%% packet loss\n", stdout)
+    io.write("%d{sent} packets transmitted, %d{received} received, %d{loss}% packet loss\n", stdout)
     if received > 0 then
         let avg_us = total_us / received
         io.write("rtt min/avg/max = %d{min_us / 1000}.%d{(min_us % 1000) / 100}/%d{avg_us / 1000}.%d{(avg_us % 1000) / 100}/%d{max_us / 1000}.%d{(max_us % 1000) / 100} ms\n", stdout)
