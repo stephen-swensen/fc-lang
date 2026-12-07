@@ -1,8 +1,9 @@
 namespace std::
 
-// Threads: starting and joining them (spawn, join), a mutex and a condition
-// variable for threads that must wait for each other (lock, unlock, wait,
-// signal, broadcast), and the processor count and a yield for sizing and
+// Threads: starting them and joining or detaching them (spawn, join,
+// detach), a mutex and a condition
+// variable for threads that must wait for each other (lock, try_lock, unlock,
+// wait, signal, broadcast), and the processor count and a yield for sizing and
 // spinning (cpu_count, yield). Memory the threads share is read and written
 // with the atomic builtins or under a mutex; see the spec's §Atomics &
 // Memory Model.
@@ -15,7 +16,14 @@ namespace std::
 // a declared function. A capturing lambda keeps its captures in the block
 // that created it, which a loop body leaves (and reuses) every iteration;
 // state a thread needs goes in arg instead. Every spawned thread is joined
-// exactly once.
+// or detached, exactly once.
+//
+// join waits for the thread and then frees what the system keeps for it.
+// detach frees that the moment the thread finishes instead, for a thread
+// nothing will wait for. Nothing marks a detached thread's end, so memory it
+// uses must stay live until it signals that it is done (a flag, a counter, a
+// condition variable), and a detached thread still running when the program
+// exits stops wherever it is.
 //
 // A mutex and a condition variable are plain values whose zero value is
 // ready to use, so default(thread.mutex), a zero-initialized field, or an
@@ -59,6 +67,7 @@ module thread =
         extern CloseHandle as close_handle: (any*) -> i32
         extern INFINITE as infinite: u32
         extern AcquireSRWLockExclusive as srw_lock: (any*) -> void
+        extern TryAcquireSRWLockExclusive as srw_try_lock: (any*) -> u8
         extern ReleaseSRWLockExclusive as srw_unlock: (any*) -> void
         extern SleepConditionVariableSRW as cv_sleep: (any*, any*, u32, u32) -> i32
         extern WakeConditionVariable as cv_wake: (any*) -> void
@@ -79,7 +88,9 @@ module thread =
     private module p from "pthread.h" =
         extern pthread_create: (any*, any*, (any*) -> any*, any*) -> void! from status
         extern pthread_join: (usize, any*) -> void! from status
+        extern pthread_detach: (usize) -> void! from status
         extern pthread_mutex_lock: (any*) -> void! from status
+        extern pthread_mutex_trylock: (any*) -> void! from status
         extern pthread_mutex_unlock: (any*) -> void! from status
         extern pthread_cond_wait: (any*, any*) -> void! from status
         extern pthread_cond_signal: (any*) -> void! from status
@@ -95,6 +106,7 @@ module thread =
 
     private module ec from "errno.h" =
         extern ENOMEM as enomem: i32
+        extern EBUSY as ebusy: i32
 
     // Starts a thread running f(arg).
     // f: ('a) -> void — the thread's work, normally a declared function.
@@ -142,6 +154,16 @@ module thread =
         p.pthread_join(t.id, default(any*))!
 #end
 
+    // Lets a thread run on unjoined: the system frees what it keeps for the
+    // thread when the thread finishes. Each handle is detached or joined
+    // exactly once; a detached handle is used no further.
+    let detach = (t: handle) ->
+#if os == "windows"
+        assert(w.close_handle((any*) t.id) != 0)
+#else
+        p.pthread_detach(t.id)!
+#end
+
     // Takes the lock, waiting while another thread holds it. Not reentrant:
     // a thread that locks a mutex it already holds deadlocks.
     let lock = (m: mutex*) ->
@@ -149,6 +171,20 @@ module thread =
         w.srw_lock((any*) m)
 #else
         p.pthread_mutex_lock((any*) m)!
+#end
+
+    // Takes the lock if no thread holds it, without waiting. Returns true
+    // when the calling thread now holds the lock, false when a thread
+    // (the caller included) already held it.
+    let try_lock = (m: mutex*) ->
+#if os == "windows"
+        w.srw_try_lock((any*) m) != 0u8
+#else
+        match p.pthread_mutex_trylock((any*) m) with
+        | ok -> true
+        | err(e) ->
+            assert(e == ec.ebusy)
+            false
 #end
 
     // Releases a lock the calling thread holds.

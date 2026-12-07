@@ -136,7 +136,7 @@ in the spec. Left out, each to be added when a program needs it:
 - **Thread results through `join`** — `spawn` takes `('a) -> void`, and results come back
   through a pointer in the argument. Returning a value through `join` needs the handle to
   carry the result type, and a `void` instantiation to work.
-- **Timed waits, try-lock, thread-local storage, detaching** — none has had a use yet.
+- **Timed waits, thread-local storage** — neither has had a use yet.
 
 ## Discarded pure value as a no-op error — extend the self-assignment rule
 

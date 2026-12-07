@@ -6861,7 +6861,9 @@ import thread from std::
 
 let h = thread.spawn(f, arg)!     // runs f(arg) on a new thread; h is a thread.handle
 thread.join(h)                     // waits for it to finish
+thread.detach(h)                   // or: lets it run on unjoined
 thread.lock(&m)                    // m: thread.mutex
+let got = thread.try_lock(&m)      // true if it took m, false if m was held
 thread.unlock(&m)
 thread.wait(&c, &m)                // c: thread.cond; releases m while asleep
 thread.signal(&c)                  // wakes one waiter
@@ -6870,7 +6872,9 @@ let n = thread.cpu_count()         // processors available, at least 1
 thread.yield()                     // gives up the rest of the time slice
 ```
 
-**Starting and joining.** `spawn(f: ('a) -> void, arg: 'a)` runs `f(arg)` on a new thread and returns a `thread.handle!`; a failure carries the platform's code, passed through raw (`EAGAIN` when out of threads or memory). `spawn` copies `arg` into storage the new thread owns, so a value argument — an index, a small struct — is the thread's own whatever the spawning code does next. A pointer argument is a pointer: what it points at must stay live while the thread uses it, which for the address of a local means joining before the local's function returns. `f` is normally a declared function: a capturing lambda's context lives in the block that created it (§Closures & Capture), and a loop body leaves that block, and reuses it, every iteration, so state a thread needs goes in `arg`. Every spawned thread is joined exactly once; there is no detaching.
+**Starting, joining and detaching.** `spawn(f: ('a) -> void, arg: 'a)` runs `f(arg)` on a new thread and returns a `thread.handle!`; a failure carries the platform's code, passed through raw (`EAGAIN` when out of threads or memory). `spawn` copies `arg` into storage the new thread owns, so a value argument — an index, a small struct — is the thread's own whatever the spawning code does next. A pointer argument is a pointer: what it points at must stay live while the thread uses it, which for the address of a local means joining before the local's function returns. `f` is normally a declared function: a capturing lambda's context lives in the block that created it (§Closures & Capture), and a loop body leaves that block, and reuses it, every iteration, so state a thread needs goes in `arg`. Every spawned thread is joined or detached, exactly once, and its handle is used no further.
+
+`join` waits for the thread and then frees what the system keeps for it. `detach` has the system free that as soon as the thread finishes instead, for a thread nothing will wait for: a short task nobody collects, or a thread that runs as long as the program does. A detached thread's end is not observable, so memory it uses stays live until it signals, through a flag, a counter or a condition variable, that it is done with it. A detached thread still running when the program exits stops wherever it is.
 
 ```fc
 struct band =
@@ -6886,7 +6890,7 @@ for t in 0..4 do hs[t] = thread.spawn(render, band { lo = t * 100, hi = t * 100 
 for t in 0..4 do thread.join(hs[t])
 ```
 
-**Mutexes and condition variables.** `thread.mutex` and `thread.cond` are plain values whose zero value is ready to use: `default(thread.mutex)`, a field of a zero-initialized struct, or a field of an `alloc`'d struct needs no setup and no teardown. Once in use, neither may be copied; threads share them by pointer. A mutex is not reentrant: locking one the calling thread already holds deadlocks. `defer` releases a lock on every exit path:
+**Mutexes and condition variables.** `thread.mutex` and `thread.cond` are plain values whose zero value is ready to use: `default(thread.mutex)`, a field of a zero-initialized struct, or a field of an `alloc`'d struct needs no setup and no teardown. Once in use, neither may be copied; threads share them by pointer. A mutex is not reentrant: locking one the calling thread already holds deadlocks. `try_lock` takes the mutex only if no thread holds it and never waits: it returns `true` when the calling thread now holds the mutex, and `false` when some thread, the caller included, already held it. `defer` releases a lock on every exit path:
 
 ```fc
 thread.lock(&q.m)

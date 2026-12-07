@@ -1,5 +1,6 @@
 // std::thread: spawn copies its argument for the thread (a value, a struct,
-// a pointer), join waits; a mutex serializes a read-modify-write that is
+// a pointer), join waits, detach lets a thread finish unjoined; try_lock takes a lock only when it is free; a
+// mutex serializes a read-modify-write that is
 // not atomic; a condition variable hands work over a bounded queue.
 
 import thread from std::
@@ -14,6 +15,16 @@ let sum_range = (r: range) ->
     for i in r.lo..r.hi do s = s + i
     *r.out = s
 
+// Reports whether another thread could take m.
+struct probe =
+    m: thread.mutex*
+    got: bool*
+
+let try_from_other_thread = (p: probe) ->
+    let took = thread.try_lock(p.m)
+    if took then thread.unlock(p.m)
+    *p.got = took
+
 struct counter =
     m: thread.mutex
     total: i64
@@ -23,6 +34,18 @@ let bump = (c: counter*) ->
         thread.lock(&c.m)
         defer thread.unlock(&c.m)
         c.total = c.total + 1i64
+
+// Detached workers report their end themselves.
+struct tally =
+    m: thread.mutex
+    finished: thread.cond
+    count: i32
+
+let report = (t: tally*) ->
+    thread.lock(&t.m)
+    t.count = t.count + 1
+    thread.signal(&t.finished)
+    thread.unlock(&t.m)
 
 // A one-slot mailbox: the producer waits for it to be empty, the consumer
 // for it to be full.
@@ -63,12 +86,38 @@ let main = (args: str[]) ->
     for t in 0..4 do thread.join(hs[t])
     assert(parts[0] + parts[1] + parts[2] + parts[3] == 499500i64)
 
+    // try_lock succeeds on a free mutex and fails, without waiting, on a
+    // held one, whichever thread holds it.
+    let mut m = default(thread.mutex)
+    let mut got = false
+    let ph = thread.spawn(try_from_other_thread, probe { m = &m, got = &got })!
+    thread.join(ph)
+    assert(got)
+    assert(thread.try_lock(&m))
+    assert(!thread.try_lock(&m))
+    let qh = thread.spawn(try_from_other_thread, probe { m = &m, got = &got })!
+    thread.join(qh)
+    assert(!got)
+    thread.unlock(&m)
+    thread.lock(&m)
+    thread.unlock(&m)
+
     // A mutex around a plain read-modify-write.
     let c = alloc(counter)!
     for t in 0..4 do hs[t] = thread.spawn(bump, c)!
     for t in 0..4 do thread.join(hs[t])
     assert(c.total == 40000i64)
     free(c)
+
+    // Detached threads: nothing joins them, so they say when they are done.
+    // The tally lives until main returns, past the workers' last use of it.
+    let mut t = default(tally)
+    for i in 0..4 do thread.detach(thread.spawn(report, &t)!)
+    thread.lock(&t.m)
+    loop
+        if t.count == 4 then break
+        thread.wait(&t.finished, &t.m)
+    thread.unlock(&t.m)
 
     // A condition variable.
     let b = alloc(mailbox)!

@@ -90,7 +90,7 @@ Nine modules, written in FC ([`stdlib/`](stdlib/)):
 
 - **`std::io`** — files, directories, stdin/stdout/stderr, read/write/seek
 - **`std::sys`** — environment, exit, time, sleep, pid, temp/home directories
-- **`std::thread`** — `spawn`/`join`, a zero-initialized `mutex` and `cond`, `cpu_count`, `yield`; POSIX threads on Linux, Win32 on Windows
+- **`std::thread`** — `spawn`/`join`/`detach`, a zero-initialized `mutex` (with `try_lock`) and `cond`, `cpu_count`, `yield`; POSIX threads on Linux, Win32 on Windows
 - **`std::math`** — the usual `<math.h>` surface plus `min`/`max`/`is_nan`/`is_finite`
 - **`std::text`** — strict whole-string parsing to `T!`, search, trim, case, split/join
 - **`std::data`** — `array_list`, `linked_list`, `hash_dict`, `hash_set` (generic, reference-semantics handles) and a `slice` module of `map`/`filter`/`fold`-style operations
