@@ -6,6 +6,8 @@
 
 const vscode = require("vscode");
 const cp = require("child_process");
+const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 let proc = null;
@@ -340,6 +342,159 @@ async function sendToInteractive() {
   }
 }
 
+/* ---- debugging (fcc --native -g, run under gdb) ---- */
+
+// A debug configuration of type "fc" names an FC program; the extension
+// builds it with `fcc --native -g` and debugs the executable with gdb through
+// the C/C++ extension (type "cppdbg"). gdb loads the pretty-printers the
+// executable carries, which show FC's values as FC writes them.
+
+const CPPTOOLS = "ms-vscode.cpptools";
+let debugOutput = null;             // the "FC Debug" output channel
+
+function debugLog() {
+  if (!debugOutput) debugOutput = vscode.window.createOutputChannel("FC Debug");
+  return debugOutput;
+}
+
+// The fcc binary as a path: `command` itself when it names one, else the
+// first one on PATH, else undefined.
+function whichFcc(command) {
+  if (command.includes(path.sep)) return command;
+  for (const dir of (process.env.PATH || "").split(path.delimiter)) {
+    const p = path.join(dir || ".", command);
+    try { fs.accessSync(p, fs.constants.X_OK); return p; } catch (_) {}
+  }
+  return undefined;
+}
+
+// The standard library's .fc files, found as the interactive session finds
+// them: fc.stdlibPath, else FCC_STDLIB_DIR, else the installation fcc is
+// part of (<prefix>/share/fcc/stdlib beside <prefix>/bin/fcc), else a stdlib
+// directory in the source tree fcc was built in.
+function stdlibFiles(command) {
+  const cfg = vscode.workspace.getConfiguration("fc");
+  const dirs = [cfg.get("stdlibPath") || "", process.env.FCC_STDLIB_DIR || ""];
+  const fcc = whichFcc(command);
+  if (fcc) {
+    let real = fcc;
+    try { real = fs.realpathSync(fcc); } catch (_) {}
+    const bin = path.dirname(real);
+    dirs.push(path.join(bin, "..", "share", "fcc", "stdlib"),
+              path.join(bin, "..", "stdlib"), path.join(bin, "..", "..", "stdlib"));
+  }
+  for (const dir of dirs) {
+    if (!dir) continue;
+    let names;
+    try { names = fs.readdirSync(dir); } catch (_) { continue; }
+    const files = names.filter((n) => n.endsWith(".fc")).sort().map((n) => path.join(dir, n));
+    if (files.length) return files;
+  }
+  return [];
+}
+
+// Run fcc; resolves to { ok, output }.
+function runFcc(command, args, cwd) {
+  return new Promise((resolve) => {
+    let output = "";
+    let child;
+    try {
+      child = cp.spawn(command, args, { cwd });
+    } catch (err) {
+      resolve({ ok: false, output: err.message });
+      return;
+    }
+    child.stdout.on("data", (d) => { output += d; });
+    child.stderr.on("data", (d) => { output += d; });
+    child.on("error", (err) => resolve({ ok: false, output: output + err.message }));
+    child.on("close", (code) => resolve({ ok: code === 0, output }));
+  });
+}
+
+// The executable a configuration builds: its "output", else a file in a
+// directory of this user's under the system's temporary directory.
+function debugExecutable(config) {
+  if (config.output) return config.output;
+  const uid = typeof process.getuid === "function" ? process.getuid() : "user";
+  const dir = path.join(os.tmpdir(), `fc-debug-${uid}`);
+  fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, path.basename(config.program).replace(/\.fcx?$/, "") || "program");
+}
+
+// Build the program of an "fc" configuration (its variables substituted) and
+// start gdb on it; never starts a session of type "fc" itself.
+async function launchDebug(folder, config) {
+  if (process.platform !== "linux" || process.arch !== "x64") {
+    vscode.window.showErrorMessage("FC: debugging builds with fcc --native, which is Linux x86-64 only.");
+    return undefined;
+  }
+  if (!vscode.extensions.getExtension(CPPTOOLS)) {
+    vscode.window.showErrorMessage(
+      `FC: debugging runs gdb through the C/C++ extension (${CPPTOOLS}); install it to debug.`
+    );
+    return undefined;
+  }
+  const command = vscode.workspace.getConfiguration("fc").get("serverPath") || "fcc";
+  const program = config.program;
+  const cwd = config.cwd || path.dirname(program);
+  const exe = debugExecutable(config);
+  const stdlib = config.stdlib === false ? [] : stdlibFiles(command);
+  const args = ["--native", "-g", ...(config.fccArgs || []), program, ...(config.inputs || []),
+                ...stdlib, "-o", exe];
+  const log = debugLog();
+  log.appendLine(`> ${command} ${args.join(" ")}`);
+  const r = await runFcc(command, args, path.dirname(program));
+  if (r.output) log.append(r.output);
+  if (!r.ok) {
+    log.show(true);
+    vscode.window.showErrorMessage(`FC: ${path.basename(program)} did not build; see the FC Debug output.`);
+    return undefined;
+  }
+  const setup = [
+    { description: "Show FC values as FC writes them", text: "-enable-pretty-printing",
+      ignoreFailures: true },
+    { description: "Load the pretty-printers the program carries",
+      text: `add-auto-load-safe-path ${exe}`, ignoreFailures: true },
+  ];
+  // The program's entry point is fc_main: gdb's `main` is also the C entry
+  // that calls it, which has no FC source.
+  if (config.stopAtEntry) setup.push({ text: "-break-insert -f fc_main", ignoreFailures: true });
+  const env = Object.entries(config.env || {}).map(([name, value]) => ({ name, value: String(value) }));
+  await vscode.debug.startDebugging(folder, {
+    type: "cppdbg",
+    request: "launch",
+    name: config.name || `Debug ${path.basename(program)}`,
+    program: exe,
+    args: config.args || [],
+    cwd,
+    environment: env,
+    stopAtEntry: false,
+    MIMode: "gdb",
+    miDebuggerPath: config.gdb || "gdb",
+    setupCommands: setup,
+  });
+  return undefined;
+}
+
+const debugProvider = {
+  // F5 with no launch.json: debug the FC file in the editor.
+  resolveDebugConfiguration(folder, config) {
+    if (!config.type && !config.request && !config.name) {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor || editor.document.languageId !== "fc") return config;
+      config = { type: "fc", request: "launch", name: "Debug FC program", program: "${file}" };
+    }
+    if (!config.program) {
+      vscode.window.showErrorMessage("FC: a debug configuration needs a \"program\": the .fc file to build.");
+      return undefined;
+    }
+    return config;
+  },
+  resolveDebugConfigurationWithSubstitutedVariables(folder, config) {
+    return launchDebug(folder, config);
+  },
+};
+
 /* ---- match arms ---- */
 
 // The column of the `match` whose `with` ends a line, or -1: the last `match`
@@ -385,7 +540,7 @@ async function activate(context) {
   diagColl = vscode.languages.createDiagnosticCollection("fc");
   context.subscriptions.push(diagColl);
 
-  // The session needs no language server, so it is set up first.
+  // The session and debugging need no language server, so they are set up first.
   context.subscriptions.push(
     vscode.commands.registerCommand("fc.sendToInteractive", sendToInteractive),
     vscode.commands.registerCommand("fc.startInteractive", () => {
@@ -393,7 +548,8 @@ async function activate(context) {
       interactiveSession(editor && editor.document).show();
     }),
     vscode.window.onDidCloseTerminal((t) => { if (t === session) session = null; }),
-    vscode.workspace.onDidChangeTextDocument(alignMatchArms)
+    vscode.workspace.onDidChangeTextDocument(alignMatchArms),
+    vscode.debug.registerDebugConfigurationProvider("fc", debugProvider)
   );
 
   // startServer sends the already-open FC documents; then watch for changes.

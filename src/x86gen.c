@@ -48,9 +48,10 @@
  * x86-64. Elsewhere the rest of fcc is unaffected and --native is an error. */
 void x86gen_emit(Program *prog, Obj *obj, MonoTable *mono,
                  Arena *arena, InternTable *intern, SymbolTable *symtab,
-                 const char *const *include_dirs, int ninclude_dirs, bool backtraces) {
+                 const char *const *include_dirs, int ninclude_dirs, bool backtraces,
+                 bool debug) {
     (void)prog; (void)obj; (void)mono; (void)arena; (void)intern; (void)symtab;
-    (void)include_dirs; (void)ninclude_dirs; (void)backtraces;
+    (void)include_dirs; (void)ninclude_dirs; (void)backtraces; (void)debug;
     diag_error_simple("--native is supported only on Linux x86-64");
 }
 
@@ -66,6 +67,7 @@ void x86gen_emit_unit(Program *prog, Obj *obj, MonoTable *mono,
 
 #include "x86asm.h"
 #include "facts.h"
+#include "gdb_printers.h"       /* generated from gdb_printers.py */
 #include <inttypes.h>
 #include <stdarg.h>
 #include <string.h>
@@ -237,6 +239,7 @@ static Arena *g_arena = NULL;
 static InternTable *g_intern = NULL;
 static SymbolTable *g_symtab = NULL;
 static bool g_backtraces;           /* --backtraces: a failure prints the FC call stack */
+static bool g_debug;                /* -g: debug information (see "Debug information") */
 
 static void enter_instance(MonoInstance *inst, SubstCtx *subst) {
     *subst = (SubstCtx){ inst->type_param_names, inst->type_args, inst->type_param_count };
@@ -1416,6 +1419,7 @@ static int msg_label(SrcLoc loc, const char *rest) {
  * fail_end prints with fprintf(stderr, ...) and aborts. Registers hold their
  * values from the jump site. */
 static Code *g_cur_saved;
+static int g_cold_skip;     /* under -g: the label past a failure path in line */
 
 #define BACKTRACE_SYM "fc_dump_backtrace"
 
@@ -1428,7 +1432,13 @@ static void call_abort(void) {
 static int fail_begin(void) {
     int l = new_label();
     g_cur_saved = g_cur;
-    g_cur = &g_cold;
+    if (g_debug) {
+        /* In line, jumped over: within the scopes of the code around it. */
+        g_cold_skip = new_label();
+        jmp(g_cold_skip);
+    } else {
+        g_cur = &g_cold;
+    }
     label(l);
     return l;
 }
@@ -1441,6 +1451,7 @@ static void fail_end(int msg) {
     call_plt("fprintf");
     call_abort();
     g_cur = g_cur_saved;
+    if (g_debug) label(g_cold_skip);
 }
 
 /* A failure path with no arguments; returns the label to jump to. */
@@ -1471,21 +1482,265 @@ static HMap g_files;
 static int g_file_count;
 static int g_loc_file, g_loc_line;
 
+/* The line table's id of a source file. */
+static int file_id(const char *filename) {
+    size_t n = strlen(filename);
+    HEnt *e = hmap_get(&g_files, filename, n);
+    if (e) return (int)e->val;
+    int id = ++g_file_count;
+    hmap_put(&g_files, filename, n)->val = id;
+    asm_file(id, filename);
+    return id;
+}
+
 static void emit_loc(SrcLoc loc) {
     if (!loc.filename || loc.line <= 0) return;
-    size_t n = strlen(loc.filename);
-    HEnt *e = hmap_get(&g_files, loc.filename, n);
-    int id;
-    if (e) id = (int)e->val;
-    else {
-        id = ++g_file_count;
-        hmap_put(&g_files, loc.filename, n)->val = id;
-        asm_file(id, loc.filename);
-    }
+    int id = file_id(loc.filename);
     if (id == g_loc_file && loc.line == g_loc_line) return;
     g_loc_file = id;
     g_loc_line = loc.line;
     x_loc(g_cur, id, loc.line);
+}
+
+/* ---- Debug information (-g) ----
+ * The DWARF a debugger reads variables through (x86asm.h). Each binding
+ * opens a scope at the code after its value is stored, which ends with the
+ * block it was bound in (a body, a match arm, a for loop's body), so scopes
+ * nest as the bindings do and a binding hides the one it shadows. Under -g
+ * no local lives in a register, and failure paths stay in line: every local
+ * is in its frame slot for the whole of its scope, failures included, where
+ * a debugger reads and sets it. Types are described as the backend lays
+ * them out, named as FC spells them; gdb_printers.py, which the object
+ * carries, shows str, slices, options, results, unions and enums as FC
+ * writes them. */
+static HMap g_dbg_types;            /* type key -> debug type id */
+static int *g_dbg_open;             /* the open scopes, the function's first */
+static int g_dbg_nopen, g_dbg_capopen;
+
+static int dbg_type_of(Type *t);
+
+/* A key for a type's layout and name: aggregates by their C identity, the
+ * rest by structure. */
+static const char *dbg_key(Type *t) {
+    t = conc(t);
+    if (!t) return "void";
+    const char *c = t->is_const ? "c" : "";
+    switch (t->kind) {
+    case TYPE_POINTER:
+        return arena_sprintf(g_arena, "%s%s*%s", c, dbg_key(t->pointer.pointee),
+                             is_cstr_type(t) ? "s" : "");
+    case TYPE_SLICE:
+        if (is_str_type(t)) return t->is_const ? "cstr[]" : "str[]";
+        return arena_sprintf(g_arena, "%s%s[]", c, dbg_key(t->slice.elem));
+    case TYPE_FIXED_ARRAY:
+        return arena_sprintf(g_arena, "%s[%lld]", dbg_key(t->fixed_array.elem),
+                             (long long)fixarr_size(t));
+    case TYPE_OPTION: return arena_sprintf(g_arena, "%s?", dbg_key(t->option.inner));
+    case TYPE_RESULT: return arena_sprintf(g_arena, "%s!", dbg_key(t->result.inner));
+    case TYPE_FUNC: return arena_sprintf(g_arena, "fn:%s", type_name(t));
+    case TYPE_STRUCT: case TYPE_UNION:
+        return arena_sprintf(g_arena, "%c:%s", t->kind == TYPE_UNION ? 'U' :
+                             t->struc.is_c_union ? 'C' : 'S', agg_key(t));
+    case TYPE_ENUM: return arena_sprintf(g_arena, "E:%s", t->enu.name);
+    default: return arena_sprintf(g_arena, "%s%s", c, type_name(t));
+    }
+}
+
+static void dbg_memo(const char *key, int id) {
+    if (!hmap_get(&g_dbg_types, key, strlen(key)))
+        hmap_put(&g_dbg_types, key, strlen(key))->val = id;
+}
+
+/* The integer type of a width and signedness. */
+static int dbg_int(int w, bool sign) {
+    Type *t = w == 1 ? (sign ? type_int8() : type_uint8())
+            : w == 2 ? (sign ? type_int16() : type_uint16())
+            : w == 4 ? (sign ? type_int32() : type_uint32())
+            : (sign ? type_int64() : type_uint64());
+    return dbg_type_of(t);
+}
+
+/* A type's name in the debug information: FC's spelling, without a leading
+ * const, which a debugger does not need and gdb would respell. */
+static const char *dbg_name(Type *t) {
+    const char *n = type_name(t);
+    return strncmp(n, "const ", 6) == 0 ? n + 6 : n;
+}
+
+/* A struct (or C union) named as FC spells its type, behind a typedef of the
+ * same name, so a debugger shows the type as `point` and not `struct point`
+ * (and still has the name where it drops the typedef, as gdb does for the
+ * value a function returns). The typedef is the type's, for members to refer
+ * to the struct through it before they are added; returns the struct. */
+static int dbg_named(Type *t, const char *key, int64_t size, bool is_union) {
+    int st = dbg_struct(dbg_name(t), size, is_union);
+    dbg_memo(key, dbg_typedef(dbg_name(t), st));
+    return st;
+}
+
+static int dbg_make(Type *t, const char *key) {
+    switch (t->kind) {
+    case TYPE_INT8: case TYPE_INT16: case TYPE_INT32: case TYPE_INT64: case TYPE_ISIZE:
+    case TYPE_UINT8: case TYPE_UINT16: case TYPE_UINT32: case TYPE_UINT64: case TYPE_USIZE:
+        return dbg_base(dbg_name(t), int_width(t),
+                        int_signed(t) ? DBG_ATE_SIGNED : DBG_ATE_UNSIGNED);
+    case TYPE_BOOL: return dbg_base("bool", 1, DBG_ATE_BOOLEAN);
+    case TYPE_FLOAT32: case TYPE_FLOAT64: return dbg_base(dbg_name(t), ty_size(t), DBG_ATE_FLOAT);
+    case TYPE_ANY_PTR: return dbg_pointer(0);
+    case TYPE_POINTER:
+        if (is_cstr_type(t)) {
+            /* Bytes a debugger shows as text, up to the NUL. */
+            int ch = dbg_base("u8", 1, DBG_ATE_UNSIGNED_CHAR);
+            return dbg_typedef(dbg_name(t), dbg_pointer(ch));
+        }
+        return dbg_pointer(dbg_type_of(t->pointer.pointee));
+    case TYPE_SLICE: {
+        int st = dbg_named(t, key, 16, false);
+        int elem = is_str_type(t) ? dbg_type_of(type_uint8()) : dbg_type_of(t->slice.elem);
+        dbg_member(st, "ptr", dbg_pointer(elem), 0, 0);
+        dbg_member(st, "len", dbg_int(g_len_repr / 8, true), 8, 0);
+        return st;
+    }
+    case TYPE_FIXED_ARRAY: {
+        int elem = dbg_type_of(t->fixed_array.elem);
+        return elem ? dbg_array(elem, fixarr_size(t)) : 0;
+    }
+    case TYPE_OPTION: {
+        if (is_null_sentinel(t)) {
+            int in = dbg_type_of(t->option.inner);
+            return in ? dbg_typedef(dbg_name(t), in) : 0;
+        }
+        int st = dbg_named(t, key, ty_size(t), false);
+        int in = dbg_type_of(t->option.inner);
+        if (in) dbg_member(st, "value", in, 0, 0);
+        dbg_member(st, "is_some", dbg_type_of(type_bool()), ty_size(t->option.inner), 0);
+        return st;
+    }
+    case TYPE_RESULT: {
+        int st = dbg_named(t, key, ty_size(t), false);
+        dbg_member(st, "err", dbg_type_of(type_int32()), 0, 0);
+        int in = dbg_type_of(t->result.inner);
+        if (in) dbg_member(st, "value", in, result_value_off(t), 0);
+        return st;
+    }
+    case TYPE_FUNC: {
+        int st = dbg_named(t, key, 16, false);
+        int vp = dbg_type_of(type_any_ptr());
+        dbg_member(st, "fn", vp, 0, 0);
+        dbg_member(st, "ctx", vp, 8, 0);
+        return st;
+    }
+    case TYPE_STRUCT: {
+        if (t->struc.bits_repr) {
+            int st = dbg_named(t, key, int_width(t), false);
+            for (int i = 0; i < t->struc.field_count; i++) {
+                const StructField *f = &t->struc.fields[i];
+                int ft = dbg_type_of(f->type);
+                if (ft) dbg_member(st, f->name, ft, f->bit_lo, f->bit_hi - f->bit_lo);
+            }
+            return st;
+        }
+        Layout *L = agg_layout(t);
+        int st = dbg_named(t, key, L->size, t->struc.is_c_union);
+        for (int i = 0; i < L->n; i++) {
+            ExtField *x = L->ext && L->ext[i].special ? &L->ext[i] : NULL;
+            if (x && x->is_bit) {
+                int ft = dbg_type_of(L->ftype[i]);
+                if (ft) dbg_member(st, L->fname[i], ft, x->bit_off, (int)x->bit_width);
+            } else if (x) {
+                dbg_member(st, L->fname[i], dbg_int((int)x->csize, x->csigned), L->off[i], 0);
+            } else {
+                int ft = dbg_type_of(L->ftype[i]);
+                if (ft) dbg_member(st, L->fname[i], ft, L->off[i], 0);
+            }
+        }
+        return st;
+    }
+    case TYPE_UNION: {
+        /* { tag, payload }: the tag an anonymous enumeration of the
+         * variants (an FC enum always has a name), the payload a C union of
+         * theirs. */
+        Layout *L = agg_layout(t);
+        int st = dbg_named(t, key, L->size, false);
+        int tag = dbg_enum(NULL, 4, dbg_type_of(type_int32()));
+        for (int i = 0; i < L->n; i++) dbg_enumerator(tag, L->fname[i], i);
+        dbg_member(st, "tag", tag, 0, 0);
+        int un = 0;
+        for (int i = 0; i < L->n; i++) {
+            int pt = L->ftype[i] ? dbg_type_of(L->ftype[i]) : 0;
+            if (!pt) continue;
+            if (!un) un = dbg_struct(NULL, L->size - L->payload_off, true);
+            dbg_member(un, L->fname[i], pt, 0, 0);
+        }
+        if (un) dbg_member(st, "payload", un, L->payload_off, 0);
+        return st;
+    }
+    case TYPE_ENUM: {
+        int w = int_width(t);
+        bool sign = int_signed(t);
+        int en = dbg_enum(dbg_name(t), w, dbg_int(w, sign));
+        for (int i = 0; i < t->enu.variant_count; i++) {
+            uint64_t v = t->enu.variants[i].value_bits;
+            if (sign && w < 8 && (v >> (8 * w - 1)) & 1) v |= ~0ull << (8 * w);
+            dbg_enumerator(en, t->enu.variants[i].name, (int64_t)v);
+        }
+        return dbg_typedef(dbg_name(t), en);
+    }
+    default:
+        return 0;
+    }
+}
+
+/* The debug type of a type, 0 for one with no value. */
+static int dbg_type_of(Type *t) {
+    t = conc(t);
+    if (type_valueless(t)) return 0;
+    const char *key = dbg_key(t);
+    HEnt *e = hmap_get(&g_dbg_types, key, strlen(key));
+    if (e) return (int)e->val;
+    int id = dbg_make(t, key);
+    dbg_memo(key, id);      /* unless dbg_named has: then the typedef */
+    return (int)hmap_get(&g_dbg_types, key, strlen(key))->val;
+}
+
+/* A label here, not one control reaches by: it leaves g_unreached alone. */
+static int dbg_here(void) {
+    int l = new_label();
+    x_label(g_cur, l);
+    return l;
+}
+
+/* The binding `name` (codegen name `cg`) of type t, just stored: a scope
+ * from here holding it. */
+static void dbg_bind(const char *name, const char *cg, Type *t, SrcLoc loc) {
+    if (!g_debug || !g_dbg_nopen || !name || strcmp(name, "_") == 0) return;
+    Opnd home;
+    if (!local_find(cg, &home) || home.kind != OPND_MEM) return;
+    int ty = dbg_type_of(t);
+    if (!ty) return;
+    int s = dbg_scope(g_dbg_open[g_dbg_nopen - 1], dbg_here());
+    DA_APPEND(g_dbg_open, g_dbg_nopen, g_dbg_capopen, s);
+    dbg_variable(s, name, ty, (int32_t)home.disp, loc.filename ? file_id(loc.filename) : 0,
+                 loc.line, false);
+}
+
+/* A parameter or capture: in the function's own scope. */
+static void dbg_param(const char *name, const char *cg, Type *t, SrcLoc loc) {
+    if (!g_debug || !g_dbg_nopen || !name || strcmp(name, "_") == 0) return;
+    Opnd home;
+    if (!local_find(cg, &home) || home.kind != OPND_MEM) return;
+    int ty = dbg_type_of(t);
+    if (ty) dbg_variable(g_dbg_open[0], name, ty, (int32_t)home.disp,
+                         loc.filename ? file_id(loc.filename) : 0, loc.line, true);
+}
+
+/* The open scopes, to close those opened after with dbg_close. */
+static int dbg_mark(void) { return g_dbg_nopen; }
+
+static void dbg_close(int mark) {
+    if (!g_debug || g_dbg_nopen <= mark) return;
+    int l = dbg_here();
+    while (g_dbg_nopen > mark) dbg_scope_end(g_dbg_open[--g_dbg_nopen], l);
 }
 
 /* ---- Defer scopes and loops ---- */
@@ -4923,6 +5178,7 @@ static void gen_pat_bind(Pattern *pat, int32_t off, Type *t) {
         Opnd home = local_home(nm, t);
         if (val_kind(t) == VK_AGG) copy_mem(RBP, home.disp, RBP, off, ty_size(t));
         else { load_val(t, fp(off)); store_at(t, home); }
+        dbg_bind(pat->binding.name, nm, t, pat->loc);
         return;
     }
     case PAT_SOME:
@@ -5124,6 +5380,7 @@ static void gen_match(Expr *e, bool tail) {
         int next = new_label();
         bool test = any_guard || !last;
         if (test && pattern_has_predicate(arm->pattern)) gen_pat_test(arm->pattern, sub, st, next);
+        int mark = dbg_mark();
         gen_pat_bind(arm->pattern, sub, st);
         if (arm->guard) cond_jump(arm->guard, false, next);
         defer_push(false);
@@ -5134,6 +5391,7 @@ static void gen_match(Expr *e, bool tail) {
             if (tail) jmp(g_ret_label);
         }
         defer_pop();
+        dbg_close(mark);
         jmp(lend);
         label(next);
         if (!arm->guard && !pattern_has_predicate(arm->pattern)) { exhausted = true; break; }
@@ -5220,12 +5478,15 @@ static void gen_for(Expr *e) {
         if (iv.kind != OPND_REG) { load_int(vt, iv); cur = R(RAX); }
         cmpq(end, cur);
         (int_signed(vt) ? jcc(CC_GE, lc.brk) : jcc(CC_AE, lc.brk));
+        int mark = dbg_mark();
+        dbg_bind(e->for_expr.var, vn, vt, e->loc);
         g_loop = &lc;
         defer_push(true);
         bool done = gen_stmts(e->for_expr.body, e->for_expr.body_count, TAIL_DISCARD);
         if (!done) emit_scope_defers(g_defer);
         defer_pop();
         g_loop = lc.parent;
+        dbg_close(mark);
         label(lc.cont);
         if (iv.kind == OPND_REG) {
             addq(IMM(1), iv);       /* below the end before, so within the type after */
@@ -5259,12 +5520,15 @@ static void gen_for(Expr *e) {
     addq(fp(sl), R(RAX));
     load_val(elem, M(RAX, 0));
     store_at(elem, ev);
+    int mark = dbg_mark();
     if (e->for_expr.var_pattern) gen_pat_bind(e->for_expr.var_pattern, (int32_t)ev.disp, elem);
+    else dbg_bind(e->for_expr.var, en, elem, e->loc);
     if (e->for_expr.index_var) {
         const char *in = e->for_expr.index_codegen_name ? e->for_expr.index_codegen_name : e->for_expr.index_var;
         Opnd ix = local_home(in, type_int64());
         movq(fp(cnt), R(RAX));
         movq(R(RAX), ix);
+        dbg_bind(e->for_expr.index_var, in, type_int64(), e->loc);
     }
     g_loop = &lc;
     defer_push(true);
@@ -5272,6 +5536,7 @@ static void gen_for(Expr *e) {
     if (!done) emit_scope_defers(g_defer);
     defer_pop();
     g_loop = lc.parent;
+    dbg_close(mark);
     label(lc.cont);
     incq(fp(cnt));
     jmp(ltop);
@@ -5282,7 +5547,16 @@ static void gen_for(Expr *e) {
  * Statements
  * ================================================================ */
 
+static void gen_let_value(Expr *s);
+
 static void gen_let(Expr *s) {
+    gen_let_value(s);
+    Type *t = s->let_expr.let_type ? s->let_expr.let_type : s->let_expr.let_init->type;
+    const char *name = s->let_expr.codegen_name ? s->let_expr.codegen_name : s->let_expr.let_name;
+    dbg_bind(s->let_expr.let_name, name, conc(t), s->loc);
+}
+
+static void gen_let_value(Expr *s) {
     Type *t = s->let_expr.let_type ? s->let_expr.let_type : s->let_expr.let_init->type;
     const char *name = s->let_expr.codegen_name ? s->let_expr.codegen_name : s->let_expr.let_name;
     if (type_valueless(conc(t))) { gen_expr(s->let_expr.let_init); return; }
@@ -5314,9 +5588,18 @@ static bool tail_returns(Expr *s) {
            s->kind == EXPR_BLOCK || s->kind == EXPR_GUARD;
 }
 
+static bool gen_block_stmts(Expr **stmts, int count, int tail);
+
 /* Statements of a block in the current defer scope. Returns true when the
  * scope's defers have been emitted (or control cannot reach the end). */
 static bool gen_stmts(Expr **stmts, int count, int tail) {
+    int mark = dbg_mark();
+    bool done = gen_block_stmts(stmts, count, tail);
+    dbg_close(mark);
+    return done;
+}
+
+static bool gen_block_stmts(Expr **stmts, int count, int tail) {
     int value_idx = count > 0 && stmts[count - 1]->kind != EXPR_DEFER ? count - 1 : -1;
     for (int i = 0; i < count; i++) {
         Expr *s = stmts[i];
@@ -5946,6 +6229,8 @@ typedef struct {
     bool is_main;
     const char *disp;   /* --backtraces: its name in a frame, or NULL to leave it out */
     SrcLoc def;         /* and where it is defined */
+    const char *dbg_name; /* -g: its name for a debugger, when not disp: a generic
+                             instance's is its template's, as C++'s are */
 } FnSpec;
 
 /* ---- Register locals ----
@@ -6363,7 +6648,7 @@ static void assign_registers(FnSpec *f) {
     RegCand **order = xcalloc((size_t)(rc.n ? rc.n : 1), sizeof(RegCand *));
     int norder = 0;
     for (int i = 0; i < rc.n; i++)
-        if (rc.c[i].bound && rc.c[i].ok) order[norder++] = &rc.c[i];
+        if (rc.c[i].bound && rc.c[i].ok && !g_debug) order[norder++] = &rc.c[i];
     qsort(order, (size_t)norder, sizeof *order, ra_heavier);
     for (int i = 0; i < norder; i++) {
         RegCand *best = order[i];
@@ -6399,7 +6684,11 @@ static void assign_registers(FnSpec *f) {
     hmap_free(&rc.idx);
 }
 
+static SrcLoc g_fn_def;             /* under -g: where the function is defined */
+
 static void begin_function(void) {
+    g_fn_def = (SrcLoc){ 0 };
+    g_dbg_nopen = 0;
     hmap_clear(&g_locals);
     hmap_clear(&g_reg_locals);
     hmap_clear(&g_addr_taken);
@@ -6428,6 +6717,12 @@ static int end_function(const char *sym, bool global) {
     if (global) asm_sym_global(s);
     x_align(o, 16);
     x_func(o, s);
+    /* The prologue is the definition's line, so a debugger's breakpoint on
+     * the function goes past it, to the body's first line. */
+    if (g_debug && g_fn_def.filename && g_fn_def.line > 0)
+        x_loc_prologue(o, file_id(g_fn_def.filename), g_fn_def.line);
+    else if (g_debug && g_file_count > 0)
+        x_loc(o, 1, 0);         /* no FC source: a wrapper, a helper, the C entry */
     x_cfi(o, CFI_START);
     x_op0(o, OP_PUSH_RBP);
     x_cfi(o, CFI_PUSHED);
@@ -6440,6 +6735,7 @@ static int end_function(const char *sym, bool global) {
         x_cfi_saved(o, g_save_reg[i], g_save_slot[i] - 16);     /* the CFA is %rbp + 16 */
     }
     x_drop_final_jmp(&g_fnbody, g_ret_label);
+    if (g_debug) x_prologue_end(&g_fnbody);
     code_append(o, &g_fnbody);
     label(g_ret_label);
     restore_saved();
@@ -6574,6 +6870,14 @@ static bool body_escapes(Expr **body, int n) {
 
 static void emit_function(FnSpec *f) {
     begin_function();
+    if (g_debug) {
+        g_fn_def = f->def;
+        int root = dbg_function(asm_sym(f->sym),
+                                f->dbg_name ? f->dbg_name : f->disp ? f->disp : f->sym,
+                                dbg_type_of(f->is_main ? type_int32() : f->ret),
+                                f->def.filename ? file_id(f->def.filename) : 0, f->def.line);
+        DA_APPEND(g_dbg_open, g_dbg_nopen, g_dbg_capopen, root);
+    }
     g_fn_ret = f->is_main ? type_int32() : conc(f->ret);
     g_fn_is_main = f->is_main;
     g_tco_ok = !f->is_main && !body_escapes(f->body, f->body_count);
@@ -6651,6 +6955,14 @@ static void emit_function(FnSpec *f) {
             }
         }
         free(offs);
+    }
+    for (int i = 0; g_debug && i < f->nparams; i++) {
+        Param *p = &f->params[i];
+        dbg_param(p->name, p->codegen_name ? p->codegen_name : p->name, conc(p->type), p->loc);
+    }
+    for (int i = 0; g_debug && f->lambda && i < f->lambda->func.capture_count; i++) {
+        Capture *c = &f->lambda->func.captures[i];
+        dbg_param(c->name, c->codegen_name, conc(c->type), f->def);
     }
     if (f->lambda && f->lambda->func.self_codegen_name && f->lambda->func.self_referenced) {
         int32_t s = slot_alloc(16, 8);
@@ -6734,6 +7046,7 @@ static void emit_trampoline(Tramp *t) {
     g_cur = &g_text;
     x_align(g_cur, 16);
     x_func(g_cur, name);
+    if (g_debug && g_file_count > 0) x_loc(g_cur, 1, 0);
     if (ok) {
         xorl(R(IREG[ni]), R(IREG[ni]));
         jmp_sym(t->sym);
@@ -7422,6 +7735,9 @@ static void emit_global(Decl *d) {
     Type *t = conc(d->let.resolved_type);
     int64_t size = ty_size(t), align = ty_align(t);
     if (size == 0) size = 1;
+    if (g_debug)
+        dbg_global(asm_sym(name), d->let.name, dbg_type_of(t),
+                   d->loc.filename ? file_id(d->loc.filename) : 0, d->loc.line);
     if (d->let.is_module_member && d->let.init) {
         DataImg img = { 0 };
         img.size = size;
@@ -7508,6 +7824,10 @@ static void emit_c_main(SrcLoc main_def) {
     }
     movq(fp(arr), R(RDI));
     movq(fp(argc), R(RSI));
+if (g_debug && g_file_count > 0) {     /* past the initializers: no FC line */
+    x_loc(g_cur, 1, 0);
+    g_loc_file = g_loc_line = 0;
+}
     call_sym("fc_main");
     int end = end_function("main", true);
     /* A failing initializer runs in it: shown as main. */
@@ -8579,6 +8899,7 @@ static void emit_program(Program *prog, Obj *obj, MonoTable *mono,
         f.body = fn->func.body;
         f.body_count = fn->func.body_count;
         f.def = tmpl->loc;
+        f.dbg_name = tmpl->let.name;
         if (g_backtraces) {     /* name<T1, T2> */
             const char *disp = arena_sprintf(g_arena, "%s<", tmpl->let.name);
             for (int j = 0; j < inst->type_param_count; j++) {
@@ -8620,6 +8941,7 @@ static void emit_program(Program *prog, Obj *obj, MonoTable *mono,
     }
 
     if (g_backtraces) emit_backtrace_helper();
+    if (g_debug) dbg_gdb_script("fc_printers", GDB_PRINTERS);
 
     int shim_len = 0;
     char *shim = build_shim(&shim_len);
@@ -8640,6 +8962,8 @@ done:
     code_free(&g_fnbody); code_free(&g_cold); code_free(&g_text);
     hmap_free(&g_locals); hmap_free(&g_reg_locals); hmap_free(&g_addr_taken); hmap_free(&g_fconsts); hmap_free(&g_strings); hmap_free(&g_strhdrs); hmap_free(&g_fnvals);
     hmap_free(&g_layouts); hmap_free(&g_files); hmap_free(&g_probe); hmap_free(&g_probed_layouts);
+    hmap_free(&g_dbg_types);
+    free(g_dbg_open); g_dbg_open = NULL; g_dbg_nopen = g_dbg_capopen = 0;
     g_file_count = 0;
     g_errnames_label = 0;
     free(g_spills); g_spills = NULL; g_spill_cap = 0;
@@ -8658,9 +8982,12 @@ done:
 
 void x86gen_emit(Program *prog, Obj *obj, MonoTable *mono,
                  Arena *arena, InternTable *intern, SymbolTable *symtab,
-                 const char *const *include_dirs, int ninclude_dirs, bool backtraces) {
+                 const char *const *include_dirs, int ninclude_dirs, bool backtraces,
+                 bool debug) {
+    g_debug = debug;
     emit_program(prog, obj, mono, arena, intern, symtab, include_dirs, ninclude_dirs,
                  backtraces, NULL);
+    g_debug = false;
 }
 
 void x86gen_emit_unit(Program *prog, Obj *obj, MonoTable *mono,

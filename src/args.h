@@ -53,6 +53,8 @@ typedef struct {
     bool         backtraces;
     bool         native;     /* --native: an x86-64 executable instead of C */
     bool         compile_only; /* -c: with --native, an object file instead */
+    bool         debug_info; /* -g: with --native, debug information for
+                                variables and types (locals kept in memory) */
     bool         interactive; /* --interactive: a session at a prompt, on the
                                  native backend; inputs are optional */
     char       **link_inputs; /* owned: object, archive and library files

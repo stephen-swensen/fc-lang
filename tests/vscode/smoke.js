@@ -3,8 +3,9 @@
 // missing server binary is reported instead of hanging activation, each open
 // document is opened on the server once, hover works, and a server that dies is
 // restarted. Then Shift+Enter: what it sends the interactive session, and what
-// a real `fcc --interactive` makes of it. `make test-vscode` runs it (needs
-// node).
+// a real `fcc --interactive` makes of it. Then debugging: an "fc" configuration
+// is built by a real `fcc --native -g` and handed to gdb as a "cppdbg" one.
+// `make test-vscode` runs it (needs node).
 const vscode = require("vscode");
 const cp = require("child_process");
 const fs = require("fs");
@@ -154,6 +155,57 @@ async function shiftEnter() {
         === "val twice: (i32) -> i32\nval x: i32 = 8\n");
   fs.rmSync(dir, { recursive: true });
 }
+async function debugging() {
+  const p = vscode._debugProviders.fc;
+  check("the fc debug configuration provider is registered", !!p);
+  if (!p) return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fc_smoke_dbg_"));
+  const file = path.join(dir, "prog.fc");
+  fs.writeFileSync(file, "import io from std::\n\nlet main = (args: str[]) ->\n" +
+                         "    let n = 41\n    io.write(\"%d{n + 1}\\n\", stdout)\n    0\n");
+  vscode._setEditor({ document: editorDoc("", file) });
+  let c = p.resolveDebugConfiguration(undefined, {});
+  check("F5 with no launch.json debugs the FC file in the editor",
+        c && c.type === "fc" && c.request === "launch" && c.program === "${file}");
+  const errs = vscode._errors.length;
+  c = p.resolveDebugConfiguration(undefined, { type: "fc", request: "launch", name: "x" });
+  check("a configuration with no program is refused",
+        c === undefined && vscode._errors.length === errs + 1);
+
+  if (process.platform !== "linux" || process.arch !== "x64") { fs.rmSync(dir, { recursive: true }); return; }
+  const exe = path.join(dir, "prog");
+  const config = { type: "fc", request: "launch", name: "Debug prog", program: file, output: exe,
+                   args: ["a b"], env: { FC_X: "1" }, stopAtEntry: true };
+  vscode._setExtensions({});
+  let r = await p.resolveDebugConfigurationWithSubstitutedVariables(undefined, Object.assign({}, config));
+  check("without the C/C++ extension it says so and starts nothing",
+        r === undefined && vscode._sessions.length === 0 &&
+        /ms-vscode\.cpptools/.test(vscode._errors[vscode._errors.length - 1]));
+
+  vscode._setExtensions({ "ms-vscode.cpptools": {} });
+  vscode._setConfig({ serverPath: FCC, stdlibPath: path.join(__dirname, "..", "..", "stdlib") });
+  r = await p.resolveDebugConfigurationWithSubstitutedVariables(undefined, Object.assign({}, config));
+  const s = vscode._sessions[0] && vscode._sessions[0].config;
+  check("it builds the program and debugs it with gdb through the C/C++ extension",
+        r === undefined && vscode._sessions.length === 1 && s.type === "cppdbg" &&
+        s.request === "launch" && s.program === exe && s.MIMode === "gdb" && s.cwd === dir &&
+        s.args.join("|") === "a b" && s.environment[0].name === "FC_X" && s.stopAtEntry === false);
+  const bin = fs.existsSync(exe) ? fs.readFileSync(exe) : Buffer.alloc(0);
+  check("built with -g: the program carries the pretty-printers",
+        bin.includes(Buffer.from(".debug_gdb_scripts")) && bin.includes(Buffer.from("class StrPrinter")));
+  check("gdb is told to load them, and to stop at the FC main",
+        s.setupCommands.some((x) => x.text === "add-auto-load-safe-path " + exe) &&
+        s.setupCommands.some((x) => x.text === "-break-insert -f fc_main"));
+  check("the program runs", cp.spawnSync(exe).stdout.toString() === "42\n");
+
+  fs.writeFileSync(file, "let main = (args: str[]) -> nope\n");
+  r = await p.resolveDebugConfigurationWithSubstitutedVariables(undefined, Object.assign({}, config));
+  const out = vscode._outputs.find((o) => o.name === "FC Debug");
+  check("a program that does not build is reported, with fcc's errors in the FC Debug output",
+        r === undefined && vscode._sessions.length === 1 && out && out.shown > 0 &&
+        /nope/.test(out.text) && /did not build/.test(vscode._errors[vscode._errors.length - 1]));
+  fs.rmSync(dir, { recursive: true });
+}
 function check(name, ok) { console.log(`  ${ok ? "PASS" : "FAIL"}  ${name}`); if (!ok) failed++; }
 function timeout(p, ms, what){ return Promise.race([p, new Promise((_,rej)=>setTimeout(()=>rej(new Error("TIMEOUT "+what)), ms))]); }
 (async () => {
@@ -179,6 +231,7 @@ function timeout(p, ms, what){ return Promise.race([p, new Promise((_,rej)=>setT
   check("the restarted server is sent the open document once", opens === 2);
   await shiftEnter();
   await matchArms();
+  await debugging();
   ext.deactivate();
   setTimeout(() => process.exit(failed ? 1 : 0), 300);
 })().catch(e => { console.log("ERROR", e.message); process.exit(1); });

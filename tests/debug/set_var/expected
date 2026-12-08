@@ -1,0 +1,8 @@
+Breakpoint 1: file main.fc, line 8.
+
+Breakpoint 1, main (args={...}) at main.fc:8
+8	    io.write("%.16s{label} = %d{count}\n", stdout)
+$1 = 2
+$2 = 40
+count = 40
+[Inferior 1 (process N) exited normally]

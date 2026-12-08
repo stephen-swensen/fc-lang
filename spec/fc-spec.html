@@ -4703,6 +4703,7 @@ cc -std=c11 -o myapp main.c
 | `--len-repr <16\|32\|64>` | the stored width of slice lengths, default 64 (see §Length representation) |
 | `--native` | compile to x86-64 machine code and link an executable (see §Native backend) |
 | `-c` | with `--native`, write an object file instead of an executable |
+| `-g` | with `--native`, describe variables and types for a debugger (see §Native backend) |
 | `-I <dir>` | with `--native`, search `<dir>` for the C headers that extern declarations name |
 | `-l <name>` | with `--native`, link `lib<name>.so` (or `lib<name>.a`) |
 | `-L <dir>` | with `--native`, search `<dir>` for `-l` libraries |
@@ -4746,6 +4747,15 @@ cc main.o -o app -lfoo -lm
 ```
 
 Link inputs, `-l` and `-L` apply only when fcc writes the executable. With `-c`, or without `--native`, they are an error.
+
+**Debugging.** A program built with `--native` carries a DWARF line table and unwind tables, so a debugger sets breakpoints on FC source lines, steps through them, and walks the stack through FC frames. With `-g` it also describes each function's parameters and locals, the globals, and their types, for gdb and other DWARF debuggers:
+
+- **Variables** are named as in the source. A binding is visible from its statement to the end of its block (a body, a match arm, a `for` loop's body), and hides one it shadows. A local stays in memory for the whole of its scope, so a debugger reads and sets it at any point, a failure included. This costs some speed, and changes nothing else about the program.
+- **Types** are named as FC spells them (`i32`, `point`, `str`, `i32?`, `point[]`) and laid out as the program lays them out, so a debugger's expressions, which are C's, reach their parts: a slice or `str` is `{ ptr, len }`, an option `{ value, is_some }` (an option over a pointer is the pointer, null for `none`), a result `{ err, value }`, a function value `{ fn, ctx }`, and a union `{ tag, payload }`, where `tag` names the variant and `payload` holds a member per variant with a payload. An enum is a C enumeration of its variants.
+- **Functions** are named as in the source. A generic function's instances share its name, so a breakpoint on it stops in each, and a lambda is `<lambda>`. The C entry point that calls `main` has no FC source, and a debugger steps over it and the program's other wrappers.
+- **Values** are shown as FC writes them by pretty-printers for gdb, which the program carries: `str` as text, slices as their elements, and options, results, unions and enums as `some(5)`, `err(7)`, `shape.circle(1.5)` and `color.green`. gdb loads them from a program in a directory it trusts (`add-auto-load-safe-path`).
+
+`-g` applies only to `--native`, with or without `-c`, and not to `--interactive`. For a C build, the C compiler's `-g` describes the emitted C.
 
 **C headers.** The C backend leaves headers to the C compiler: it emits `#include` lines, and include directories go on the C compiler's command line. The native backend has no C front end, so it learns what only a header knows (the value of an extern constant, the layout of an extern struct's fields) by running the C compiler (`$CC`, else `cc`) over a small generated C program. A function defined in a header beside the sources is compiled by the C compiler into the output, and a header found any other way belongs to a library, whose functions the link supplies. Headers are searched for in the sources' directories, then the `-I` directories, then the C compiler's own (`CPATH`, `C_INCLUDE_PATH`, the system's). Results are cached in `$XDG_CACHE_HOME/fcc` (else `~/.cache/fcc`) and reused while every header they read is unchanged and no new header would be found ahead of one, so the C compiler runs again only when a declaration or a header changes. `-I` is accepted only with `--native`, with or without `-c`.
 

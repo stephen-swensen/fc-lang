@@ -1,0 +1,9 @@
+// A local is in memory, where the debugger can change it.
+import io from std::
+
+let main = (args: str[]) ->
+    let mut count = 1
+    let label = "count"
+    count = count + 1
+    io.write("%.16s{label} = %d{count}\n", stdout)
+    0

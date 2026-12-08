@@ -1,13 +1,13 @@
 {
   "name": "fc-lang",
   "displayName": "FC Language",
-  "description": "Syntax highlighting, diagnostics, hover, completion, type CodeLens and an interactive session for the FC language, powered by `fcc --lsp` and `fcc --interactive`.",
+  "description": "Syntax highlighting, diagnostics, hover, completion, type CodeLens, an interactive session and debugging for the FC language, powered by `fcc --lsp`, `fcc --interactive` and `fcc --native -g` under gdb.",
   "version": "1.0.0",
   "publisher": "fc-lang",
   "license": "SEE LICENSE IN ../../LICENSE",
   "engines": { "vscode": "^1.75.0" },
   "categories": ["Programming Languages"],
-  "activationEvents": ["onLanguage:fc"],
+  "activationEvents": ["onLanguage:fc", "onDebugResolve:fc", "onDebugInitialConfigurations"],
   "main": "./extension.js",
   "contributes": {
     "languages": [
@@ -23,6 +23,89 @@
         "language": "fc",
         "scopeName": "source.fc",
         "path": "./syntaxes/fc.tmLanguage.json"
+      }
+    ],
+    "breakpoints": [{ "language": "fc" }],
+    "debuggers": [
+      {
+        "type": "fc",
+        "label": "FC (gdb)",
+        "languages": ["fc"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": {
+                "type": "string",
+                "default": "${file}",
+                "description": "The .fc file with the program's main, built with `fcc --native -g` (with the standard library) and run under gdb."
+              },
+              "inputs": {
+                "type": "array",
+                "items": { "type": "string" },
+                "default": [],
+                "description": "More inputs for fcc: .fc files, @response files, and the libraries and object files to link. Relative paths are from the program's directory."
+              },
+              "fccArgs": {
+                "type": "array",
+                "items": { "type": "string" },
+                "default": [],
+                "description": "More fcc options, such as --flag name=value, -I dir or -l name."
+              },
+              "stdlib": {
+                "type": "boolean",
+                "default": true,
+                "description": "Build with the standard library's files (fc.stdlibPath, else where the interactive session finds them). Turn it off when the inputs list them already."
+              },
+              "args": {
+                "type": "array",
+                "items": { "type": "string" },
+                "default": [],
+                "description": "The program's command-line arguments."
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The program's working directory (default: the program's directory)."
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": { "type": "string" },
+                "default": {},
+                "description": "Environment variables to set for the program."
+              },
+              "stopAtEntry": {
+                "type": "boolean",
+                "default": false,
+                "description": "Stop at the start of main."
+              },
+              "output": {
+                "type": "string",
+                "description": "Where to write the executable (default: a directory of the user's under the system's temporary directory)."
+              },
+              "gdb": {
+                "type": "string",
+                "default": "gdb",
+                "description": "The gdb to run."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          { "type": "fc", "request": "launch", "name": "Debug FC program", "program": "${file}" }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "FC: Debug a program",
+            "description": "Build an FC program with fcc --native -g and debug it with gdb.",
+            "body": {
+              "type": "fc",
+              "request": "launch",
+              "name": "Debug ${1:program}",
+              "program": "^\"\\${workspaceFolder}/${1:main.fc}\"",
+              "args": []
+            }
+          }
+        ]
       }
     ],
     "commands": [
@@ -59,12 +142,12 @@
         "fc.serverPath": {
           "type": "string",
           "default": "fcc",
-          "description": "Path to the fcc binary: the language server (fcc --lsp) and the interactive session (fcc --interactive)."
+          "description": "Path to the fcc binary: the language server (fcc --lsp), the interactive session (fcc --interactive) and the debugger's builds (fcc --native -g)."
         },
         "fc.stdlibPath": {
           "type": "string",
           "default": "",
-          "description": "Directory containing the FC stdlib .fc files (sets FCC_STDLIB_DIR for the server). Leave empty to use the installed location."
+          "description": "Directory containing the FC stdlib .fc files (sets FCC_STDLIB_DIR for the server, and is what a debug build compiles). Leave empty to use the installed location."
         },
         "fc.typeDisplay": {
           "type": "string",

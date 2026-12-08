@@ -111,6 +111,20 @@ $(GEN_VERSION_H): FORCE | $(BUILD_DIR)
 
 $(BUILD_DIR)/version.o $(BUILD_DIR)/lsp.o $(BUILD_DIR)/repl.o: $(GEN_VERSION_H)
 
+# Generated header: src/gdb_printers.py as bytes, which the native backend
+# puts in a program it builds with -g for gdb to load.
+GEN_GDB_H := $(BUILD_DIR)/gdb_printers.h
+
+$(GEN_GDB_H): src/gdb_printers.py | $(BUILD_DIR)
+	@{ \
+	    echo 'static const char GDB_PRINTERS[] = {'; \
+	    od -An -v -tu1 src/gdb_printers.py | sed -e 's/[0-9][0-9]*/&,/g'; \
+	    echo '0 };'; \
+	} > $@.tmp
+	@mv $@.tmp $@
+
+$(BUILD_DIR)/x86gen.o: $(GEN_GDB_H)
+
 $(BUILD_DIR):
 	@mkdir -p $@
 
@@ -166,20 +180,20 @@ export FILTER
 RUN_TESTS = bash tests/run_tests.sh
 
 # `check` is the GNU canonical test target, the quick one to run while working:
-# the source checks, the suite under gcc and through the native backend, and
-# the language-server and interactive-session tests, run side by side (each
-# one's output kept whole). `check-full` adds the suite under clang and all
-# three with --len-repr 16; CI runs it on every push.
+# the source checks, the suite under gcc and through the native backend, the
+# debugger tests, and the language-server and interactive-session tests, run
+# side by side (each one's output kept whole). `check-full` adds the suite
+# under clang and all three with --len-repr 16; CI runs it on every push.
 # test-all-O2, test-native-cc and test-asan are run separately (see
 # CONTRIBUTING.md).
 CHECK_QUICK := check-ascii check-warnings check-keywords check-examples test-gcc test-native \
-               test-lsp test-repl
+               test-debug test-lsp test-repl
 
 check:
 	@$(MAKE) --no-print-directory -j$(words $(CHECK_QUICK)) -Otarget $(CHECK_QUICK)
 
 check-full: check-ascii check-warnings check-keywords check-examples test-all test-all-len16 \
-            test-native test-native-len16 test-lsp test-repl
+            test-native test-native-len16 test-debug test-lsp test-repl
 
 # The compiler builds warning-free under gcc and clang. This recompiles every
 # source with -Werror (syntax only, no objects), so warnings in files an
@@ -233,6 +247,13 @@ test-native: $(BIN) $(X86ASM_TEST)
 test-native-cc: $(BIN)
 	@echo "=== Testing the native backend, linked by cc ==="
 	@NATIVE=cc CC=gcc $(RUN_TESTS)
+
+# What gdb makes of programs the native backend builds with -g: breakpoints,
+# stepping, variables in their scopes and the pretty-printers
+# (tests/run_debug_tests.sh). Skipped where there is no gdb with Python.
+test-debug: $(BIN)
+	@echo "=== Testing debug information (gdb) ==="
+	@bash tests/run_debug_tests.sh
 
 # The suite as Windows programs, from Linux: fcc emits C for Windows, the
 # mingw-w64 cross compiler builds each test and the language tour (against
@@ -377,6 +398,7 @@ help:
 	@echo "  make test-{gcc,clang,all}-len16  Same, but with --len-repr 16 (16-bit slice lens)"
 	@echo "  make test-native  Run tests through the native backend and its linker (Linux x86-64)"
 	@echo "  make test-native-cc  Same, with cc linking the native objects"
+	@echo "  make test-debug   Run the native -g programs under gdb (needs gdb with Python)"
 	@echo "  make test-native-len16  The native suite with --len-repr 16"
 	@echo "  make test-wine    Run tests as Windows programs under Wine (needs mingw-w64, wine)"
 	@echo "  make test-x86asm  Check the native backend's instruction encoder against GNU as"
@@ -391,6 +413,6 @@ help:
 .PHONY: all dev clean install uninstall install-vscode uninstall-vscode \
         check check-full check-ascii check-warnings check-keywords check-examples \
         test-lsp test-repl test-vscode asan test-asan test-all-len16 \
-        test-gcc test-clang test-gcc-O2 test-clang-O2 test-native test-native-cc test-x86asm test-wine \
+        test-gcc test-clang test-gcc-O2 test-clang-O2 test-native test-native-cc test-debug test-x86asm test-wine \
         test-gcc-len16 test-clang-len16 test-native-len16 \
         test-all test-all-O2 help print-bin

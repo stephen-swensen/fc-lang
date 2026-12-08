@@ -28,7 +28,8 @@ struct AsmEv {
     uint8_t kind;
     uint8_t cc;             /* EV_JCC: the condition */
     uint8_t size;           /* branches: the chosen length; EV_REF: bytes after the field */
-    uint8_t rtype;          /* EV_REF */
+    uint8_t rtype;          /* EV_REF; EV_LOC: 1 where the prologue ends, 2 the
+                             * prologue itself (not a statement) */
     int32_t sym;            /* the symbol defined or referenced; EV_ALIGN: the alignment;
                              * EV_CFI: the op; EV_LOC: the file */
     int32_t line;           /* EV_LOC; EV_CFI saved: the register */
@@ -519,6 +520,16 @@ void x_loc(Code *c, int file, int line) {
     e->line = line;
 }
 
+void x_loc_prologue(Code *c, int file, int line) {
+    x_loc(c, file, line);
+    c->ev[c->nev - 1].rtype = 2;
+}
+
+void x_prologue_end(Code *c) {
+    for (int i = 0; i < c->nev; i++)
+        if (c->ev[i].kind == EV_LOC) { c->ev[i].rtype = 1; return; }
+}
+
 void x_cfi(Code *c, CfiOp op) { cev(c, EV_CFI)->sym = (int32_t)op; }
 
 void x_cfi_saved(Code *c, Reg r, int32_t cfa_off) {
@@ -798,9 +809,353 @@ static void build_eh_frame(Code *t) {
     free(pts);
 }
 
+/* ---- Variables and types (-g) ---- */
+
+typedef enum { DT_BASE = 1, DT_POINTER, DT_TYPEDEF, DT_ARRAY, DT_STRUCT, DT_UNION, DT_ENUM } DbgKind;
+typedef struct { char *name; int type; int64_t off; int bit_size; } DbgMember;
+typedef struct { char *name; int64_t value; } DbgEnumerator;
+typedef struct {
+    DbgKind kind;
+    char *name;             /* NULL: anonymous */
+    int64_t size, count;
+    int enc, target;
+    DbgMember *m;
+    int nm, capm;
+    DbgEnumerator *e;
+    int ne, cape;
+    uint32_t die;           /* its offset in .debug_info, once written */
+} DbgType;
+typedef struct { int sym; char *name; int ret, file, line, scope; } DbgFunc;
+typedef struct { int parent, lo, hi; } DbgScope;
+typedef struct { int scope; char *name; int type; int32_t off; int file, line; bool param; } DbgVar;
+typedef struct { int sym; char *name; int type, file, line; } DbgGlobal;
+
+static DbgType *g_dtypes;           /* id 0: none */
+static int g_ndtype, g_capdtype;
+static DbgFunc *g_dfuncs;
+static int g_ndfunc, g_capdfunc;
+static DbgScope *g_dscopes;
+static int g_ndscope, g_capdscope;
+static DbgVar *g_dvars;
+static int g_ndvar, g_capdvar;
+static DbgGlobal *g_dglobals;
+static int g_ndglobal, g_capdglobal;
+static char *g_gdb_script;
+static size_t g_gdb_script_len;
+
+static int dbg_new(DbgKind kind, const char *name, int64_t size) {
+    DbgType t = { 0 };
+    if (g_ndtype == 0) DA_APPEND(g_dtypes, g_ndtype, g_capdtype, t);
+    t.kind = kind;
+    t.name = name ? str_dup(name) : NULL;
+    t.size = size;
+    DA_APPEND(g_dtypes, g_ndtype, g_capdtype, t);
+    return g_ndtype - 1;
+}
+
+int dbg_base(const char *name, int64_t size, int encoding) {
+    int id = dbg_new(DT_BASE, name, size);
+    g_dtypes[id].enc = encoding;
+    return id;
+}
+
+int dbg_pointer(int target) {
+    int id = dbg_new(DT_POINTER, NULL, 8);
+    g_dtypes[id].target = target;
+    return id;
+}
+
+int dbg_typedef(const char *name, int target) {
+    int id = dbg_new(DT_TYPEDEF, name, 0);
+    g_dtypes[id].target = target;
+    return id;
+}
+
+int dbg_array(int elem, int64_t count) {
+    int id = dbg_new(DT_ARRAY, NULL, 0);
+    g_dtypes[id].target = elem;
+    g_dtypes[id].count = count;
+    return id;
+}
+
+int dbg_struct(const char *name, int64_t size, bool is_union) {
+    return dbg_new(is_union ? DT_UNION : DT_STRUCT, name, size);
+}
+
+void dbg_member(int st, const char *name, int type, int64_t off, int bit_size) {
+    DbgType *t = &g_dtypes[st];
+    DbgMember m = { str_dup(name), type, off, bit_size };
+    DA_APPEND(t->m, t->nm, t->capm, m);
+}
+
+int dbg_enum(const char *name, int64_t size, int base) {
+    int id = dbg_new(DT_ENUM, name, size);
+    g_dtypes[id].target = base;
+    return id;
+}
+
+void dbg_enumerator(int en, const char *name, int64_t value) {
+    DbgType *t = &g_dtypes[en];
+    DbgEnumerator e = { str_dup(name), value };
+    DA_APPEND(t->e, t->ne, t->cape, e);
+}
+
+int dbg_scope(int parent, int lo) {
+    DbgScope s = { parent, lo, 0 };
+    if (g_ndscope == 0) DA_APPEND(g_dscopes, g_ndscope, g_capdscope, s);  /* id 0: none */
+    DA_APPEND(g_dscopes, g_ndscope, g_capdscope, s);
+    return g_ndscope - 1;
+}
+
+void dbg_scope_end(int scope, int hi) { g_dscopes[scope].hi = hi; }
+
+int dbg_function(int sym, const char *name, int ret, int file, int line) {
+    DbgFunc f = { sym, str_dup(name), ret, file, line, dbg_scope(0, 0) };
+    DA_APPEND(g_dfuncs, g_ndfunc, g_capdfunc, f);
+    return f.scope;
+}
+
+void dbg_variable(int scope, const char *name, int type, int32_t off, int file, int line,
+                  bool param) {
+    DbgVar v = { scope, str_dup(name), type, off, file, line, param };
+    DA_APPEND(g_dvars, g_ndvar, g_capdvar, v);
+}
+
+void dbg_global(int sym, const char *name, int type, int file, int line) {
+    DbgGlobal g = { sym, str_dup(name), type, file, line };
+    DA_APPEND(g_dglobals, g_ndglobal, g_capdglobal, g);
+}
+
+void dbg_gdb_script(const char *name, const char *text) {
+    size_t nl = strlen(name), tl = strlen(text);
+    g_gdb_script = xrealloc(g_gdb_script, g_gdb_script_len + nl + tl + 3);
+    char *p = g_gdb_script + g_gdb_script_len;
+    *p++ = 4;                           /* SECTION_SCRIPT_ID_PYTHON_TEXT */
+    memcpy(p, name, nl); p += nl;
+    *p++ = '\n';
+    memcpy(p, text, tl); p += tl;
+    *p++ = 0;
+    g_gdb_script_len = (size_t)(p - g_gdb_script);
+}
+
+static void dbg_free(void) {
+    for (int i = 1; i < g_ndtype; i++) {
+        DbgType *t = &g_dtypes[i];
+        free(t->name);
+        for (int k = 0; k < t->nm; k++) free(t->m[k].name);
+        for (int k = 0; k < t->ne; k++) free(t->e[k].name);
+        free(t->m);
+        free(t->e);
+    }
+    free(g_dtypes); g_dtypes = NULL; g_ndtype = g_capdtype = 0;
+    for (int i = 0; i < g_ndfunc; i++) free(g_dfuncs[i].name);
+    free(g_dfuncs); g_dfuncs = NULL; g_ndfunc = g_capdfunc = 0;
+    free(g_dscopes); g_dscopes = NULL; g_ndscope = g_capdscope = 0;
+    for (int i = 0; i < g_ndvar; i++) free(g_dvars[i].name);
+    free(g_dvars); g_dvars = NULL; g_ndvar = g_capdvar = 0;
+    for (int i = 0; i < g_ndglobal; i++) free(g_dglobals[i].name);
+    free(g_dglobals); g_dglobals = NULL; g_ndglobal = g_capdglobal = 0;
+    free(g_gdb_script); g_gdb_script = NULL; g_gdb_script_len = 0;
+}
+
+/* The abbreviations past the first two (the unit, and a function without
+ * variables), used only with -g. */
+enum {
+    AB_FUNC = 3, AB_PARAM, AB_VAR, AB_BLOCK, AB_BASE, AB_PTR, AB_PTR_VOID, AB_STRUCT,
+    AB_UNION, AB_MEMBER, AB_MEMBER_BITS, AB_ARRAY, AB_SUBRANGE, AB_ENUM,
+    AB_ENUMERATOR, AB_TYPEDEF, AB_GLOBAL, AB_STRUCT_ANON, AB_UNION_ANON, AB_FUNC_RET,
+    AB_ENUM_ANON,
+};
+static const unsigned char DBG_ABBREVS[] = {
+    AB_FUNC, 0x2e, 1,  0x03, 0x08,  0x3f, 0x0c,  0x11, 0x01,  0x12, 0x01,  0x40, 0x0a,
+        0x3a, 0x0f,  0x3b, 0x0f,  0, 0,
+    AB_PARAM, 0x05, 0,  0x03, 0x08,  0x3a, 0x0f,  0x3b, 0x0f,  0x49, 0x13,  0x02, 0x0a,  0, 0,
+    AB_VAR, 0x34, 0,  0x03, 0x08,  0x3a, 0x0f,  0x3b, 0x0f,  0x49, 0x13,  0x02, 0x0a,  0, 0,
+    AB_BLOCK, 0x0b, 1,  0x11, 0x01,  0x12, 0x01,  0, 0,
+    AB_BASE, 0x24, 0,  0x03, 0x08,  0x3e, 0x0b,  0x0b, 0x0f,  0, 0,
+    AB_PTR, 0x0f, 0,  0x0b, 0x0b,  0x49, 0x13,  0, 0,
+    AB_PTR_VOID, 0x0f, 0,  0x0b, 0x0b,  0, 0,
+    AB_STRUCT, 0x13, 1,  0x03, 0x08,  0x0b, 0x0f,  0, 0,
+    AB_UNION, 0x17, 1,  0x03, 0x08,  0x0b, 0x0f,  0, 0,
+    AB_MEMBER, 0x0d, 0,  0x03, 0x08,  0x49, 0x13,  0x38, 0x0f,  0, 0,
+    AB_MEMBER_BITS, 0x0d, 0,  0x03, 0x08,  0x49, 0x13,  0x0d, 0x0f,  0x6b, 0x0f,  0, 0,
+    AB_ARRAY, 0x01, 1,  0x49, 0x13,  0, 0,
+    AB_SUBRANGE, 0x21, 0,  0x37, 0x0f,  0, 0,
+    AB_ENUM, 0x04, 1,  0x03, 0x08,  0x0b, 0x0f,  0x49, 0x13,  0, 0,
+    AB_ENUMERATOR, 0x28, 0,  0x03, 0x08,  0x1c, 0x0d,  0, 0,
+    AB_TYPEDEF, 0x16, 0,  0x03, 0x08,  0x49, 0x13,  0, 0,
+    AB_GLOBAL, 0x34, 0,  0x03, 0x08,  0x3a, 0x0f,  0x3b, 0x0f,  0x49, 0x13,  0x3f, 0x0c,
+        0x02, 0x0a,  0, 0,
+    AB_STRUCT_ANON, 0x13, 1,  0x0b, 0x0f,  0, 0,
+    AB_UNION_ANON, 0x17, 1,  0x0b, 0x0f,  0, 0,
+    AB_FUNC_RET, 0x2e, 1,  0x03, 0x08,  0x3f, 0x0c,  0x11, 0x01,  0x12, 0x01,  0x40, 0x0a,
+        0x3a, 0x0f,  0x3b, 0x0f,  0x49, 0x13,  0, 0,
+    AB_ENUM_ANON, 0x04, 1,  0x0b, 0x0f,  0x49, 0x13,  0, 0,
+};
+
+/* Each abbreviation with children has a twin without, numbered NO_KIDS on,
+ * for an entry that turns out to have none. */
+enum { NO_KIDS = 32 };
+
+static void put_abbrevs(int as) {
+    for (size_t i = 0; i < sizeof DBG_ABBREVS; ) {
+        size_t start = i;
+        i += 3;
+        while (DBG_ABBREVS[i] || DBG_ABBREVS[i + 1]) i += 2;
+        i += 2;
+        obj_put(g_obj, as, DBG_ABBREVS + start, i - start);
+        if (DBG_ABBREVS[start + 2]) {
+            unsigned char head[3] = { (unsigned char)(DBG_ABBREVS[start] + NO_KIDS),
+                                      DBG_ABBREVS[start + 1], 0 };
+            obj_put(g_obj, as, head, 3);
+            obj_put(g_obj, as, DBG_ABBREVS + start + 3, i - start - 3);
+        }
+    }
+}
+
+/* References to type entries, patched once every type is written. */
+typedef struct { uint64_t at; int type; } TypeRef;
+static TypeRef *g_trefs;
+static int g_ntref, g_captref;
+
+static void sec_typeref(int sec, int type) {
+    TypeRef r = { g_obj->secs[sec].size, type };
+    DA_APPEND(g_trefs, g_ntref, g_captref, r);
+    sec_le(sec, 0, 4);
+}
+
+static void write_type(int is, int id) {
+    DbgType *t = &g_dtypes[id];
+    t->die = (uint32_t)g_obj->secs[is].size;
+    switch (t->kind) {
+    case DT_BASE:
+        sec_uleb(is, AB_BASE); sec_str(is, t->name); sec_le(is, (uint64_t)t->enc, 1);
+        sec_uleb(is, (uint64_t)t->size);
+        return;
+    case DT_POINTER:
+        sec_uleb(is, t->target ? AB_PTR : AB_PTR_VOID);
+        sec_le(is, 8, 1);
+        if (t->target) sec_typeref(is, t->target);
+        return;
+    case DT_TYPEDEF:
+        sec_uleb(is, AB_TYPEDEF); sec_str(is, t->name); sec_typeref(is, t->target);
+        return;
+    case DT_ARRAY:
+        sec_uleb(is, AB_ARRAY); sec_typeref(is, t->target);     /* always a subrange */
+        sec_uleb(is, AB_SUBRANGE); sec_uleb(is, (uint64_t)t->count);
+        sec_le(is, 0, 1);
+        return;
+    case DT_STRUCT: case DT_UNION:
+        if (t->name) {
+            sec_uleb(is, (t->kind == DT_UNION ? AB_UNION : AB_STRUCT) + (t->nm ? 0 : NO_KIDS));
+            sec_str(is, t->name);
+        } else {
+            sec_uleb(is, (t->kind == DT_UNION ? AB_UNION_ANON : AB_STRUCT_ANON) + (t->nm ? 0 : NO_KIDS));
+        }
+        sec_uleb(is, (uint64_t)t->size);
+        for (int k = 0; k < t->nm; k++) {
+            DbgMember *m = &t->m[k];
+            sec_uleb(is, m->bit_size ? AB_MEMBER_BITS : AB_MEMBER);
+            sec_str(is, m->name);
+            sec_typeref(is, m->type);
+            if (m->bit_size) sec_uleb(is, (uint64_t)m->bit_size);
+            sec_uleb(is, (uint64_t)m->off);
+        }
+        if (t->nm) sec_le(is, 0, 1);
+        return;
+    case DT_ENUM:
+        sec_uleb(is, (t->name ? AB_ENUM : AB_ENUM_ANON) + (t->ne ? 0 : NO_KIDS));
+        if (t->name) sec_str(is, t->name);
+        sec_uleb(is, (uint64_t)t->size);
+        sec_typeref(is, t->target);
+        for (int k = 0; k < t->ne; k++) {
+            sec_uleb(is, AB_ENUMERATOR); sec_str(is, t->e[k].name); sec_sleb(is, t->e[k].value);
+        }
+        if (t->ne) sec_le(is, 0, 1);
+        return;
+    }
+}
+
+/* The address of a label placed in .text, or -1. */
+static int64_t label_addr(int l) { return in_text(l) ? g_syms[l].off : -1; }
+
+typedef struct { int *first, *next; } Kids;     /* singly linked lists by index */
+
+static void write_var(int is, DbgVar *v) {
+    sec_uleb(is, v->param ? AB_PARAM : AB_VAR);
+    sec_str(is, v->name);
+    sec_uleb(is, (uint64_t)v->file);
+    sec_uleb(is, (uint64_t)v->line);
+    sec_typeref(is, v->type);
+    /* DW_OP_fbreg: the frame base is the CFA, %rbp + 16. */
+    unsigned char loc[16];
+    int n = 0;
+    loc[n++] = 0x91;
+    int64_t off = (int64_t)v->off - 16;
+    for (;;) {
+        unsigned char b = off & 0x7f;
+        off >>= 7;
+        bool done = (off == 0 && !(b & 0x40)) || (off == -1 && (b & 0x40));
+        loc[n++] = done ? b : (unsigned char)(b | 0x80);
+        if (done) break;
+    }
+    sec_le(is, (uint64_t)n, 1);
+    obj_put(g_obj, is, loc, (uint64_t)n);
+}
+
+/* Whether an inner scope is written: it has code, and in it a variable. */
+static bool scope_written(int s, const Kids *scopes, const Kids *vars);
+
+/* Whether a scope's entry has children. */
+static bool scope_has_kids(int s, const Kids *scopes, const Kids *vars) {
+    for (int v = vars->first[s]; v >= 0; v = vars->next[v])
+        if (g_dvars[v].type) return true;
+    for (int c = scopes->first[s]; c >= 0; c = scopes->next[c])
+        if (scope_written(c, scopes, vars)) return true;
+    return false;
+}
+
+static bool scope_written(int s, const Kids *scopes, const Kids *vars) {
+    int64_t lo = label_addr(g_dscopes[s].lo), hi = label_addr(g_dscopes[s].hi);
+    return lo >= 0 && hi > lo && scope_has_kids(s, scopes, vars);
+}
+
+/* A scope's variables, then its inner scopes, each a lexical block. */
+static void write_scope(int is, int s, const Kids *scopes, const Kids *vars) {
+    for (int v = vars->first[s]; v >= 0; v = vars->next[v])
+        if (g_dvars[v].type) write_var(is, &g_dvars[v]);
+    for (int c = scopes->first[s]; c >= 0; c = scopes->next[c]) {
+        if (!scope_written(c, scopes, vars)) continue;
+        sec_uleb(is, AB_BLOCK);
+        sec_text_addr(is, label_addr(g_dscopes[c].lo));
+        sec_text_addr(is, label_addr(g_dscopes[c].hi));
+        write_scope(is, c, scopes, vars);
+        sec_le(is, 0, 1);
+    }
+}
+
+/* Thread items 0..n-1 onto lists by owner (owner(i) in 0..nowners-1), in order. */
+static Kids kids_build(int n, int nowners, int (*owner)(int)) {
+    Kids k = { xcalloc((size_t)(nowners + 1), sizeof(int)), xcalloc((size_t)(n + 1), sizeof(int)) };
+    int *last = xcalloc((size_t)(nowners + 1), sizeof(int));
+    for (int i = 0; i <= nowners; i++) k.first[i] = last[i] = -1;
+    for (int i = 0; i < n; i++) {
+        int o = owner(i);
+        k.next[i] = -1;
+        if (o < 0) continue;
+        if (last[o] < 0) k.first[o] = i; else k.next[last[o]] = i;
+        last[o] = i;
+    }
+    free(last);
+    return k;
+}
+
+static int scope_owner(int i) { return i == 0 ? -1 : g_dscopes[i].parent; }
+static int var_owner(int i) { return g_dvars[i].scope; }
+
 /* ---- Line information and the compilation unit ---- */
 
-typedef struct { uint32_t addr; int file, line; } LineRow;
+typedef struct { uint32_t addr; int file, line; bool prologue_end, not_stmt; } LineRow;
 
 static void build_debug(Code *t, uint32_t text_size, const char *comp_dir, const char *producer) {
     LineRow *rows = NULL;
@@ -808,7 +1163,7 @@ static void build_debug(Code *t, uint32_t text_size, const char *comp_dir, const
     for (int i = 0; i < t->nev; i++) {
         AsmEv *e = &t->ev[i];
         if (e->kind != EV_LOC) continue;
-        LineRow r = { e->addr, e->sym, e->line };
+        LineRow r = { e->addr, e->sym, e->line, e->rtype == 1, e->rtype == 2 };
         DA_APPEND(rows, nrows, caprows, r);
     }
     if (!nrows) return;
@@ -853,14 +1208,34 @@ static void build_debug(Code *t, uint32_t text_size, const char *comp_dir, const
     }
     sec_le(ls, 0, 1);
     sec_patch32(ls, 6, (uint32_t)(g_obj->secs[ls].size - hdr_start));
-    /* The program: one sequence over .text. */
-    sec_le(ls, 0, 1); sec_uleb(ls, 9); sec_le(ls, 2, 1);     /* DW_LNE_set_address */
-    sec_text_addr(ls, rows[0].addr);
-    uint32_t addr = rows[0].addr;
+    /* The program: one sequence over .text, or under -g one for each run of
+     * rows that a row of line 0 ends. Line 0 marks code with no source (a
+     * wrapper, the C entry), which a debugger then steps over and shows no
+     * line for; gdb would ignore a row of line 0 inside a sequence. */
+    uint32_t addr = 0;
     int64_t line = 1;
     int file = 1;
+    bool open = false, stmt = true;
     for (int i = 0; i < nrows; i++) {
+        if (rows[i].line == 0) {
+            if (!open) continue;
+            if (rows[i].addr > addr) { sec_le(ls, 2, 1); sec_uleb(ls, rows[i].addr - addr); }
+            sec_le(ls, 0, 1); sec_uleb(ls, 1); sec_le(ls, 1, 1);     /* DW_LNE_end_sequence */
+            open = false;
+            continue;
+        }
+        if (!open) {
+            sec_le(ls, 0, 1); sec_uleb(ls, 9); sec_le(ls, 2, 1);     /* DW_LNE_set_address */
+            sec_text_addr(ls, rows[i].addr);
+            addr = rows[i].addr;
+            line = 1;
+            file = 1;
+            stmt = true;
+            open = true;
+        }
+        if (rows[i].not_stmt == stmt) { sec_le(ls, 6, 1); stmt = !stmt; }   /* DW_LNS_negate_stmt */
         if (rows[i].file != file) { sec_le(ls, 4, 1); sec_uleb(ls, (uint64_t)rows[i].file); file = rows[i].file; }
+        if (rows[i].prologue_end) sec_le(ls, 10, 1);            /* DW_LNS_set_prologue_end */
         int64_t dl = rows[i].line - line;
         uint64_t da = rows[i].addr - addr;
         if (dl < -5 || dl > 8) { sec_le(ls, 3, 1); sec_sleb(ls, dl); dl = 0; }
@@ -878,19 +1253,24 @@ static void build_debug(Code *t, uint32_t text_size, const char *comp_dir, const
         addr = rows[i].addr;
         line = rows[i].line;
     }
-    if (text_size > addr) { sec_le(ls, 2, 1); sec_uleb(ls, text_size - addr); }
-    sec_le(ls, 0, 1); sec_uleb(ls, 1); sec_le(ls, 1, 1);     /* DW_LNE_end_sequence */
+    if (open) {
+        if (text_size > addr) { sec_le(ls, 2, 1); sec_uleb(ls, text_size - addr); }
+        sec_le(ls, 0, 1); sec_uleb(ls, 1); sec_le(ls, 1, 1);     /* DW_LNE_end_sequence */
+    }
     sec_patch32(ls, 0, (uint32_t)(g_obj->secs[ls].size - 4));
 
-    /* .debug_abbrev: the unit and its functions. */
+    /* .debug_abbrev: the unit and its functions, and with -g its variables
+     * and types. */
+    bool vars = g_ndtype > 1 || g_ndfunc > 0 || g_ndglobal > 0;
     int as = obj_section(g_obj, ".debug_abbrev", SHT_PROGBITS, 0, 1);
     static const unsigned char abbrev[] = {
         1, 0x11, 1,  0x10, 0x06,  0x11, 0x01,  0x12, 0x01,  0x03, 0x08,  0x1b, 0x08,  0x25, 0x08,
         0x13, 0x05,  0, 0,
         2, 0x2e, 0,  0x03, 0x08,  0x3f, 0x0c,  0x11, 0x01,  0x12, 0x01,  0, 0,
-        0,
     };
     obj_put(g_obj, as, abbrev, sizeof abbrev);
+    if (vars) put_abbrevs(as);
+    sec_le(as, 0, 1);
 
     /* .debug_info, version 3. */
     int is = obj_section(g_obj, ".debug_info", SHT_PROGBITS, 0, 1);
@@ -905,18 +1285,62 @@ static void build_debug(Code *t, uint32_t text_size, const char *comp_dir, const
     sec_str(is, g_nfiles > 1 && g_files[1] ? g_files[1] : "");
     sec_str(is, comp_dir ? comp_dir : "");
     sec_str(is, producer);
-    sec_le(is, 0x8001, 2);      /* DW_LANG_Mips_Assembler, as `as` marks it */
+    /* DW_LANG_C99 with variables, so a debugger's expressions are C's;
+     * else DW_LANG_Mips_Assembler, as `as` marks it. */
+    sec_le(is, vars ? 0x0c : 0x8001, 2);
+    for (int i = 1; i < g_ndtype; i++) write_type(is, i);
+    for (int i = 0; i < g_ndglobal; i++) {
+        DbgGlobal *g = &g_dglobals[i];
+        if (!g->type || !g_syms[g->sym].sec) continue;
+        sec_uleb(is, AB_GLOBAL);
+        sec_str(is, g->name);
+        sec_uleb(is, (uint64_t)g->file);
+        sec_uleb(is, (uint64_t)g->line);
+        sec_typeref(is, g->type);
+        sec_le(is, 1, 1);
+        sec_le(is, 9, 1);
+        sec_le(is, 0x03, 1);                                /* DW_OP_addr */
+        uint64_t at = g_obj->secs[is].size;
+        sec_le(is, 0, 8);
+        int64_t add = 0;
+        int target = reloc_target(g->sym, &add);
+        obj_reloc(g_obj, is, at, R_X86_64_64, target, add);
+    }
+    int *fn_of = xcalloc((size_t)g_nsym + 1, sizeof(int));     /* symbol -> function + 1 */
+    for (int i = 0; i < g_ndfunc; i++) fn_of[g_dfuncs[i].sym] = i + 1;
+    Kids scopes = kids_build(g_ndscope, g_ndscope, scope_owner);
+    Kids vlist = kids_build(g_ndvar, g_ndscope, var_owner);
     for (int i = 0; i < t->nev; i++) {
         AsmEv *e = &t->ev[i];
         if (e->kind != EV_FUNC) continue;
         AsmSym *s = &g_syms[e->sym];
-        sec_uleb(is, 2);
-        sec_str(is, s->name);
+        DbgFunc *f = fn_of[e->sym] ? &g_dfuncs[fn_of[e->sym] - 1] : NULL;
+        bool kids = f && scope_has_kids(f->scope, &scopes, &vlist);
+        sec_uleb(is, !f ? 2 : (f->ret ? AB_FUNC_RET : AB_FUNC) + (kids ? 0 : NO_KIDS));
+        sec_str(is, f ? f->name : s->name);
         sec_le(is, s->global ? 1 : 0, 1);
         sec_text_addr(is, s->off);
         sec_text_addr(is, s->off + s->size);
+        if (!f) continue;
+        sec_le(is, 1, 1); sec_le(is, 0x9c, 1);              /* DW_OP_call_frame_cfa */
+        sec_uleb(is, (uint64_t)f->file);
+        sec_uleb(is, (uint64_t)f->line);
+        if (f->ret) sec_typeref(is, f->ret);
+        if (!kids) continue;
+        write_scope(is, f->scope, &scopes, &vlist);
+        sec_le(is, 0, 1);
     }
+    free(fn_of);
+    free(scopes.first); free(scopes.next);
+    free(vlist.first); free(vlist.next);
     sec_le(is, 0, 1);
+    for (int i = 0; i < g_ntref; i++)
+        sec_patch32(is, g_trefs[i].at, g_dtypes[g_trefs[i].type].die);
+    free(g_trefs); g_trefs = NULL; g_ntref = g_captref = 0;
+    if (g_gdb_script_len) {
+        int gs = obj_section(g_obj, ".debug_gdb_scripts", SHT_PROGBITS, 0, 1);
+        obj_put(g_obj, gs, g_gdb_script, g_gdb_script_len);
+    }
     sec_patch32(is, 0, (uint32_t)(g_obj->secs[is].size - 4));
 
     /* .debug_aranges: the one range. */
@@ -1037,5 +1461,6 @@ void asm_free(void) {
     for (int i = 0; i < g_nfiles; i++) free(g_files[i]);
     free(g_files); g_files = NULL; g_nfiles = 0;
     free(g_drefs); g_drefs = NULL; g_ndref = g_capdref = 0;
+    dbg_free();
     g_obj = NULL;
 }

@@ -54,6 +54,8 @@ static void print_usage(FILE *f) {
           "                         as if typed\n"
           "  -c                     with --native, write an object file (.o) to link\n"
           "                         with cc instead\n"
+          "  -g                     with --native, describe variables and types for a\n"
+          "                         debugger, keeping every local in memory\n"
           "  -I <dir>               with --native, search <dir> for the headers that\n"
           "                         extern declarations name, after the sources'\n"
           "                         directories\n"
@@ -229,7 +231,8 @@ int main(int argc, char **argv) {
         Obj obj;
         obj_init(&obj);
         x86gen_emit(prog, &obj, &mono, &arena, &intern_table, &symtab,
-                    (const char *const *)ca.include_dirs, ca.include_dir_count, backtraces);
+                    (const char *const *)ca.include_dirs, ca.include_dir_count, backtraces,
+                    ca.debug_info);
         if (diag_error_count() == 0 && ca.compile_only) {
             FILE *out = fopen(output_path, "wb");
             if (!out) diag_fatal_simple("cannot open output '%s'", output_path);

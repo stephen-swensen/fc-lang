@@ -1,0 +1,64 @@
+// The pretty-printers show values as the interactive session does.
+struct point =
+    x: i32
+    y: i32
+
+union shape =
+    | circle(f64)
+    | rect(point)
+    | empty
+
+enum level of i8 =
+    | low = -2
+    | mid = 0
+    | high = 3
+
+struct status of u8 =
+    delta: i8 at 0..3
+    ready: bool at 3
+    mode: u8 at 4..6
+
+struct packet =
+    id: u8[4]
+    kind: i8
+
+struct node =
+    value: i32
+    next: node*?
+
+let limit = 42
+
+let parse = (n: i32) ->
+    if n > 0 then ok(n * 2) else err(i32, 7)
+
+let twice = (k: i32) -> k * 2
+
+let main = (args: str[]) ->
+    let name = "tab\there \"quoted\"\n"
+    let empty_str = ""
+    let p = point { x = 3, y = 4 }
+    let s = shape.rect(p)
+    let c = shape.circle(1.5)
+    let e = shape.empty
+    let lv = level.low
+    let o = some(5)
+    let n = none(i32)
+    let nested = some(some("deep"))
+    let good = parse(4)
+    let bad = parse(-1)
+    let st = status { ready = true, mode = 2u8, delta = -3i8 }
+    let mut pk = default(packet)
+    pk.id[1] = 200u8
+    pk.kind = -5i8
+    let pair = {7, true}
+    let nums = i32[] { 1, 2, 3 }
+    let pts = point[] { point { x = 1, y = 2 } }
+    let words = (const str)[] { "a", "bc" }
+    let mut leaf = node { value = 2, next = none(node*) }
+    let head = node { value = 1, next = some(&leaf) }
+    let cs = c"from C"
+    let f = twice
+    let ratio = 0.25
+    let big = 300u16
+    let done = true
+    limit - 42

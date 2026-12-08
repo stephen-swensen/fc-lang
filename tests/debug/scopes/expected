@@ -1,0 +1,35 @@
+Breakpoint 1: file main.fc, line 20.
+
+Breakpoint 1, main (args={...}) at main.fc:20
+20	    let x = x + 10
+x = 1
+21	    let t = total(i32[] { 3, 4 })
+x = 11
+x = 1
+Breakpoint 2: file main.fc, line 8.
+
+Breakpoint 2, total (xs={...}) at main.fc:8
+8	        sum = sum + doubled
+doubled = 6
+x = 3
+sum = 0
+xs = {3, 4}
+Breakpoint 3: file main.fc, line 15.
+
+Breakpoint 3, describe (n=some(11)) at main.fc:15
+15	        w
+w = 12
+v = 11
+Breakpoint 4: file main.fc, line 25.
+
+Breakpoint 4, main (args={...}) at main.fc:25
+25	        assert(sq >= 0)
+sq = 0
+i = 0
+d = 12
+t = 14
+x = 11
+x = 1
+
+Breakpoint 4, main (args={...}) at main.fc:25
+25	        assert(sq >= 0)

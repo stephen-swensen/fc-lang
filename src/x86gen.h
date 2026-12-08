@@ -15,10 +15,14 @@
  * headers extern declarations name, after the sources' directories and before
  * the C compiler's own (CPATH and C_INCLUDE_PATH, then the system's). With
  * `backtraces` (--backtraces), a failure prints the FC call stack before it
- * aborts. */
+ * aborts. With `debug` (-g), the object also describes each function's
+ * parameters and locals, the globals and their types in DWARF, keeps every
+ * local in its frame slot so a debugger can read and set it, and carries the
+ * gdb pretty-printers for FC's values. */
 void x86gen_emit(Program *prog, Obj *obj, MonoTable *mono,
                  Arena *arena, InternTable *intern, SymbolTable *symtab,
-                 const char *const *include_dirs, int ninclude_dirs, bool backtraces);
+                 const char *const *include_dirs, int ninclude_dirs, bool backtraces,
+                 bool debug);
 
 /* ---- Interactive sessions (fcc --interactive) ----
  *

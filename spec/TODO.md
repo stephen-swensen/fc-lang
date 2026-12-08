@@ -313,6 +313,28 @@ lexer.
 
 ---
 
+## Debugging (`fcc --native -g`): follow-ups
+
+Built 2026-12-07 (spec §Native backend, *Debugging*; design in `docs/ARCHITECTURE.md` →
+"Native backend"). Open items, none blocking:
+
+- **Watch expressions are C's.** gdb evaluates `xs[2]` on a slice as C would on a
+  struct (an error); it takes `xs.ptr[2]`. gdb's Python can add convenience functions
+  (`$at(xs, 2)`) but not FC syntax; an FC expression evaluator would be the debugger's
+  own work, as Rust's and Zig's are in lldb/gdb.
+- **Other debuggers and hosts.** The DWARF is plain (v3, C language), so lldb reads the
+  types and scopes, but the pretty-printers are gdb's Python. macOS and Windows have no
+  native backend; there, debugging means the C build (`cc -g`), which steps the emitted
+  C. `#line` directives in the emitted C would make it step FC lines instead: discussed,
+  not built.
+- **The VS Code restart button** reruns the last build; F5 rebuilds. A debug adapter
+  of the extension's own (wrapping cpptools') could rebuild on restart.
+- **Optimized `-g`.** `-g` keeps locals in memory; describing register-allocated locals
+  (location lists over the ranges where a register holds them) would let `-g` cost
+  nothing.
+
+---
+
 ## Interactive session (`fcc --interactive`): follow-ups
 
 Built 2026-11-03 (spec §Interactive sessions; design in `docs/ARCHITECTURE.md` →

@@ -21,8 +21,8 @@ This is disclosed up front because FC is also intended as a demonstration of wha
 - **Expressions everywhere** — `if`, `match`, and `loop` produce values; `match` is exhaustive
 - **Defined behavior by default** — bounds checks, wrapping signed overflow, masked shifts, left-to-right evaluation, with `unguarded`/`checked` to opt out or in per region
 - **Real C interop** — `extern` functions, structs, unions, and constants bound to actual headers, plus variadics and opaque handles
-- **Fast development loop** — `fcc --native` compiles straight to x86-64 machine code and links the executable itself, in a fraction of a second (Linux x86-64), with `fcc --interactive` sessions built on it
-- **Batteries and tooling** — nine stdlib modules, an in-process language server (`fcc --lsp`) with a VSCode extension that is fairly robust on Linux, and opt-in FC-level backtraces
+- **Fast development loop** — `fcc --native` compiles straight to x86-64 machine code and links the executable itself, in a fraction of a second (Linux x86-64), with `fcc --interactive` sessions built on it, and with `-g` source-level debugging in gdb and VS Code
+- **Batteries and tooling** — nine stdlib modules, an in-process language server (`fcc --lsp`) with a VSCode extension that is fairly robust on Linux and debugs programs on it, and opt-in FC-level backtraces
 
 See [FEATURES.md](FEATURES.md) for the complete inventory.
 
@@ -154,10 +154,21 @@ The `1.0.0-rc.9` prefix is hand-maintained in the `VERSION` file at the repo roo
 ./run.sh main.fc lib.fc                 # compile multiple files together
 ```
 
+## Debugging
+
+On Linux x86-64, `fcc --native -g` builds a program for a debugger. gdb then shows FC source lines, FC names for functions and variables, each variable in its scope, and values as FC writes them (`"text"`, `{1, 2, 3}`, `some(5)`, `shape.circle(1.5)`):
+
+```sh
+fcc --native -g main.fc stdlib/*.fc -o app
+gdb -iex 'add-auto-load-safe-path .' ./app
+```
+
+The `add-auto-load-safe-path` lets gdb load the pretty-printers the program carries (or put it in `~/.gdbinit`). In VS Code, F5 on an FC file builds it this way and debugs it with gdb, through the C/C++ extension: see [editors/vscode/README.md](editors/vscode/README.md).
+
 ## Testing
 
 ```sh
-make check                          # quick: source checks, the suite with gcc and --native, the language server and session tests
+make check                          # quick: source checks, the suite with gcc and --native, the debugger, language server and session tests
 make check-full                     # what CI runs: adds clang and 16-bit slice lengths
 make test-gcc                       # the suite with gcc only (also test-clang)
 make test-gcc FILTER=closures       # only tests whose category/name matches a pattern

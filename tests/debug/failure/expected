@@ -1,0 +1,12 @@
+main.fc:4: slice index out of range: index=6 len=3
+
+Program received signal SIGABRT, Aborted.
+#N  pick (xs={...}, at=3) at main.fc:4
+4	    xs[i]
+xs = {1, 2, 3}
+at = 3
+i = 6
+#N  main (args={...}) at main.fc:9
+9	    let second = pick(xs, first)
+first = 3
+xs = {1, 2, 3}

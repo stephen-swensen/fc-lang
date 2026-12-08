@@ -1,0 +1,18 @@
+// Breakpoints on functions, stepping in and out, a tail call into a closure,
+// the value a function returns, and generic instances, which share their
+// template's name.
+let first = (xs: 'a[]) -> xs[0]
+
+let apply = (f: (i32) -> i32, v: i32) -> f(v)
+
+let square = (n: i32) ->
+    let r = n * n
+    r
+
+let main = (args: str[]) ->
+    let a = first(i32[] { 4, 5 })
+    let b = first((const str)[] { "x", "y" })
+    let base = 20
+    let c = apply((k: i32) -> k + base, 1)
+    let d = square(c)
+    d - 441 + a - 4

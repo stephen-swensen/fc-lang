@@ -1,0 +1,26 @@
+// Each binding is visible from its statement to the end of its block; a
+// shadowing binding hides the one it shadows; a match arm's and a for
+// loop's bindings are gone after them.
+let total = (xs: i32[]) ->
+    let mut sum = 0
+    for x in xs do
+        let doubled = x * 2
+        sum = sum + doubled
+    sum
+
+let describe = (n: i32?) ->
+    match n with
+    | some(v) ->
+        let w = v + 1
+        w
+    | none -> 0
+
+let main = (args: str[]) ->
+    let x = 1
+    let x = x + 10
+    let t = total(i32[] { 3, 4 })
+    let d = describe(some(x))
+    for i in 0..2 do
+        let sq = i * i
+        assert(sq >= 0)
+    x + t + d - 37

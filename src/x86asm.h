@@ -131,6 +131,12 @@ void x_func(Code *c, int sym);
 void x_func_end(Code *c, int sym);
 /* The source line of the following code (DWARF line table). */
 void x_loc(Code *c, int file, int line);
+/* The source line of a function's prologue, which is not a statement: a
+ * debugger stepping into the function goes on to the body. */
+void x_loc_prologue(Code *c, int file, int line);
+/* Mark c's first source line as where the function's prologue ends, for a
+ * debugger's breakpoint on the function. */
+void x_prologue_end(Code *c);
 void asm_file(int file, const char *path);
 
 /* Unwind information for the standard frame. */
@@ -161,6 +167,42 @@ void d_addr(int sec, int sym, int64_t addend);
 /* The same, into zero bytes already written at `off`. */
 void d_addr_at(int sec, int64_t off, int sym, int64_t addend);
 int64_t d_size(int sec);
+
+/* ---- Variables and types (-g) ----
+ * What a debugger reads variables through, written into .debug_info by
+ * asm_finish: types; each function's parameters and locals, in lexical
+ * scopes nested as the bindings are; and globals. Types are ids in one space,
+ * 0 meaning none (void); a struct's members may refer to the struct itself
+ * through a pointer, so its members are added after it. Scopes are ids too,
+ * each between two labels in the function's code. */
+enum { DBG_ATE_BOOLEAN = 2, DBG_ATE_FLOAT = 4, DBG_ATE_SIGNED = 5, DBG_ATE_UNSIGNED = 7,
+       DBG_ATE_UNSIGNED_CHAR = 8 };
+int dbg_base(const char *name, int64_t size, int encoding);
+int dbg_pointer(int target);
+int dbg_typedef(const char *name, int target);
+int dbg_array(int elem, int64_t count);
+/* A struct, or with is_union a C union; name NULL for an anonymous one. */
+int dbg_struct(const char *name, int64_t size, bool is_union);
+/* A member at byte `off`, or with bit_size > 0 a bit field at bit `off`. */
+void dbg_member(int st, const char *name, int type, int64_t off, int bit_size);
+/* An enumeration over the integer type `base`; name NULL for an anonymous one. */
+int dbg_enum(const char *name, int64_t size, int base);
+void dbg_enumerator(int en, const char *name, int64_t value);
+
+/* A function's description, for the function symbol `sym`: its name, the
+ * type it returns (0: none) and where it is defined (a file id of asm_file).
+ * Returns its outermost scope. */
+int dbg_function(int sym, const char *name, int ret, int file, int line);
+/* A scope inside `parent` from the label `lo`, and where it ends. */
+int dbg_scope(int parent, int lo);
+void dbg_scope_end(int scope, int hi);
+/* A parameter or local at `off` from %rbp. */
+void dbg_variable(int scope, const char *name, int type, int32_t off, int file, int line,
+                  bool param);
+/* A global at the symbol `sym`. */
+void dbg_global(int sym, const char *name, int type, int file, int line);
+/* A Python script gdb loads with the program (.debug_gdb_scripts). */
+void dbg_gdb_script(const char *name, const char *text);
 
 /* ---- The object ---- */
 

@@ -1,0 +1,49 @@
+Breakpoint 1: first. (2 locations)
+
+Breakpoint 1.1, first (xs={...}) at main.fc:4
+4	let first = (xs: 'a[]) -> xs[0]
+#N  first (xs={...}) at main.fc:4
+#N  main (args={...}) at main.fc:13
+#N  main ()
+xs = {4, 5}
+main (args={...}) at main.fc:13
+13	    let a = first(i32[] { 4, 5 })
+Value returned is $1 = 4
+
+Breakpoint 1.2, first (xs={...}) at main.fc:4
+4	let first = (xs: 'a[]) -> xs[0]
+xs = {"x", "y"}
+main (args={...}) at main.fc:14
+14	    let b = first((const str)[] { "x", "y" })
+Value returned is $2 = "x"
+Breakpoint 2: main.fc:16. (2 locations)
+
+Breakpoint 2.1, main (args={...}) at main.fc:16
+16	    let c = apply((k: i32) -> k + base, 1)
+apply (f=<fun <lambda>>, v=1) at main.fc:6
+6	let apply = (f: (i32) -> i32, v: i32) -> f(v)
+
+Breakpoint 2.2, <lambda> (k=1, base=20) at main.fc:16
+16	    let c = apply((k: i32) -> k + base, 1)
+k = 1
+base = 20
+#N  <lambda> (k=1, base=20) at main.fc:16
+#N  main (args={...}) at main.fc:16
+#N  main ()
+main (args={...}) at main.fc:17
+17	    let d = square(c)
+c = 21
+base = 20
+b = "x"
+a = 4
+Breakpoint 3: file main.fc, line 9.
+
+Breakpoint 3, square (n=21) at main.fc:9
+9	    let r = n * n
+n = 21
+10	    r
+r = 441
+main (args={...}) at main.fc:17
+17	    let d = square(c)
+Value returned is $3 = 441
+[Inferior 1 (process N) exited normally]

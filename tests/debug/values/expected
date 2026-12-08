@@ -1,0 +1,49 @@
+Breakpoint 1: file main.fc, line 64.
+
+Breakpoint 1, main (args={...}) at main.fc:64
+64	    limit - 42
+done = true
+big = 300
+ratio = 0.25
+f = <fun twice>
+cs = "from C"
+head = {value = 1, next = some(0x…)}
+leaf = {value = 2, next = none}
+words = {"a", "bc"}
+pts = {{x = 1, y = 2}}
+nums = {1, 2, 3}
+pair = {e0 = 7, e1 = true}
+pk = {id = {0, 200, 0, 0}, kind = -5}
+st = {delta = -3, ready = true, mode = 2}
+bad = err(7)
+good = ok(8)
+nested = some(some("deep"))
+n = none
+o = some(5)
+lv = level.low
+e = shape.empty
+c = shape.circle(1.5)
+s = shape.rect({x = 3, y = 4})
+p = {x = 3, y = 4}
+empty_str = ""
+name = "tab\there \"quoted\"\n"
+$1 = 42
+$2 = 7
+$3 = 2
+$4 = some(0x…)
+$5 = {value = 2, next = none}
+$6 = level.low
+$7 = 16
+type = (const str)[]
+type = struct shape {
+    enum {circle, rect, empty} tag;
+    union {
+        f64 circle;
+        point rect;
+    } payload;
+}
+$8 = 3
+type = struct i32? {
+    i32 value;
+    bool is_some;
+}

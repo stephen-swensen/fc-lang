@@ -399,6 +399,8 @@ bool args_parse(const ExpandedArgs *e, CompileArgs *out) {
             else DA_APPEND(out->include_dirs, out->include_dir_count, out->include_dir_cap, dir);
         } else if (strcmp(a, "-c") == 0) {
             out->compile_only = true;
+        } else if (strcmp(a, "-g") == 0) {
+            out->debug_info = true;
         } else if (strcmp(a, "-o") == 0) {
             i++;
             const char *val = e->tokens[i];
@@ -469,6 +471,15 @@ bool args_parse(const ExpandedArgs *e, CompileArgs *out) {
     if (out->interactive && (out->compile_only || out->output)) {
         out->error = str_sprintf("%s does not apply to --interactive, which writes no file",
                                  out->compile_only ? "-c" : "-o");
+        return false;
+    }
+    if (out->debug_info && out->interactive) {
+        out->error = str_sprintf("-g does not apply to --interactive");
+        return false;
+    }
+    if (out->debug_info && !out->native) {
+        out->error = str_sprintf("-g applies only to --native (without it, fcc writes C: "
+                                 "pass -g to the C compiler)");
         return false;
     }
     if (out->compile_only && !out->native) {

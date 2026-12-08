@@ -1,0 +1,10 @@
+// A failure stops in the frame that failed, with its locals in place.
+let pick = (xs: i32[], at: i32) ->
+    let i = at * 2
+    xs[i]
+
+let main = (args: str[]) ->
+    let xs = i32[] { 1, 2, 3 }
+    let first = pick(xs, 1)
+    let second = pick(xs, first)
+    second

@@ -7,6 +7,10 @@ const docs = [];
 const commands = {};
 const terminals = [];
 const changeListeners = [];
+const debugProviders = {};
+const sessions = [];
+const outputs = [];
+let extensions = {};
 let editor = null, folder = undefined;
 class Position { constructor(l,c){ this.line=l; this.character=c; } }
 class Range {
@@ -30,6 +34,13 @@ function createTerminal(options){
   terminals.push(t);
   return t;
 }
+// An output channel records what it is given.
+function createOutputChannel(name){
+  const o = { name, text: "", shown: 0, appendLine(t){ this.text += t + "\n"; },
+              append(t){ this.text += t; }, show(){ this.shown++; } };
+  outputs.push(o);
+  return o;
+}
 class MarkdownString { constructor(v){ this.value=v; } }
 class Hover { constructor(md, r){ this.md=md; this.r=r; } }
 class EventEmitter { constructor(){ this.event=()=>{}; } fire(){} dispose(){} }
@@ -37,6 +48,8 @@ module.exports = {
   _errors: errors, _providers: providers, _setConfig: (c)=>{ config=c; }, _docs: docs,
   _commands: commands, _terminals: terminals, _changeListeners: changeListeners,
   _setEditor: (e)=>{ editor=e; }, _setFolder: (f)=>{ folder=f; },
+  _debugProviders: debugProviders, _sessions: sessions, _outputs: outputs,
+  _setExtensions: (x)=>{ extensions=x; },
   Range, Position, Selection, MarkdownString, Hover, EventEmitter,
   Location: class {}, CompletionItem: class { constructor(l){ this.label=l; } },
   CodeLens: class {}, InlayHint: class {}, InlayHintKind: { Type: 1 },
@@ -45,8 +58,13 @@ module.exports = {
   window: {
     showErrorMessage: (m)=>{ errors.push(m); },
     get activeTextEditor(){ return editor; },
-    createTerminal, onDidCloseTerminal: ()=>({}),
+    createTerminal, onDidCloseTerminal: ()=>({}), createOutputChannel,
   },
+  debug: {
+    registerDebugConfigurationProvider: (type, p)=>{ debugProviders[type]=p; return {}; },
+    startDebugging: (f, config)=>{ sessions.push({ folder: f, config }); return Promise.resolve(true); },
+  },
+  extensions: { getExtension: (id)=>extensions[id] },
   commands: { registerCommand: (id, f)=>{ commands[id]=f; return {}; } },
   workspace: {
     getConfiguration: ()=>({ get: (k)=>config[k] }),

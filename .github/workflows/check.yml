@@ -1,8 +1,9 @@
 # On every push and pull request: on Linux, build fcc and run `make check-full`
-# (the compiler suite under gcc and clang, --len-repr 16, the native backend,
-# the language-server and interactive-session tests, and the consistency
-# checks) and the VSCode extension smoke test; on Windows, build fcc under
-# MSYS2 UCRT64 and run the language tour and the compiler suite under gcc; on
+# (the compiler suite under gcc and clang, --len-repr 16, the native backend
+# and its debug information under gdb, the language-server and
+# interactive-session tests, and the consistency checks) and the VSCode
+# extension smoke test; on Windows, build fcc under MSYS2 UCRT64 and run the
+# language tour and the compiler suite under gcc; on
 # macOS (Apple Silicon), build fcc and run the language tour, the compiler suite
 # under Apple's clang, and the language-server tests. The language-server tests
 # skip Windows: there the server analyses each document alone
@@ -19,6 +20,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # For the debugger tests (make test-debug).
+      - name: Install gdb
+        run: sudo apt-get update && sudo apt-get install -y gdb
       - name: Build
         run: make
       - name: Check

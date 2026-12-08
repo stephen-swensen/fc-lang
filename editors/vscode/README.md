@@ -1,8 +1,8 @@
 # FC Language — VSCode extension
 
 Editor support for the [FC](../../README.md) language, backed by the compiler's
-built-in language server (`fcc --lsp`) and interactive session
-(`fcc --interactive`).
+built-in language server (`fcc --lsp`), interactive session
+(`fcc --interactive`) and native backend (`fcc --native -g`, for debugging).
 
 ## Features
 
@@ -56,6 +56,10 @@ built-in language server (`fcc --lsp`) and interactive session
   not only the first. A `#!/usr/bin/env -S fcc --interactive` first line is a
   comment, so a script can be made executable.
 
+- **Debugging** — **F5** builds the FC file with `fcc --native -g` and debugs
+  it with gdb: breakpoints in `.fc` files, stepping, and FC variables shown as
+  FC writes them. See [Debugging](#debugging) below.
+
 By default the server merges the installed standard library and the open file's
 sibling `.fc` files into every analysis, so `import ... from std::...` resolves.
 Diagnostics are shown for every file in that analysis, open or not, except the
@@ -81,6 +85,45 @@ lib/*.fc
 stdlib/io.fc        # opt into just the stdlib modules you use
 --flag debug
 ```
+
+## Debugging
+
+**F5** on an FC file builds it with `fcc --native -g` and the standard library,
+then runs it under gdb through Microsoft's C/C++ extension
+(`ms-vscode.cpptools`), which must be installed, as must gdb. Breakpoints go in
+`.fc` files, stepping follows FC lines (through tail calls too), the call stack
+names FC functions, and the Variables pane shows each function's parameters
+and the locals in scope, by their FC names, with values as FC writes them:
+`"text"`, `some(5)`, `err(7)`, `shape.circle(1.5)`, `color.green`, and slices
+that expand into their elements. The build's output and errors go to the *FC
+Debug* output panel. Watch expressions are C's, over FC's representation: a
+slice is `{ ptr, len }` (so `xs.ptr[2]`), a union `{ tag, payload }` (so
+`s.payload.rect.x`); the FC language spec's §Native backend lists them all.
+Debugging needs Linux x86-64, as `--native` does.
+
+For a program of several files, or one that needs options, add a
+configuration to `.vscode/launch.json` (*Add Configuration…* → *FC: Debug a
+program*):
+
+```json
+{
+  "type": "fc",
+  "request": "launch",
+  "name": "Debug app",
+  "program": "${workspaceFolder}/src/main.fc",
+  "inputs": ["@${workspaceFolder}/app.rsp"],
+  "fccArgs": ["--flag", "debug", "-l", "SDL2"],
+  "args": ["--level", "2"]
+}
+```
+
+`program` is the file with `main`; `inputs` are more fcc inputs (`.fc` files,
+`@` response files, libraries; relative to the program's directory); `fccArgs`
+more options. Set `"stdlib": false` when the inputs list the standard library
+themselves (it is otherwise found in `fc.stdlibPath`, else where
+`fcc --interactive` finds it). `cwd`, `env`, `stopAtEntry`, `output` (where the
+executable goes; a temporary directory by default) and `gdb` are as their
+names say. F5 rebuilds; the debug toolbar's restart reruns the last build.
 
 ## Install
 

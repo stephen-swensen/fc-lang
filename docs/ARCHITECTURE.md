@@ -86,7 +86,8 @@ step 8 only when pass2 reported nothing, as here; see
 | `monomorph.c/h` | The instance table (`mono_register`), transitive discovery, and the finalize step that resolves instance type names. |
 | `codegen.c/h` | The C emitter. |
 | `x86gen.c/h` | The native x86-64 emitter (`--native`): machine code for Linux, linked against the C library. See [Native backend](#native-backend). |
-| `x86asm.c/h` | The native backend's assembler without text: the instruction encoder, code buffers with labels and relaxed branches, the layout of `.text`, and the object's `.eh_frame` and DWARF line table. |
+| `x86asm.c/h` | The native backend's assembler without text: the instruction encoder, code buffers with labels and relaxed branches, the layout of `.text`, and the object's `.eh_frame` and DWARF: the line table, and under `-g` the variables, scopes and types the emitter records. |
+| `gdb_printers.py` | The gdb pretty-printers a `-g` program carries. The build turns it into `gdb_printers.h` (a byte array in the build directory) for `x86gen.c`. |
 | `elfobj.c/h` | ELF64 relocatable objects in memory: sections, symbols and relocations, the writer, and the reader that merges an object the C compiler made (the header shim, and the linker's objects and archive members), resolving symbols as a linker does. |
 | `elflink.c/h` | The native backend's linker: the object, the command line's objects, archives and shared libraries, then libm and libc, become a position-independent executable for glibc. See [Native backend](#native-backend). |
 | `diag.c/h` | Error reporting. In server mode it reports to a sink and turns a fatal error into a `longjmp`. |
@@ -344,6 +345,29 @@ in the object, and references to labels in `.text`, are resolved in place;
 everything else (data, the C library, the GOT) becomes a relocation, as `as`
 would make it. The object carries `.eh_frame` for the standard frame and a
 DWARF line table, so debuggers step FC source and unwind through FC frames.
+
+Under `-g` the object also describes the program's variables and types
+(`dbg_*` in `x86asm.h`), and the code changes in two ways that keep every
+local where the description says it is: no local is given a register
+(`assign_registers` assigns none), and a failure path is emitted in line,
+jumped over, instead of in the function's cold tail, so it lies within the
+scopes of the code around it. Each binding (`let`, a pattern's, a `for`
+variable) opens a lexical block at the code after its store, which ends with
+the block it was bound in (`gen_stmts`, a match arm, a `for` body), so blocks
+nest as bindings do and a shadowing binding is the innermost; a variable's
+location is its frame slot, from the frame base, the CFA. Types are described
+as the backend lays them out (`dbg_type_of`, memoized by a key of their
+layout), each named as FC spells it, behind a typedef of the same name, so
+gdb shows `point` rather than `struct point`. Rows of the line table change
+too: a function's prologue is a row of its definition's line that is not a
+statement, its body's first row is marked as where the prologue ends, and
+code with no FC source (the C entry, wrappers, helpers) ends the row
+sequence, so a debugger stepping in goes past the prologue, through a tail
+call too, and steps over the rest. gdb would ignore a row of line 0 inside a
+sequence. The object carries `gdb_printers.py` in `.debug_gdb_scripts`,
+which shows values by those names. Without `-g` the object is what it was,
+byte for byte. `make test-debug` runs programs under gdb
+(`tests/run_debug_tests.sh`).
 
 Values: an integer, bool, enum, pointer or null-sentinel option is in `%rax`,
 sign- or zero-extended to 64 bits by its type; a float is in `%xmm0`; every
