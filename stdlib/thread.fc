@@ -49,7 +49,7 @@ namespace std::
 module thread =
     // A thread spawn started; join waits for it to finish.
     struct handle =
-        id: usize       // the pthread_t, or the Win32 thread HANDLE
+        id: usize       // the pthread_t (an integer, or a pointer on macOS) or the Win32 thread HANDLE
 
     // A mutual-exclusion lock. The zero value is unlocked. The storage is
     // sized for the largest platform lock FC targets (macOS's 64 bytes,
@@ -98,8 +98,13 @@ module thread =
 #else
     private module p from "pthread.h" =
         extern pthread_create: (any*, any*, (any*) -> any*, any*) -> void! from status
+#if os == "macos"
+        extern pthread_join: (any*, any*) -> void! from status
+        extern pthread_detach: (any*) -> void! from status
+#else
         extern pthread_join: (usize, any*) -> void! from status
         extern pthread_detach: (usize) -> void! from status
+#end
         extern pthread_mutex_lock: (any*) -> void! from status
         extern pthread_mutex_trylock: (any*) -> void! from status
         extern pthread_mutex_unlock: (any*) -> void! from status
@@ -126,6 +131,10 @@ module thread =
         extern EBUSY as ebusy: i32
 
 #if os == "macos"
+    // The pthread_t a handle holds, as pthread_join and pthread_detach take
+    // it: a pointer on macOS, an integer elsewhere.
+    private let pthread_id = (t: handle) -> (any*) t.id
+
     // Claims the setup of an object whose setup word is at state: true when
     // the caller must set the object up and then call set_up_done, false
     // once the object is ready (another thread may have set it up meanwhile).
@@ -150,7 +159,10 @@ module thread =
             pi.pthread_cond_init((any*) c.os_state.ptr, default(any*))!
             set_up_done(&c.setup)
 
+#else
+    private let pthread_id = (t: handle) -> t.id
 #end
+
     // Starts a thread running f(arg).
     // f: ('a) -> void — the thread's work, normally a declared function.
     // arg: 'a — copied for the thread; a pointer must stay valid until join.
@@ -194,7 +206,7 @@ module thread =
         assert(w.wait_for((any*) t.id, w.infinite) == 0u32)
         assert(w.close_handle((any*) t.id) != 0)
 #else
-        p.pthread_join(t.id, default(any*))!
+        p.pthread_join(pthread_id(t), default(any*))!
 #end
 
     // Lets a thread run on unjoined: the system frees what it keeps for the
@@ -204,7 +216,7 @@ module thread =
 #if os == "windows"
         assert(w.close_handle((any*) t.id) != 0)
 #else
-        p.pthread_detach(t.id)!
+        p.pthread_detach(pthread_id(t))!
 #end
 
     // Takes the lock, waiting while another thread holds it. Not reentrant:
