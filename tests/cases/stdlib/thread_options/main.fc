@@ -16,9 +16,13 @@ module os from "pthread.h" =
     extern pthread_getname_np as get_name: (any*, cstr, usize) -> i32
 #end
 
-// 2 MiB, which the thread keeps on its stack.
+// 2 MiB, which the thread keeps on its stack, in chunks whose lengths fit
+// every --len-repr.
+struct chunk =
+    bytes: u8[16384]
+
 struct blob =
-    bytes: u8[2097152]
+    chunks: chunk[128]
 
 struct stack_job =
     seed: i64
@@ -26,10 +30,12 @@ struct stack_job =
 
 let use_stack = (j: stack_job) ->
     let mut b = default(blob)
-    let n = b.bytes.len
-    for i in 0..n do b.bytes[i] = (u8) ((i + j.seed) & 255i64)
+    let n = 2097152i64
+    for i in 0..n do b.chunks[i / 16384i64].bytes[i % 16384i64] = (u8) ((i + j.seed) & 255i64)
     let mut sum = 0i64
-    for i in 0..1000 do sum = sum + (i64) b.bytes[(i * 7919i64 + j.seed) % n]
+    for i in 0..1000 do
+        let k = (i * 7919i64 + j.seed) % n
+        sum = sum + (i64) b.chunks[k / 16384i64].bytes[k % 16384i64]
     *j.out = sum
 
 struct name_job =
