@@ -11,7 +11,10 @@ namespace std::
 // Every fallible call returns a result. Failures with a curated name are
 // reported as members of `error conn` or `error dns`; any other code is the
 // raw platform code passed through. recv_bytes yields ok(0) when the peer
-// closes.
+// closes, and sending on a connection that is closed fails with
+// err(conn.reset). That holds on POSIX too, where such a send would
+// otherwise raise SIGPIPE and end the process: sends pass MSG_NOSIGNAL, and
+// on macOS, which lacks it, each socket is opened with SO_NOSIGPIPE.
 module net =
     // Named connection-level failure conditions. Wrappers map the branchable
     // platform codes (errno on POSIX, WSA codes on Windows) to these;
@@ -56,10 +59,13 @@ module net =
 
     // WSA error values for the conditions the map names — from winsock2.h at
     // C-compile time, never hardcoded. Winsock has no EAGAIN distinct from
-    // EWOULDBLOCK, so both spellings alias WSAEWOULDBLOCK.
+    // EWOULDBLOCK, so both spellings alias WSAEWOULDBLOCK, and its EPIPE (a
+    // send after the sending side was shut down) is WSAESHUTDOWN.
     private module ec from "winsock2.h" =
         extern WSAECONNREFUSED as refused: i32
         extern WSAECONNRESET as reset: i32
+        extern WSAECONNABORTED as aborted: i32
+        extern WSAESHUTDOWN as pipe: i32
         extern WSAETIMEDOUT as timed_out: i32
         extern WSAEHOSTUNREACH as host_unreach: i32
         extern WSAENETUNREACH as net_unreach: i32
@@ -110,6 +116,9 @@ module net =
             sock.wsa_startup(0x202u16, (any*) buf.ptr)
             wsa_initialized = true
         return
+
+    // Winsock raises no signal on a closed connection.
+    private let send_flags = 0
 #else
     private module sock from "sys/socket.h" define "_POSIX_C_SOURCE" "200809L" =
         extern AF_INET as af_inet: i32
@@ -140,6 +149,8 @@ module net =
     private module ec from "errno.h" =
         extern ECONNREFUSED as refused: i32
         extern ECONNRESET as reset: i32
+        extern ECONNABORTED as aborted: i32
+        extern EPIPE as pipe: i32
         extern ETIMEDOUT as timed_out: i32
         extern EHOSTUNREACH as host_unreach: i32
         extern ENETUNREACH as net_unreach: i32
@@ -180,6 +191,21 @@ module net =
 
     private let ensure_init = () ->
         return
+
+    // A send on a closed connection raises SIGPIPE, which ends the process,
+    // unless the send passes MSG_NOSIGNAL or, on macOS, which lacks that
+    // flag, the socket has SO_NOSIGPIPE set.
+#if os == "macos"
+    private module nsp from "sys/socket.h" =
+        extern SO_NOSIGPIPE as so_nosigpipe: i32
+
+    private let send_flags = 0
+#else
+    private module nsp from "sys/socket.h" =
+        extern MSG_NOSIGNAL as msg_nosignal: i32
+
+    private let send_flags = nsp.msg_nosignal
+#end
 #end
 
     // Maps a platform socket error code to its named conn condition; codes
@@ -187,6 +213,8 @@ module net =
     private let map_err = (e: i32) ->
         if e == ec.refused then conn.refused
         else if e == ec.reset then conn.reset
+        else if e == ec.aborted then conn.reset
+        else if e == ec.pipe then conn.reset
         else if e == ec.timed_out then conn.timed_out
         else if e == ec.host_unreach then conn.unreachable
         else if e == ec.net_unreach then conn.unreachable
@@ -201,11 +229,23 @@ module net =
         | ok -> ok
         | err(e) -> err(void, map_err(e))
 
-    // Rebuilds a fd-carrying result with the failure code mapped.
+    // Rebuilds a new socket's result with the failure code mapped. On macOS
+    // the socket also gets SO_NOSIGPIPE (see send_flags); if that fails, the
+    // socket is closed and the failure returned.
     private let map_fd = (r: i32!) ->
         match r with
-        | ok(fd) -> ok(fd)
         | err(e) -> err(i32, map_err(e))
+        | ok(fd) ->
+#if os == "macos"
+            let one = 1
+            match sock.setsockopt(fd, sock.sol_socket, nsp.so_nosigpipe, (const any*) &one, 4) with
+            | ok -> ok(fd)
+            | err(e) ->
+                let _ = u.close(fd)
+                err(i32, map_err(e))
+#else
+            ok(fd)
+#end
 
     // Rebuilds a byte-count result as i64! with the failure code mapped.
     private let map_len = (r: i32!) ->
@@ -341,9 +381,10 @@ module net =
 
     // Send data on a connected socket.
     // data: const u8[] — the bytes to send.
-    // returns: i64! — ok(bytes sent) on success (e.g. err(conn.reset)).
+    // returns: i64! — ok(bytes sent) on success; err(conn.reset) once the
+    //   connection is closed (by the peer, or by shutdown(fd, shut_wr)).
     let send_bytes = (fd: i32, data: const u8[]) ->
-        map_len(sock.send(fd, (const any*) data.ptr, (i32) data.len, 0))
+        map_len(sock.send(fd, (const any*) data.ptr, (i32) data.len, send_flags))
 
     // Receive data from a connected socket.
     // buf: u8[] — destination buffer.
@@ -360,7 +401,7 @@ module net =
     // addr: destination address.
     // returns: i64! — ok(bytes sent) on success.
     let send_to = (fd: i32, data: const u8[], addr: inet.sockaddr_in) ->
-        map_len(sock.sendto(fd, (const any*) data.ptr, (i32) data.len, 0, (const any*) &addr, 16))
+        map_len(sock.sendto(fd, (const any*) data.ptr, (i32) data.len, send_flags, (const any*) &addr, 16))
 
     // Receive a datagram (discards source address).
     // buf: u8[] — destination buffer.

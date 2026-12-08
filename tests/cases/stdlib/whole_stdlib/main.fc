@@ -60,11 +60,13 @@ let main = (args: str[]) ->
     net.close(s)!
     assert(net.resolve("127.0.0.1")! == net.host_to_net32(net.inaddr_loopback))
 
-    // thread: the processor count, a spawned thread, and a lock.
+    // thread: the processor count, spawned threads, and a lock.
     assert(thread.cpu_count() >= 1)
     let mut n = 0i64
     thread.join(thread.spawn(add_one, &n)!)
-    assert(n == 1i64)
+    let opts = thread.options { stack_size = 1048576i64, name = "whole" }
+    thread.join(thread.spawn_with_options(opts, add_one, &n)!)
+    assert(n == 2i64)
     let mut m = default(thread.mutex)
     thread.lock(&m)
     thread.unlock(&m)

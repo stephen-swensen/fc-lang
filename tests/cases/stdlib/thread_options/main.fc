@@ -1,0 +1,92 @@
+// spawn_with_options: a stack_size gives the thread at least that much stack
+// (this one uses more than the macOS and Windows defaults), a tiny one is
+// rounded up to one that works, and a name is what the thread reads back as
+// its own, cut to the platform's limit at a whole UTF-8 character. Windows
+// ignores names.
+
+import thread from std::
+
+#if os == "linux"
+module os from "sys/prctl.h" =
+    extern prctl: (i32, ...) -> i32
+    extern PR_GET_NAME as get_name: i32
+#else if os == "macos"
+module os from "pthread.h" =
+    extern pthread_self as self: () -> any*
+    extern pthread_getname_np as get_name: (any*, cstr, usize) -> i32
+#end
+
+// 2 MiB, which the thread keeps on its stack.
+struct blob =
+    bytes: u8[2097152]
+
+struct stack_job =
+    seed: i64
+    out: i64*
+
+let use_stack = (j: stack_job) ->
+    let mut b = default(blob)
+    let n = b.bytes.len
+    for i in 0..n do b.bytes[i] = (u8) ((i + j.seed) & 255i64)
+    let mut sum = 0i64
+    for i in 0..1000 do sum = sum + (i64) b.bytes[(i * 7919i64 + j.seed) % n]
+    *j.out = sum
+
+struct name_job =
+    got: u8[64]
+
+let read_own_name = (j: name_job*) ->
+#if os == "linux"
+    ignore os.prctl(os.get_name, (cstr) j.got.ptr)
+#else if os == "macos"
+    ignore os.get_name(os.self(), (cstr) j.got.ptr, 64usize)
+#else
+    return
+#end
+
+// Spawns a thread named name and returns the name it read back.
+let name_seen = (name: const str, j: name_job*) ->
+    j.got[0] = 0u8
+    thread.join(thread.spawn_with_options(thread.options { name = name }, read_own_name, j)!)
+    let mut n = 0i64
+    loop
+        if n >= j.got.len || j.got[n] == 0u8 then break
+        n = n + 1i64
+    j.got[0..n]
+
+let nothing = (x: i32) -> return
+
+let main = (args: str[]) ->
+    // The zero value is spawn's.
+    thread.join(thread.spawn_with_options(default(thread.options), nothing, 0)!)
+
+    // Enough stack for the blob, whatever the platform's default.
+    let mut sum = 0i64
+    let opts = thread.options { stack_size = 8i64 * 1024i64 * 1024i64 }
+    thread.join(thread.spawn_with_options(opts, use_stack, stack_job { seed = 3i64, out = &sum })!)
+    let mut want = 0i64
+    for i in 0..1000 do want = want + (((i * 7919i64 + 3i64) % 2097152i64 + 3i64) & 255i64)
+    assert(sum == want)
+
+    // A stack too small to run on is rounded up to one that is not.
+    thread.join(thread.spawn_with_options(thread.options { stack_size = 1i64 }, nothing, 0)!)
+
+    // Names, read back by the thread itself.
+    let j = alloc(name_job)!
+    let long = "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij"
+#if os == "linux"
+    assert(name_seen("worker", j) == "worker")
+    assert(name_seen(long, j) == long[0..15])
+    // 14 ASCII bytes and a 2-byte character (U+00E9): the limit falls inside it.
+    assert(name_seen("abcdefghijklmn\xC3\xA9", j) == "abcdefghijklmn")
+#else if os == "macos"
+    assert(name_seen("worker", j) == "worker")
+    assert(name_seen(long, j) == long[0..63])
+    // 62 ASCII bytes and a 2-byte character (U+00E9): the limit falls inside it.
+    let edge = "%.62s{long}\xC3\xA9"
+    assert(name_seen(edge, j) == long[0..62])
+#else
+    ignore name_seen("worker", j)
+#end
+    free(j)
+    0

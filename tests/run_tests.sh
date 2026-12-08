@@ -32,7 +32,10 @@ ulimit -s 8192 2>/dev/null || true
 LIST_ONLY=""
 [ "${1:-}" = "--list" ] && LIST_ONLY=1
 
-FCC="${FCC:-$(make -s print-bin)}"
+# Without CC: the binary's path doesn't depend on it, and the Makefile runs
+# $(CC) to name the build compiler, which an empty CC (make test-wine) turns
+# into a shell option.
+FCC="${FCC:-$(unset CC; make -s print-bin)}"
 # WINE=1: the host's fcc emits C for Windows (the flags it would detect on a
 # MinGW host, given ahead of a test's own flags, which override them), the
 # cross compiler builds .exe files, and Wine runs them, from a prefix of its

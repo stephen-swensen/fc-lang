@@ -6865,12 +6865,13 @@ Environment variables, process control, clocks, sleeping, the process id, and th
 
 ## std::thread
 
-Threads, and the two primitives for threads that must wait for each other. Each function has one signature over per-platform implementations: POSIX threads on Linux, Win32 on Windows.
+Threads, and the two primitives for threads that must wait for each other. Each function has one signature over per-platform implementations: POSIX threads on Linux and macOS, Win32 on Windows.
 
 ```fc
 import thread from std::
 
 let h = thread.spawn(f, arg)!     // runs f(arg) on a new thread; h is a thread.handle
+let g = thread.spawn_with_options(thread.options { stack_size = 4194304, name = "io" }, f, arg)!
 thread.join(h)                     // waits for it to finish
 thread.detach(h)                   // or: lets it run on unjoined
 thread.lock(&m)                    // m: thread.mutex
@@ -6884,6 +6885,8 @@ thread.yield()                     // gives up the rest of the time slice
 ```
 
 **Starting, joining and detaching.** `spawn(f: ('a) -> void, arg: 'a)` runs `f(arg)` on a new thread and returns a `thread.handle!`; a failure carries the platform's code, passed through raw (`EAGAIN` when out of threads or memory). `spawn` copies `arg` into storage the new thread owns, so a value argument — an index, a small struct — is the thread's own whatever the spawning code does next. A pointer argument is a pointer: what it points at must stay live while the thread uses it, which for the address of a local means joining before the local's function returns. `f` is normally a declared function: a capturing lambda's context lives in the block that created it (§Closures & Capture), and a loop body leaves that block, and reuses it, every iteration, so state a thread needs goes in `arg`. Every spawned thread is joined or detached, exactly once, and its handle is used no further.
+
+**Options.** `spawn_with_options(opts: thread.options, f, arg)` starts a thread as `spawn` does, with two settings. Each field's zero value is the platform's default, so `default(thread.options)` is what `spawn` uses, and a literal names only the fields it changes; a field added later keeps every literal meaning what it did. `stack_size: i64` asks for at least that many bytes of stack; the platform rounds it up to what it can give (whole pages and its minimum on POSIX, its allocation granularity on Windows), and 0 or less keeps the default. That default varies: commonly 8 MiB on Linux (the `ulimit -s` setting), 512 KiB on macOS, and on Windows what the program was linked with (2 MiB by MinGW's linker). `name: const str` names the thread for debuggers and process listings: the new thread names itself as it starts, cut to the platform's limit (15 bytes on Linux, 63 on macOS) at a whole UTF-8 character. A name the platform refuses leaves the thread unnamed rather than failing the spawn, and Windows ignores names.
 
 `join` waits for the thread and then frees what the system keeps for it. `detach` has the system free that as soon as the thread finishes instead, for a thread nothing will wait for: a short task nobody collects, or a thread that runs as long as the program does. A detached thread's end is not observable, so memory it uses stays live until it signals, through a flag, a counter or a condition variable, that it is done with it. A detached thread still running when the program exits stops wherever it is.
 
@@ -6951,7 +6954,7 @@ The `parse_*` functions return results (`i32!`, `i64!`, `f32!`, `f64!`) with ful
 
 POSIX networking wrapping `sys/socket.h`, `netinet/in.h`, `arpa/inet.h`, and `netdb.h`. IPv4 only. Provides socket lifecycle (`open_tcp`, `open_udp`, `open_icmp`, `close`, `shutdown`), address construction (`make_addr`, `make_addr_str`), TCP operations (`bind_addr`, `listen`, `accept`, `connect_addr`), data transfer (`send_bytes`, `recv_bytes`, `send_to`, `recv_from`), byte order conversion (`host_to_net16`, `host_to_net32`, `net_to_host16`, `net_to_host32`), DNS resolution (`resolve`), socket options (`set_reuse_addr`), and local address inspection (`local_port`). Exported constants (`af_inet`, `sock_stream`, `sock_dgram`, `shut_rd`/`shut_wr`/`shut_rdwr`, `inaddr_any`/`inaddr_loopback`, and friends) mirror the underlying POSIX values. Requires POSIX sockets (Linux, macOS, Windows via MinGW; on Windows the same FC signatures sit over winsock and `WSAGetLastError`).
 
-Every fallible call returns a result: socket creation and `accept` return `i32!`, transfer functions return `i64!` (byte count; `recv_bytes` yields `ok(0)` when the peer closes), `local_port` returns `u16!`, `resolve` returns `u32!`, and `bind_addr`/`listen`/`connect_addr`/`set_reuse_addr`/`shutdown`/`close` return `void!`. Named conditions live in `error conn` (`net.conn.refused`, `reset`, `timed_out`, `unreachable`, `in_use`, `would_block`) and `error dns` (`net.dns.host_not_found`); anything else is the raw platform code passed through.
+Every fallible call returns a result: socket creation and `accept` return `i32!`, transfer functions return `i64!` (byte count; `recv_bytes` yields `ok(0)` when the peer closes, and a send on a closed connection fails with `net.conn.reset` rather than raising a signal), `local_port` returns `u16!`, `resolve` returns `u32!`, and `bind_addr`/`listen`/`connect_addr`/`set_reuse_addr`/`shutdown`/`close` return `void!`. Named conditions live in `error conn` (`net.conn.refused`, `reset`, `timed_out`, `unreachable`, `in_use`, `would_block`) and `error dns` (`net.dns.host_not_found`); anything else is the raw platform code passed through.
 
 ## std::data
 

@@ -17,15 +17,22 @@ assistant.
 
 ## Rules for the assistant
 
-- Commit only when the user explicitly asks you to, and never invoke
-  `/commit` on your own. Commit messages carry no Claude attribution (no
-  `Co-Authored-By` line). Likewise never push, and never run a git command
-  that discards or hides work (`git stash`, `reset --hard`, `checkout --`
-  or `restore` over local changes, `clean`, `rebase`, `commit --amend`,
-  `branch -D`, force pushes) unless the user explicitly asks for that
-  command; use a worktree when a clean checkout is needed. The user may
-  also commit or change branches outside the session, so don't assume the
-  repository state stays put.
+- Every git action that changes history, branches, the remote or the
+  working tree (creating or switching a branch, committing, pushing,
+  tagging, merging, and anything that discards or hides work: `git stash`,
+  `reset --hard`, `checkout --` or `restore` over local changes, `clean`,
+  `rebase`, `commit --amend`, `branch -D`, force pushes) needs the user's
+  explicit request for that specific action, given in the current turn.
+  Permission never carries over: not from an earlier turn, not from one
+  action to the next (a yes to commit is not a yes to push), and not from a
+  description of the workflow ("we'll iterate with pushes" means iterating
+  together, with the user approving each step). Before each such action,
+  stop, report where things stand, and ask. Never invoke `/commit` on your
+  own. Commit messages carry no Claude attribution (no `Co-Authored-By`
+  line). Use a worktree when a clean checkout is needed. The user may also
+  commit or change branches outside the session, so don't assume the
+  repository state stays put. `.claude/settings.json` backs this with
+  permission prompts for these commands.
 - Run `make check` (the quick tier: the suite under gcc and through the
   native backend, the LSP and session tests, `spec/examples.fc`) before
   presenting a final summary of compiler changes. Run `make check-full` (adds

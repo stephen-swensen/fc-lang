@@ -1,0 +1,62 @@
+// Sending on a closed connection fails with err(conn.reset) on every
+// platform. On POSIX the send would otherwise raise SIGPIPE, which ends the
+// process (exit 141) before any result comes back. Both ends of a connection
+// are checked, the socket open_tcp made and the one accept made, and so is a
+// send after the sender's own shutdown.
+
+import net from std::
+import sys from std::
+
+// Sends to a peer that has closed until a send fails: the first may still
+// succeed, until the peer's reset arrives. Returns the failure.
+let send_until_err = (fd: i32) ->
+    let data = u8[] { 'x' }
+    let mut result = err(i32, 0x7fff)
+    for i in 0..200 do
+        match net.send_bytes(fd, data) with
+        | ok(_) -> sys.sleep_ms(5i64)
+        | err(e) ->
+            result = err(i32, e)
+            break
+    result
+
+let connected_pair = (server: i32) ->
+    let client = net.open_tcp()!
+    net.connect_addr(client, net.make_addr(net.inaddr_loopback, net.local_port(server)!))!
+    let peer = net.accept(server)!
+    { client, peer }
+
+let main = (args: str[]) ->
+    let server = net.open_tcp()!
+    net.bind_addr(server, net.make_addr(net.inaddr_loopback, 0u16))!
+    net.listen(server, 4)!
+
+    // The accepted end closes; open_tcp's end sends.
+    let pair1 = connected_pair(server)
+    let c1 = pair1[0]
+    let p1 = pair1[1]
+    net.close(p1)!
+    assert(send_until_err(c1) == err(i32, net.conn.reset))
+    net.close(c1)!
+
+    // open_tcp's end closes; the accepted end sends.
+    let pair2 = connected_pair(server)
+    let c2 = pair2[0]
+    let p2 = pair2[1]
+    net.close(c2)!
+    assert(send_until_err(p2) == err(i32, net.conn.reset))
+    net.close(p2)!
+
+    // A send after the sender shut down its own side.
+    let pair3 = connected_pair(server)
+    let c3 = pair3[0]
+    let p3 = pair3[1]
+    net.shutdown(c3, net.shut_wr)!
+    match net.send_bytes(c3, u8[] { 'x' }) with
+    | ok(_) -> return 1
+    | err(e) -> assert(e == net.conn.reset)
+    net.close(c3)!
+    net.close(p3)!
+
+    net.close(server)!
+    0
