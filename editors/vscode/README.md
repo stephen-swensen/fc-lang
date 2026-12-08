@@ -56,9 +56,10 @@ built-in language server (`fcc --lsp`), interactive session
   not only the first. A `#!/usr/bin/env -S fcc --interactive` first line is a
   comment, so a script can be made executable.
 
-- **Debugging** — **F5** builds the FC file with `fcc --native -g` and debugs
-  it with gdb: breakpoints in `.fc` files, stepping, and FC variables shown as
-  FC writes them. See [Debugging](#debugging) below.
+- **Debugging** — **F5** builds the program of the FC file in the editor with
+  `fcc --native -g` and debugs it with gdb: breakpoints in `.fc` files,
+  stepping, and FC variables shown as FC writes them. See
+  [Debugging](#debugging) below.
 
 By default the server merges the installed standard library and the open file's
 sibling `.fc` files into every analysis, so `import ... from std::...` resolves.
@@ -88,42 +89,67 @@ stdlib/io.fc        # opt into just the stdlib modules you use
 
 ## Debugging
 
-**F5** on an FC file builds it with `fcc --native -g` and the standard library,
-then runs it under gdb through Microsoft's C/C++ extension
-(`ms-vscode.cpptools`), which must be installed, as must gdb. Breakpoints go in
-`.fc` files, stepping follows FC lines (through tail calls too), the call stack
-names FC functions, and the Variables pane shows each function's parameters
-and the locals in scope, by their FC names, with values as FC writes them:
-`"text"`, `some(5)`, `err(7)`, `shape.circle(1.5)`, `color.green`, and slices
-that expand into their elements. The build's output and errors go to the *FC
-Debug* output panel. Watch expressions are C's, over FC's representation: a
-slice is `{ ptr, len }` (so `xs.ptr[2]`), a union `{ tag, payload }` (so
-`s.payload.rect.x`); the FC language spec's §Native backend lists them all.
-Debugging needs Linux x86-64, as `--native` does.
+**F5** in an FC file builds the file's program with `fcc --native -g` and runs
+it under gdb through Microsoft's C/C++ extension (`ms-vscode.cpptools`), which
+must be installed, as must gdb. The program is the one the language server
+analyzes the file in, so any file of it will do: the nearest `lsp.rsp` that
+lists the file (see [Project files](#project-files-lsprsp)), else the file, the
+`.fc` files beside it and the standard library. The same is in the editor's
+Run menu (the ▷ at the top right) as *Debug Program*, and in the Command
+Palette as *FC: Debug Program*.
 
-For a program of several files, or one that needs options, add a
-configuration to `.vscode/launch.json` (*Add Configuration…* → *FC: Debug a
-program*):
+The build is a task, *fc: build \<program\>*, which VS Code runs before the
+program starts and again on each restart (the circular arrow on the debug
+toolbar), so a restart picks up your edits. Its terminal comes to the front
+only when the build fails, with fcc's errors, and VS Code then asks whether to
+debug the last build anyway.
+
+Set a breakpoint first (click left of a line number), or the program may
+finish before there is anything to see. While it is stopped, the debug toolbar
+at the top of the window steps it. Stepping follows FC lines (through tail
+calls too), the call stack names FC functions, and the Variables pane shows
+each function's parameters and the locals in scope, by their FC names, with
+values as FC writes them: `"text"`, `some(5)`, `err(7)`, `shape.circle(1.5)`,
+`color.green`, and slices that expand into their elements. Watch expressions
+are C's, over FC's representation: a slice is `{ ptr, len }` (so `xs.ptr[2]`),
+a union `{ tag, payload }` (so `s.payload.rect.x`); the FC language spec's
+§Native backend lists them all. Debugging needs Linux x86-64, as `--native`
+does.
+
+### Arguments for `main`
+
+*Debug Program with Arguments...* (in the same Run menu, and the Command
+Palette) asks for them, offering the ones you gave the program last time, and
+writes no file. A line is split into words as a shell splits them:
+`-v "two words"` is two arguments.
+
+### `launch.json`
+
+To keep arguments or other settings, add a configuration to the workspace's
+`.vscode/launch.json` (*Run and Debug* → *create a launch.json file*, or *Add
+Configuration…* → *FC: Debug a program*). F5 then runs the configuration
+selected in the Run and Debug view; with no `launch.json`, it debugs as above.
 
 ```json
 {
   "type": "fc",
   "request": "launch",
   "name": "Debug app",
-  "program": "${workspaceFolder}/src/main.fc",
-  "inputs": ["@${workspaceFolder}/app.rsp"],
-  "fccArgs": ["--flag", "debug", "-l", "SDL2"],
-  "args": ["--level", "2"]
+  "args": ["--level", "2"],
+  "fccArgs": ["--flag", "debug"]
 }
 ```
 
-`program` is the file with `main`; `inputs` are more fcc inputs (`.fc` files,
-`@` response files, libraries; relative to the program's directory); `fccArgs`
-more options. Set `"stdlib": false` when the inputs list the standard library
-themselves (it is otherwise found in `fc.stdlibPath`, else where
-`fcc --interactive` finds it). `cwd`, `env`, `stopAtEntry`, `output` (where the
-executable goes; a temporary directory by default) and `gdb` are as their
-names say. F5 rebuilds; the debug toolbar's restart reruns the last build.
+`args` are the program's arguments: a list, or a line split as above, and
+`"${command:fc.pickArgs}"` asks for them at each launch (the snippet *FC: Debug
+a program, asking for its arguments*). `fccArgs` are more options for the
+build (options an `lsp.rsp` holds, such as `--flag` and `-l`, apply already).
+`cwd` (by default the directory of the `lsp.rsp`, else of the file), `env`,
+`stopAtEntry` (stop at the start of `main`), `output` (where the executable
+goes; a temporary directory by default) and `gdb` are as their names say.
+
+With no folder open there is no task: the build runs as debugging starts, its
+errors go to the *FC Debug* output panel, and a restart reruns the last build.
 
 ## Install
 

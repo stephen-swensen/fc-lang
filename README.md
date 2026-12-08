@@ -163,7 +163,7 @@ fcc --native -g main.fc stdlib/*.fc -o app
 gdb -iex 'add-auto-load-safe-path .' ./app
 ```
 
-The `add-auto-load-safe-path` lets gdb load the pretty-printers the program carries (or put it in `~/.gdbinit`). In VS Code, F5 on an FC file builds it this way and debugs it with gdb, through the C/C++ extension: see [editors/vscode/README.md](editors/vscode/README.md).
+The `add-auto-load-safe-path` lets gdb load the pretty-printers the program carries (or put it in `~/.gdbinit`). In VS Code, F5 in an FC file builds its program (the one the language server analyzes the file in) this way and debugs it with gdb, through the C/C++ extension: see [editors/vscode/README.md](editors/vscode/README.md).
 
 ## Testing
 

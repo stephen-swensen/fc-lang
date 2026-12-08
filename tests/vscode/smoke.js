@@ -155,55 +155,157 @@ async function shiftEnter() {
         === "val twice: (i32) -> i32\nval x: i32 = 8\n");
   fs.rmSync(dir, { recursive: true });
 }
+// Run a task the extension provides, as VS Code runs it: its pseudoterminal
+// opened, written to, and closed with an exit status.
+async function runTask(task) {
+  const pty = await task.execution.callback(task.definition);
+  let out = "";
+  pty.onDidWrite((t) => { out += t; });
+  const code = await new Promise((resolve) => { pty.onDidClose(resolve); pty.open(); });
+  return { code, out };
+}
 async function debugging() {
   const p = vscode._debugProviders.fc;
   check("the fc debug configuration provider is registered", !!p);
   if (!p) return;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fc_smoke_dbg_"));
-  const file = path.join(dir, "prog.fc");
-  fs.writeFileSync(file, "import io from std::\n\nlet main = (args: str[]) ->\n" +
-                         "    let n = 41\n    io.write(\"%d{n + 1}\\n\", stdout)\n    0\n");
-  vscode._setEditor({ document: editorDoc("", file) });
+  // A directory's program: main in prog.fc, a function beside it in half.fc.
+  const prog = path.join(dir, "flat");
+  fs.mkdirSync(prog);
+  fs.writeFileSync(path.join(prog, "prog.fc"), "import io from std::\n\nlet main = (args: str[]) ->\n" +
+                   "    let n = half.twice(21)\n    io.write(\"%d{n}\\n\", stdout)\n    0\n");
+  const half = path.join(prog, "half.fc");
+  fs.writeFileSync(half, "module half =\n    let twice = (x: i32) -> x * 2\n");
+  vscode._setEditor({ document: editorDoc("", half) });
   let c = p.resolveDebugConfiguration(undefined, {});
-  check("F5 with no launch.json debugs the FC file in the editor",
-        c && c.type === "fc" && c.request === "launch" && c.program === "${file}");
-  const errs = vscode._errors.length;
-  c = p.resolveDebugConfiguration(undefined, { type: "fc", request: "launch", name: "x" });
-  check("a configuration with no program is refused",
-        c === undefined && vscode._errors.length === errs + 1);
+  check("F5 with no launch.json debugs the program of the FC file in the editor",
+        c && c.type === "fc" && c.request === "launch" && c.program === undefined);
 
   if (process.platform !== "linux" || process.arch !== "x64") { fs.rmSync(dir, { recursive: true }); return; }
+  const folder = { uri: { fsPath: dir }, name: "ws", index: 0 };
   const exe = path.join(dir, "prog");
-  const config = { type: "fc", request: "launch", name: "Debug prog", program: file, output: exe,
+  const config = { type: "fc", request: "launch", name: "Debug prog", output: exe,
                    args: ["a b"], env: { FC_X: "1" }, stopAtEntry: true };
+  const launch = (cfg, f = folder) =>
+    p.resolveDebugConfigurationWithSubstitutedVariables(f, Object.assign({}, cfg));
+  const lastError = () => vscode._errors[vscode._errors.length - 1];
+  const lastSession = () => vscode._sessions[vscode._sessions.length - 1].config;
+  const tp = vscode._taskProviders.fc;
+  const task = (name) => tp.provideTasks().find((t) => t.name === "build " + name);
   vscode._setExtensions({});
-  let r = await p.resolveDebugConfigurationWithSubstitutedVariables(undefined, Object.assign({}, config));
+  let r = await launch(config);
   check("without the C/C++ extension it says so and starts nothing",
-        r === undefined && vscode._sessions.length === 0 &&
-        /ms-vscode\.cpptools/.test(vscode._errors[vscode._errors.length - 1]));
+        r === undefined && vscode._sessions.length === 0 && /ms-vscode\.cpptools/.test(lastError()));
 
   vscode._setExtensions({ "ms-vscode.cpptools": {} });
-  vscode._setConfig({ serverPath: FCC, stdlibPath: path.join(__dirname, "..", "..", "stdlib") });
-  r = await p.resolveDebugConfigurationWithSubstitutedVariables(undefined, Object.assign({}, config));
-  const s = vscode._sessions[0] && vscode._sessions[0].config;
-  check("it builds the program and debugs it with gdb through the C/C++ extension",
-        r === undefined && vscode._sessions.length === 1 && s.type === "cppdbg" &&
-        s.request === "launch" && s.program === exe && s.MIMode === "gdb" && s.cwd === dir &&
-        s.args.join("|") === "a b" && s.environment[0].name === "FC_X" && s.stopAtEntry === false);
-  const bin = fs.existsSync(exe) ? fs.readFileSync(exe) : Buffer.alloc(0);
-  check("built with -g: the program carries the pretty-printers",
-        bin.includes(Buffer.from(".debug_gdb_scripts")) && bin.includes(Buffer.from("class StrPrinter")));
-  check("gdb is told to load them, and to stop at the FC main",
+  vscode._setEditor(null);
+  r = await launch(config);
+  check("with no FC file in the editor it says so and starts nothing",
+        r === undefined && vscode._sessions.length === 0 && /open a file of the program/.test(lastError()));
+
+  vscode._setEditor({ document: editorDoc("", half) });
+  r = await launch(config);
+  let s = vscode._sessions[0] && vscode._sessions[0].config;
+  check("it debugs the program with gdb through the C/C++ extension, which builds it first",
+        r === undefined && vscode._sessions.length === 1 && vscode._sessions[0].folder === folder &&
+        s.type === "cppdbg" && s.request === "launch" && s.name === "flat (gdb)" && s.program === exe &&
+        s.MIMode === "gdb" && s.cwd === fs.realpathSync(prog) && s.args.join("|") === "a b" &&
+        s.environment[0].name === "FC_X" && s.stopAtEntry === false &&
+        s.preLaunchTask === "fc: build flat" && !fs.existsSync(exe));
+  check("gdb is told to load the pretty-printers, and to stop at the FC main",
         s.setupCommands.some((x) => x.text === "add-auto-load-safe-path " + exe) &&
         s.setupCommands.some((x) => x.text === "-break-insert -f fc_main"));
-  check("the program runs", cp.spawnSync(exe).stdout.toString() === "42\n");
+  const t = task("flat");
+  check("the build is the task \"fc: build flat\"",
+        t && t.source === "fc" && t.scope === folder && t.definition.type === "fc" &&
+        t.definition.program === "flat" && tp.resolveTask({ definition: t.definition }).name === "build flat");
+  let b = t ? await runTask(t) : { code: -1, out: "" };
+  const bin = fs.existsSync(exe) ? fs.readFileSync(exe) : Buffer.alloc(0);
+  check("the task builds the program with -g, from any of its files",
+        b.code === 0 && /--native -g /.test(b.out) && b.out.includes("\r\n") &&
+        bin.includes(Buffer.from(".debug_gdb_scripts")) && bin.includes(Buffer.from("class StrPrinter")) &&
+        cp.spawnSync(exe).stdout.toString() === "42\n");
+  fs.writeFileSync(half, "module half =\n    let twice = (x: i32) -> x * 3\n");
+  b = t ? await runTask(t) : { code: -1 };
+  check("run again, as a restart runs it, it builds the program as it is now",
+        b.code === 0 && cp.spawnSync(exe).stdout.toString() === "63\n");
+  fs.writeFileSync(half, "module half =\n    let twice = (x: i32) -> nope\n");
+  b = t ? await runTask(t) : { code: 0, out: "" };
+  check("a program that does not build fails the task, with fcc's errors in its terminal",
+        b.code !== 0 && /nope/.test(b.out));
+  fs.writeFileSync(half, "module half =\n    let twice = (x: i32) -> x * 2\n");
 
-  fs.writeFileSync(file, "let main = (args: str[]) -> nope\n");
-  r = await p.resolveDebugConfigurationWithSubstitutedVariables(undefined, Object.assign({}, config));
+  r = await launch(Object.assign({}, config, { args: `a "b c" 'd e' f\\ g "h\\"i"` }));
+  check("args written as a line are split as a shell splits them",
+        lastSession().args.join("|") === `a|b c|d e|f g|h"i`);
+
+  // A project of an lsp.rsp: its files in src/, a flag, and an -o of its own
+  // that the debug build's replaces.
+  const proj = path.join(dir, "proj");
+  fs.mkdirSync(path.join(proj, "src"), { recursive: true });
+  const stdlib = path.join(__dirname, "..", "..", "stdlib");
+  fs.writeFileSync(path.join(proj, "lsp.rsp"),
+                   `src/*.fc\n${path.join(stdlib, "io.fc")}\n--flag answer=42\n-o build/app.c\n`);
+  fs.writeFileSync(path.join(proj, "src", "main.fc"), "import io from std::\n\nlet main = (args: str[]) ->\n" +
+                   "    io.write(\"%d{lib.answer()}\\n\", stdout)\n    0\n");
+  const lib = path.join(proj, "src", "lib.fc");
+  fs.writeFileSync(lib, "module lib =\n#if answer == \"42\"\n    let answer = () -> 42\n#end\n");
+  vscode._setEditor({ document: editorDoc("", lib) });
+  const n = vscode._sessions.length;
+  r = await launch({ type: "fc", request: "launch", name: "Debug proj" });
+  s = lastSession();
+  b = task("proj") ? await runTask(task("proj")) : { code: -1 };
+  check("from a file an lsp.rsp lists it builds the lsp.rsp's program, named for its directory",
+        r === undefined && vscode._sessions.length === n + 1 && path.basename(s.program) === "proj" &&
+        s.preLaunchTask === "fc: build proj" && s.cwd === fs.realpathSync(proj) && b.code === 0 &&
+        !fs.existsSync(path.join(proj, "build")) && cp.spawnSync(s.program).stdout.toString() === "42\n");
+  if (fs.existsSync(s.program)) fs.unlinkSync(s.program);
+
+  const script = path.join(prog, "try.fcx");
+  fs.writeFileSync(script, "let x = 1\n");
+  vscode._setEditor({ document: editorDoc("", script) });
+  r = await launch(config);
+  check("a script is not a program: it says so and starts nothing",
+        r === undefined && vscode._sessions.length === n + 1 && /interactive session/.test(lastError()));
+
+  // With no workspace folder there is no task: it builds before starting gdb.
+  vscode._setEditor({ document: editorDoc("", half) });
+  fs.unlinkSync(exe);
+  r = await launch(config, null);
+  s = lastSession();
+  check("with no workspace folder it builds the program itself before starting gdb",
+        vscode._sessions.length === n + 2 && s.preLaunchTask === undefined &&
+        cp.spawnSync(exe).stdout.toString() === "42\n");
+  fs.writeFileSync(half, "module half =\n    let twice = (x: i32) -> nope\n");
+  r = await launch(config, null);
   const out = vscode._outputs.find((o) => o.name === "FC Debug");
-  check("a program that does not build is reported, with fcc's errors in the FC Debug output",
-        r === undefined && vscode._sessions.length === 1 && out && out.shown > 0 &&
-        /nope/.test(out.text) && /did not build/.test(vscode._errors[vscode._errors.length - 1]));
+  check("and reports a program that does not build, with fcc's errors in the FC Debug output",
+        vscode._sessions.length === n + 2 && out && out.shown > 0 && /nope/.test(out.text) &&
+        /did not build/.test(lastError()));
+  fs.writeFileSync(half, "module half =\n    let twice = (x: i32) -> x * 2\n");
+
+  // The commands: Debug Program, and Debug Program with Arguments..., which
+  // asks, offering the arguments last given for the program.
+  vscode._setFolder(folder);
+  await vscode._commands["fc.debug"]();
+  c = vscode._sessions[vscode._sessions.length - 1];
+  check("FC: Debug Program debugs the program of the FC file in the editor",
+        vscode._sessions.length === n + 3 && c.folder === folder && c.config.type === "fc" &&
+        c.config.args === undefined && vscode._asked.length === 0);
+  vscode._inputs.push(`x "y z"`);
+  await vscode._commands["fc.debugWithArgs"]();
+  c = vscode._sessions[vscode._sessions.length - 1];
+  check("FC: Debug Program with Arguments... asks for them",
+        vscode._sessions.length === n + 4 && c.config.type === "fc" && c.config.args === `x "y z"` &&
+        vscode._asked.length === 1 && vscode._asked[0].value === "");
+  vscode._inputs.push(undefined);
+  await vscode._commands["fc.debugWithArgs"]();
+  check("and offers the ones last given; dismissing the question debugs nothing",
+        vscode._sessions.length === n + 4 && vscode._asked[1].value === `x "y z"`);
+  vscode._inputs.push("1 2");
+  const picked = await vscode._commands["fc.pickArgs"]();
+  check("${command:fc.pickArgs} asks for them, for a launch.json configuration", picked === "1 2");
+  vscode._setFolder(undefined);
   fs.rmSync(dir, { recursive: true });
 }
 function check(name, ok) { console.log(`  ${ok ? "PASS" : "FAIL"}  ${name}`); if (!ok) failed++; }
@@ -218,7 +320,10 @@ function timeout(p, ms, what){ return Promise.race([p, new Promise((_,rej)=>setT
   // 2. real server: hover works
   vscode._setConfig({ serverPath: FCC });
   vscode._docs.push(doc);
-  await timeout(ext.activate({ subscriptions: [] }), 10000, "activate(real)");
+  const memento = new Map();
+  const workspaceState = { get: (k, d) => memento.has(k) ? memento.get(k) : d,
+                           update: (k, v) => { memento.set(k, v); return Promise.resolve(); } };
+  await timeout(ext.activate({ subscriptions: [], workspaceState }), 10000, "activate(real)");
   check("the open document is sent once", opens === 1);
   const pos = { line: 1, character: 8 };
   let h = await timeout(vscode._providers.hover.provideHover(doc, pos), 10000, "hover1");

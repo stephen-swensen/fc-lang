@@ -344,12 +344,20 @@ async function sendToInteractive() {
 
 /* ---- debugging (fcc --native -g, run under gdb) ---- */
 
-// A debug configuration of type "fc" names an FC program; the extension
-// builds it with `fcc --native -g` and debugs the executable with gdb through
-// the C/C++ extension (type "cppdbg"). gdb loads the pretty-printers the
-// executable carries, which show FC's values as FC writes them.
+// A debug configuration of type "fc" debugs the program of the FC file in the
+// editor: the program the language server analyzes the file in, which it
+// names in reply to `fc/program` (the nearest lsp.rsp that lists the file,
+// else the file, the .fc files beside it and the standard library). The
+// session itself is the C/C++ extension's (type "cppdbg"), which runs gdb on
+// the executable. Its preLaunchTask is this extension's task "fc: build
+// <program>", which builds the program with `fcc --native -g`, so VS Code
+// builds it again before each launch and each restart. gdb loads the
+// pretty-printers the executable carries, which show FC's values as FC
+// writes them.
 
 const CPPTOOLS = "ms-vscode.cpptools";
+const builds = new Map();           // program name -> { file, fccArgs, exe, folder }
+let workspaceState = null;          // the extension's workspace memento: arguments last given
 let debugOutput = null;             // the "FC Debug" output channel
 
 function debugLog() {
@@ -357,136 +365,198 @@ function debugLog() {
   return debugOutput;
 }
 
-// The fcc binary as a path: `command` itself when it names one, else the
-// first one on PATH, else undefined.
-function whichFcc(command) {
-  if (command.includes(path.sep)) return command;
-  for (const dir of (process.env.PATH || "").split(path.delimiter)) {
-    const p = path.join(dir || ".", command);
-    try { fs.accessSync(p, fs.constants.X_OK); return p; } catch (_) {}
-  }
-  return undefined;
-}
-
-// The standard library's .fc files, found as the interactive session finds
-// them: fc.stdlibPath, else FCC_STDLIB_DIR, else the installation fcc is
-// part of (<prefix>/share/fcc/stdlib beside <prefix>/bin/fcc), else a stdlib
-// directory in the source tree fcc was built in.
-function stdlibFiles(command) {
-  const cfg = vscode.workspace.getConfiguration("fc");
-  const dirs = [cfg.get("stdlibPath") || "", process.env.FCC_STDLIB_DIR || ""];
-  const fcc = whichFcc(command);
-  if (fcc) {
-    let real = fcc;
-    try { real = fs.realpathSync(fcc); } catch (_) {}
-    const bin = path.dirname(real);
-    dirs.push(path.join(bin, "..", "share", "fcc", "stdlib"),
-              path.join(bin, "..", "stdlib"), path.join(bin, "..", "..", "stdlib"));
-  }
-  for (const dir of dirs) {
-    if (!dir) continue;
-    let names;
-    try { names = fs.readdirSync(dir); } catch (_) { continue; }
-    const files = names.filter((n) => n.endsWith(".fc")).sort().map((n) => path.join(dir, n));
-    if (files.length) return files;
-  }
-  return [];
-}
-
-// Run fcc; resolves to { ok, output }.
-function runFcc(command, args, cwd) {
-  return new Promise((resolve) => {
-    let output = "";
-    let child;
-    try {
-      child = cp.spawn(command, args, { cwd });
-    } catch (err) {
-      resolve({ ok: false, output: err.message });
-      return;
+// Split a command line into arguments as a POSIX shell splits words:
+// whitespace separates them, '...' is literal, "..." keeps a backslash before
+// " \ $ or `, and outside quotes a backslash escapes the next character.
+function splitArgs(line) {
+  const out = [];
+  let cur = "", have = false, i = 0;
+  while (i < line.length) {
+    const c = line[i++];
+    if (/\s/.test(c)) { if (have) out.push(cur); cur = ""; have = false; continue; }
+    have = true;
+    if (c === "'") {
+      const j = line.indexOf("'", i);
+      cur += line.slice(i, j < 0 ? line.length : j);
+      i = j < 0 ? line.length : j + 1;
+    } else if (c === '"') {
+      while (i < line.length && line[i] !== '"') {
+        if (line[i] === "\\" && i + 1 < line.length && '"\\$`'.includes(line[i + 1])) i++;
+        cur += line[i++];
+      }
+      i++;
+    } else if (c === "\\" && i < line.length) {
+      cur += line[i++];
+    } else {
+      cur += c;
     }
-    child.stdout.on("data", (d) => { output += d; });
-    child.stderr.on("data", (d) => { output += d; });
-    child.on("error", (err) => resolve({ ok: false, output: output + err.message }));
-    child.on("close", (code) => resolve({ ok: code === 0, output }));
-  });
+  }
+  if (have) out.push(cur);
+  return out;
 }
 
-// The executable a configuration builds: its "output", else a file in a
-// directory of this user's under the system's temporary directory.
-function debugExecutable(config) {
-  if (config.output) return config.output;
-  const uid = typeof process.getuid === "function" ? process.getuid() : "user";
-  const dir = path.join(os.tmpdir(), `fc-debug-${uid}`);
-  fs.mkdirSync(dir, { recursive: true });
-  return path.join(dir, path.basename(config.program).replace(/\.fcx?$/, "") || "program");
-}
-
-// Build the program of an "fc" configuration (its variables substituted) and
-// start gdb on it; never starts a session of type "fc" itself.
-async function launchDebug(folder, config) {
+// The program of the FC file in the editor, as `fc/program` names it, with
+// the file: { file, args, dir, name }. Undefined, after saying why, when
+// there is none to debug.
+async function editorProgram() {
   if (process.platform !== "linux" || process.arch !== "x64") {
     vscode.window.showErrorMessage("FC: debugging builds with fcc --native, which is Linux x86-64 only.");
     return undefined;
   }
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || editor.document.languageId !== "fc") {
+    vscode.window.showErrorMessage("FC: open a file of the program to debug, then start debugging.");
+    return undefined;
+  }
+  try {
+    const prog = await request("fc/program", { textDocument: { uri: editor.document.uri.toString() } });
+    return Object.assign({ file: editor.document.uri.fsPath }, prog);
+  } catch (err) {
+    vscode.window.showErrorMessage(`FC: no program to debug: ${err.message || err}`);
+    return undefined;
+  }
+}
+
+// Build a program: ask the server again which program its file belongs to (an
+// lsp.rsp may have changed since), then run `fcc --native -g` on it, passing
+// fcc's output to `write`. Resolves to fcc's exit status; `onChild` gets the
+// process, so it can be stopped.
+async function buildProgram(b, write, onChild) {
+  let prog;
+  try {
+    prog = await request("fc/program", { textDocument: { uri: vscode.Uri.file(b.file).toString() } });
+  } catch (err) {
+    write(`FC: no program to build: ${err.message || err}\n`);
+    return 1;
+  }
+  const command = vscode.workspace.getConfiguration("fc").get("serverPath") || "fcc";
+  const args = ["--native", "-g", ...b.fccArgs, ...prog.args, "-o", b.exe];
+  write(`> ${command} ${args.join(" ")}\n`);
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = cp.spawn(command, args, { cwd: prog.dir });
+    } catch (err) {
+      write(err.message + "\n");
+      resolve(1);
+      return;
+    }
+    if (onChild) onChild(child);
+    child.stdout.on("data", (d) => write(d.toString()));
+    child.stderr.on("data", (d) => write(d.toString()));
+    child.on("error", (err) => { write(err.message + "\n"); resolve(1); });
+    child.on("close", (code) => resolve(code === null ? 1 : code));
+  });
+}
+
+// The task "fc: build <name>": a build in a terminal of the task panel, which
+// ends with fcc's exit status.
+function buildTask(name, b) {
+  const task = new vscode.Task({ type: "fc", program: name }, b.folder, `build ${name}`, "fc",
+    new vscode.CustomExecution(async () => {
+      const wrote = new vscode.EventEmitter();
+      const closed = new vscode.EventEmitter();
+      let child = null;
+      return {
+        onDidWrite: wrote.event,
+        onDidClose: closed.event,
+        open() {
+          buildProgram(b, (t) => wrote.fire(t.replace(/\r?\n/g, "\r\n")), (c) => { child = c; })
+            .then((code) => closed.fire(code));
+        },
+        close() { if (child) child.kill(); },
+      };
+    }), []);
+  task.presentationOptions = { reveal: vscode.TaskRevealKind.Silent, clear: true, showReuseMessage: false };
+  return task;
+}
+
+// The build tasks of the programs debugged in this window.
+const taskProvider = {
+  provideTasks() {
+    return [...builds].map(([name, b]) => buildTask(name, b));
+  },
+  resolveTask(task) {
+    const b = builds.get(task.definition.program);
+    return b ? buildTask(task.definition.program, b) : undefined;
+  },
+};
+
+// Where a configuration's executable goes: its "output", else a file named
+// for the program in a directory of this user's under the system's temporary
+// directory.
+function debugExecutable(config, name) {
+  if (config.output) return config.output;
+  const uid = typeof process.getuid === "function" ? process.getuid() : "user";
+  const dir = path.join(os.tmpdir(), `fc-debug-${uid}`);
+  fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, name);
+}
+
+// Debug the program of the FC file in the editor for an "fc" configuration
+// (its variables substituted): start a cppdbg session whose preLaunchTask
+// builds it. Never starts a session of type "fc" itself.
+async function launchDebug(folder, config) {
   if (!vscode.extensions.getExtension(CPPTOOLS)) {
     vscode.window.showErrorMessage(
       `FC: debugging runs gdb through the C/C++ extension (${CPPTOOLS}); install it to debug.`
     );
     return undefined;
   }
-  const command = vscode.workspace.getConfiguration("fc").get("serverPath") || "fcc";
-  const program = config.program;
-  const cwd = config.cwd || path.dirname(program);
-  const exe = debugExecutable(config);
-  const stdlib = config.stdlib === false ? [] : stdlibFiles(command);
-  const args = ["--native", "-g", ...(config.fccArgs || []), program, ...(config.inputs || []),
-                ...stdlib, "-o", exe];
-  const log = debugLog();
-  log.appendLine(`> ${command} ${args.join(" ")}`);
-  const r = await runFcc(command, args, path.dirname(program));
-  if (r.output) log.append(r.output);
-  if (!r.ok) {
-    log.show(true);
-    vscode.window.showErrorMessage(`FC: ${path.basename(program)} did not build; see the FC Debug output.`);
-    return undefined;
-  }
+  const prog = await editorProgram();
+  if (!prog) return undefined;
+  const b = { file: prog.file, fccArgs: config.fccArgs || [], exe: debugExecutable(config, prog.name),
+              folder };
   const setup = [
     { description: "Show FC values as FC writes them", text: "-enable-pretty-printing",
       ignoreFailures: true },
     { description: "Load the pretty-printers the program carries",
-      text: `add-auto-load-safe-path ${exe}`, ignoreFailures: true },
+      text: `add-auto-load-safe-path ${b.exe}`, ignoreFailures: true },
   ];
   // The program's entry point is fc_main: gdb's `main` is also the C entry
   // that calls it, which has no FC source.
   if (config.stopAtEntry) setup.push({ text: "-break-insert -f fc_main", ignoreFailures: true });
   const env = Object.entries(config.env || {}).map(([name, value]) => ({ name, value: String(value) }));
-  await vscode.debug.startDebugging(folder, {
+  const session = {
     type: "cppdbg",
     request: "launch",
-    name: config.name || `Debug ${path.basename(program)}`,
-    program: exe,
-    args: config.args || [],
-    cwd,
+    // Not the "fc" configuration's name: a restart re-resolves a session
+    // whose name a launch.json configuration has.
+    name: `${prog.name} (gdb)`,
+    program: b.exe,
+    args: typeof config.args === "string" ? splitArgs(config.args) : (config.args || []),
+    cwd: config.cwd || prog.dir,
     environment: env,
     stopAtEntry: false,
     MIMode: "gdb",
     miDebuggerPath: config.gdb || "gdb",
     setupCommands: setup,
-  });
+  };
+  if (folder) {
+    builds.set(prog.name, b);
+    session.preLaunchTask = `fc: build ${prog.name}`;
+  } else {
+    // A task needs a workspace folder: with none open, build here. A restart
+    // then reruns this build.
+    const log = debugLog();
+    const code = await buildProgram(b, (t) => log.append(t));
+    if (code !== 0) {
+      log.show(true);
+      vscode.window.showErrorMessage(`FC: ${prog.name} did not build; see the FC Debug output.`);
+      return undefined;
+    }
+  }
+  await vscode.debug.startDebugging(folder || undefined, session);
   return undefined;
 }
 
 const debugProvider = {
-  // F5 with no launch.json: debug the FC file in the editor.
+  // F5 with no launch.json: debug the program of the FC file in the editor.
   resolveDebugConfiguration(folder, config) {
     if (!config.type && !config.request && !config.name) {
       const editor = vscode.window.activeTextEditor;
       if (!editor || editor.document.languageId !== "fc") return config;
-      config = { type: "fc", request: "launch", name: "Debug FC program", program: "${file}" };
-    }
-    if (!config.program) {
-      vscode.window.showErrorMessage("FC: a debug configuration needs a \"program\": the .fc file to build.");
-      return undefined;
+      return { type: "fc", request: "launch", name: "Debug FC program" };
     }
     return config;
   },
@@ -494,6 +564,43 @@ const debugProvider = {
     return launchDebug(folder, config);
   },
 };
+
+// Ask for the program's arguments, offering the ones last given (for `key`).
+// Resolves to the line, or undefined when the question is dismissed.
+async function askArgs(key) {
+  const last = workspaceState ? workspaceState.get(key, "") : "";
+  const line = await vscode.window.showInputBox({
+    title: "Arguments for main",
+    prompt: "Split into words as a shell splits them",
+    value: last,
+    ignoreFocusOut: true,
+  });
+  if (line !== undefined && workspaceState) await workspaceState.update(key, line);
+  return line;
+}
+
+// The command fc.debug (with `withArgs`, fc.debugWithArgs): debug the program
+// of the FC file in the editor, as F5 does with no launch.json, after asking
+// for its arguments.
+async function debugCommand(withArgs) {
+  const editor = vscode.window.activeTextEditor;
+  const folder = editor ? vscode.workspace.getWorkspaceFolder(editor.document.uri) : undefined;
+  const config = { type: "fc", request: "launch", name: "Debug FC program" };
+  if (withArgs) {
+    const prog = await editorProgram();
+    if (!prog) return false;
+    const line = await askArgs(`fc.args:${prog.dir}/${prog.name}`);
+    if (line === undefined) return false;
+    config.args = line;
+  }
+  return vscode.debug.startDebugging(folder, config);
+}
+
+// For launch.json: "args": "${command:fc.pickArgs}" asks for the arguments at
+// each launch.
+function pickArgs() {
+  return askArgs("fc.args");
+}
 
 /* ---- match arms ---- */
 
@@ -540,7 +647,9 @@ async function activate(context) {
   diagColl = vscode.languages.createDiagnosticCollection("fc");
   context.subscriptions.push(diagColl);
 
-  // The session and debugging need no language server, so they are set up first.
+  // The session needs no language server, and debugging reports it missing
+  // when it is, so they are set up first.
+  workspaceState = context.workspaceState || null;
   context.subscriptions.push(
     vscode.commands.registerCommand("fc.sendToInteractive", sendToInteractive),
     vscode.commands.registerCommand("fc.startInteractive", () => {
@@ -549,7 +658,11 @@ async function activate(context) {
     }),
     vscode.window.onDidCloseTerminal((t) => { if (t === session) session = null; }),
     vscode.workspace.onDidChangeTextDocument(alignMatchArms),
-    vscode.debug.registerDebugConfigurationProvider("fc", debugProvider)
+    vscode.debug.registerDebugConfigurationProvider("fc", debugProvider),
+    vscode.tasks.registerTaskProvider("fc", taskProvider),
+    vscode.commands.registerCommand("fc.debug", () => debugCommand(false)),
+    vscode.commands.registerCommand("fc.debugWithArgs", () => debugCommand(true)),
+    vscode.commands.registerCommand("fc.pickArgs", pickArgs)
   );
 
   // startServer sends the already-open FC documents; then watch for changes.

@@ -732,6 +732,12 @@ directories, so one file can belong to several units. Each unit records the
 files its last analysis merged for this purpose. Units with no open documents
 are dropped.
 
+The editor builds a program for its debugger by the same rule, so it debugs
+the program it analyzes: `fc/program` (a request of fcc's own, as
+rust-analyzer's `experimental/runnables` is of its) answers with the fcc
+inputs of the unit a document keys: `@<lsp.rsp>`, or the document, its
+siblings and the stdlib feed, read from disk. A script is no program.
+
 ### Diagnostics
 
 Diagnostics are published for every file in a unit, open or not

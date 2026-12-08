@@ -3057,6 +3057,40 @@ check("#flag/#embed: a sibling's flag value and embedded file check cleanly acro
 check("#embed: a file that cannot be read is reported in the editor",
       bool(ed_pubs) and any("#embed cannot read" in m for m in ed_pubs[-1]), json.dumps(ed_pubs)[:400])
 
+# --- fc/program -----------------------------------------------------------------
+# The editor asks which program a file belongs to, to build it for a debugger:
+# the unit the file is analyzed in. An lsp.rsp that lists it is `@<rsp>`; a
+# file beside it that it does not list is its directory's program, as is a file
+# with no lsp.rsp (with the stdlib); a script is not a program.
+fp = os.path.realpath(tmpdir("fc_lsp_program_"))
+rwrite(os.path.join(fp, "proj", "lsp.rsp"), "src/*.fc\n")
+rwrite(os.path.join(fp, "proj", "src", "main.fc"), "let main = (args: str[]) -> 0\n")
+rwrite(os.path.join(fp, "proj", "src", "stray", "x.fc"), "module x =\n    let y = 1\n")
+rwrite(os.path.join(fp, "flat", "main.fc"), "let main = (args: str[]) -> 0\n")
+rwrite(os.path.join(fp, "flat", "lib.fc"), "module lib =\n    let y = 1\n")
+rwrite(os.path.join(fp, "flat", "try.fcx"), "1\n")
+def prog_req(i, rel): return req(i, "fc/program", {"textDocument": {"uri": "file://" + os.path.join(fp, rel)}})
+pr = run_session([req(1, "initialize", {"capabilities": {}}), note("initialized", {}),
+                  note("textDocument/didOpen", {"textDocument": {"uri": "file://" + os.path.join(fp, "flat", "lib.fc"),
+                       "languageId": "fc", "version": 1, "text": "module lib =\n    let y = 1\n"}}),
+                  prog_req(2, "proj/src/main.fc"), prog_req(3, "proj/src/stray/x.fc"),
+                  prog_req(4, "flat/lib.fc"), prog_req(5, "flat/try.fcx"),
+                  req(9, "shutdown", None), note("exit", None)])[0]
+r2, r3, r4 = (pr.get(i, {}).get("result") or {} for i in (2, 3, 4))
+check("fc/program: a file an lsp.rsp lists builds the lsp.rsp, from its directory",
+      r2 == {"args": ["@" + os.path.join(fp, "proj", "lsp.rsp")], "dir": os.path.join(fp, "proj"),
+             "name": "proj"}, json.dumps(r2))
+check("fc/program: a file the lsp.rsp does not list is its directory's program",
+      r3.get("args", [None])[0] == os.path.join(fp, "proj", "src", "stray", "x.fc") and
+      r3.get("dir") == os.path.join(fp, "proj", "src", "stray") and r3.get("name") == "stray", json.dumps(r3))
+a4 = r4.get("args", [])
+check("fc/program: an open file with no lsp.rsp builds with the .fc files beside it and the stdlib",
+      a4[:1] == [os.path.join(fp, "flat", "lib.fc")] and os.path.join(fp, "flat", "main.fc") in a4 and
+      not any(a.endswith(".fcx") for a in a4) and any(a.endswith("/io.fc") for a in a4) and
+      r4.get("dir") == os.path.join(fp, "flat") and r4.get("name") == "flat", json.dumps(r4))
+check("fc/program: a script is not a program",
+      "interactive session" in (pr.get(5, {}).get("error") or {}).get("message", ""), json.dumps(pr.get(5)))
+
 check("no session crashed or reported a sanitizer error",
       not CRASHES, "\n".join(f"session {n}: exit {rc}\n{err}" for n, rc, err in CRASHES))
 

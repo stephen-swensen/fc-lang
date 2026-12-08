@@ -327,8 +327,10 @@ Built 2026-12-07 (spec §Native backend, *Debugging*; design in `docs/ARCHITECTU
   native backend; there, debugging means the C build (`cc -g`), which steps the emitted
   C. `#line` directives in the emitted C would make it step FC lines instead: discussed,
   not built.
-- **The VS Code restart button** reruns the last build; F5 rebuilds. A debug adapter
-  of the extension's own (wrapping cpptools') could rebuild on restart.
+- **VS Code with no folder open.** The build is a task (`fc: build <program>`, the
+  gdb session's `preLaunchTask`, which VS Code reruns on restart), and a task needs a
+  workspace folder; with none, the extension builds before starting gdb, and the
+  restart button reruns the last build.
 - **Optimized `-g`.** `-g` keeps locals in memory; describing register-allocated locals
   (location lists over the ranges where a register holds them) would let `-g` cost
   nothing.

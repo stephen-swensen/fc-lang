@@ -3351,6 +3351,90 @@ static void handle_initialize(LspServer *S, JsonValue *id) {
 }
 
 /* ======================================================================== */
+/* fc/program: the program a document belongs to                            */
+/* ======================================================================== */
+
+/* `fc/program` (an FC extension of the protocol, as rust-analyzer's
+ * `experimental/runnables` is of its): params { textDocument: { uri } };
+ * result { args, dir, name }, the fcc inputs that build the program the
+ * document is analyzed in, the directory they are relative to, and a name for
+ * the program. It is the unit unit_key gives the document: an lsp.rsp that
+ * lists it is `@<rsp>` (the response file names the standard library itself);
+ * otherwise the document, the .fc files beside it and the stdlib feed. The
+ * editor builds what this names, so it debugs the program it analyzes. A
+ * script is an error: it runs in a session, not as a program. Not on Windows,
+ * where the unit discovery is compiled out and no native backend exists to
+ * build for a debugger. */
+static void handle_program(LspServer *S, JsonValue *id, JsonValue *params) {
+    Arena *a = &S->msg_arena;
+#if defined(_WIN32)
+    (void)params;
+    lsp_reply_error(a, id, -32601, "fc/program is not available on Windows");
+#else
+    const char *uri = json_get_str(json_get(params, "textDocument"), "uri");
+    LspDoc *doc = uri ? store_find(&S->store, uri) : NULL;
+    char *path = doc ? str_dup(doc->path) : (uri ? uri_to_path(uri) : NULL);
+    if (!path) {
+        lsp_reply_error(a, id, -32602, "fc/program needs a textDocument uri");
+        return;
+    }
+    if (is_script_path(path)) {
+        lsp_reply_error(a, id, -32602,
+                        "a script (.fcx) runs in an interactive session, not as a program");
+        free(path);
+        return;
+    }
+    JsonValue *args = json_array(a);
+    char *dir = NULL;
+    char **have = NULL;                 /* canonical paths listed, for the stdlib's dedup */
+    int hn = 0, hcap = 0;
+    char *rsp = find_lsp_rsp(path);
+    if (rsp && rsp_claims_doc(rsp, path)) {
+        char *c = canon_path(rsp);
+        char *at = str_sprintf("@%s", c);
+        json_array_push(a, args, json_str(a, at));
+        free(at);
+        dir = doc_dir(c);
+        free(c);
+    }
+    free(rsp);
+    if (!dir) {
+        char *c = canon_path(path);
+        json_array_push(a, args, json_str(a, c));
+        DA_APPEND(have, hn, hcap, c);
+        char **sibs = NULL;
+        int sn = 0, scap = 0;
+        collect_sibling_fc(path, &sibs, &sn, &scap);
+        for (int i = 0; i < sn; i++) {
+            char *sc = canon_path(sibs[i]);
+            json_array_push(a, args, json_str(a, sc));
+            DA_APPEND(have, hn, hcap, sc);
+            free(sibs[i]);
+        }
+        free(sibs);
+        for (int i = 0; i < S->stdlib_count; i++) {
+            char *fc = canon_path(S->stdlib[i].filename);
+            bool dup = false;
+            for (int j = 0; j < hn && !dup; j++) dup = strcmp(have[j], fc) == 0;
+            if (!dup) json_array_push(a, args, json_str(a, fc));
+            free(fc);
+        }
+        dir = doc_dir(c);
+    }
+    for (int i = 0; i < hn; i++) free(have[i]);
+    free(have);
+    const char *base = dir ? strrchr(dir, '/') : NULL;
+    JsonValue *res = json_object(a);
+    json_object_set(a, res, "args", args);
+    json_object_set(a, res, "dir", dir ? json_str(a, dir) : json_null(a));
+    json_object_set(a, res, "name", json_str(a, base && base[1] ? base + 1 : "program"));
+    lsp_reply(a, id, res);
+    free(dir);
+    free(path);
+#endif
+}
+
+/* ======================================================================== */
 /* Dispatch                                                                  */
 /* ======================================================================== */
 
@@ -3391,6 +3475,8 @@ static void dispatch(LspServer *S, JsonValue *req) {
         handle_inlayhint(S, id, params);
     } else if (strcmp(method, "textDocument/completion") == 0) {
         handle_completion(S, id, params);
+    } else if (strcmp(method, "fc/program") == 0) {
+        handle_program(S, id, params);
     } else if (is_request) {
         lsp_reply_error(&S->msg_arena, id, -32601, "method not found");
     }

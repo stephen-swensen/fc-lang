@@ -26,6 +26,18 @@
       }
     ],
     "breakpoints": [{ "language": "fc" }],
+    "taskDefinitions": [
+      {
+        "type": "fc",
+        "required": ["program"],
+        "properties": {
+          "program": {
+            "type": "string",
+            "description": "The program to build, as debugging it names it (the directory of its lsp.rsp, else of its file). The task exists once the program has been debugged in the window."
+          }
+        }
+      }
+    ],
     "debuggers": [
       {
         "type": "fc",
@@ -33,39 +45,22 @@
         "languages": ["fc"],
         "configurationAttributes": {
           "launch": {
-            "required": ["program"],
             "properties": {
-              "program": {
-                "type": "string",
-                "default": "${file}",
-                "description": "The .fc file with the program's main, built with `fcc --native -g` (with the standard library) and run under gdb."
-              },
-              "inputs": {
-                "type": "array",
-                "items": { "type": "string" },
-                "default": [],
-                "description": "More inputs for fcc: .fc files, @response files, and the libraries and object files to link. Relative paths are from the program's directory."
-              },
               "fccArgs": {
                 "type": "array",
                 "items": { "type": "string" },
                 "default": [],
-                "description": "More fcc options, such as --flag name=value, -I dir or -l name."
-              },
-              "stdlib": {
-                "type": "boolean",
-                "default": true,
-                "description": "Build with the standard library's files (fc.stdlibPath, else where the interactive session finds them). Turn it off when the inputs list them already."
+                "description": "More fcc options for the build, such as --flag name=value or -l name. The program is the one the FC file in the editor is analyzed in: the nearest lsp.rsp that lists it, else the file, the .fc files beside it and the standard library."
               },
               "args": {
-                "type": "array",
+                "type": ["array", "string"],
                 "items": { "type": "string" },
                 "default": [],
-                "description": "The program's command-line arguments."
+                "description": "The program's command-line arguments: a list, or a line split into words as a shell splits them. \"${command:fc.pickArgs}\" asks for them at each launch."
               },
               "cwd": {
                 "type": "string",
-                "description": "The program's working directory (default: the program's directory)."
+                "description": "The program's working directory (default: the directory of its lsp.rsp, else of the FC file in the editor)."
               },
               "env": {
                 "type": "object",
@@ -91,18 +86,27 @@
           }
         },
         "initialConfigurations": [
-          { "type": "fc", "request": "launch", "name": "Debug FC program", "program": "${file}" }
+          { "type": "fc", "request": "launch", "name": "Debug FC program" }
         ],
         "configurationSnippets": [
           {
             "label": "FC: Debug a program",
-            "description": "Build an FC program with fcc --native -g and debug it with gdb.",
+            "description": "Build the program of the FC file in the editor with fcc --native -g and debug it with gdb.",
             "body": {
               "type": "fc",
               "request": "launch",
               "name": "Debug ${1:program}",
-              "program": "^\"\\${workspaceFolder}/${1:main.fc}\"",
               "args": []
+            }
+          },
+          {
+            "label": "FC: Debug a program, asking for its arguments",
+            "description": "As FC: Debug a program, asking for main's arguments at each launch.",
+            "body": {
+              "type": "fc",
+              "request": "launch",
+              "name": "Debug ${1:program} with arguments",
+              "args": "^\"\\${command:fc.pickArgs}\""
             }
           }
         ]
@@ -118,6 +122,18 @@
         "command": "fc.startInteractive",
         "title": "Start Interactive Session",
         "category": "FC"
+      },
+      {
+        "command": "fc.debug",
+        "title": "Debug Program",
+        "category": "FC",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "fc.debugWithArgs",
+        "title": "Debug Program with Arguments...",
+        "category": "FC",
+        "icon": "$(debug-alt)"
       }
     ],
     "keybindings": [
@@ -128,6 +144,14 @@
       }
     ],
     "menus": {
+      "editor/title/run": [
+        { "command": "fc.debug", "when": "resourceLangId == fc", "group": "navigation@0" },
+        { "command": "fc.debugWithArgs", "when": "resourceLangId == fc", "group": "navigation@1" }
+      ],
+      "commandPalette": [
+        { "command": "fc.debug", "when": "editorLangId == fc" },
+        { "command": "fc.debugWithArgs", "when": "editorLangId == fc" }
+      ],
       "editor/context": [
         {
           "command": "fc.sendToInteractive",
@@ -147,7 +171,7 @@
         "fc.stdlibPath": {
           "type": "string",
           "default": "",
-          "description": "Directory containing the FC stdlib .fc files (sets FCC_STDLIB_DIR for the server, and is what a debug build compiles). Leave empty to use the installed location."
+          "description": "Directory containing the FC stdlib .fc files (sets FCC_STDLIB_DIR for the server, and so what a debug build compiles). Leave empty to use the installed location."
         },
         "fc.typeDisplay": {
           "type": "string",
