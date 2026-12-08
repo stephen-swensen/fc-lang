@@ -34,6 +34,7 @@ module io =
         extern EPERM as eperm: i32
         extern EEXIST as eexist: i32
         extern ENOSPC as enospc: i32
+        extern EIO as eio: i32
 
     // errno is a C macro, not a symbol, so reading it from FC goes through
     // the per-platform accessor function behind the macro.
@@ -247,10 +248,14 @@ module io =
     // f: any* — opaque FILE* handle (e.g. stdin, or from open).
     // returns: u8?! — ok(some(byte)) on success, ok(none) at end of file,
     //   err on a real read error (distinguished from EOF via ferror).
+    //   A C runtime that flags the error without saying why in errno (the
+    //   Windows one, reading a handle opened only for writing) reports EIO.
     let read_char = (f: any*) ->
         let ch = c.fgetc(f)
         if ch != -1 then ok(some((u8) ch))
-        else if c.ferror(f) != 0 then err(u8?, map_err(*er.loc()))
+        else if c.ferror(f) != 0 then
+            let e = *er.loc()
+            err(u8?, map_err(if e != 0 then e else ec.eio))
         else ok(none(u8))
 
     // Creates a directory at the given path.

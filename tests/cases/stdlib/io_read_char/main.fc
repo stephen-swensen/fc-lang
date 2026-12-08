@@ -3,6 +3,7 @@ import sys from std::
 
 module ec from "errno.h" =
     extern EBADF as ebadf: i32
+    extern EIO as eio: i32
 
 let main = (args: str[]) ->
     let tmp = sys.temp_dir()!
@@ -41,8 +42,9 @@ let main = (args: str[]) ->
     // A read error, not end of file: a handle opened only for writing. POSIX
     // stdio flags the stream and sets errno to EBADF, which read_char reads
     // through the platform's errno accessor and passes through raw (it has
-    // no curated name). On Windows the C runtime decides between an error
-    // and plain end of file; it never yields a byte.
+    // no curated name). Windows' C runtime flags the stream but leaves errno
+    // alone, and read_char reports EIO; Wine's reports plain end of file.
+    // Neither yields a byte.
     match io.open(path, "w") with
     | err(_) -> return 9
     | ok(wf) ->
@@ -50,7 +52,7 @@ let main = (args: str[]) ->
 #if os == "windows"
         | ok(some(_)) -> return 10
         | ok(none) -> assert(true)
-        | err(_) -> assert(true)
+        | err(e) -> assert(e == ec.eio)
 #else
         | ok(_) -> return 10
         | err(e) -> assert(e == ec.ebadf)
