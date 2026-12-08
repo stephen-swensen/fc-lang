@@ -41,19 +41,30 @@ namespace std::
 //
 // Each name presents one FC signature over per-platform implementations —
 // Win32 on Windows, POSIX threads elsewhere.
+//
+// On macOS a ready pthread mutex or condition variable is not all zero
+// bytes, so there thread.mutex and thread.cond carry a setup word: the first
+// call to use one sets it up in place, and a thread that arrives meanwhile
+// waits for that to finish.
 module thread =
     // A thread spawn started; join waits for it to finish.
     struct handle =
         id: usize       // the pthread_t, or the Win32 thread HANDLE
 
     // A mutual-exclusion lock. The zero value is unlocked. The storage is
-    // sized for the largest platform lock FC targets (glibc's 40 or 48
-    // bytes, a Windows SRWLOCK's 8).
+    // sized for the largest platform lock FC targets (macOS's 64 bytes,
+    // glibc's 40 or 48, a Windows SRWLOCK's 8).
     struct mutex =
+#if os == "macos"
+        setup: u32      // 0 before first use, 1 while being set up, 2 after
+#end
         os_state: u64[8]
 
     // A condition variable, waited on under a mutex. The zero value is ready.
     struct cond =
+#if os == "macos"
+        setup: u32      // as in mutex
+#end
         os_state: u64[8]
 
     // What a new thread runs: f, and its own copy of arg.
@@ -99,6 +110,12 @@ module thread =
     private module sch from "sched.h" =
         extern sched_yield: () -> i32
 
+#if os == "macos"
+    private module pi from "pthread.h" =
+        extern pthread_mutex_init: (any*, any*) -> void! from status
+        extern pthread_cond_init: (any*, any*) -> void! from status
+#end
+
     private module u from "unistd.h" =
         extern sysconf: (i32) -> i64
         extern _SC_NPROCESSORS_ONLN as nprocessors_onln: i32
@@ -108,6 +125,32 @@ module thread =
         extern ENOMEM as enomem: i32
         extern EBUSY as ebusy: i32
 
+#if os == "macos"
+    // Claims the setup of an object whose setup word is at state: true when
+    // the caller must set the object up and then call set_up_done, false
+    // once the object is ready (another thread may have set it up meanwhile).
+    private let set_up_claim = (state: u32*) ->
+        if atomic_load_acquire(state) == 2u32 then false
+        else if atomic_compare_exchange(state, 0u32, 1u32) == 0u32 then true
+        else
+            loop
+                if atomic_load_acquire(state) == 2u32 then break
+                ignore sch.sched_yield()
+            false
+
+    private let set_up_done = (state: u32*) -> atomic_store_release(state, 2u32)
+
+    private let ready_mutex = (m: mutex*) ->
+        if set_up_claim(&m.setup) then
+            pi.pthread_mutex_init((any*) m.os_state.ptr, default(any*))!
+            set_up_done(&m.setup)
+
+    private let ready_cond = (c: cond*) ->
+        if set_up_claim(&c.setup) then
+            pi.pthread_cond_init((any*) c.os_state.ptr, default(any*))!
+            set_up_done(&c.setup)
+
+#end
     // Starts a thread running f(arg).
     // f: ('a) -> void — the thread's work, normally a declared function.
     // arg: 'a — copied for the thread; a pointer must stay valid until join.
@@ -170,7 +213,10 @@ module thread =
 #if os == "windows"
         w.srw_lock((any*) m)
 #else
-        p.pthread_mutex_lock((any*) m)!
+#if os == "macos"
+        ready_mutex(m)
+#end
+        p.pthread_mutex_lock((any*) m.os_state.ptr)!
 #end
 
     // Takes the lock if no thread holds it, without waiting. Returns true
@@ -180,7 +226,10 @@ module thread =
 #if os == "windows"
         w.srw_try_lock((any*) m) != 0u8
 #else
-        match p.pthread_mutex_trylock((any*) m) with
+#if os == "macos"
+        ready_mutex(m)
+#end
+        match p.pthread_mutex_trylock((any*) m.os_state.ptr) with
         | ok -> true
         | err(e) ->
             assert(e == ec.ebusy)
@@ -192,7 +241,7 @@ module thread =
 #if os == "windows"
         w.srw_unlock((any*) m)
 #else
-        p.pthread_mutex_unlock((any*) m)!
+        p.pthread_mutex_unlock((any*) m.os_state.ptr)!
 #end
 
     // Releases m, which the caller holds, sleeps until c is signaled, and
@@ -202,7 +251,10 @@ module thread =
 #if os == "windows"
         assert(w.cv_sleep((any*) c, (any*) m, w.infinite, 0u32) != 0)
 #else
-        p.pthread_cond_wait((any*) c, (any*) m)!
+#if os == "macos"
+        ready_cond(c)
+#end
+        p.pthread_cond_wait((any*) c.os_state.ptr, (any*) m.os_state.ptr)!
 #end
 
     // Wakes one thread waiting on c, if any.
@@ -210,7 +262,10 @@ module thread =
 #if os == "windows"
         w.cv_wake((any*) c)
 #else
-        p.pthread_cond_signal((any*) c)!
+#if os == "macos"
+        ready_cond(c)
+#end
+        p.pthread_cond_signal((any*) c.os_state.ptr)!
 #end
 
     // Wakes every thread waiting on c.
@@ -218,7 +273,10 @@ module thread =
 #if os == "windows"
         w.cv_wake_all((any*) c)
 #else
-        p.pthread_cond_broadcast((any*) c)!
+#if os == "macos"
+        ready_cond(c)
+#end
+        p.pthread_cond_broadcast((any*) c.os_state.ptr)!
 #end
 
     // The number of processors available to run threads, at least 1.

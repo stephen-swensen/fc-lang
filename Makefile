@@ -273,7 +273,9 @@ test-native-len16: $(BIN)
 # extra fcc options for every test.
 define test_both
 	@bash -c '\
-	  start=$$(date +%s%N); \
+	  ms() { if [ -n "$${EPOCHREALTIME:-}" ]; then t=$${EPOCHREALTIME/[.,]/}; echo $$((t / 1000)); \
+	         else echo $$(($$(date +%s) * 1000)); fi; }; \
+	  start=$$(ms); \
 	  tmpdir=$$(mktemp -d); \
 	  trap "rm -rf $$tmpdir" EXIT; \
 	  for cc in gcc clang; do \
@@ -287,7 +289,7 @@ define test_both
 	    cat "$$tmpdir/$$cc.out"; echo ""; \
 	    [ "$$(cat "$$tmpdir/$$cc.rc")" = 0 ] || rc=1; \
 	  done; \
-	  elapsed_ms=$$(( ($$(date +%s%N) - start) / 1000000 )); \
+	  elapsed_ms=$$(( $$(ms) - start )); \
 	  printf "Total time: %d.%03ds\n" $$((elapsed_ms / 1000)) $$((elapsed_ms % 1000)); \
 	  exit $$rc'
 endef

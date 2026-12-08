@@ -2,9 +2,12 @@
 # (the compiler suite under gcc and clang, --len-repr 16, the native backend,
 # the language-server and interactive-session tests, and the consistency
 # checks) and the VSCode extension smoke test; on Windows, build fcc under
-# MSYS2 UCRT64 and run the language tour and the compiler suite under gcc. The
-# language-server tests stay Linux-only: on Windows the server analyses each
-# document alone (docs/ARCHITECTURE.md), and they test multi-file units.
+# MSYS2 UCRT64 and run the language tour and the compiler suite under gcc; on
+# macOS (Apple Silicon), build fcc and run the language tour, the compiler suite
+# under Apple's clang, and the language-server tests. The language-server tests
+# skip Windows: there the server analyses each document alone
+# (docs/ARCHITECTURE.md), and they test multi-file units. The native backend and
+# the interactive session are Linux x86-64 only.
 name: check
 
 on:
@@ -45,3 +48,15 @@ jobs:
         run: make CC=gcc
       - name: Check
         run: make CC=gcc check-examples test-gcc
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The test runner needs bash 4 or later; macOS ships 3.2.
+      - name: Install bash
+        run: brew install bash
+      - name: Build
+        run: make
+      - name: Check
+        run: make check-examples test-clang test-lsp

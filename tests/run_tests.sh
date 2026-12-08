@@ -17,6 +17,12 @@
 # per line: name|fcc arguments|error file|expected_exit file|stderr_contains
 # file. tools/emit-corpus.sh uses it.
 set -e
+# Bash 4 for globstar (**) in list_tests. macOS ships bash 3.2; Homebrew's
+# bash is newer.
+if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
+    echo "run_tests.sh needs bash 4 or later (this is $BASH_VERSION; on macOS: brew install bash)" >&2
+    exit 1
+fi
 ulimit -c 0
 # The stack limit fcc and the tests run with is the usual Linux default
 # whatever the machine's is (CI runners allow more), so a test of a depth limit,
@@ -81,8 +87,18 @@ exit_matches() {
     return 1
 }
 
-start_time=$(date +%s%N)
-JOBS="${JOBS:-$(nproc)}"
+# Milliseconds since the epoch, for the elapsed time. BSD date (macOS) has
+# no %N; bash 5's EPOCHREALTIME is seconds with a fractional part.
+now_ms() {
+    if [ -n "${EPOCHREALTIME:-}" ]; then
+        local us=${EPOCHREALTIME/[.,]/}
+        echo $((us / 1000))
+    else
+        echo $(($(date +%s) * 1000))
+    fi
+}
+start_time=$(now_ms)
+JOBS="${JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
 
 # run_one_test writes the test's result to $TMPDIR/results/<slug>: a first line
 # starting PASS or FAIL, then any detail lines for a failure.
@@ -344,10 +360,13 @@ if [ -n "$LIST_ONLY" ]; then
 fi
 
 mkdir -p "$TMPDIR/results"
-awk -F'|' '$6 == ""' "$test_list" | xargs -P "$JOBS" -I {} bash -c '
-    IFS="|" read -r name args err exit scont skip <<< "{}"
+# Each test line goes to its job as an argument, NUL-separated: BSD xargs
+# (macOS) caps a -I replacement at 255 bytes.
+awk -F'|' '$6 == ""' "$test_list" | tr '\n' '\0' | xargs -0 -n 1 -P "$JOBS" bash -c '
+    [ -n "$1" ] || exit 0
+    IFS="|" read -r name args err exit scont skip <<< "$1"
     run_one_test "$name" "$args" "$err" "$exit" "$scont"
-'
+' _
 
 # Report in list order, each failure with its details under it, then repeat
 # the failures at the end. The counts go to $TMPDIR/counts.
@@ -374,7 +393,7 @@ awk -F'|' -v dir="$TMPDIR/results" -v counts="$TMPDIR/counts" '
     }' "$test_list" 2> "$TMPDIR/fail_report"
 
 read -r passed failed skipped < "$TMPDIR/counts"
-elapsed_ms=$(( ($(date +%s%N) - start_time) / 1000000 ))
+elapsed_ms=$(( $(now_ms) - start_time ))
 
 echo ""
 summary="$passed passed, $failed failed"

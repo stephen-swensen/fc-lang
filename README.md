@@ -28,7 +28,7 @@ See [FEATURES.md](FEATURES.md) for the complete inventory.
 
 ## Status
 
-FC is at version 1.0.0-rc.9. The compiler implements the features in the language specification and has robust test coverage, passing on gcc and clang across Linux and Windows (MSYS2/UCRT64). Breaking changes are still possible during the release-candidate phase as the surface settles.
+FC is at version 1.0.0-rc.9. The compiler implements the features in the language specification and has robust test coverage, passing on gcc and clang across Linux, Windows (MSYS2/UCRT64) and macOS. Breaking changes are still possible during the release-candidate phase as the surface settles.
 
 Beyond the test suite, a few real programs exercise the language and stdlib in practice. The largest is **[wolf-fc](https://github.com/stephen-swensen/wolf-fc)**, a ~10,000-line port of id Software's *Wolfenstein 3D* written in FC. It uses a game loop, SDL bindings via `extern`, manual `alloc`/`free` with `defer`, modules and namespaces, structs and unions, slices, options, string interpolation, closures, and five of the nine stdlib modules (`io`, `sys`, `math`, `random`, `text`). It runs on Linux and Windows.
 
@@ -163,7 +163,7 @@ make test-gcc                       # the suite with gcc only (also test-clang)
 make test-gcc FILTER=closures       # only tests whose category/name matches a pattern
 ```
 
-Tests live in `tests/cases/`, one subdirectory per category. [CONTRIBUTING.md](CONTRIBUTING.md) describes the test layout, every test marker, and the other test targets (`-O2`, 16-bit slice lengths, the language server).
+The test scripts need bash 4 or later; on macOS, which ships bash 3.2, `brew install bash`. Tests live in `tests/cases/`, one subdirectory per category. [CONTRIBUTING.md](CONTRIBUTING.md) describes the test layout, every test marker, and the other test targets (`-O2`, 16-bit slice lengths, the language server).
 
 ## Repository Layout
 

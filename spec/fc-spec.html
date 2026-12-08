@@ -6246,6 +6246,7 @@ The compiler emits `#define _POSIX_C_SOURCE 200809L` before all `#include` lines
 - If multiple modules define the same macro with **different** values, the compiler reports an error.
 - The `define` clause is only valid on modules with a `from` clause.
 - The macro name and value are both string literals.
+- A define asks for names to be visible; on no platform does it hide names a header would otherwise declare. glibc declares only standard C under `-std=c11`, and a POSIX feature-test macro adds the POSIX names. macOS declares everything by default, and there `_POSIX_C_SOURCE` would narrow the headers to POSIX alone, hiding C11's `timespec_get` among others. So whenever a program has a define, the generated C also defines `_DARWIN_C_SOURCE` on macOS (unless a module defines it), which keeps every name declared.
 
 This keeps the header's requirements co-located with the declaration that needs them — passing a file that uses POSIX time functions to the compiler brings everything it needs, with no extra build flags required.
 

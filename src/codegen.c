@@ -7382,6 +7382,15 @@ static void emit_preamble(FILE *out, CDefine *defines, int define_count,
     /* Module `define`s come before all includes */
     for (int i = 0; i < define_count; i++)
         fprintf(out, "#define %s %s\n", defines[i].macro, defines[i].value);
+    /* A define only ever asks for names. On macOS, whose headers declare
+     * everything by default, _POSIX_C_SOURCE would instead narrow them to
+     * POSIX (hiding C11's timespec_get, _SC_NPROCESSORS_ONLN and more);
+     * _DARWIN_C_SOURCE keeps them all. */
+    if (define_count > 0)
+        fprintf(out,
+            "#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)\n"
+            "#define _DARWIN_C_SOURCE 1\n"
+            "#endif\n");
 
     /* Core headers, always emitted (FC's platform contract) */
     fprintf(out, "#include <stdint.h>\n");
