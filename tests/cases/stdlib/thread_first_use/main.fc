@@ -1,0 +1,58 @@
+// A mutex and a condition variable are ready at their zero value, whichever
+// call uses them first and however many threads make that call at once. On
+// macOS the first use sets the platform object up in place, so this is where
+// threads that arrive together meet: each round holds its threads at a gate,
+// opens it, and has them all lock a fresh mutex and signal a fresh condition
+// variable while the main thread waits on it.
+
+import thread from std::
+
+let racers = 8    // the length of hs below
+let rounds = 100
+
+struct round =
+    m: thread.mutex
+    c: thread.cond
+    gate: u32
+    count: i32
+
+let race = (r: round*) ->
+    loop
+        if atomic_load_acquire(&r.gate) != 0u32 then break
+        thread.yield()
+    thread.lock(&r.m)
+    r.count = r.count + 1
+    thread.unlock(&r.m)
+    thread.signal(&r.c)
+
+let main = (args: str[]) ->
+    let mut hs = thread.handle[] { len = 8 }
+    let mut total = 0
+    for i in 0..rounds do
+        let r = alloc(round)!
+        for t in 0..racers do hs[t] = thread.spawn(race, r)!
+        atomic_store_release(&r.gate, 1u32)
+        thread.lock(&r.m)
+        loop
+            if r.count == racers then break
+            thread.wait(&r.c, &r.m)
+        total = total + r.count
+        thread.unlock(&r.m)
+        for t in 0..racers do thread.join(hs[t])
+        free(r)
+    assert(total == racers * rounds)
+
+    // signal and broadcast with nothing waiting may be a condition
+    // variable's first use, and it works as one afterwards.
+    let mut s = default(round)
+    thread.signal(&s.c)
+    thread.broadcast(&s.c)
+    let h = thread.spawn(race, &s)!
+    atomic_store_release(&s.gate, 1u32)
+    thread.lock(&s.m)
+    loop
+        if s.count == 1 then break
+        thread.wait(&s.c, &s.m)
+    thread.unlock(&s.m)
+    thread.join(h)
+    0

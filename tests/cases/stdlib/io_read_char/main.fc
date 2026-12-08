@@ -1,6 +1,9 @@
 import io from std::
 import sys from std::
 
+module ec from "errno.h" =
+    extern EBADF as ebadf: i32
+
 let main = (args: str[]) ->
     let tmp = sys.temp_dir()!
     let path = alloca("%s{tmp}/fc_test_read_char.txt")
@@ -34,6 +37,25 @@ let main = (args: str[]) ->
         | err(_) -> return 8
 
         io.close(rf)!
+
+    // A read error, not end of file: a handle opened only for writing. POSIX
+    // stdio flags the stream and sets errno to EBADF, which read_char reads
+    // through the platform's errno accessor and passes through raw (it has
+    // no curated name). On Windows the C runtime decides between an error
+    // and plain end of file; it never yields a byte.
+    match io.open(path, "w") with
+    | err(_) -> return 9
+    | ok(wf) ->
+        match io.read_char(wf) with
+#if os == "windows"
+        | ok(some(_)) -> return 10
+        | ok(none) -> assert(true)
+        | err(_) -> assert(true)
+#else
+        | ok(_) -> return 10
+        | err(e) -> assert(e == ec.ebadf)
+#end
+        io.close(wf)!
 
     io.remove(path)!
     0

@@ -1,0 +1,87 @@
+// The whole standard library compiled as one program, as stdlib/lsp.rsp and a
+// typical build give it, with a call into each module's per-platform code.
+// Every header the modules name lands in one C file under one set of feature
+// macros: io, net and sys ask for _POSIX_C_SOURCE, which on its own would
+// hide the names thread and sys need beyond POSIX on macOS, and on Windows
+// windows.h and winsock2.h must coexist.
+
+import array_list from std::data
+import io from std::
+import math from std::
+import net from std::
+import pcg_random from std::random
+import sys from std::
+import text from std::
+import thread from std::
+import wideint from std::
+
+let add_one = (p: i64*) ->
+    *p = *p + 1i64
+
+let main = (args: str[]) ->
+    // sys: both clocks, a sleep, the process id and the directories.
+    assert(sys.time_ms() > 0i64)
+    let m0 = sys.monotonic_ns()
+    sys.sleep_ms(1i64)
+    assert(sys.monotonic_ns() > m0)
+    assert(sys.get_pid() > 0)
+    let tmp = sys.temp_dir()!
+    match sys.env("FC_WHOLE_STDLIB_UNSET") with
+    | some(_) -> return 1
+    | none -> assert(true)
+
+    // io: a file through write, sync, read back, a directory, and errno.
+    let dir = alloca("%s{tmp}/fc_test_whole_stdlib")
+    let path = alloca("%s{tmp}/fc_test_whole_stdlib/f.txt")
+    let _ = io.remove(path)
+    io.ensure_dir(dir)!
+    let f = io.open(path, "wb")!
+    io.write("whole", f)
+    io.sync(f)!
+    io.close(f)!
+    assert(io.exists(path))
+    let back = io.read_all(path)!
+    assert(back == "whole")
+    free(back)
+    let names = io.list_dir(dir)!
+    assert(names.len == 1)
+    assert(names[0] == "f.txt")
+    free(names[0])
+    free(names)
+    io.remove(path)!
+    match io.open(path, "rb") with
+    | ok(_) -> return 2
+    | err(e) -> assert(e == io.file.not_found)
+
+    // net: a socket on the loopback, its port, and an address lookup.
+    let s = net.open_tcp()!
+    net.bind_addr(s, net.make_addr(net.inaddr_loopback, 0u16))!
+    assert(net.local_port(s)! != 0u16)
+    net.close(s)!
+    assert(net.resolve("127.0.0.1")! == net.host_to_net32(net.inaddr_loopback))
+
+    // thread: the processor count, a spawned thread, and a lock.
+    assert(thread.cpu_count() >= 1)
+    let mut n = 0i64
+    thread.join(thread.spawn(add_one, &n)!)
+    assert(n == 1i64)
+    let mut m = default(thread.mutex)
+    thread.lock(&m)
+    thread.unlock(&m)
+
+    // text: parsing, whose range errors are read through errno.
+    assert(text.parse_i32("12") == ok(12))
+    assert(text.parse_i64("99999999999999999999") == err(i64, text.parse.overflow))
+    assert(text.parse_f64("1e999") == err(f64, text.parse.overflow))
+
+    // The modules with no platform code of their own.
+    assert(math.sqrt(16.0) == 4.0)
+    let mut r = pcg_random.make(42u64)
+    assert(pcg_random.next_u32(&r) == 1307692281u32)
+    let l = array_list.make<i32>()
+    array_list.add(l, 7)
+    assert(array_list.get(l, 0i64) == 7)
+    array_list.destroy(l)
+    let w = wideint.uwide<128>.from_u64(5u64)
+    assert(wideint.uwide.add(w, w) == wideint.uwide<128>.from_u64(10u64))
+    0

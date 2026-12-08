@@ -402,5 +402,16 @@ printf "%s in %d.%03ds (%s)\n" "$summary" $((elapsed_ms / 1000)) $((elapsed_ms %
 
 if [ "$failed" -gt 0 ]; then
     cat "$TMPDIR/fail_report"
+    # On GitHub Actions each failure is also an annotation, which the run's
+    # page shows (and the API serves) without opening the log. A message
+    # spells %, newline and carriage return as %25, %0A and %0D.
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        awk -v cc="$CC" '
+            function emit() { if (msg != "") print "::error title=" cc " test failure::" msg; msg = "" }
+            { line = $0; gsub(/%/, "%25", line); gsub(/\r/, "%0D", line) }
+            /^  FAIL/ { emit(); msg = line; next }
+            msg != "" { msg = msg "%0A" line }
+            END { emit() }' "$TMPDIR/fail_report"
+    fi
     exit 1
 fi

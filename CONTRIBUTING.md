@@ -131,8 +131,9 @@ particular:
   an `extern` whose header differs between platforms, the C emitted for
   Windows, the test runner), run `make test-wine` too, and keep its tests
   running on both: mark a test `skip_windows` only when Windows lacks the
-  facility it tests. macOS has no local stand-in; CI's macOS job covers it,
-  so keep the test runner to what BSD userland and bash 4 offer (no
+  facility it tests. macOS has no local stand-in; CI's macOS job covers it
+  (on GitHub the runner turns each failing test into an annotation on the
+  run's page), so keep the test runner to what BSD userland and bash 4 offer (no
   `nproc`, `date +%N` or long `xargs -I` lines).
 
 ## Changing the compiler
@@ -338,7 +339,8 @@ per module, all in `namespace std::`. Conventions:
 - A module that wraps the operating system presents one FC signature over
   per-platform branches, `#if os == "windows"` for Win32 and `#else` for
   POSIX (see `stdlib/sys.fc`), with an `os == "macos"` branch only where
-  macOS departs from POSIX practice (`stdlib/thread.fc`), and its changes
+  macOS departs from POSIX practice (`stdlib/thread.fc`'s lock setup,
+  `io.sync`'s `F_FULLFSYNC`), and its changes
   pass `make test-wine` as well as `make check`.
 
 ### Editing the spec

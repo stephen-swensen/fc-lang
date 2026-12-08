@@ -77,6 +77,38 @@ let main = (args: str[]) ->
     assert(text.parse_f32("1e50") == err(f32, text.parse.overflow))
     assert(text.parse_f32("2.5 ") == err(f32, text.parse.invalid))
 
+    // the float grammar and range edges, the same on every platform's C
+    // library: infinity and NaN spelled out are values, not overflow, as are
+    // hex floats; the largest finite value parses and the next decade
+    // overflows; subnormals are kept and values below them round to zero,
+    // keeping the sign
+    assert(text.parse_f64("inf") == ok(f64.inf))
+    assert(text.parse_f64("-Infinity") == ok(f64.neg_inf))
+    match text.parse_f64("nan") with
+    | ok(v) -> assert(v != v)
+    | err(_) -> return 1
+    assert(text.parse_f64("0x1p3") == ok(8.0))
+    assert(text.parse_f64("-0x1.8p1") == ok(-3.0))
+    assert(text.parse_f64("1.7976931348623157e308") == ok(f64.max))
+    assert(text.parse_f64("1e309") == err(f64, text.parse.overflow))
+    assert(text.parse_f64("2.2250738585072014e-308") == ok(f64.min))
+    assert(text.parse_f64("4.9406564584124654e-324") == ok(4.9406564584124654e-324))
+    assert(text.parse_f64("0x1p-1074") == ok(4.9406564584124654e-324))
+    assert(text.parse_f64("1e-999") == ok(0.0))
+    match text.parse_f64("-1e-999") with
+    | ok(v) -> assert(v == 0.0 && 1.0 / v == f64.neg_inf)
+    | err(_) -> return 2
+
+    assert(text.parse_f32("inf") == ok(f32.inf))
+    assert(text.parse_f32("0x1p3") == ok(8.0f32))
+    assert(text.parse_f32("3.40282347e38") == ok(f32.max))
+    assert(text.parse_f32("3.5e38") == err(f32, text.parse.overflow))
+    assert(text.parse_f32("1.17549435e-38") == ok(f32.min))
+    match text.parse_f32("1e-40") with
+    | ok(v) -> assert(v > 0.0f32 && v < f32.min)
+    | err(_) -> return 3
+    assert(text.parse_f32("1e-50") == ok(0.0f32))
+
     // over-length input fails with too_long rather than overflowing the
     // stack. build a 600-byte run of '0' digits — a "valid" number far past
     // the max_parse_len cap, so every parse_* must reject it.

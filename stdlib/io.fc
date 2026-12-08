@@ -141,10 +141,10 @@ module io =
     // Flushes buffered output AND forces it all the way to the physical
     // disk, so the bytes survive a power loss or kernel panic. flush() only
     // pushes data to the OS page cache, which a power cut discards; sync()
-    // additionally issues fsync (POSIX) / _commit (Windows) on the underlying
-    // file descriptor so the data reaches stable storage. Much slower than
-    // flush — reserve it for durability boundaries (e.g. after writing a save
-    // file you must not lose).
+    // additionally issues fsync (POSIX), F_FULLFSYNC (macOS) or _commit
+    // (Windows) on the underlying file descriptor so the data reaches stable
+    // storage. Much slower than flush — reserve it for durability boundaries
+    // (e.g. after writing a save file you must not lose).
     // f: any* — opaque FILE* handle.
     // returns: void! — ok once the data reached disk.
 #if os == "windows"
@@ -163,9 +163,26 @@ module io =
         extern fsync as commit: (i32) -> void! from errno(-1)
 #end
 
+#if os == "macos"
+    // On macOS fsync hands the data to the drive but leaves it in the drive's
+    // own cache, which a power loss discards; fcntl F_FULLFSYNC also makes
+    // the drive write that cache to the medium. A file system that doesn't
+    // support it (some network ones) refuses it, and fsync is then as far as
+    // the data can be pushed.
+    private module fl from "fcntl.h" =
+        extern fcntl: (i32, i32, ...) -> i32
+        extern F_FULLFSYNC as f_fullfsync: i32
+
+    let sync = (f: any*) ->
+        flush(f)?
+        let fd = sy.fileno(f)
+        if fl.fcntl(fd, fl.f_fullfsync) != -1 then ok
+        else map_void(sy.commit(fd))
+#else
     let sync = (f: any*) ->
         flush(f)?
         map_void(sy.commit(sy.fileno(f)))
+#end
 
     // Repositions the file position indicator.
     // f: any* — opaque FILE* handle.
