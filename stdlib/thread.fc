@@ -18,12 +18,12 @@ namespace std::
 // state a thread needs goes in arg instead. Every spawned thread is joined
 // or detached, exactly once.
 //
-// spawn_with_options starts a thread the same way with a thread.options,
-// whose zero value is what spawn uses, so a literal names only what it
-// changes:
+// spawn_with_options starts a thread the same way, with a thread.options
+// after arg, whose zero value is what spawn uses, so a literal names only
+// what it changes:
 //
 // ```fc
-// let h = thread.spawn_with_options(thread.options { stack_size = 4194304, name = "decoder" }, decode, job)!
+// let h = thread.spawn_with_options(decode, job, thread.options { stack_size = 4194304, name = "decoder" })!
 // ```
 //
 // A thread's stack is the platform's default size unless stack_size asks
@@ -262,15 +262,15 @@ module thread =
     //   platform's code (EAGAIN when out of threads or memory) if no thread
     //   started.
     let spawn = (f: ('a) -> void, arg: 'a) ->
-        spawn_with_options(default(options), f, arg)
+        spawn_with_options(f, arg, default(options))
 
     // Starts a thread running f(arg), with the stack size and name opts asks
     // for.
-    // opts: options — zero fields keep the platform's defaults.
     // f: ('a) -> void — the thread's work, normally a declared function.
     // arg: 'a — copied for the thread; a pointer must stay valid until join.
+    // opts: options — zero fields keep the platform's defaults.
     // returns: handle! — as spawn.
-    let spawn_with_options = (opts: options, f: ('a) -> void, arg: 'a) ->
+    let spawn_with_options = (f: ('a) -> void, arg: 'a, opts: options) ->
         match alloc(start<'a>) with
         | none -> err(handle, ec.enomem)
         | some(s) ->

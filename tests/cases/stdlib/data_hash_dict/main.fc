@@ -59,4 +59,16 @@ let main = (args: str[]) ->
     assert(hash_dict.get(d, 1) == 10) // original still there
 
     hash_dict.destroy(d)
+
+    // make_with_capacity: hash and eq as make takes them, then the capacity.
+    // A capacity below the minimum still holds entries and grows past it.
+    for cap in i64[] { 0i64, 3i64, 64i64 } do
+        let c = hash_dict.make_with_capacity<i32>(hash_int, eq_int, cap)
+        assert(hash_dict.is_empty(c))
+        for i in 0..40 do
+            hash_dict.put(c, i, i * 7)
+        assert(hash_dict.len(c) == 40)
+        assert(hash_dict.get(c, 0) == 0)
+        assert(hash_dict.get(c, 39) == 273)
+        hash_dict.destroy(c)
     0

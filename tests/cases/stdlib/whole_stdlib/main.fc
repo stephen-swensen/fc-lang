@@ -65,7 +65,7 @@ let main = (args: str[]) ->
     let mut n = 0i64
     thread.join(thread.spawn(add_one, &n)!)
     let opts = thread.options { stack_size = 1048576i64, name = "whole" }
-    thread.join(thread.spawn_with_options(opts, add_one, &n)!)
+    thread.join(thread.spawn_with_options(add_one, &n, opts)!)
     assert(n == 2i64)
     let mut m = default(thread.mutex)
     thread.lock(&m)

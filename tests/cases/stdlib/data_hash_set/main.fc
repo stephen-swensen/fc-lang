@@ -60,4 +60,17 @@ let main = (args: str[]) ->
     assert(hash_set.has(s, 29))
 
     hash_set.destroy(s)
+
+    // make_with_capacity: hash and eq as make takes them, then the capacity.
+    // A capacity below the minimum still holds entries and grows past it.
+    for cap in i64[] { 0i64, 3i64, 64i64 } do
+        let c = hash_set.make_with_capacity(hash_int, eq_int, cap)
+        assert(hash_set.is_empty(c))
+        for i in 0..40 do
+            hash_set.add(c, i * 3)
+        assert(hash_set.len(c) == 40)
+        assert(hash_set.has(c, 0))
+        assert(hash_set.has(c, 117))
+        assert(!hash_set.has(c, 1))
+        hash_set.destroy(c)
     0

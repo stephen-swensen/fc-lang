@@ -921,7 +921,7 @@ module data =
             alloc(hash_dict { buckets = alloc(hd_entry<'a, 'b>[] { len = 16 })!, len = 0, hash = hash, eq = eq })!
 
         // Creates empty hash_dict with given capacity. Caller must destroy.
-        let make_with_capacity = <'b>(cap: i64, hash: ('a) -> i64, eq: ('a, 'a) -> bool) ->
+        let make_with_capacity = <'b>(hash: ('a) -> i64, eq: ('a, 'a) -> bool, cap: i64) ->
             let actual = if cap < 4i64 then 4i64 else cap
             alloc(hash_dict { buckets = alloc(hd_entry<'a, 'b>[] { len = actual })!, len = 0, hash = hash, eq = eq })!
 
@@ -1118,7 +1118,7 @@ module data =
             alloc(hash_set { buckets = alloc(hs_entry<'a>[] { len = 16 })!, len = 0, hash = hash, eq = eq })!
 
         // Creates empty hash_set with given capacity. Caller must destroy.
-        let make_with_capacity = (cap: i64, hash: ('a) -> i64, eq: ('a, 'a) -> bool) ->
+        let make_with_capacity = (hash: ('a) -> i64, eq: ('a, 'a) -> bool, cap: i64) ->
             let actual = if cap < 4i64 then 4i64 else cap
             alloc(hash_set { buckets = alloc(hs_entry<'a>[] { len = actual })!, len = 0, hash = hash, eq = eq })!
 

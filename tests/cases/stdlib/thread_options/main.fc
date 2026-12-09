@@ -53,7 +53,7 @@ let read_own_name = (j: name_job*) ->
 // Spawns a thread named name and returns the name it read back.
 let name_seen = (name: const str, j: name_job*) ->
     j.got[0] = 0u8
-    thread.join(thread.spawn_with_options(thread.options { name = name }, read_own_name, j)!)
+    thread.join(thread.spawn_with_options(read_own_name, j, thread.options { name = name })!)
     let mut n = 0i64
     loop
         if n >= j.got.len || j.got[n] == 0u8 then break
@@ -64,18 +64,18 @@ let nothing = (x: i32) -> return
 
 let main = (args: str[]) ->
     // The zero value is spawn's.
-    thread.join(thread.spawn_with_options(default(thread.options), nothing, 0)!)
+    thread.join(thread.spawn_with_options(nothing, 0, default(thread.options))!)
 
     // Enough stack for the blob, whatever the platform's default.
     let mut sum = 0i64
     let opts = thread.options { stack_size = 8i64 * 1024i64 * 1024i64 }
-    thread.join(thread.spawn_with_options(opts, use_stack, stack_job { seed = 3i64, out = &sum })!)
+    thread.join(thread.spawn_with_options(use_stack, stack_job { seed = 3i64, out = &sum }, opts)!)
     let mut want = 0i64
     for i in 0..1000 do want = want + (((i * 7919i64 + 3i64) % 2097152i64 + 3i64) & 255i64)
     assert(sum == want)
 
     // A stack too small to run on is rounded up to one that is not.
-    thread.join(thread.spawn_with_options(thread.options { stack_size = 1i64 }, nothing, 0)!)
+    thread.join(thread.spawn_with_options(nothing, 0, thread.options { stack_size = 1i64 })!)
 
     // Names, read back by the thread itself.
     let j = alloc(name_job)!
