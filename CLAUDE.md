@@ -17,22 +17,25 @@ assistant.
 
 ## Rules for the assistant
 
-- Every git action that changes history, branches, the remote or the
-  working tree (creating or switching a branch, committing, pushing,
-  tagging, merging, and anything that discards or hides work: `git stash`,
-  `reset --hard`, `checkout --` or `restore` over local changes, `clean`,
-  `rebase`, `commit --amend`, `branch -D`, force pushes) needs the user's
-  explicit request for that specific action, given in the current turn.
-  Permission never carries over: not from an earlier turn, not from one
-  action to the next (a yes to commit is not a yes to push), and not from a
-  description of the workflow ("we'll iterate with pushes" means iterating
-  together, with the user approving each step). Before each such action,
-  stop, report where things stand, and ask. Never invoke `/commit` on your
-  own. Commit messages carry no Claude attribution (no `Co-Authored-By`
-  line). Use a worktree when a clean checkout is needed. The user may also
-  commit or change branches outside the session, so don't assume the
-  repository state stays put. `.claude/settings.json` backs this with
-  permission prompts for these commands.
+- Git actions on the user's repository and branches are the user's: creating,
+  switching or deleting a branch, committing, tagging, merging, pushing,
+  pushing or popping the stash, and anything that discards or hides work
+  (`reset --hard`, `checkout --` or `restore` over local changes, `clean`,
+  `rebase`, `commit --amend`, force pushes). Each needs the user's explicit
+  request for that specific action, given in the current turn. Permission
+  never carries over: not from an earlier turn, not from one action to the
+  next (a yes to commit is not a yes to push), and not from a description of
+  the workflow ("we'll iterate with pushes" means iterating together, with
+  the user approving each step). Before each such action, stop, report where
+  things stand, and ask. Never invoke `/commit` on your own. Commit messages
+  carry no Claude attribution (no `Co-Authored-By` line).
+- Reading needs no permission: status, log, diff, show, blame. Neither does
+  working in an isolated copy of your own, such as a detached
+  `git worktree add` in a scratch directory (removed when done) for a clean
+  checkout or to build an older compiler, as long as it creates no branch
+  and leaves the user's checkout alone. The user may also commit or change
+  branches outside the session, so don't assume the repository state stays
+  put. `.claude/settings.json` backs these rules with permission prompts.
 - Run `make check` (the quick tier: the suite under gcc and through the
   native backend, the LSP and session tests, `spec/examples.fc`) before
   presenting a final summary of compiler changes. Run `make check-full` (adds

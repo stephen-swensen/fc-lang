@@ -8283,8 +8283,13 @@ static void emit_functions(FILE *out, Decl **all_decls, int all_count,
  *
  * The table is keyed by function address (taken with &name).  At program
  * startup a constructor sorts it by address; lookup is a binary search
- * for the largest entry with fn_addr <= return_addr.  It does not use the
- * dynamic symbol table, so `-rdynamic` is not required.  Entries with
+ * for the largest entry with fn_addr <= return_addr - 1, an address in the
+ * call instruction itself (as the native backend's helper does): a call
+ * that ends its function, into a helper that never returns, has a return
+ * address just past the function, which can be the next function's first
+ * byte (arm64 macOS puts the cold fc_oob right after its caller, with no
+ * padding).  It does not use the dynamic symbol table, so `-rdynamic` is
+ * not required.  Entries with
  * fc_name == NULL mark runtime helpers (fc_oob, fc_oob_sub, ...) whose
  * frames are left out of the printed backtrace.
  *
@@ -8339,8 +8344,8 @@ static void emit_backtrace_table(FILE *out) {
         "    fprintf(stderr, \"backtrace:\\n\");\n"
         "    int _printed = 0;\n"
         "    for (int _i = 1; _i < _n; _i++) {\n"
-        "        /* Binary search: largest entry with fn_addr <= frame addr. */\n"
-        "        uintptr_t _a = (uintptr_t)_frames[_i];\n"
+        "        /* Binary search: largest entry with fn_addr <= the call. */\n"
+        "        uintptr_t _a = (uintptr_t)_frames[_i] - 1;\n"
         "        int _lo = 0, _hi = _fc_symtab_count;\n"
         "        while (_lo < _hi) {\n"
         "            int _mid = _lo + (_hi - _lo) / 2;\n"
