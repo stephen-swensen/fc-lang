@@ -6,7 +6,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 - **Offside rule** — indentation defines blocks; spaces only, tabs are an error. Brackets suppress layout; `;` sequences expressions inline
 - **Comments** — `//` line, `/* */` block (nestable)
-- **String interpolation** — `"sum=%d{x + y}"` with `%d`/`%x`/`%f`/`%s` over arbitrary expressions; stack-allocated by default, `alloc(s)!` promotes to the heap
+- **String interpolation** — `"sum=%d{x + y}"` with `%d`/`%x`/`%f`/`%s` over arbitrary expressions; stack-allocated by default, `alloc(s)!` promotes to the heap. Only `%spec{` begins a segment: every other `%` is literal text, and `\%` writes a `%` that would begin one
 - **Naming** — lowercase `snake_case` throughout; no sigils on ordinary names
 
 ## Types
@@ -30,7 +30,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 - **Directional inference** — bottom-up and inside-out, never global unification. Bindings never carry type annotations; function parameters always do
 - **`let` / `let mut`** — immutability governs reassignment, not content; shadowing is allowed; `let … in` is the expression form
 - **Struct destructuring** in both bindings and patterns
-- **Implicit widening only where lossless** — `i32` → `i64` yes, int → float never
+- **Implicit widening only where lossless** — `i32` → `i64` and `i32` → `f64` yes; `i32` → `f32`, which can round, and anything to or from `isize`/`usize` need a cast
 - **Module constants are read-only** — a module-level non-function `let` is deeply frozen and lands in `.rodata`
 
 ## Control flow
@@ -94,7 +94,7 @@ Nine modules, written in FC ([`stdlib/`](stdlib/)):
 - **`std::math`** — the usual `<math.h>` surface plus `min`/`max`/`is_nan`/`is_finite`
 - **`std::text`** — strict whole-string parsing to `T!`, search, trim, case, split/join
 - **`std::data`** — `array_list`, `linked_list`, `hash_dict`, `hash_set` (generic, reference-semantics handles) and a `slice` module of `map`/`filter`/`fold`-style operations
-- **`std::net`** — TCP, UDP, and raw ICMP sockets; address construction and DNS resolution
+- **`std::net`** — TCP, UDP, and raw ICMP sockets; address construction and DNS resolution. A send on a closed connection returns an error, never `SIGPIPE`
 - **`std::random`** — LCG and PCG generators
 - **`std::wideint`** — const-generic `uwide<'n>` / `iwide<'n>` fixed-width big integers from 128 to 4096 bits
 
@@ -102,20 +102,22 @@ Nine modules, written in FC ([`stdlib/`](stdlib/)):
 
 - **`fcc`** — the compiler: multiple inputs, `-o`, `--flag name[=value]`, `--no-auto-detect`, `--version`/`-V`
 - **`fcc --native`** — a second backend for the edit-build-run loop. It writes x86-64 machine code straight into an ELF object and links the executable with fcc's own linker, so no C compiler, assembler or linker runs over the FC code. `cc` is consulted, through a cache, only for what extern declarations' headers define. wolf-fc builds in about 0.15 s, against about 2.5 s through C at `-O0`. The program means exactly what its C build means, down to every runtime check, abort message, `--backtraces` trace and `--len-repr` width. Only its speed differs: the code is unoptimized and runs between `-O0` and `-O1` speed, with tail calls kept. `-c` writes an object for `cc` to link, and `-I`/`-l`/`-L` work as in cc. Linux x86-64.
-- **Source-level debugging** — `fcc --native -g` describes a program's variables, scopes and types in DWARF, named as FC spells them, and the program carries gdb pretty-printers that show values as FC writes them (`"text"`, `some(5)`, `shape.circle(1.5)`). Locals stay in memory for the debugger, at some cost in speed. In VSCode, F5 in an FC file builds the program the language server analyzes it in (its `lsp.rsp`'s, or its directory's) this way and debugs it with gdb through the C/C++ extension. Linux x86-64
+- **Source-level debugging** — `fcc --native -g` describes a program's variables, scopes and types in DWARF, named as FC spells them, and the program carries gdb pretty-printers that show values as FC writes them (`"text"`, `some(5)`, `shape.circle(1.5)`). Locals stay in memory for the debugger, at some cost in speed. In VSCode, F5 in an FC file builds the program the language server analyzes it in (its `lsp.rsp`'s, or its directory's) this way and debugs it with gdb through the C/C++ extension; the debug toolbar's restart rebuilds it, and `main` can be given arguments. Linux x86-64
 - **`fcc --interactive`** — a session at a prompt, built on the native backend. Declarations and statements are compiled and run as they are entered, and the VSCode extension sends a selection with Shift+Enter
 - **Response files** — `fcc @project.rsp` with recursive includes, comments, globs, and file-relative path resolution, so a project file is relocatable
 - **Diagnostics with exactly one severity: error** — no warnings, no `-W…` family. Errors accumulate (a poison type suppresses cascading noise) so one run reports as many as it can
 - **`--backtraces`** — opt-in FC-level stack traces on abort, with no linker flags and zero cost when off
+- **`--len-repr 16|32|64`** — the stored width of slice lengths, so 16- and 32-bit targets keep slices small and bounds checks cheap. `.len` is an `i64` in the language at every width; a narrower width caps a slice at 32767 or 2^31−1 elements
 - **`.errcodes`** — a name/code map for `error` declarations emitted alongside every build
 - **`fcc --lsp`** — an in-process language server, fairly robust on Linux. It runs the compiler's own passes (through monomorphization) on every edit, so the editor reports what the command line reports. It provides project-wide live diagnostics, including stdlib errors that the user's code causes, plus hover with doc comments, go-to-definition, scope-aware completion, and inferred-type inlay hints or CodeLens. A project pins its own compilation unit with an `lsp.rsp` file. The known gaps are listed in [`spec/TODO.md`](spec/TODO.md)
 - **Editor support** — a VSCode extension in [`editors/vscode/`](editors/vscode/) (`make install-vscode`, Linux only for now) and a Vim syntax file at [`editors/vim/fc.vim`](editors/vim/fc.vim)
 - **`run.sh`** — compile, link with the stdlib, run, and report the exit code in one shot
-- **Test runner** — `make check` builds every case with both gcc and clang under `-Wall -Werror`; the emitted C is warning-clean by contract
+- **Test suite** — `make check`, the quick tier, runs every case through gcc under `-Wall -Werror` and through the native backend, plus the language server, interactive-session and debugger tests; `make check-full` adds clang and 16-bit slice lengths. The emitted C is warning-clean by contract. `make test-wine` runs the suite as Windows programs from Linux, and CI runs on Linux, macOS (Apple Silicon, at `-O0` and `-O2`) and Windows (MSYS2 UCRT64)
 
 ## Platform contract
 
 - **Requires a GCC-compatible C11 compiler** (GCC, Clang with the GNU driver, MinGW-w64, or a GCC-derived cross-compiler). MSVC is not supported
 - **Runtime dependency is a handful of libc functions** — `malloc`, `calloc`, `free`, `abort`, `memcmp`, `memcpy`, `memset`, `strlen`, `snprintf`, and `fprintf` to stderr for runtime-failure messages (plus `strcmp` under `--backtraces`) — which covers desktop, mobile, and libc-bearing embedded targets (Cortex-M, RISC-V, ESP32, AVR)
+- **Linux, macOS and Windows** — `fcc` builds and its suite passes on all three, Windows through MinGW-w64. Each stdlib module that wraps the operating system has one signature over POSIX and Win32 implementations
 - **Emitted C is int-width-agnostic**, so 16-bit-`int` targets are in scope
 - **`--native` is a host-only development backend** — it runs only where fcc itself runs on Linux x86-64, and always produces a Linux x86-64 glibc program. It does not cross-compile; every other target goes through C

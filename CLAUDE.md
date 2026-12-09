@@ -14,6 +14,8 @@ assistant.
 - `spec/fc-spec.html`: the language specification. `spec/examples.fc` is a
   runnable tour of the language; read it first.
 - `spec/TODO.md`: open work, including the language server's known limits.
+- `FEATURES.md`: the inventory of the language, stdlib, tooling and
+  platforms, one line per feature.
 
 ## Rules for the assistant
 
@@ -47,6 +49,10 @@ assistant.
   for Windows). Changes only to `demos/` or `spec/` (other
   than `spec/examples.fc`) don't need the suite. `FILTER=regex` narrows any
   suite target to the tests whose category/name matches.
+- Notable feature work updates `FEATURES.md` in the same change: a language
+  feature, a stdlib module or function family, a compiler option or tool,
+  a supported platform or test target, or a change that makes an existing
+  line wrong. Bug fixes and internal changes don't need it.
 - `spec/fc-spec.html` and `src/` are the only authorities on the language.
   There is no grammar file; don't create one, and don't treat `spec/hist/` as
   current. If the spec doesn't settle a question, ask the user and then write
