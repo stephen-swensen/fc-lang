@@ -513,6 +513,10 @@ static Decl *alloc_decl_error(Parser *p, SrcLoc loc) {
 static const char *source_text(Parser *p, const Token *from, const Token *to,
                                int errs_before, int *len) {
     const char *s = from->start;
+    /* An interpolated string's first token starts at its text, past the
+     * opening quote (and a cstring's `c`), so back up to show them. */
+    if (from->kind == TOK_INTERP_START) s -= 1;
+    else if (from->kind == TOK_CINTERP_START) s -= 2;
     int n = 0;
     if (diag_error_count() == errs_before) {
         n = (int)(to->start - s);

@@ -1,0 +1,1 @@
+has the C length modifier 'l', which FC does not use: the conversion takes the operand's width, so write '%08x'

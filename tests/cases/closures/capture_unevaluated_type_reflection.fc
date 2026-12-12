@@ -1,0 +1,38 @@
+// A `%T` operand is type-checked but never evaluated, so a variable a closure
+// names only there is not captured, and a lambda that names itself only there
+// is not self-referencing. Regression: each gave the closure a context field
+// or a local nothing read, an unused variable that failed the emitted C under
+// -Wall -Werror.
+let apply = (g: () -> i32) -> g()
+
+let main = (args: str[]) ->
+    let x = 5
+    let mut y = 6
+
+    // only in %T: neither the `let` nor the `let mut` is captured
+    let f = () -> assert("%T{x}/%T{y}" == "i32/i32")
+    f()
+
+    // nested: the inner closure names x only in %T, the outer not at all
+    let outer = () ->
+        let inner = () -> assert("%T{x}" == "i32")
+        inner()
+    outer()
+
+    // in %T and evaluated: captured, and shared as a `let mut` is
+    let g = () ->
+        assert("%T{y}" == "i32")
+        y = y + 1
+        y
+    assert(apply(g) == 7 && y == 7)
+
+    // a lambda naming itself only in %T
+    let h = () -> assert("%T{h}" == "() -> void" && x == 5)
+    h()
+
+    // a recursive lambda also naming itself in %T
+    let fact = (n: i32) ->
+        assert("%T{fact}" == "(i32) -> i32")
+        if n <= 1 then 1 else n * fact(n - 1)
+    assert(fact(5) == 120)
+    0

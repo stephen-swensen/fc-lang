@@ -890,6 +890,12 @@ typedef struct {
        never emits it as a runtime value, so a generic function is permitted here
        even though it is rejected in ordinary value position. */
     bool in_reflection_position;
+    /* Nonzero while checking an operand the program never evaluates: the
+       whole expression of a `%T` segment, which only its type is taken from.
+       A name used there is not a capture, since nothing reads it at run
+       time; capturing it would give the closure a context field nothing
+       uses (an unused variable in the emitted C). */
+    int unevaluated_depth;
     /* The node currently being checked sits in a value position, i.e. neither
        of the two one-shot flags above was set for it. Derived by check_expr
        from those flags and saved/restored around the dispatch, so the per-kind
@@ -7728,10 +7734,12 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
             bool by_ref = is_mut && !type_is_error(t);
             Type *cap_type = by_ref ? type_pointer(ctx->arena, t) : t;
             /* Add capture to each lambda_ctx level, unless the name is
-             * used only as code whose function is known here. */
+             * used only as code whose function is known here, or only
+             * where it is never evaluated (a `%T` operand). */
             bool named_as_code = !by_ref && code_use &&
                                  scope_lookup_static_fn(ctx->scope, e->ident.name) != NULL;
-            LambdaCtx *lc = named_as_code ? NULL : ctx->lambda_ctx;
+            LambdaCtx *lc = named_as_code || ctx->unevaluated_depth > 0
+                          ? NULL : ctx->lambda_ctx;
             for (int bc = 0; bc < boundary_crossings && lc; bc++) {
                 bool found = false;
                 for (int j = 0; j < lc->count; j++) {
@@ -7770,7 +7778,7 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
            name was used so codegen materializes the self fat pointer. Covers a
            direct self-call (bc == 0) and a self-reference from a nested lambda
            (bc > 0, which is also a normal capture handled above). */
-        {
+        if (ctx->unevaluated_depth == 0) {
             LambdaCtx *owner = ctx->lambda_ctx;
             for (int bc = 0; bc < boundary_crossings && owner; bc++)
                 owner = owner->parent;
@@ -7822,8 +7830,11 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
         }
         /* A `let mut` used across a lambda boundary is the variable itself:
          * rewrite this use as `*ref`, where `ref` is the pointer the closure
-         * captured. Both backends then see an ordinary pointer capture. */
-        if (boundary_crossings > 0 && is_mut && !type_is_error(t)) {
+         * captured. Both backends then see an ordinary pointer capture. A
+         * use that is never evaluated captured nothing, and needs no rewrite:
+         * its type is the variable's either way. */
+        if (boundary_crossings > 0 && is_mut && !type_is_error(t) &&
+            ctx->unevaluated_depth == 0) {
             Expr *ref = arena_alloc(ctx->arena, sizeof(Expr));
             *ref = *e;
             ref->type = type_pointer(ctx->arena, t);
@@ -8842,8 +8853,12 @@ static Type *check_interp_string(CheckCtx *ctx, Expr *e) {
 
         /* `%T` reflects the expression's type at compile time and never emits
          * it as a value, so allow a generic function name here. */
-        if (seg->conversion == 'T') ctx->in_reflection_position = true;
+        if (seg->conversion == 'T') {
+            ctx->in_reflection_position = true;
+            ctx->unevaluated_depth++;
+        }
         Type *et = check_operand(ctx, seg->expr);
+        if (seg->conversion == 'T') ctx->unevaluated_depth--;
         if (type_is_error(et)) { any_seg_err = true; continue; }
         et = resolve_type(ctx, et);
 
@@ -9222,7 +9237,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
                 else
                     diag_error(e->loc,
                         "redundant '%s': no guarded operation (float-to-int cast, "
-                        "integer divide/modulo, or slice index) to %s",
+                        "integer divide/modulo, slice index, or bit-field store) to %s",
                         e->guard.enable ? "guarded" : "unguarded",
                         e->guard.enable ? "re-enable" : "suppress");
             }

@@ -1,0 +1,7 @@
+// The message of a failed `assert` quotes its condition as written. An
+// interpolated string at the start of the condition keeps its opening quote.
+// Regression: the message began `%d{n}" == "2"`, past the quote.
+let main = (args: str[]) ->
+    let n = 1
+    assert("%d{n}" == "2")
+    0

@@ -1,0 +1,7 @@
+// A C length modifier in a segment's spec is an error, not literal text: FC
+// takes the width from the operand's type, and the message gives the spec
+// without the modifier, flags and width kept.
+let main = (args: str[]) ->
+    let n = 255
+    let s = c"%08lx{n}"
+    0

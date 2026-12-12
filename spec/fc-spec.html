@@ -520,7 +520,7 @@ FC requires a **GCC-compatible C11 compiler**. Supported toolchains:
 
 #### Runtime requirements
 
-FC requires a **libc providing `malloc`, `free`, `abort`, `memcmp`, `strlen`, and `snprintf`** — that's the whole runtime contract. Whether the C implementation is technically *hosted* or *freestanding* in the C11 sense doesn't matter; what matters is that those six symbols are linkable. This covers desktop, server, and mobile (iOS, Android NDK), as well as embedded platforms that link against a libc — Raspberry Pi, ESP32 with ESP-IDF, Arduino with avr-libc, and ARM Cortex-M / RISC-V with newlib or picolibc. The last group is nominally freestanding in C11 terms, but the libc layer is present and that is what FC cares about.
+FC requires a **libc providing `malloc`, `calloc`, `free`, `abort`, `memcmp`, `memcpy`, `memset`, `strlen`, `snprintf`, and `fprintf`** (to `stderr`, for a runtime failure's message) — that's the whole runtime contract; `--backtraces` adds `strcmp` and the platform's `backtrace()` (§Backtraces). Whether the C implementation is technically *hosted* or *freestanding* in the C11 sense doesn't matter; what matters is that those symbols are linkable. This covers desktop, server, and mobile (iOS, Android NDK), as well as embedded platforms that link against a libc — Raspberry Pi, ESP32 with ESP-IDF, Arduino with avr-libc, and ARM Cortex-M / RISC-V with newlib or picolibc. The last group is nominally freestanding in C11 terms, but the libc layer is present and that is what FC cares about.
 
 **Not supported:** no-libc bare metal (nothing providing `malloc`/`abort`/`snprintf`), static-memory-only environments where heap allocation is forbidden, and custom allocator-only environments where libc's `malloc` cannot be used. FC's core language features — heap allocation (`alloc`/`free`), string interpolation, bounds-check traps (`abort`) — depend on those runtime symbols being available. Platforms without them are better served by C directly.
 
@@ -911,7 +911,7 @@ let c = alloca("hello %s{name}")     // dynamic stack: dies at function return
 
 #### Escape rules
 
-Interpolation is triggered only by the `%spec{` pattern. Every other `%` is literal text, as are bare `{` and `}`. Where a literal `%` would otherwise begin a segment, write it as the escape `\%` (§Escape Sequences), which is a single `%` in every literal, `str` or `cstr`, with interpolation segments or without.
+Interpolation is triggered only by the `%spec{` pattern. A `%` followed by flags, a width or a precision, then letters, then `{` has that pattern's shape, so when its letters are not one conversion it is a **compile error**, not literal text: a spec that cannot mean what it says is a mistake, as an unhonored modifier is (§Modifiers). `%ld{n}` and `%zu{n}` carry C length modifiers, which FC does not use, since a conversion takes its operand's width (write `%d{n}` and `%u{n}`), and `%b{n}` names no conversion. Every other `%` is literal text, as are bare `{` and `}`. Where a literal `%` would otherwise begin a segment or take its shape, write it as the escape `\%` (§Escape Sequences), which is a single `%` in every literal, `str` or `cstr`, with interpolation segments or without.
 
 ```fc
 "100%"                     // "100%"
@@ -920,9 +920,12 @@ Interpolation is triggered only by the `%spec{` pattern. Every other `%` is lite
 "\%d{x}"                   // "%d{x}" — five bytes, no segment
 "%d{x}%"                   // "5%" when x is 5
 "braces { } are literal"   // "braces { } are literal"
+"50% {x}"                  // "50% {x}" — no letters before the {
+"%ld{x}"                   // compile error: no length modifier; write %d{x}
+"\%ld{x}"                  // "%ld{x}" — six bytes, no segment
 ```
 
-Because a `%` needs no escape outside that one pattern, a `cstr` meant as a C format string is written as C writes it: `printf(c"%d%%\n", n)` hands `printf` exactly the bytes `%d%%\n`.
+Because a `%` needs no escape outside that pattern and its shape, a `cstr` meant as a C format string is written as C writes it: `printf(c"%d%%\n", n)` hands `printf` exactly the bytes `%d%%\n`.
 
 #### cstr Interpolation
 
@@ -1084,7 +1087,7 @@ let acc = checked               // block form
 
 **String truncation.** `%.Ns` clips a too-long source by design (printf semantics, §String Interpolation) — the bound is spelled at the use site, so the silent clip is the *default* meaning, exactly as a narrowing cast's silent wrap is. `checked` turns that defined data loss into an abort (`file:line: string truncation in … : len=… max=…`): a `checked` interpolation aborts when any `%.Ns` segment's source is longer than its precision (per segment, for both `str` and `cstr` operands, in both `"…"` and `c"…"` forms, under any home including `alloc`/`alloca`). The bounded str→cstr copy is such an interpolation, so `checked c"%.Ns{s}"` aborts when `s.len > N`. `unchecked` restores the clip. Numeric precisions are not governed — an integer precision pads and a float precision rounds; neither discards data the way a string cap does.
 
-**Narrowing casts vs. `float→int`.** A lossy *integer* narrowing cast is on the overflow axis (it is defined truncation that may lose a value). A `float→int` conversion is **not** — it is C-undefined out of range and lives on the guard axis as saturation (above). The dividing line between the axes: the overflow axis governs operations that are *already defined* but may silently yield an out-of-range (or clipped) value; the guard axis governs operations that are *undefined in C* unless made safe. String truncation sits on the overflow axis by this rule — the clip is fully defined, merely lossy — while the fixed-array field assignment check (§Fixed arrays) is a *guard*: there is no defined clipped result for binary data, so it always aborts.
+**Narrowing casts vs. `float→int`.** A lossy *integer* narrowing cast is on the overflow axis (it is defined truncation that may lose a value). A `float→int` conversion is **not** — it is C-undefined out of range and lives on the guard axis as saturation (above). The dividing line between the axes: the overflow axis governs operations that are *already defined* but may silently yield an out-of-range (or clipped) value; the guard axis governs operations that are *undefined in C* unless made safe. String truncation sits on the overflow axis by this rule — the clip is fully defined, merely lossy — while the fixed-array field assignment check (§Fixed arrays) is on neither axis: there is no defined clipped result for binary data, so it always aborts, under `unchecked` and `unguarded` alike.
 
 **Orthogonal to guards, freely combined.** `checked`/`unchecked` and `guarded`/`unguarded` are independent axes — a marker on one never constrains the other. `checked unguarded (xs[i] + xs[j])` traps arithmetic overflow while trusting the indices. The lexical-scope, strict-nesting, function-boundary-reset, and redundancy rules are identical to `unguarded`. The four combinations:
 
@@ -2718,7 +2721,7 @@ let main = (args: str[]) ->
 
 ### Stack frames and lifetime
 
-All local bindings in a function body — regardless of their lexical nesting depth — share a single stack frame that lives for the duration of the function call. Lexical scope controls name visibility, not memory lifetime.
+**Stack storage lasts until the code that made it runs again, or its function returns.** A function body runs once per call, so all its local bindings — regardless of their lexical nesting depth — share a single stack frame that lives for the duration of the function call: lexical scope controls name visibility, not memory lifetime. A loop body runs once per iteration, so what it makes lasts one iteration (below).
 
 ```fc
 let f = () ->
@@ -4080,7 +4083,7 @@ p.data = msg   // copies 4 bytes, zeros remaining 252
 p.len = 4
 ```
 
-> **Why abort, when `%.Ns` clips?** The two answers follow one rule: *an operation that spells its bound at the use site clips to it; an operation that doesn't never silently loses data.* `%.64s` carries the cap in its spelling — writing it *is* writing "at most 64," and a clipped string is still a valid, honest value (trap the clip where it would be a bug with `checked`, §Checked arithmetic). Plain `=` spells no bound — the `N` lives far away in the struct declaration — and a clipped binary copy would be worse than lossy: with the tail zero-filled it is indistinguishable from a successful copy of a genuinely shorter source. So the length check here is a *guard* (like a slice bounds check), not a `checked`-governed loss: it always aborts. To clip deliberately, spell the bound at the use site with a subslice: `p.data = msg[0..n]`.
+> **Why abort, when `%.Ns` clips?** The two answers follow one rule: *an operation that spells its bound at the use site clips to it; an operation that doesn't never silently loses data.* `%.64s` carries the cap in its spelling — writing it *is* writing "at most 64," and a clipped string is still a valid, honest value (trap the clip where it would be a bug with `checked`, §Checked arithmetic). Plain `=` spells no bound — the `N` lives far away in the struct declaration — and a clipped binary copy would be worse than lossy: with the tail zero-filled it is indistinguishable from a successful copy of a genuinely shorter source. So the length check here is not a `checked`-governed loss, and it is not one of the guards `unguarded` removes either: like the tag test of `x!`, it always runs, one comparison beside the copy it protects, and it aborts. To clip deliberately, spell the bound at the use site with a subslice: `p.data = msg[0..n]`.
 
 ### Struct Literals
 

@@ -1,0 +1,1 @@
+no guarded operation (float-to-int cast, integer divide/modulo, slice index, or bit-field store) to suppress

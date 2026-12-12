@@ -1,5 +1,6 @@
 #include "common.h"
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 
 /* ---- Slice length representation (--len-repr) ---- */
@@ -282,19 +283,37 @@ char *str_dup(const char *s) {
     return str_ndup(s, strlen(s));
 }
 
+/* Reads until end of file, so a size the stream reports is only a hint for
+ * the first buffer: a directory, which fopen opens on POSIX and whose
+ * reported size is meaningless, fails at its first read instead of asking
+ * for an impossible buffer; so does anything else that cannot be read. NULL
+ * when the file cannot be opened or read, or holds INT_MAX bytes or more. */
 char *read_file(const char *path, int *len) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
-    char *buf = NULL;
-    long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
-    if (size >= 0 && fseek(f, 0, SEEK_SET) == 0) {
-        buf = malloc((size_t)size + 1);
-        if (!buf) out_of_memory();
-        size_t got = fread(buf, 1, (size_t)size, f);
-        buf[got] = '\0';
-        if (len) *len = (int)got;
+    long hint = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    if (fseek(f, 0, SEEK_SET) != 0) hint = -1;
+    /* Room for the hinted bytes, the read that finds end of file, and the
+     * terminating NUL, so a file whose hint is right is read in one buffer. */
+    size_t cap = hint >= 0 && hint < INT_MAX - 1 ? (size_t)hint + 2 : 4096;
+    char *buf = xmalloc(cap);
+    size_t n = 0;
+    bool too_big = false;
+    for (;;) {
+        if (n + 1 == cap) {
+            if (cap > (size_t)INT_MAX / 2) { too_big = true; break; }
+            cap *= 2;
+            buf = xrealloc(buf, cap);
+        }
+        size_t got = fread(buf + n, 1, cap - 1 - n, f);
+        if (got == 0) break;
+        n += got;
     }
+    bool failed = too_big || ferror(f);
     fclose(f);
+    if (failed) { free(buf); return NULL; }
+    buf[n] = '\0';
+    if (len) *len = (int)n;
     return buf;
 }
 

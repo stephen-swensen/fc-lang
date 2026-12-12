@@ -1,0 +1,16 @@
+// What stays literal text beside the rule that `%`, flags, width or
+// precision, letters, then `{` is a segment: an escaped `\%`, and a `%`
+// with no letter before the `{`.
+let main = (args: str[]) ->
+    let n = 3
+    let a = "\%ld{n}"
+    assert(a.len == 6 && a[0] == '%' && a[1] == 'l')
+    let b = c"\%zu{n}"
+    assert(b[0] == '%' && b[1] == 'z')
+    assert("50% {n}".len == 7)
+    assert("%5{n}".len == 5)
+    assert("%{n}".len == 4)
+    assert("100%" == "100\%")
+    assert("%%d{n}" == "%3")
+    assert("%d{n}%" == "3%")
+    0

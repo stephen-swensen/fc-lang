@@ -1,0 +1,6 @@
+// A segment whose letters are no conversion FC has is an error, not literal
+// text; `\%` writes a literal `%`.
+let main = (args: str[]) ->
+    let n = 5
+    let s = "%b{n}"
+    0

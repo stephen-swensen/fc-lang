@@ -6,7 +6,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 - **Offside rule** — indentation defines blocks; spaces only, tabs are an error. Brackets suppress layout; `;` sequences expressions inline
 - **Comments** — `//` line, `/* */` block (nestable)
-- **String interpolation** — `"sum=%d{x + y}"` with `%d`/`%x`/`%f`/`%s` over arbitrary expressions; stack-allocated by default, `alloc(s)!` promotes to the heap. Only `%spec{` begins a segment: every other `%` is literal text, and `\%` writes a `%` that would begin one
+- **String interpolation** — `"sum=%d{x + y}"` with `%d`/`%x`/`%f`/`%s` over arbitrary expressions; stack-allocated by default, `alloc(s)!` promotes to the heap. Only `%spec{` begins a segment, and text of its shape whose spec FC lacks (`%ld{n}`, `%b{n}`) is an error; every other `%` is literal text, and `\%` writes a `%` that would begin one
 - **Naming** — lowercase `snake_case` throughout; no sigils on ordinary names
 
 ## Types
@@ -118,7 +118,7 @@ Nine modules, written in FC ([`stdlib/`](stdlib/)):
 ## Platform contract
 
 - **Requires a GCC-compatible C11 compiler** (GCC, Clang with the GNU driver, MinGW-w64, or a GCC-derived cross-compiler). MSVC is not supported
-- **Runtime dependency is a handful of libc functions** — `malloc`, `calloc`, `free`, `abort`, `memcmp`, `memcpy`, `memset`, `strlen`, `snprintf`, and `fprintf` to stderr for runtime-failure messages (plus `strcmp` under `--backtraces`) — which covers desktop, mobile, and libc-bearing embedded targets (Cortex-M, RISC-V, ESP32, AVR)
+- **Runtime dependency is a handful of libc functions** — `malloc`, `calloc`, `free`, `abort`, `memcmp`, `memcpy`, `memset`, `strlen`, `snprintf`, and `fprintf` to stderr for runtime-failure messages (plus `strcmp` and `backtrace()` under `--backtraces`) — which covers desktop, mobile, and libc-bearing embedded targets (Cortex-M, RISC-V, ESP32, AVR)
 - **Linux, macOS and Windows** — `fcc` builds and its suite passes on all three, Windows through MinGW-w64. Each stdlib module that wraps the operating system has one signature over POSIX and Win32 implementations
 - **Emitted C is int-width-agnostic**, so 16-bit-`int` targets are in scope
 - **`--native` is a host-only development backend** — it runs only where fcc itself runs on Linux x86-64, and always produces a Linux x86-64 glibc program. It does not cross-compile; every other target goes through C

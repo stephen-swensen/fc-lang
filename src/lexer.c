@@ -364,6 +364,43 @@ static int check_interp_spec(const char *p) {
     return n > 0 && p[n] == '{' ? n : 0;
 }
 
+/* A `%` that reads as a segment whose spec FC does not have: flags, a width
+ * or a precision, then a run of letters that is not one conversion, then `{`,
+ * as in `%ld{n}`, `%zu{n}` or `%b{n}` (spec: "Escape rules"). Reported, not
+ * read as literal text, since such text is a segment written wrong far more
+ * often than it is meant to print; `\%` writes it literally. `p` points past
+ * the '%'. Returns true when it reported one. */
+static bool report_malformed_interp_spec(Lexer *l, const char *p) {
+    const char *s = p;
+    while (*s == '-' || *s == '+' || *s == ' ' || *s == '#' || *s == '0') s++;
+    while (isdigit((unsigned char)*s)) s++;
+    if (*s == '.') {
+        s++;
+        while (isdigit((unsigned char)*s)) s++;
+    }
+    const char *letters = s;
+    while (isalpha((unsigned char)*s)) s++;
+    if (s == letters || *s != '{') return false;
+    int head = (int)(letters - p), spec = (int)(s - p);
+    SrcLoc loc = { .line = l->line, .col = l->col };
+    /* A C length modifier ahead of a conversion FC has: FC takes the width
+     * from the operand's type, so the spec without it is the one meant. */
+    static const char *const LENGTH_MODIFIERS[] = { "hh", "ll", "h", "l", "j", "z", "t", "L" };
+    for (size_t i = 0; i < sizeof LENGTH_MODIFIERS / sizeof LENGTH_MODIFIERS[0]; i++) {
+        int m = (int)strlen(LENGTH_MODIFIERS[i]);
+        if (s - letters == m + 1 && strncmp(letters, LENGTH_MODIFIERS[i], (size_t)m) == 0 &&
+            interp_conv_class(letters[m], NULL)) {
+            diag_error(loc, "format specifier '%%%.*s' has the C length modifier '%s', which "
+                "FC does not use: the conversion takes the operand's width, so write "
+                "'%%%.*s%c'", spec, p, LENGTH_MODIFIERS[i], head, p, letters[m]);
+            return true;
+        }
+    }
+    diag_error(loc, "unknown format specifier '%%%.*s': the conversions are d i u x X o "
+        "f e E g G s c p T; write \\%% for a literal '%%'", spec, p);
+    return true;
+}
+
 /* Consume one escape sequence, the current character being the one after its
  * backslash. Returns NULL, or the message for an invalid escape. The set is
  * the one decode_str_lit (common.c) decodes: the single-character escapes of
@@ -410,8 +447,11 @@ static Token scan_string_body(Lexer *l, TokenKind tok_kind) {
         }
         if (peek(l) == '%') {
             /* A `%` starts an interpolation only as %spec{; any other `%` is
-             * literal text (and `\%`, consumed above, never starts one). */
+             * literal text (and `\%`, consumed above, never starts one),
+             * except one that reads as a segment with a spec FC lacks, which
+             * is reported and then scanned on as text. */
             int spec_len = check_interp_spec(l->current + 1);
+            if (spec_len == 0) report_malformed_interp_spec(l, l->current + 1);
             if (spec_len > 0) {
                 /* Found interpolation: emit the text before it */
                 Token t = {0};

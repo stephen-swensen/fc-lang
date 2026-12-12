@@ -1,0 +1,6 @@
+// The redundant-marker error names every operation `unguarded` governs, the
+// bit-field store among them.
+let main = (args: str[]) ->
+    let a = 1
+    let b = 2
+    unguarded (a + b)
