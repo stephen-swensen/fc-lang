@@ -1,0 +1,17 @@
+// A module-qualified *value* is not a type name: alloc copies the value onto
+// the heap. Regression test: alloc(k.p) once compiled to a zero-filled calloc
+// of the value's type, which dropped the value.
+struct point =
+    x: i32
+    y: i32
+
+module k =
+    let p = point { x = 3, y = 4 }
+
+let main = (args: str[]) ->
+    let hp = alloc(k.p)!
+    defer free(hp)
+    assert(hp.x == 3 && hp.y == 4)
+    hp.x = 5
+    assert(k.p.x == 3)
+    0

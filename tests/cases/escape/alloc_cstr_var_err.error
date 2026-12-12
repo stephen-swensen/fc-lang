@@ -1,1 +1,1 @@
-alloc(expr) requires a literal or slice
+alloc of a pointer value is not a form: copy what it points at with alloc(*p), or a C string with alloc((cstr) (str) s)

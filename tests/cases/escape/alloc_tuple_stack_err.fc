@@ -1,0 +1,7 @@
+// The tuple counterpart of alloc_struct_var_stack_err.
+let main = (args: str[]) ->
+    let mut local = 5
+    let t = { &local, 1 }
+    let h = alloc(t)!
+    free(h)
+    0

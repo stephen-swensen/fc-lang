@@ -1,0 +1,52 @@
+// alloc(e) copies a value onto the heap, decided by the value's type, not by
+// how the operand is written: a variable, a call, a dereference, a tuple, a
+// float, a bool, an enum, an option, a union variable and a struct that holds
+// a heap slice are each boxed as a T*?.
+struct pt =
+    x: i32
+    y: i32
+
+union shape =
+    | circle(f64)
+    | square(i32)
+
+enum dir =
+    | north
+    | south
+
+struct holder =
+    data: i32[]
+
+let make = (n: i32) -> pt { x = n, y = n * 2 }
+
+let main = (args: str[]) ->
+    let s = pt { x = 1, y = 2 }
+    let a = alloc(s)!
+    let b = alloc(make(5))!
+    let pp = &s
+    let c = alloc(*pp)!
+    let t = { 3, 4 }
+    let d = alloc(t)!
+    let f = alloc(2.5)!
+    let g = alloc(true)!
+    let h = alloc(dir.south)!
+    let o = alloc(some(7))!
+    let u = shape.square(9)
+    let k = alloc(u)!
+    let hd = holder { data = alloc(i32[] { 1, 2, 3 })! }
+    let m = alloc(hd)!
+    a.x = 10
+    assert(a.x == 10 && a.y == 2 && s.x == 1)
+    assert(b.y == 10 && c.x == 1)
+    assert((*d)[0] == 3 && (*d)[1] == 4 && *f == 2.5 && *g)
+    assert(*h == dir.south)
+    match *o with
+    | some(v) -> assert(v == 7)
+    | none -> assert(false)
+    match *k with
+    | square(n) -> assert(n == 9)
+    | circle(r) -> assert(false)
+    assert(m.data[2] == 3)
+    free(a); free(b); free(c); free(d); free(f); free(g); free(h); free(o); free(k)
+    free(hd.data); free(m)
+    0

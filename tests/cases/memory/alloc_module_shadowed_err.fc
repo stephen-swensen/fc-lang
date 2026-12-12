@@ -1,5 +1,6 @@
-// A local binding shadows a module of the same name, so `m.s` is field access
-// on the local, never a module-qualified type name.
+// A local binding that shares a module's name makes `alloc(m.s)` read as both
+// the module's type and a field of the local, so it is an error rather than a
+// silent pick of one reading.
 module m =
     struct s =
         x: i32

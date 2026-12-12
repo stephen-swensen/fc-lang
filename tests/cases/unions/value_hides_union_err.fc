@@ -1,0 +1,10 @@
+// A value named after its union type hides the type at '.', so a variant
+// constructor spelled through the name fails; the error names the hiding.
+union shape =
+    | circle(f64)
+    | square(i32)
+
+let main = (args: str[]) ->
+    let shape = shape.circle(1.0)
+    let s2 = shape.square(2)
+    0

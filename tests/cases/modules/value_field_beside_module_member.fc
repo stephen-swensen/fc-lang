@@ -1,0 +1,15 @@
+// A value named after a module still reads its own fields: '.' on a value
+// reaches the module only through the hiding error, which fires only when the
+// value has no member of that name.
+struct pt =
+    x: i32
+
+module pt =
+    let x = 7
+    let make = (n: i32) -> pt { x = n }
+
+let main = (args: str[]) ->
+    let pt = alloc(pt.make(1))!
+    assert(pt.x == 1)
+    free(pt)
+    0

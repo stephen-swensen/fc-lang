@@ -1,0 +1,8 @@
+// The plain-module counterpart of value_hides_companion_module_err.
+module util =
+    let twice = (n: i32) -> n * 2
+
+let main = (args: str[]) ->
+    let util = 5
+    let w = util.twice(2)
+    0

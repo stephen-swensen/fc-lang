@@ -1,0 +1,10 @@
+// A value named after its enum type hides the type at '.': both a variant and
+// the count property spelled through the name report the hiding.
+enum dir =
+    | north
+    | south
+
+let main = (args: str[]) ->
+    let dir = dir.north
+    let n = dir.count
+    0

@@ -4538,7 +4538,7 @@ static void gen_alloc(Expr *e) {
         return;
     }
     Type *it = conc(init->type);
-    if (init->kind == EXPR_STRUCT_LIT || it->kind == TYPE_UNION) {
+    if (e->alloc_expr.box) {
         int64_t sz = ty_size(it);
         movq(IMM((sz > 0 ? sz : 1)), R(RDI));
         call_c("malloc");

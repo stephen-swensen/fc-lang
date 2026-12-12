@@ -3445,14 +3445,15 @@ static void emit_alloc(Expr *e, FILE *out) {
         }
         emit_type(e->type, out);
         fprintf(out, "){ .has_value = false }; })");
-    } else if (e->alloc_expr.init_expr->kind == EXPR_STRUCT_LIT ||
-               (e->alloc_expr.init_expr->type &&
-                e->alloc_expr.init_expr->type->kind == TYPE_UNION)) {
-        /* alloc(struct_lit) and alloc(union_variant) yield T*? (malloc + compound
-         * literal, null sentinel). Braces around the if body so multi-line
-         * literals don't trigger clang's -Wmisleading-indentation. */
+    } else if (e->alloc_expr.box) {
+        /* alloc(value) of any value but a slice, string or closure yields
+         * T*? (malloc, then the value stored through the pointer, null
+         * sentinel). The value is evaluated only when the allocation
+         * succeeds, which lets a literal build in place. Braces around the
+         * if body so multi-line literals don't trigger clang's
+         * -Wmisleading-indentation. */
         int tid = g_temp_counter++;
-        Type *val_type = e->alloc_expr.init_expr->type;
+        Type *val_type = e->type->option.inner->pointer.pointee;
         fprintf(out, "({ ");
         emit_type(val_type, out);
         fprintf(out, "* _ap%d = (", tid);

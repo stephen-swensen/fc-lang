@@ -1,0 +1,1 @@
+alloc(expr) copies a value, and this expression has type void

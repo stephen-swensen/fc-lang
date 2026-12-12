@@ -23,6 +23,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 - **Pointers** — `T*`, `const T*`, address-of, pointer arithmetic, `any*` (opaque `void*`)
 - **Function types** — `(i32) -> i32`; functions and closures are first-class values
 - **Type-associated modules** — a module may share a type's name and act as its namespace of operations
+- **Types and values with one name** — a value may be named after its type (`(sector: sector*)`); a type position reads the type, a value position the value, and the two positions that take either (`.` and `alloc`'s operand) report a clash instead of guessing
 - **Static type properties** — `i32.min`, `u8.bits`, `f64.epsilon`/`nan`/`inf`, `size_of`, `align_of`, `bit_cast`, `default`
 
 ## Bindings & inference
@@ -58,7 +59,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 ## Memory & runtime safety
 
-- **Manual memory** — `alloc` returns an option, `free` releases; no GC, no borrow checker, no hidden allocation
+- **Manual memory** — `alloc(T)` makes zeroed storage and `alloc(e)` a heap copy of any value, decided by its type (a slice or string copies its elements, any other value is boxed as `T*?`); `alloc` returns an option, `free` releases; no GC, no borrow checker, no hidden allocation
 - **Explicit stack allocation** — `alloca` and bounded forms like `c"%.Ns{s}"` make stack cost visible at the call site
 - **Escape analysis** — returning a stack pointer, freeing non-heap memory, storing a stack pointer into the heap, or keeping a loop body's stack storage (a closure context, slice literal, interpolated string, address of a body variable) past its iteration are compile errors
 - **Defined behavior by default** — bounds-checked slice access, divide-by-zero checks, float→int saturation, wrapping signed overflow, masked shift amounts, deterministic left-to-right evaluation

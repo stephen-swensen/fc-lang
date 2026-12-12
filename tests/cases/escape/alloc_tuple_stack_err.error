@@ -1,0 +1,1 @@
+cannot store stack-allocated {i32*, i32} in heap memory

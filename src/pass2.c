@@ -6632,6 +6632,47 @@ static Type *check_value_field(CheckCtx *ctx, Expr *e, Type *obj_type) {
     return poison(e);
 }
 
+/* Does a value of type `t` have member `name`: a slice's, option's or
+ * result's built-in member, or a struct field, through one pointer level? */
+static bool value_has_member(CheckCtx *ctx, Type *t, const char *name) {
+    t = resolve_type(ctx, t);
+    if (type_builtin_member_type(ctx->arena, t, name)) return true;
+    if (t->kind == TYPE_POINTER) t = resolve_type(ctx, t->pointer.pointee);
+    if (t->kind != TYPE_STRUCT || t->struc.is_tuple) return false;
+    for (int i = 0; i < t->struc.field_count; i++)
+        if (t->struc.fields[i].name == name) return true;
+    return false;
+}
+
+/* `x.m` where `x` names a value with no member `m`, while a module, union
+ * or enum of the same name has one. Types and modules share names with
+ * values, and at '.' a value in scope is read first, so the value hides
+ * the other. Report that, in place of the value's no-such-field error. */
+static bool report_value_hides_name(CheckCtx *ctx, Expr *e, Type *obj_type) {
+    Expr *obj = e->field.object;
+    if (obj->kind != EXPR_IDENT || expr_is_type_ref(obj)) return false;
+    const char *name = obj->ident.name, *m = e->field.name;
+    if (value_has_member(ctx, obj_type, m)) return false;
+    const char *what = NULL;
+    Symbol *s = resolve_symbol_kind(ctx, name, DECL_MODULE);
+    if (s && s->members && symtab_lookup(s->members, m)) what = "module";
+    if (!what && (s = resolve_symbol_kind(ctx, name, DECL_UNION)) &&
+        s->type && s->type->kind == TYPE_UNION)
+        for (int i = 0; i < s->type->unio.variant_count; i++)
+            if (s->type->unio.variants[i].name == m) what = "union";
+    if (!what && (s = resolve_symbol_kind(ctx, name, DECL_ENUM)) &&
+        s->type && s->type->kind == TYPE_ENUM) {
+        for (int i = 0; i < s->type->enu.variant_count; i++)
+            if (s->type->enu.variants[i].name == m) what = "enum";
+        if (type_enum_count_is(s->type, m)) what = "enum";
+    }
+    if (!what) return false;
+    diag_error(e->loc, "'%s' here is a value, which hides %s '%s' of the "
+        "same name; rename the value to reach '%s.%s'", name, what, name,
+        name, m);
+    return true;
+}
+
 /* A field access `a.b`: a module member, a member of a type name (variant
  * constructor, enum variant, type property, companion module member), or a
  * value field. */
@@ -6695,6 +6736,8 @@ static Type *check_field(CheckCtx *ctx, Expr *e) {
 
     if (mod_sym && mod_sym->members)
         return check_module_member(ctx, e, mod_sym, mod_owner);
+    if (!mod_sym && report_value_hides_name(ctx, e, obj_type))
+        return poison(e);
 
     Type *member_type = check_type_name_member(ctx, e, obj_type);
     if (member_type) return member_type;
@@ -6770,21 +6813,33 @@ static Type *check_alloca(CheckCtx *ctx, Expr *e) {
     return poison(e);
 }
 
+/* Does `name` name a struct, union or enum where the current code stands? */
+static bool name_is_type(CheckCtx *ctx, const char *name) {
+    return resolve_symbol_kind(ctx, name, DECL_STRUCT) ||
+           resolve_symbol_kind(ctx, name, DECL_UNION) ||
+           resolve_symbol_kind(ctx, name, DECL_ENUM);
+}
+
 /* alloc(expr): a heap copy of a value, or alloc(name) where the name turns
  * out to be a type. Sets e->type, or poisons it after reporting. */
 static Type *check_alloc_value(CheckCtx *ctx, Expr *e) {
-    /* alloc(expr): a bare identifier may be a type name rather than
-     * a variable. Check the variable scope first; if not found, try
-     * resolving as a type so that alloc(my_struct) works. */
+    /* alloc(name): the operand slot takes a type or a value, so a bare
+     * name is read as whichever it names. A name that is both (a local
+     * `let pt = pt { ... }` beside struct pt) is an error rather than a
+     * choice: one reading gives zeroed memory, the other a copy of the
+     * value, and a silent pick of the wrong one is not visible at the
+     * site. */
     if (e->alloc_expr.init_expr->kind == EXPR_IDENT) {
         const char *name = e->alloc_expr.init_expr->ident.name;
-        Type *var_type = scope_lookup_capture(ctx->scope, name,
-            NULL, NULL, NULL, NULL, NULL, NULL);
-        if (!var_type) {
-            Symbol *sym = global_lookup(ctx->symtab, name, ctx->current_ns);
-            if (sym && sym->kind == DECL_LET) var_type = sym->type;
+        bool is_value = scope_lookup_capture(ctx->scope, name,
+            NULL, NULL, NULL, NULL, NULL, NULL) != NULL ||
+            resolve_symbol_kind(ctx, name, DECL_LET) != NULL;
+        if (is_value && name_is_type(ctx, name)) {
+            diag_error(e->loc, "alloc(%s) is ambiguous: '%s' names both a "
+                "type and a value here; rename the value", name, name);
+            return poison(e);
         }
-        if (!var_type) {
+        if (!is_value) {
             /* Not a variable: try it as a type name */
             Type *stub = arena_alloc(ctx->arena, sizeof(Type));
             memset(stub, 0, sizeof(Type));
@@ -6803,7 +6858,7 @@ static Type *check_alloc_value(CheckCtx *ctx, Expr *e) {
              * undeclared identifier */
         }
     }
-    /* alloc(expr): only specific value forms are allowed */
+    /* alloc(expr): the copy alloc makes is decided by the value's type */
     Type *t = check_operand(ctx, e->alloc_expr.init_expr);
     if (type_is_error(t)) { return poison(e); }
 
@@ -6893,6 +6948,17 @@ static Type *check_alloc_value(CheckCtx *ctx, Expr *e) {
         }
     }
 
+    /* The union counterpart: a union constructor tags itself PROV_STACK
+     * when its payload is stack-derived, and a union variable carries
+     * what it was built from. */
+    if (t->kind == TYPE_UNION && prov_is_stack(ie->prov)) {
+        Expr *payload = (ie->kind == EXPR_CALL && ie->call.arg_count > 0)
+            ? ie->call.args[0] : ie;
+        diag_error(payload->loc,
+            "cannot store stack-allocated %s in heap-allocated union",
+            type_name(payload->type));
+    }
+
     if (t->kind == TYPE_SLICE) {
         /* alloc(slice_expr): T[]?, a copy on the heap. Also handles
          * alloc("str_lit"), alloc("interp %d{x}"), alloc(slice_var).
@@ -6907,27 +6973,59 @@ static Type *check_alloc_value(CheckCtx *ctx, Expr *e) {
                 type_name(t->slice.elem));
         }
         e->type = type_option(ctx->arena, fresh_copy_type(ctx->arena, t));
-    } else if (ie->kind == EXPR_STRUCT_LIT) {
-        /* alloc(struct_literal): T*? */
-        e->type = type_option(ctx->arena, type_pointer(ctx->arena, t));
-    } else if (t->kind == TYPE_UNION) {
-        /* alloc(union_variant): T*?. The union constructor tags itself
-         * PROV_STACK when its payload is stack-derived; this is the union
-         * counterpart of the struct-literal field check above. */
-        if (prov_is_stack(ie->prov)) {
-            Expr *payload = (ie->kind == EXPR_CALL && ie->call.arg_count > 0)
-                ? ie->call.args[0] : ie;
-            diag_error(payload->loc,
-                "cannot store stack-allocated %s in heap-allocated union",
-                type_name(payload->type));
-        }
-        e->type = type_option(ctx->arena, type_pointer(ctx->arena, t));
     } else {
-        diag_error(e->loc,
-            "alloc(expr) requires a literal or slice expression; "
-            "use alloc(%s) for uninitialized heap allocation",
-            type_name(t));
-        return poison(e);
+        /* Every other value is boxed: copied into a new heap object of its
+         * type, T*?. Four operands are not, each for a stated reason. */
+        Type *opt_inner = t->kind == TYPE_OPTION ? t->option.inner : NULL;
+        if (t->kind == TYPE_VOID || t->kind == TYPE_NEVER) {
+            diag_error(e->loc, "alloc(expr) copies a value, and this "
+                "expression has type %s", type_name(t));
+            return poison(e);
+        }
+        if (t->kind == TYPE_TYPE_VAR) {
+            /* The copy depends on the type: a slice instance would copy
+             * its elements, a struct instance would be boxed. */
+            diag_error(e->loc, "alloc of a value of type %s: the copy alloc "
+                "makes depends on the type (a slice copies its elements, any "
+                "other value is boxed), so it is not a form in generic code; "
+                "write alloc(%s) and store the value through the pointer",
+                type_name(t), type_name(t));
+            return poison(e);
+        }
+        if (type_is_integer(t)) {
+            /* alloc(256) reads as C's malloc(256) but would hold one
+             * integer, and the T* it returns indexes past it unchecked. */
+            diag_error(e->loc, "alloc of an integer value would box one %s, "
+                "not allocate that many bytes; for a buffer write "
+                "alloc(T, n) or alloc(T[] { len = n }), and for a boxed "
+                "%s write alloc(%s) and store through the pointer",
+                type_name(t), type_name(t), type_name(t));
+            return poison(e);
+        }
+        if (t->kind == TYPE_POINTER || t->kind == TYPE_ANY_PTR ||
+            (opt_inner && (opt_inner->kind == TYPE_POINTER ||
+                           opt_inner->kind == TYPE_ANY_PTR))) {
+            /* alloc(p) could mean a copy of the pointer or of what it
+             * points at; alloc(*p) says the second. A cstr is a u8*, with
+             * no length to copy by. */
+            diag_error(e->loc, "alloc of %s is not a form: %s what it "
+                "points at with alloc(*p)%s",
+                opt_inner ? "an option of a pointer" : "a pointer value",
+                opt_inner ? "unwrap it, and copy" : "copy",
+                is_cstr_type(t) ? ", or a C string with alloc((cstr) (str) s)"
+                                : "");
+            return poison(e);
+        }
+        /* The copy is one level deep, so whatever the value holds must
+         * outlive the frame. A struct literal and a union constructor were
+         * judged above by field and payload, where the location is exact. */
+        if (ie->kind != EXPR_STRUCT_LIT && t->kind != TYPE_UNION &&
+            prov_is_stack(ie->prov) && type_has_provenance(t))
+            diag_error(ie->loc, "cannot store stack-allocated %s in "
+                "heap memory", type_name(t));
+        e->alloc_expr.box = true;
+        e->type = type_option(ctx->arena,
+            type_pointer(ctx->arena, fresh_copy_type(ctx->arena, t)));
     }
     e->prov = PROV_HEAP;
     /* The promotion copies one level: whatever the source held is held by
@@ -6948,19 +7046,25 @@ static Type *check_alloc(CheckCtx *ctx, Expr *e) {
      * an expression and flows to the alloc(expr)/alloca(expr) paths. */
     if (!e->alloc_expr.alloc_type && e->alloc_expr.init_expr &&
         e->alloc_expr.init_expr->kind == EXPR_FIELD) {
-        /* A local binding shadows a module of the same name, so `m.s` is
-         * field access on the local, never a module-qualified type: the
-         * same local-first order check_alloc_value uses for a bare name. */
+        /* A local binding that shares the module's name makes the operand
+         * read as both a type and a value, which is an error, as it is for
+         * a bare name (check_alloc_value). */
         Expr *base = e->alloc_expr.init_expr;
         while (base->kind == EXPR_FIELD) base = base->field.object;
         bool shadowed = base->kind == EXPR_IDENT &&
             scope_lookup_capture(ctx->scope, base->ident.name,
                                  NULL, NULL, NULL, NULL, NULL, NULL) != NULL;
-        const char *dotted = shadowed ? NULL
-            : expr_dotted_name(ctx, e->alloc_expr.init_expr);
+        const char *dotted = expr_dotted_name(ctx, e->alloc_expr.init_expr);
         Symbol *sym = dotted ? resolve_dotted_name(ctx, dotted) : NULL;
-        if (sym && (sym->kind == DECL_STRUCT || sym->kind == DECL_UNION ||
-                    sym->kind == DECL_ENUM)) {
+        bool names_type = sym && (sym->kind == DECL_STRUCT ||
+            sym->kind == DECL_UNION || sym->kind == DECL_ENUM);
+        if (names_type && shadowed) {
+            diag_error(e->loc, "alloc(%s) is ambiguous: '%s' names both a "
+                "value and the module holding type '%s' here; rename the "
+                "value", dotted, base->ident.name, dotted);
+            return poison(e);
+        }
+        if (names_type) {
             Type *stub = arena_alloc(ctx->arena, sizeof(Type));
             memset(stub, 0, sizeof(Type));
             stub->kind = TYPE_STUB;

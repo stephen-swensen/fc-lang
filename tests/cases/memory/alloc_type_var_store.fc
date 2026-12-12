@@ -1,0 +1,17 @@
+// The generic spelling of a boxed copy: alloc('a) for zeroed storage, then a
+// store through the pointer.
+let boxed = (x: 'a) ->
+    let p = alloc('a)!
+    *p = x
+    p
+
+struct pt =
+    x: i32
+    y: i32
+
+let main = (args: str[]) ->
+    let a = boxed(3)
+    let b = boxed(pt { x = 1, y = 2 })
+    assert(*a == 3 && b.y == 2)
+    free(a); free(b)
+    0

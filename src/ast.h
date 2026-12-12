@@ -435,6 +435,9 @@ struct Expr {
             Expr *init_expr;      /* init expression for alloc(expr); NULL for type-only */
             bool alloc_raw;       /* true for alloc(T, N) -> T*?, false for alloc(T[N]) -> T[]? */
             bool is_stack;        /* true for alloca(...): dynamic stack, no option, no free */
+            bool box;             /* set by pass2 for alloc(expr) of a value that is
+                                     copied into a new heap object (T*?): every
+                                     value but a slice, string or closure */
             Expr *closure_src;    /* set by pass2 for alloc(f) where f is a local let bound
                                      to a capturing lambda: the lambda whose context layout
                                      the heap copy uses (init_expr stays the EXPR_IDENT) */
