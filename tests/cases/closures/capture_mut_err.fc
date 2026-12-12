@@ -1,6 +1,0 @@
-let apply = (f: (i32) -> i32, x: i32) -> f(x)
-
-let main = (args: str[]) ->
-    let mut count = 0
-    let inc = (n: i32) -> n + count
-    apply(inc, 1)

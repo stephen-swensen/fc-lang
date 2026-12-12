@@ -1,0 +1,13 @@
+// The freeze reaches every field stored inline, however deep.
+struct point =
+    x: i32
+    y: i32
+
+struct rect =
+    lo: point
+    hi: point
+
+let main = (args: str[]) ->
+    let r = rect { lo = point { x = 0, y = 0 }, hi = point { x = 1, y = 1 } }
+    r.hi.y = 5
+    r.hi.y

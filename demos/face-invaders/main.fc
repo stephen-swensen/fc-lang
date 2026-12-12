@@ -1296,7 +1296,7 @@ let main = (args: str[]) ->
     w.bunker_bitmaps = alloc(i32[] { len = 40 })!
 
     // Audio setup
-    let desired = default(audio_spec)
+    let mut desired = default(audio_spec)
     desired.freq = 44100
     desired.format = sdl2.audio_s16sys
     desired.channels = 1u8

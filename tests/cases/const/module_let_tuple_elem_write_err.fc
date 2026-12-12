@@ -1,0 +1,9 @@
+// A module constant's own bytes include its tuple elements and inline-array
+// elements. Regression: a tuple element write passed checking and emitted C
+// that wrote a const object.
+module m =
+    let t = { 1, 2 }
+
+let main = (args: str[]) ->
+    m.t[0] = 5
+    m.t[0]

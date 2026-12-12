@@ -1,0 +1,1 @@
+a binding is 'let', 'let mut' or 'let const'; it cannot be both 'mut' and 'const'

@@ -46,6 +46,6 @@ let main = (args: str[]) ->
     let ph = &h
     ph.nums[0] = &m
     assert(ph.nums[0][0] == 30)
-    let copy = h
+    let mut copy = h
     assert(total(copy.nums) == 67)
     0

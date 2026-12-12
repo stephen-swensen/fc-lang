@@ -1,0 +1,7 @@
+// A slice literal in a loop body is built in storage reused on every
+// iteration.
+let main = (args: str[]) ->
+    let rows = (i32[])[] { len = 2 }
+    for i in 0..2 do
+        rows[i] = i32[] { (i32) i, (i32) i }
+    rows[0][0] + rows[1][0]

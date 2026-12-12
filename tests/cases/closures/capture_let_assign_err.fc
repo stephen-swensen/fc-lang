@@ -1,0 +1,6 @@
+// A captured `let` can't be reassigned in the closure.
+let main = (args: str[]) ->
+    let n = 1
+    let set = () -> n = 2
+    set()
+    n

@@ -1,8 +1,9 @@
 // What stays legal around read-only storage: a value holding no writable
 // reference copies freely, members are read in place (a reference comes out
 // read-only), comparison and address-of do not copy, and destructuring binds
-// read-only references. A module constant that holds a program-supplied
-// address is not frozen, so a copy of it keeps its writable address.
+// read-only references. A plain `let` module constant that holds a
+// program-supplied address leaves it its own type, so a copy of it keeps its
+// writable address.
 struct point =
     x: i32
     y: i32
@@ -62,7 +63,7 @@ let main = (args: str[]) ->
     let { s = v, n = _, maybe = _ } = hs[0]
     assert(v[0] == 7u8)
 
-    // A module constant holding a program-supplied address is not frozen.
+    // A plain `let` module constant holding a program-supplied address.
     let d = m.port
     assert(takes_writable(d.regs) == 4096usize)
     0

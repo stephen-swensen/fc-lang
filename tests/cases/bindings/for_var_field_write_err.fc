@@ -1,0 +1,10 @@
+// A for-loop variable is a copy of the element; writing it would change the
+// copy and leave the slice alone, so it is read-only.
+struct point =
+    x: i32
+    y: i32
+
+let main = (args: str[]) ->
+    let ps = point[] { point { x = 1, y = 2 } }
+    for p in ps do p.x = 9
+    ps[0].x

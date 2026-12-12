@@ -1,0 +1,5 @@
+// The slice itself is the `let`'s own bytes: it cannot be pointed elsewhere.
+let main = (args: str[]) ->
+    let xs = i32[] { 1, 2, 3 }
+    xs = i32[] { 4 }
+    xs[0]

@@ -265,6 +265,23 @@ Type *type_strip_const(Arena *a, Type *t) {
     return c;
 }
 
+/* A read-only slice or pointer hands back what it holds read-only, so `const`
+ * on its element adds nothing: `const (const str)[]` is `const str[]`. The
+ * canonical form drops it, so the two spellings are one type. */
+static Type *strip_redundant_elem_const(Arena *a, Type *t) {
+    Type **slot = t->kind == TYPE_SLICE ? &t->slice.elem
+                : t->kind == TYPE_POINTER ? &t->pointer.pointee : NULL;
+    Type *el = slot ? *slot : NULL;
+    if (!el || !el->is_const ||
+        (el->kind != TYPE_POINTER && el->kind != TYPE_SLICE && el->kind != TYPE_ANY_PTR))
+        return t;
+    Type *plain = arena_alloc(a, sizeof(Type));
+    *plain = *el;
+    plain->is_const = false;
+    *slot = plain;
+    return t;
+}
+
 Type *type_make_const(Arena *a, Type *t) {
     if (!t) return NULL;
     if (t->is_const) return t;
@@ -272,7 +289,7 @@ Type *type_make_const(Arena *a, Type *t) {
     Type *c = arena_alloc(a, sizeof(Type));
     *c = *t;
     c->is_const = true;
-    return c;
+    return strip_redundant_elem_const(a, c);
 }
 
 Type *type_read_only(Arena *a, Type *t) {
@@ -1577,14 +1594,14 @@ Type *type_substitute(Arena *a, Type *t, const char **var_names, Type **concrete
         Type *inner = type_substitute(a, t->pointer.pointee, var_names, concrete, count);
         if (inner == t->pointer.pointee) return t;
         Type *result = type_pointer(a, inner);
-        result->is_const = t->is_const;
+        if (t->is_const) result = type_make_const(a, result);
         return result;
     }
     case TYPE_SLICE: {
         Type *inner = type_substitute(a, t->slice.elem, var_names, concrete, count);
         if (inner == t->slice.elem) return t;
         Type *result = type_slice(a, inner);
-        result->is_const = t->is_const;
+        if (t->is_const) result = type_make_const(a, result);
         return result;
     }
     case TYPE_OPTION: {
@@ -2029,8 +2046,7 @@ Type *type_builtin_member_type(Arena *a, Type *t, const char *name) {
         if (t->kind != TYPE_SLICE) return type_bool();
         if (i == 0) return type_int64();                    /* len */
         Type *p = type_pointer(a, t->slice.elem);            /* ptr */
-        if (t->is_const) p->is_const = true;
-        return p;
+        return t->is_const ? type_make_const(a, p) : p;
     }
     return NULL;
 }

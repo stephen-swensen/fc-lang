@@ -1,0 +1,10 @@
+// Storage made in an inner loop is reused on every inner iteration, so it
+// can't be kept in a variable of the outer loop's body either.
+let main = (args: str[]) ->
+    let mut total = 0
+    for i in 0..2 do
+        let mut keep = i32[] { 0 }
+        for j in 0..2 do
+            keep = i32[] { (i32) j }
+        total = total + keep[0]
+    total

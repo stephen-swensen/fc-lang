@@ -1,0 +1,11 @@
+// The address of a `let` itself is a read-only pointer too, so writing a
+// field through it is rejected.
+struct point =
+    x: i32
+    y: i32
+
+let main = (args: str[]) ->
+    let p = point { x = 1, y = 2 }
+    let pp = &p
+    pp.x = 30
+    p.x

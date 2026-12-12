@@ -195,6 +195,35 @@ Besides typing, pass2 does:
 - **Provenance.** Pointer and slice expressions carry where they point
   (stack, heap, static, unknown), which rejects returning a pointer to the
   stack, freeing non-heap memory, and storing stack pointers in heap objects.
+  Stack provenance also records a loop level: `PROV_STACK + n` is storage a
+  loop body makes (a slice literal, an interpolated string, a closure
+  context, the address of a body variable), reused by every iteration of the
+  function's n-th enclosing loop, since codegen gives each such site one
+  function-level slot. Storing it in a variable declared at a lower level is
+  rejected; a `loop`'s break value is demoted to the level outside it. Always
+  test with `prov_is_stack`, never `== PROV_STACK`.
+- **The `let` rule.** A `let` is read-only through its own storage: a write
+  whose path stays inside a binding's bytes (fields, tuple and inline-array
+  elements, found by `own_storage_root`) needs `let mut`, and `&` of such a
+  path is const. A `let const` is a read-only root: its type goes through
+  `type_make_const`, and every reference read out of it is const
+  (`binding_is_const` on a local's ident, `let.is_const` on a global;
+  `reads_frozen_const_storage`). `type_make_const` keeps a read-only
+  reference's element const-free (`const (const T)[]` is `const T[]`), so
+  build const types through it rather than setting `is_const` directly.
+- **Module constant backings.** Folding a module constant clones the folded
+  trees of the constants it names; a cloned slice literal points at the
+  original through `array_lit.backing_of`, so both backends emit one backing
+  and every constant naming a table aliases it. A backing is placed in
+  read-only data only when its owning declaration is a `let const`
+  (`codegen_backing_rodata`, set by pass2 when it folds the declaration).
+- **Captures.** A closure copies the `let`s it uses into its context. A
+  `let mut` is captured by reference: `check_ident` rewrites each use inside
+  the closure to `*ref`, where `ref` is a context field of type `T*` filled
+  with the variable's address by the creating function (`take_address`) or
+  copied from an enclosing closure's own context. Both backends see an
+  ordinary pointer capture; the LSP shows the pointee type
+  (`is_by_ref_capture`).
 - **Constant folding** for top-level initializers and const-generic arguments.
 - **Type declarations, before any body.** Every struct's and union's field
   and payload types are canonicalized: stub names become mangled names and

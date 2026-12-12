@@ -1,0 +1,11 @@
+// `&` grants what the path grants: the address of a `let`'s field is a
+// read-only pointer.
+struct point =
+    x: i32
+    y: i32
+
+let main = (args: str[]) ->
+    let p = point { x = 1, y = 2 }
+    let px = &p.x
+    *px = 30
+    p.x

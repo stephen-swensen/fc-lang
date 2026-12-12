@@ -4271,7 +4271,17 @@ static void fill_captures(Expr *lam, Reg base, int64_t base_off) {
             internal_error(lam->loc, "capture '%s' not in scope", c->name);
             continue;
         }
-        load_val(c->type, home);
+        if (c->take_address) {
+            /* A `let mut` captured by reference: its address (the register
+             * allocator kept it in memory, see ra_node). */
+            if (home.kind != OPND_MEM) {
+                internal_error(lam->loc, "by-reference capture '%s' in a register", c->name);
+                continue;
+            }
+            leaq(home, R(RAX));
+        } else {
+            load_val(c->type, home);
+        }
         if (base != RBP) {
             /* the base pointer lives in a spill slot passed as base_off */
             movq(fp((int32_t)base_off), R(RDX));
@@ -6541,7 +6551,15 @@ static void ra_node(RegCands *rc, Expr *e, int depth) {
         if (e->unary_prefix.op == TOK_AMP) ra_addr(rc, e->unary_prefix.operand);
         break;
     case EXPR_FUNC:             /* a function of its own; the captures are read here */
-        for (int i = 0; i < e->func.capture_count; i++) ra_use(rc, e->func.captures[i].codegen_name, depth);
+        for (int i = 0; i < e->func.capture_count; i++) {
+            Capture *c = &e->func.captures[i];
+            ra_use(rc, c->codegen_name, depth);
+            if (c->take_address) {      /* its address goes into the context */
+                RegCand *rcand = ra_cand(rc, c->codegen_name);
+                rcand->ok = false;
+                rcand->addr = true;
+            }
+        }
         return;
     case EXPR_LET: {
         ra_expr(rc, e->let_expr.let_init, depth);
@@ -7396,8 +7414,21 @@ static void emit_img(int sec, int sym, DataImg *img, int64_t align) {
 
 /* Slice literal backings a global's image refers to, emitted ahead of it in
  * its section. */
-typedef struct { int label; DataImg img; int64_t align; } Backing;
+typedef struct { int label; DataImg img; int64_t align; bool rodata; } Backing;
 typedef struct { Backing *items; int count, cap; } Backings;
+
+/* The label of each slice literal backing emitted in this unit, so a module
+ * constant's copy of another constant's literal (backing_of) names the same
+ * memory: they are one slice. */
+typedef struct { const Expr *lit; int label; } BackingLabel;
+static BackingLabel *g_bk_labels;
+static int g_bk_n, g_bk_cap;
+
+static int backing_label_of(const Expr *lit) {
+    for (int i = g_bk_n - 1; i >= 0; i--)
+        if (g_bk_labels[i].lit == lit) return g_bk_labels[i].label;
+    return -1;
+}
 
 static bool g_img_has_reloc;
 
@@ -7556,8 +7587,9 @@ static int ser_backing(Expr *al, Backings *sec) {
         free(img.rel);
         return -1;
     }
-    Backing b = { new_label(), img, ty_align(elem) };
+    Backing b = { new_label(), img, ty_align(elem), al->array_lit.codegen_backing_rodata };
     DA_APPEND(sec->items, sec->count, sec->cap, b);
+    DA_APPEND(g_bk_labels, g_bk_n, g_bk_cap, ((BackingLabel){ al, b.label }));
     return b.label;
 }
 
@@ -7634,7 +7666,9 @@ static bool ser(Expr *e, Type *t, DataImg *img, int64_t off, Backings *sec) {
             ? (int64_t)e->array_lit.size_expr->int_lit.value : -1;
         if (N < 0) return false;
         if (e->array_lit.elem_count > 0 || N > 0) {
-            int l = ser_backing(e, sec);
+            Expr *own = e->array_lit.backing_of ? e->array_lit.backing_of : e;
+            int l = backing_label_of(own);
+            if (l < 0) l = ser_backing(own, sec);
             if (l < 0) return false;
             img_reloc(img, off, l, 0);
             g_img_has_reloc = true;
@@ -7744,12 +7778,22 @@ static void emit_global(Decl *d) {
         img.data = xcalloc((size_t)size, 1);
         g_img_has_reloc = false;
         Backings bk = { 0 };
+        int labels_before = g_bk_n;
         bool ok = ser(d->let.init, t, &img, 0, &bk);
         if (ok) {
+            /* The constant's own bytes are read-only unless it is a `let mut`;
+             * a slice literal's backing only when the constant that wrote it
+             * is a `let const` (pass2 marked it), since through a plain
+             * `let`'s slice it stays writable. */
             int sec = d->let.is_mut ? ASM_DATA : (g_img_has_reloc ? ASM_RELRO : ASM_RODATA);
-            for (int i = 0; i < bk.count; i++)
-                emit_img(sec, bk.items[i].label, &bk.items[i].img, bk.items[i].align);
+            for (int i = 0; i < bk.count; i++) {
+                Backing *b = &bk.items[i];
+                int bsec = !b->rodata ? ASM_DATA : b->img.nrel ? ASM_RELRO : ASM_RODATA;
+                emit_img(bsec, b->label, &b->img, b->align);
+            }
             emit_img(sec, asm_sym(name), &img, align);
+        } else {
+            g_bk_n = labels_before;   /* none of them was emitted */
         }
         for (int i = 0; i < bk.count; i++) { free(bk.items[i].img.data); free(bk.items[i].img.rel); }
         free(bk.items);
@@ -8971,6 +9015,7 @@ done:
     free(g_tramps); g_tramps = NULL; g_tramp_n = g_tramp_cap = 0;
     free(g_cwraps); g_cwraps = NULL; g_cwrap_n = g_cwrap_cap = 0;
     free(g_runtime_globals); g_runtime_globals = NULL; g_rg_n = g_rg_cap = 0;
+    free(g_bk_labels); g_bk_labels = NULL; g_bk_n = g_bk_cap = 0;
     free(g_traces); g_traces = NULL; g_ntraces = g_traces_cap = 0;
     hmap_free(&g_shim_used);
     buf_free(&g_inline_asm); g_inline_asm = (Buf){0};

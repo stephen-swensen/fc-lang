@@ -1,0 +1,25 @@
+// A read-only slice hands out its elements read-only, so `const` on the
+// element adds nothing: `const (const str)[]` and `const str[]` are one type.
+// A `let const` table of string literals reads as the read-only slice, and
+// passes where a `const str[]` is wanted, at module scope and locally. (They
+// were distinct types once, and the call was rejected.)
+module tbl =
+    let const names = (const str)[] { "a", "bb" }
+
+let total = (xs: const str[]) ->
+    let mut n = 0i64
+    for x in xs do n = n + x.len
+    n
+
+let first_ptr = (xs: const str[]) -> xs.ptr
+
+let main = (args: str[]) ->
+    assert(total(tbl.names) == 3i64)
+    let const local = (const str)[] { "ccc" }
+    assert(total(local) == 3i64)
+    let spelled = (const (const str)[]) local
+    assert(total(spelled) == 3i64)
+    let p = first_ptr(tbl.names)
+    let v = const str[] { ptr = p, len = 2 }
+    assert(v[1].len == 2)
+    0

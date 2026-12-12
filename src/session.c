@@ -61,13 +61,14 @@ static Expr *new_destructure(SessionFront *f, Expr *let, Expr *value) {
     return b;
 }
 
-static Decl *new_session_let(SessionFront *f, const char *name, bool is_mut, Expr *init,
-                             SrcLoc loc) {
+static Decl *new_session_let(SessionFront *f, const char *name, bool is_mut, bool is_const,
+                             Expr *init, SrcLoc loc) {
     Decl *d = new_node(f, sizeof *d);
     d->kind = DECL_LET;
     d->loc = loc;
     d->let.name = name;
     d->let.is_mut = is_mut;
+    d->let.is_const = is_const;
     d->let.init = init;
     return d;
 }
@@ -112,6 +113,7 @@ SessionItem *session_entered_items(SessionFront *f, SessionItem *item, int *n) {
         Expr *let = new_expr(f, EXPR_LET, d->loc);
         let->let_expr.let_name = d->let.name;
         let->let_expr.let_is_mut = d->let.is_mut;
+        let->let_expr.let_is_const = d->let.is_const;
         let->let_expr.let_init = d->let.init;
         Expr *b = new_expr(f, EXPR_BLOCK, d->loc);
         b->block.stmts = new_node(f, sizeof(Expr *));
@@ -127,13 +129,14 @@ SessionItem *session_entered_items(SessionFront *f, SessionItem *item, int *n) {
     int count = 0, cap = 0;
     pattern_names(e->let_destruct.pattern, &names, &count, &cap);
     SessionItem *out = new_node(f, (size_t)(count + 1) * sizeof *out);
-    bool mut = e->let_destruct.is_mut;
+    bool mut = e->let_destruct.is_mut, cst = e->let_destruct.is_const;
     if (count == 0) {
         out[0].stmt = e;
     } else if (count == 1) {
         const char *name = names[0]->binding.name;
         out[0] = session_let_item(f, new_session_let(
-            f, name, mut, new_destructure(f, e, new_ident(f, name, names[0]->loc)), e->loc));
+            f, name, mut, cst, new_destructure(f, e, new_ident(f, name, names[0]->loc)),
+            e->loc));
     } else {
         const char *hidden = intern_cstr(f->intern, SESSION_DESTRUCTURED);
         Expr *tuple = new_expr(f, EXPR_TUPLE_LIT, e->loc);
@@ -141,7 +144,7 @@ SessionItem *session_entered_items(SessionFront *f, SessionItem *item, int *n) {
         tuple->tuple_lit.elem_count = count;
         for (int i = 0; i < count; i++)
             tuple->tuple_lit.elems[i] = new_ident(f, names[i]->binding.name, names[i]->loc);
-        out[0] = session_let_item(f, new_session_let(f, hidden, false,
+        out[0] = session_let_item(f, new_session_let(f, hidden, false, false,
                                                      new_destructure(f, e, tuple), e->loc));
         for (int i = 0; i < count; i++) {
             const char *name = names[i]->binding.name;
@@ -162,7 +165,7 @@ SessionItem *session_entered_items(SessionFront *f, SessionItem *item, int *n) {
             let->let_destruct.pattern = take;
             let->let_destruct.init = new_ident(f, hidden, loc);
             out[i + 1] = session_let_item(f, new_session_let(
-                f, name, mut, new_destructure(f, let, new_ident(f, name, loc)), loc));
+                f, name, mut, cst, new_destructure(f, let, new_ident(f, name, loc)), loc));
         }
         *n = count + 1;
     }
@@ -210,7 +213,7 @@ static Decl **unit_decls(SessionFront *f, SessionItem *item, int *n) {
                    "for it to run at");
         return NULL;
     }
-    Decl *d = new_session_let(f, intern_cstr(f->intern, "it"), false, e, e->loc);
+    Decl *d = new_session_let(f, intern_cstr(f->intern, "it"), false, false, e, e->loc);
     d->let.is_session_stmt = true;
     Decl **decls = new_node(f, sizeof(Decl *));
     decls[0] = d;

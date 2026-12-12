@@ -1,0 +1,1 @@
+cannot keep a capturing closure past the loop iteration that made it: its context is reused on every iteration; call it within the iteration, or keep a heap copy with alloc(...)

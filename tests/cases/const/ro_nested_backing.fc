@@ -15,25 +15,25 @@ union holder =
 // own. The inner array's name appears in the outer array's initializer, so it
 // has to be emitted first — C file scope has no forward references.
 module k =
-    let plain = i32[] { 1, 2, 3 }
+    let const plain = i32[] { 1, 2, 3 }
 
     // One level down: a slice of structs, each carrying slices.
-    let rows = row[] { len = 2,
+    let const rows = row[] { len = 2,
         row { name = "a", lo = cell { vals = i32[] { 10, 11 } },
                           hi = cell { vals = i32[] { 12 } } },
         row { name = "b", lo = cell { vals = i32[] { 20, 21, 22 } },
                           hi = cell { vals = i32[] { 23 } } } }
 
     // The same nesting reached through an option and a union payload.
-    let maybe = some(cell { vals = i32[] { 60, 61 } })
-    let held = holder.one(row { name = "g", lo = cell { vals = i32[] { 70 } },
+    let const maybe = some(cell { vals = i32[] { 60, 61 } })
+    let const held = holder.one(row { name = "g", lo = cell { vals = i32[] { 70 } },
                                             hi = cell { vals = i32[] { 71 } } })
 
     // A struct constant that borrows another constant's table rather than
     // spelling one of its own.
     let shared = cell { vals = plain }
 
-// The same shapes at file level, where a constant is not frozen and its
+// The same shapes at file level, where nothing is a `let const` and the
 // backing array is emitted writable rather than into .rodata. Same lift, same
 // ordering problem, different storage class.
 let loose = cell { vals = i32[] { 100, 101 } }

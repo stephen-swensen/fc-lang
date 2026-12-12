@@ -1,0 +1,1 @@
+cannot store stack-allocated i32* made in this call in a variable of the enclosing function: it dies when the call returns; copy it to the heap with alloc(...)

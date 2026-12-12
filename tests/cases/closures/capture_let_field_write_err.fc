@@ -1,0 +1,11 @@
+// A captured `let` is read-only in the closure, its fields included.
+struct point =
+    x: i32
+    y: i32
+
+let main = (args: str[]) ->
+    let base = point { x = 1, y = 2 }
+    let shift = () ->
+        base.x = base.x + 10
+        base.x
+    shift()

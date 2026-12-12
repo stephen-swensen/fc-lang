@@ -1,0 +1,1 @@
+cannot change 'p': a for-loop variable is a read-only copy of the element; write the element through the slice (xs[i].f = v), or shadow it with 'let mut p = p' to change a copy

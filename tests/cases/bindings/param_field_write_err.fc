@@ -1,0 +1,11 @@
+// A parameter is a `let`: its fields are read-only. (The caller's value is
+// a copy anyway, so a write would be lost.)
+struct point =
+    x: i32
+    y: i32
+
+let bump = (p: point) ->
+    p.x = p.x + 1
+    p.x
+
+let main = (args: str[]) -> bump(point { x = 1, y = 2 })

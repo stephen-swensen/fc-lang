@@ -1,0 +1,17 @@
+// A `let` freezes the slice it holds, not the elements behind it: those follow
+// the slice's type, as they do for any reference. A copy of the slice is the
+// same view of the same elements.
+let fill = (xs: i32[], v: i32) -> for i in 0..xs.len do xs[i] = v
+
+let main = (args: str[]) ->
+    let xs = i32[] { 1, 2, 3 }
+    xs[0] = 9
+    let ys = xs
+    ys[1] = 8
+    assert(xs[1] == 8)
+    fill(xs, 7)
+    assert(xs[0] == 7 && ys[2] == 7)
+    let buf = u8[] { len = 4 }
+    buf[3] = 1u8
+    assert(buf[3] == 1u8)
+    0

@@ -1,1 +1,1 @@
-cannot write to module constant 'greeting'
+cannot assign through const pointer/slice

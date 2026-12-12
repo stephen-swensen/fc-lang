@@ -599,7 +599,7 @@ module art =
         prompt("Which will it be?")
 
     // The hunt: a field from above, a status line across the top.
-    private let hunt_decor = i32[] { len = 20, 30, 40, 90, 150, 140, 60, 250, 120, 280, 44,
+    private let const hunt_decor = i32[] { len = 20, 30, 40, 90, 150, 140, 60, 250, 120, 280, 44,
                                        60, 130, 200, 160, 110, 100, 220, 70, 170, 40 }
 
     private let critter_art = (k: species) ->

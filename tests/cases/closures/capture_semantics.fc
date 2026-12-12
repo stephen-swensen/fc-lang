@@ -1,0 +1,81 @@
+// What a closure can do with each kind of captured variable. A `let` is
+// read-only inside the closure as outside it, its fields and inline elements
+// included; a `let mut` is the variable itself, shared with the enclosing
+// function; and a pointer or slice a capture holds writes through to what
+// it refers to, whatever the binding keyword.
+struct point =
+    x: i32
+    y: i32
+
+struct holder =
+    arr: i32[4]
+
+let main = (args: str[]) ->
+    // a `let` is read: the closure computes from it, it never changes
+    let base = point { x = 1, y = 2 }
+    let shifted = () -> point { x = base.x + 10, y = base.y }
+    assert(shifted().x == 11)
+    assert(shifted().x == 11)
+    assert(base.x == 1)
+
+    // a `let mut` is shared: writes persist across calls and are seen outside
+    let mut moving = point { x = 1, y = 2 }
+    let step = () ->
+        moving.x = moving.x + 10
+        moving
+    assert(step().x == 11)
+    assert(step().x == 21)
+    assert(moving.x == 21)
+
+    // tuple elements and inline array elements likewise
+    let mut t = { 1, 2 }
+    let tup = () ->
+        t[0] = t[0] + 5
+        t[0]
+    assert(tup() == 6)
+    assert(tup() == 11)
+    assert(t[0] == 11)
+
+    let mut h = default(holder)
+    let arr = () ->
+        h.arr[0] = h.arr[0] + 1
+        h.arr[0]
+    assert(arr() == 1)
+    assert(arr() == 2)
+    assert(h.arr[0] == 2)
+
+    // the address of a shared variable's field is the variable's own
+    let mut target = point { x = 0, y = 0 }
+    let addr = () ->
+        let q = &target.x
+        *q = 99
+    addr()
+    assert(target.x == 99)
+
+    // the address of a `let`'s field is read-only, inside as outside
+    let ro = () ->
+        let q = &base.y
+        *q
+    assert(ro() == 2)
+
+    // a `let` holding a slice: the slice is copied, its elements are shared
+    let buf = i32[] { 1, 2 }
+    let bump = () -> buf[0] = buf[0] + 1
+    bump()
+    bump()
+    assert(buf[0] == 3)
+
+    // a `let` holding a pointer writes through to the pointee
+    let mut c = point { x = 0, y = 0 }
+    let pc = &c
+    let via_ptr = () -> pc.x = pc.x + 1
+    via_ptr()
+    via_ptr()
+    assert(c.x == 2)
+
+    // a `let mut` is never a snapshot: later writes outside are seen inside
+    let mut live = point { x = 0, y = 0 }
+    let read_live = () -> live.x
+    live.x = 5
+    assert(read_live() == 5)
+    0

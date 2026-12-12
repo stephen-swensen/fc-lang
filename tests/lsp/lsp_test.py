@@ -300,6 +300,71 @@ check("definition in another file uses that file's UTF-16 column",
       xstart.get("line") == 1 and xstart.get("character") == 14,
       json.dumps(xdef))
 
+# --- a `let mut` a closure uses is shared with it (reached through its
+# address in the closure's context): hover inside the closure still shows the
+# variable's own type, and go-to-definition finds its `let mut`. ---
+cdir = tmpdir("fc_lsp_capture_")
+curi = "file://" + os.path.join(cdir, "doc.fc")
+CAPTURE = (
+    "let main = (args: str[]) ->\n"
+    "    let mut count = 0\n"                  # line 1: 'count' col 12
+    "    let bump = () -> count = count + 1\n" # line 2: 'count' cols 21 and 29
+    "    bump()\n"
+    "    count\n"
+)
+cresp, _, _, _, _ = run_session([
+    req(1, "initialize", {"capabilities": {}}),
+    note("initialized", {}),
+    note("textDocument/didOpen", {"textDocument": {"uri": curi, "languageId": "fc",
+         "version": 1, "text": CAPTURE}}),
+    req(2, "textDocument/hover",
+        {"textDocument": {"uri": curi}, "position": {"line": 2, "character": 21}}),
+    req(3, "textDocument/hover",
+        {"textDocument": {"uri": curi}, "position": {"line": 2, "character": 29}}),
+    req(4, "textDocument/definition",
+        {"textDocument": {"uri": curi}, "position": {"line": 2, "character": 29}}),
+    req(9, "shutdown", None),
+    note("exit", None),
+])
+def hover_text(r, i):
+    return ((r.get(i, {}).get("result") or {}).get("contents") or {}).get("value", "")
+check("hover on a shared 'let mut' inside a closure shows its own type",
+      "count: i32\n" in hover_text(cresp, 2) and "count: i32\n" in hover_text(cresp, 3),
+      hover_text(cresp, 2) + " | " + hover_text(cresp, 3))
+cdef = cresp.get(4, {}).get("result") or {}
+check("definition of a shared 'let mut' inside a closure finds its let",
+      isinstance(cdef, dict) and cdef.get("range", {}).get("start", {}).get("line") == 1,
+      json.dumps(cdef))
+
+# --- `let const`: hover on the name, and the inlay hint after it, find the
+# name past the `const` word (hover shows the read-only type it binds). ---
+kdir = tmpdir("fc_lsp_letconst_")
+kuri = "file://" + os.path.join(kdir, "doc.fc")
+LETCONST = (
+    "let main = (args: str[]) ->\n"
+    "    let const steps = i32[] { 1, 2 }\n"   # line 1: 'steps' cols 14-19
+    "    steps[1]\n"
+)
+kresp, _, _, _, _ = run_session([
+    req(1, "initialize", {"capabilities": {}}),
+    note("initialized", {}),
+    note("textDocument/didOpen", {"textDocument": {"uri": kuri, "languageId": "fc",
+         "version": 1, "text": LETCONST}}),
+    req(2, "textDocument/hover",
+        {"textDocument": {"uri": kuri}, "position": {"line": 1, "character": 15}}),
+    req(3, "textDocument/inlayHint", {"textDocument": {"uri": kuri},
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 3, "character": 0}}}),
+    req(9, "shutdown", None),
+    note("exit", None),
+])
+khints = kresp.get(3, {}).get("result") or []
+check("hover on a 'let const' name shows its read-only type",
+      "steps: const i32[]" in hover_text(kresp, 2), hover_text(kresp, 2))
+check("inlayHint for a 'let const' sits after the name",
+      any(h.get("position") == {"line": 1, "character": 19} and
+          "const i32[]" in json.dumps(h.get("label")) for h in khints),
+      json.dumps(khints))
+
 # --- cross-file diagnostic propagation: editing prelude.fc must refresh the
 # diagnostics of the *other* open file (main.fc) that depends on it, WITHOUT
 # main.fc itself being touched: the idle flush re-analyzes every unit that lists

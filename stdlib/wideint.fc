@@ -48,7 +48,7 @@ module wideint =
     // ===================================================================
 
     // dst = a + b. Returns the carry out of the top limb (0 or 1).
-    private let limbs_add = (dst: u32[], a: u32[], b: u32[]) ->
+    private let limbs_add = (dst: u32[], a: const u32[], b: const u32[]) ->
         let mut carry = 0u64
         for i in 0..dst.len do
             let s = (u64) a[i] + (u64) b[i] + carry
@@ -57,7 +57,7 @@ module wideint =
         (u32) carry
 
     // dst = a - b. Returns the borrow out of the top limb (0 or 1).
-    private let limbs_sub = (dst: u32[], a: u32[], b: u32[]) ->
+    private let limbs_sub = (dst: u32[], a: const u32[], b: const u32[]) ->
         let mut borrow = 0u64
         for i in 0..dst.len do
             let d = (u64) a[i] - (u64) b[i] - borrow
@@ -67,7 +67,7 @@ module wideint =
 
     // dst = a * b, full product. Requires dst pre-zeroed and
     // dst.len >= a.len + b.len. Used for the widening multiplies.
-    private let limbs_mul_full = (dst: u32[], a: u32[], b: u32[]) ->
+    private let limbs_mul_full = (dst: u32[], a: const u32[], b: const u32[]) ->
         for i in 0..a.len do
             let mut carry = 0u64
             for j in 0..b.len do
@@ -78,7 +78,7 @@ module wideint =
 
     // dst = (a * b) mod 2^(32*dst.len), i.e. the low dst.len limbs of the
     // product. Requires dst pre-zeroed and a.len == b.len == dst.len.
-    private let limbs_mul_wrap = (dst: u32[], a: u32[], b: u32[]) ->
+    private let limbs_mul_wrap = (dst: u32[], a: const u32[], b: const u32[]) ->
         for i in 0..a.len do
             let mut carry = 0u64
             for j in 0..(a.len - i) do
@@ -86,24 +86,24 @@ module wideint =
                 dst[i + j] = (u32) p
                 carry = p >> 32
 
-    private let limbs_and = (dst: u32[], a: u32[], b: u32[]) ->
+    private let limbs_and = (dst: u32[], a: const u32[], b: const u32[]) ->
         for i in 0..dst.len do
             dst[i] = a[i] & b[i]
 
-    private let limbs_or = (dst: u32[], a: u32[], b: u32[]) ->
+    private let limbs_or = (dst: u32[], a: const u32[], b: const u32[]) ->
         for i in 0..dst.len do
             dst[i] = a[i] | b[i]
 
-    private let limbs_xor = (dst: u32[], a: u32[], b: u32[]) ->
+    private let limbs_xor = (dst: u32[], a: const u32[], b: const u32[]) ->
         for i in 0..dst.len do
             dst[i] = a[i] ^ b[i]
 
-    private let limbs_not = (dst: u32[], a: u32[]) ->
+    private let limbs_not = (dst: u32[], a: const u32[]) ->
         for i in 0..dst.len do
             dst[i] = ~a[i]
 
     // dst = a << n (logical), wrapping to dst.len limbs. a.len == dst.len.
-    private let limbs_shl = (dst: u32[], a: u32[], n: u32) ->
+    private let limbs_shl = (dst: u32[], a: const u32[], n: u32) ->
         let ws = (i64) (n / 32u32)
         let bs = n % 32u32
         for i in 0..dst.len do
@@ -116,7 +116,7 @@ module wideint =
             dst[i] = v
 
     // dst = a >> n (logical). a.len == dst.len.
-    private let limbs_shr = (dst: u32[], a: u32[], n: u32) ->
+    private let limbs_shr = (dst: u32[], a: const u32[], n: u32) ->
         let ws = (i64) (n / 32u32)
         let bs = n % 32u32
         for i in 0..dst.len do
@@ -129,7 +129,7 @@ module wideint =
             dst[i] = v
 
     // Unsigned compare of equal-length magnitudes: -1 (a<b), 0 (a==b), 1 (a>b).
-    private let limbs_cmp = (a: u32[], b: u32[]) ->
+    private let limbs_cmp = (a: const u32[], b: const u32[]) ->
         let mut result = 0
         let n = a.len
         for k in 0..n do
@@ -139,7 +139,7 @@ module wideint =
                 else if a[i] > b[i] then result = 1
         result
 
-    private let limbs_is_zero = (a: u32[]) ->
+    private let limbs_is_zero = (a: const u32[]) ->
         let mut z = true
         for i in 0..a.len do
             if a[i] != 0u32 then z = false
@@ -192,7 +192,7 @@ module wideint =
     // pre-zeroed; all four slices share length n. Aborts if b is zero, matching
     // the built-in `/`. O(n) bit iterations — correct and simple, not the
     // fastest possible (a Knuth-D core could replace it without touching callers).
-    private let limbs_divmod = (q: u32[], r: u32[], a: u32[], b: u32[]) ->
+    private let limbs_divmod = (q: u32[], r: u32[], a: const u32[], b: const u32[]) ->
         assert(!limbs_is_zero(b), "wideint division by zero")
         let total_bits = a.len * 32
         for step in 0..total_bits do
@@ -209,16 +209,16 @@ module wideint =
     // --- signed (two's complement) limb helpers ---
 
     // Sign bit of a: 1 if negative, 0 if non-negative.
-    private let limbs_sign = (a: u32[]) ->
+    private let limbs_sign = (a: const u32[]) ->
         a[a.len - 1] >> 31
 
     // dst = -a (two's complement: ~a + 1). In-place safe.
-    private let limbs_neg = (dst: u32[], a: u32[]) ->
+    private let limbs_neg = (dst: u32[], a: const u32[]) ->
         limbs_not(dst, a)
         limbs_add_small(dst, dst, 1u32)
 
     // Signed compare of equal-length two's-complement values: -1/0/1.
-    private let limbs_cmp_signed = (a: u32[], b: u32[]) ->
+    private let limbs_cmp_signed = (a: const u32[], b: const u32[]) ->
         let asign = limbs_sign(a)
         let bsign = limbs_sign(b)
         if asign != bsign then
@@ -227,7 +227,7 @@ module wideint =
             limbs_cmp(a, b)                      // same sign: magnitudes order correctly
 
     // dst = a >> n (arithmetic: the sign bit fills the vacated positions).
-    private let limbs_sar = (dst: u32[], a: u32[], n: u32) ->
+    private let limbs_sar = (dst: u32[], a: const u32[], n: u32) ->
         let fill = if limbs_sign(a) == 1u32 then 0xFFFFFFFFu32 else 0u32
         let ws = (i64) (n / 32u32)
         let bs = n % 32u32
@@ -241,7 +241,7 @@ module wideint =
     // True iff a == 2^(bits-1) — top limb 0x80000000, all lower limbs 0. This
     // is the magnitude of the most-negative value, the one valid negative whose
     // magnitude has the sign bit set.
-    private let limbs_is_min_mag = (a: u32[]) ->
+    private let limbs_is_min_mag = (a: const u32[]) ->
         let n = a.len
         let mut yes = a[n - 1] == 0x80000000u32
         for i in 0..(n - 1) do
@@ -329,7 +329,7 @@ module wideint =
     module uwide =
         // A uwide<'n> holding x (zero-extended).
         let from_u64 = <'n>(x: u64) ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             r.limbs[0] = (u32) x
             r.limbs[1] = (u32) (x >> 32)
             r
@@ -347,79 +347,79 @@ module wideint =
 
         // The largest uwide<'n>, 2^'n - 1 (all bits set).
         let max = <'n>() ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             limbs_not(r.limbs, r.limbs)
             r
 
         // a + b, wrapping mod 2^'n.
         let add = (a: uwide<'n>, b: uwide<'n>) ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             limbs_add(r.limbs, a.limbs, b.limbs)
             r
 
         // a + b as {sum, carry}; carry is true on overflow past 'n bits.
         let add_carry = (a: uwide<'n>, b: uwide<'n>) ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             let c = limbs_add(r.limbs, a.limbs, b.limbs)
             { r, c != 0u32 }
 
         // a - b, wrapping mod 2^'n.
         let sub = (a: uwide<'n>, b: uwide<'n>) ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             limbs_sub(r.limbs, a.limbs, b.limbs)
             r
 
         // a - b as {difference, borrow}; borrow is true when a < b.
         let sub_borrow = (a: uwide<'n>, b: uwide<'n>) ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             let c = limbs_sub(r.limbs, a.limbs, b.limbs)
             { r, c != 0u32 }
 
         // a * b, wrapping mod 2^'n.
         let mul = (a: uwide<'n>, b: uwide<'n>) ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             limbs_mul_wrap(r.limbs, a.limbs, b.limbs)
             r
 
         // Full 2*'n-bit product of a and b (no truncation).
         let mul_wide = (a: uwide<'n>, b: uwide<'n>) ->
-            let r = default(uwide<'n * 2>)
+            let mut r = default(uwide<'n * 2>)
             limbs_mul_full(r.limbs, a.limbs, b.limbs)
             r
 
         // Bitwise a & b.
         let and = (a: uwide<'n>, b: uwide<'n>) ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             limbs_and(r.limbs, a.limbs, b.limbs)
             r
 
         // Bitwise a | b.
         let or = (a: uwide<'n>, b: uwide<'n>) ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             limbs_or(r.limbs, a.limbs, b.limbs)
             r
 
         // Bitwise a ^ b.
         let xor = (a: uwide<'n>, b: uwide<'n>) ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             limbs_xor(r.limbs, a.limbs, b.limbs)
             r
 
         // Bitwise complement of a — every one of the 'n bits flipped.
         let not = (a: uwide<'n>) ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             limbs_not(r.limbs, a.limbs)
             r
 
         // a << n, wrapping mod 2^'n (n >= 'n yields 0).
         let shl = (a: uwide<'n>, n: u32) ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             limbs_shl(r.limbs, a.limbs, n)
             r
 
         // a >> n (logical; n >= 'n yields 0).
         let shr = (a: uwide<'n>, n: u32) ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             limbs_shr(r.limbs, a.limbs, n)
             r
 
@@ -434,35 +434,35 @@ module wideint =
 
         // a / b, truncated. Aborts if b is zero.
         let div = (a: uwide<'n>, b: uwide<'n>) ->
-            let q = default(uwide<'n>)
-            let r = default(uwide<'n>)
+            let mut q = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             limbs_divmod(q.limbs, r.limbs, a.limbs, b.limbs)
             q
 
         // a % b. Aborts if b is zero.
         let rem = (a: uwide<'n>, b: uwide<'n>) ->
-            let q = default(uwide<'n>)
-            let r = default(uwide<'n>)
+            let mut q = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             limbs_divmod(q.limbs, r.limbs, a.limbs, b.limbs)
             r
 
         // {quotient, remainder} of a / b in one division. Aborts if b is zero.
         let divmod = (a: uwide<'n>, b: uwide<'n>) ->
-            let q = default(uwide<'n>)
-            let r = default(uwide<'n>)
+            let mut q = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             limbs_divmod(q.limbs, r.limbs, a.limbs, b.limbs)
             { q, r }
 
         // a + b, aborting on overflow past 'n bits.
         let checked_add = (a: uwide<'n>, b: uwide<'n>) ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             let c = limbs_add(r.limbs, a.limbs, b.limbs)
             assert(c == 0u32, "uwide.checked_add: overflow past %d{'n} bits")
             r
 
         // a - b, aborting on underflow (a < b).
         let checked_sub = (a: uwide<'n>, b: uwide<'n>) ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             let bor = limbs_sub(r.limbs, a.limbs, b.limbs)
             assert(bor == 0u32, "uwide.checked_sub: underflow (a < b) at %d{'n} bits")
             r
@@ -473,7 +473,7 @@ module wideint =
             limbs_mul_full(full, a.limbs, b.limbs)
             assert(limbs_is_zero(full[('n / 32)..('n / 16)]),
                 "uwide.checked_mul: overflow past %d{'n} bits")
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             limbs_copy(r.limbs, full[0..('n / 32)])
             r
 
@@ -481,25 +481,25 @@ module wideint =
         // returns: uwide<'n>! — ok(value), err(parse.invalid) on empty / bad
         //   digit, err(parse.overflow) past 'n bits.
         let parse = <'n>(s: const str) ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             limbs_parse(r.limbs, s, 10u32)?
             ok(r)
 
         // Parse s as unsigned hexadecimal (no 0x prefix). Same error contract.
         let parse_hex = <'n>(s: const str) ->
-            let r = default(uwide<'n>)
+            let mut r = default(uwide<'n>)
             limbs_parse(r.limbs, s, 16u32)?
             ok(r)
 
         // Heap-allocated decimal text of a (caller must free).
         let to_str = (a: uwide<'n>) ->
-            let work = a
+            let mut work = a
             let scratch = u8[] { len = 'n * 5 / 16 }
             heap_copy(limbs_format(scratch, work.limbs, 10u32))
 
         // Heap-allocated lowercase hex text of a (caller must free).
         let to_hex = (a: uwide<'n>) ->
-            let work = a
+            let mut work = a
             let scratch = u8[] { len = 'n * 5 / 16 }
             heap_copy(limbs_format(scratch, work.limbs, 16u32))
 
@@ -516,7 +516,7 @@ module wideint =
     module iwide =
         // An iwide<'n> holding x (sign-extended).
         let from_i64 = <'n>(x: i64) ->
-            let r = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             r.limbs[0] = (u32) x
             r.limbs[1] = (u32) (x >> 32)
             let fill = if x < 0i64 then 0xFFFFFFFFu32 else 0u32
@@ -535,13 +535,13 @@ module wideint =
 
         // The most negative iwide<'n>, -2^('n-1) (only the sign bit set).
         let min = <'n>() ->
-            let r = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             r.limbs['n / 32 - 1] = 0x80000000u32
             r
 
         // The largest iwide<'n>, 2^('n-1) - 1 (every bit but the sign set).
         let max = <'n>() ->
-            let r = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             limbs_not(r.limbs, r.limbs)
             r.limbs['n / 32 - 1] = 0x7FFFFFFFu32
             r
@@ -552,7 +552,7 @@ module wideint =
 
         // -a (two's complement; neg(min) wraps to min).
         let neg = (a: iwide<'n>) ->
-            let r = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             limbs_neg(r.limbs, a.limbs)
             r
 
@@ -562,19 +562,19 @@ module wideint =
 
         // a + b, wrapping mod 2^'n.
         let add = (a: iwide<'n>, b: iwide<'n>) ->
-            let r = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             limbs_add(r.limbs, a.limbs, b.limbs)
             r
 
         // a - b, wrapping mod 2^'n.
         let sub = (a: iwide<'n>, b: iwide<'n>) ->
-            let r = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             limbs_sub(r.limbs, a.limbs, b.limbs)
             r
 
         // a * b, wrapping mod 2^'n.
         let mul = (a: iwide<'n>, b: iwide<'n>) ->
-            let r = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             limbs_mul_wrap(r.limbs, a.limbs, b.limbs)
             r
 
@@ -584,8 +584,8 @@ module wideint =
             let bn = limbs_sign(b.limbs) == 1u32
             let ua = if an then iwide.neg(a) else a
             let ub = if bn then iwide.neg(b) else b
-            let q = default(iwide<'n>)
-            let r = default(iwide<'n>)
+            let mut q = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             limbs_divmod(q.limbs, r.limbs, ua.limbs, ub.limbs)
             if an != bn then iwide.neg(q) else q
 
@@ -595,8 +595,8 @@ module wideint =
             let bn = limbs_sign(b.limbs) == 1u32
             let ua = if an then iwide.neg(a) else a
             let ub = if bn then iwide.neg(b) else b
-            let q = default(iwide<'n>)
-            let r = default(iwide<'n>)
+            let mut q = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             limbs_divmod(q.limbs, r.limbs, ua.limbs, ub.limbs)
             if an then iwide.neg(r) else r
 
@@ -606,8 +606,8 @@ module wideint =
             let bn = limbs_sign(b.limbs) == 1u32
             let ua = if an then iwide.neg(a) else a
             let ub = if bn then iwide.neg(b) else b
-            let q = default(iwide<'n>)
-            let r = default(iwide<'n>)
+            let mut q = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             limbs_divmod(q.limbs, r.limbs, ua.limbs, ub.limbs)
             let qf = if an != bn then iwide.neg(q) else q
             let rf = if an then iwide.neg(r) else r
@@ -662,38 +662,38 @@ module wideint =
 
         // Bitwise a & b, on the raw two's-complement bits.
         let and = (a: iwide<'n>, b: iwide<'n>) ->
-            let r = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             limbs_and(r.limbs, a.limbs, b.limbs)
             r
 
         // Bitwise a | b, on the raw two's-complement bits.
         let or = (a: iwide<'n>, b: iwide<'n>) ->
-            let r = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             limbs_or(r.limbs, a.limbs, b.limbs)
             r
 
         // Bitwise a ^ b, on the raw two's-complement bits.
         let xor = (a: iwide<'n>, b: iwide<'n>) ->
-            let r = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             limbs_xor(r.limbs, a.limbs, b.limbs)
             r
 
         // Bitwise complement of a — every one of the 'n bits flipped, so
         // not(a) is -a - 1 and not(0) is -1.
         let not = (a: iwide<'n>) ->
-            let r = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             limbs_not(r.limbs, a.limbs)
             r
 
         // a << n, wrapping mod 2^'n (n >= 'n yields 0).
         let shl = (a: iwide<'n>, n: u32) ->
-            let r = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             limbs_shl(r.limbs, a.limbs, n)
             r
 
         // a >> n, arithmetic (sign-extending; n >= 'n yields 0 or -1).
         let shr = (a: iwide<'n>, n: u32) ->
-            let r = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             limbs_sar(r.limbs, a.limbs, n)
             r
 
@@ -711,16 +711,16 @@ module wideint =
         //   err(parse.overflow) outside [-2^('n-1), 2^('n-1)-1].
         let parse = <'n>(s: const str) ->
             if s.len > 0i64 && s[0] == '-' then
-                let mag = default(iwide<'n>)
+                let mut mag = default(iwide<'n>)
                 limbs_parse(mag.limbs, s[1..s.len], 10u32)?
                 if limbs_sign(mag.limbs) == 1u32 && !limbs_is_min_mag(mag.limbs) then
                     err(iwide<'n>, wideint.parse.overflow)
                 else
-                    let r = default(iwide<'n>)
+                    let mut r = default(iwide<'n>)
                     limbs_neg(r.limbs, mag.limbs)
                     ok(r)
             else
-                let r = default(iwide<'n>)
+                let mut r = default(iwide<'n>)
                 limbs_parse(r.limbs, s, 10u32)?
                 if limbs_sign(r.limbs) == 1u32 then err(iwide<'n>, wideint.parse.overflow)
                 else ok(r)
@@ -728,7 +728,7 @@ module wideint =
         // Parse s as raw two's-complement hexadecimal (no 0x prefix); the bit
         // pattern is taken as-is, so "ff…ff" is -1.
         let parse_hex = <'n>(s: const str) ->
-            let r = default(iwide<'n>)
+            let mut r = default(iwide<'n>)
             limbs_parse(r.limbs, s, 16u32)?
             ok(r)
 
@@ -737,14 +737,14 @@ module wideint =
             let scratch = u8[] { len = 'n * 5 / 16 }
             if limbs_sign(a.limbs) == 1u32 then
                 let mag = iwide.neg(a)
-                let work = mag
+                let mut work = mag
                 heap_copy_neg(limbs_format(scratch, work.limbs, 10u32))
             else
-                let work = a
+                let mut work = a
                 heap_copy(limbs_format(scratch, work.limbs, 10u32))
 
         // Heap-allocated raw two's-complement hex text (caller must free).
         let to_hex = (a: iwide<'n>) ->
-            let work = a
+            let mut work = a
             let scratch = u8[] { len = 'n * 5 / 16 }
             heap_copy(limbs_format(scratch, work.limbs, 16u32))

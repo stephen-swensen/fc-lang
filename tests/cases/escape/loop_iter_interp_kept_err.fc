@@ -1,0 +1,7 @@
+// An interpolated string in a loop body is formatted into a buffer reused on
+// every iteration.
+let main = (args: str[]) ->
+    let names = (const str)[] { len = 2 }
+    for i in 0..2 do
+        names[i] = "item %d{i}"
+    (i32) names[0].len

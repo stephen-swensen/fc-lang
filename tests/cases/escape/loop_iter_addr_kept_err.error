@@ -1,0 +1,1 @@
+cannot keep the address of a variable declared in the loop past the loop iteration that made it: its storage is reused on every iteration

@@ -1,0 +1,5 @@
+// A tuple's elements are stored in the variable.
+let main = (args: str[]) ->
+    let t = { 1, 2 }
+    t[0] = 99
+    t[0]

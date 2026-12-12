@@ -1,0 +1,32 @@
+// A plain module `let` freezes its own bytes, the slice, but not the elements
+// behind it: a table declared `let` is writable through its slice, and lives
+// in writable memory. Every constant that names it holds the same slice, so a
+// write through one is seen through all of them, in whatever order they are
+// declared.
+struct holder =
+    xs: i32[]
+
+struct ro_holder =
+    xs: const i32[]
+
+module m =
+    let rows = (i32[])[] { tbl, i32[] { 7 } }
+    let h = holder { xs = tbl }
+    let alias = tbl
+    let tbl = i32[] { 1, 2, 3 }
+    let const deep = ro_holder { xs = tbl }
+    let buf = u8[] { len = 4 }
+
+let fill = (xs: u8[], v: u8) -> for i in 0..xs.len do xs[i] = v
+
+let main = (args: str[]) ->
+    m.tbl[0] = 9
+    m.h.xs[1] = 8
+    m.rows[0][2] = 6
+    assert(m.alias[0] == 9 && m.rows[0][0] == 9 && m.deep.xs[0] == 9)
+    assert(m.tbl[1] == 8 && m.alias[1] == 8 && m.rows[0][1] == 8)
+    assert(m.tbl[2] == 6 && m.h.xs[2] == 6)
+    assert(m.rows[1][0] == 7)
+    fill(m.buf, 5u8)
+    assert(m.buf[3] == 5u8)
+    0

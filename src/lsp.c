@@ -640,8 +640,7 @@ static void consider_builtin(FindCtx *c, const Expr *e) {
 
 /* Column (1-based) of the binding name in a `let [mut] name ...` whose `let`
  * keyword is at (let_line, let_col). Scans the source past the keyword(s). */
-static int let_name_col(const LineIndex *idx, const char *src, int let_line, int let_col,
-                        bool is_mut) {
+static int let_name_col(const LineIndex *idx, const char *src, int let_line, int let_col) {
     int ls = line_start(idx, let_line);
     if (ls < 0 || ls + (let_col - 1) > idx->len) return let_col;
     int off = ls + (let_col - 1);
@@ -650,9 +649,16 @@ static int let_name_col(const LineIndex *idx, const char *src, int let_line, int
     /* skip "let" */
     i += 3;
     while (i < end && (src[i] == ' ' || src[i] == '\t')) i++;
-    if (is_mut) {
-        i += 3; /* "mut" */
-        while (i < end && (src[i] == ' ' || src[i] == '\t')) i++;
+    /* skip "mut" or "const" */
+    for (int w = 0; w < 2; w++) {
+        const char *kw = w ? "const" : "mut";
+        int n = (int)strlen(kw);
+        if (i + n < end && !strncmp(src + i, kw, (size_t)n) &&
+            (src[i + n] == ' ' || src[i + n] == '\t')) {
+            i += n;
+            while (i < end && (src[i] == ' ' || src[i] == '\t')) i++;
+            break;
+        }
     }
     return (i - ls) + 1;
 }
@@ -802,8 +808,12 @@ static void find_in_expr(Expr *e, void *find_ctx) {
     FindCtx *c = find_ctx;
     switch (e->kind) {
         case EXPR_IDENT: {
+            /* A `let mut` a closure uses is reached through its address in the
+             * context; the name still stands for the variable, so show its type. */
+            Type *shown = e->ident.is_by_ref_capture && e->type &&
+                          e->type->kind == TYPE_POINTER ? e->type->pointer.pointee : e->type;
             if (!consider(c, e->loc.line, e->loc.col, (int)strlen(e->ident.name),
-                          e->type, e->ident.name, e->ident.resolved_sym,
+                          shown, e->ident.name, e->ident.resolved_sym,
                           e->ident.resolved_local_loc, e->ident.resolved_local_loc, false))
                 break;
             /* Block-locals carry a doc site (the line above their binding) so a
@@ -911,8 +921,7 @@ static void find_in_expr(Expr *e, void *find_ctx) {
             consider_builtin(c, e);   /* the keyword */
             break;
         case EXPR_LET: {
-            int col = let_name_col(c->idx, c->src, e->loc.line, e->loc.col,
-                                   e->let_expr.let_is_mut);
+            int col = let_name_col(c->idx, c->src, e->loc.line, e->loc.col);
             consider(c, e->loc.line, col, (int)strlen(e->let_expr.let_name),
                      e->let_expr.let_type, e->let_expr.let_name, NULL,
                      NO_LOC, e->let_expr.let_name_loc, false);
@@ -1013,7 +1022,7 @@ static void find_in_decl(Decl *d, FindCtx *c) {
     switch (d->kind) {
         case DECL_LET:
             if (d->let.name) {
-                int col = let_name_col(c->idx, c->src, d->loc.line, d->loc.col, d->let.is_mut);
+                int col = let_name_col(c->idx, c->src, d->loc.line, d->loc.col);
                 consider(c, d->loc.line, col, (int)strlen(d->let.name),
                          d->let.resolved_type, d->let.name, NULL, NO_LOC, d->loc, false);
             }
@@ -2293,7 +2302,7 @@ static int name_end_col(const LineIndex *idx, const char *src, int line, int nam
     return (i - ls) + 1;
 }
 
-static void lens_emit(LensCtx *lc, int let_line, int let_col, bool is_mut,
+static void lens_emit(LensCtx *lc, int let_line, int let_col,
                       Type *type, bool init_is_lambda) {
     if (!type) return;
     const char *title;
@@ -2311,7 +2320,7 @@ static void lens_emit(LensCtx *lc, int let_line, int let_col, bool is_mut,
         title = arena_sprintf(lc->a, ": %s", type_name(type));
     }
 
-    int name_col = let_name_col(lc->idx, lc->src, let_line, let_col, is_mut);
+    int name_col = let_name_col(lc->idx, lc->src, let_line, let_col);
 
     if (lc->inlay) {
         /* Hint sits just after the binding name: `let x` -> `let x: T`. */
@@ -2343,8 +2352,7 @@ static void lens_emit(LensCtx *lc, int let_line, int let_col, bool is_mut,
 static void lens_expr(Expr *e, void *lens_ctx) {
     if (!e) return;
     if (e->kind == EXPR_LET)
-        lens_emit(lens_ctx, e->loc.line, e->loc.col, e->let_expr.let_is_mut,
-                  e->let_expr.let_type,
+        lens_emit(lens_ctx, e->loc.line, e->loc.col, e->let_expr.let_type,
                   e->let_expr.let_init && e->let_expr.let_init->kind == EXPR_FUNC);
     expr_for_each_child(e, lens_expr, lens_ctx);
 }
@@ -2356,7 +2364,7 @@ static void lens_decls(Decl **decls, int n, LensCtx *lc) {
         /* skip decls merged in from stdlib / other files */
         if (!decl_in_file(d, lc->file)) continue;
         if (d->kind == DECL_LET) {
-            lens_emit(lc, d->loc.line, d->loc.col, d->let.is_mut, d->let.resolved_type,
+            lens_emit(lc, d->loc.line, d->loc.col, d->let.resolved_type,
                       d->let.init && d->let.init->kind == EXPR_FUNC);
             lens_expr(d->let.init, lc);
         } else if (d->kind == DECL_MODULE) {

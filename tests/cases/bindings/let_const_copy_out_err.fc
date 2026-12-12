@@ -1,0 +1,10 @@
+// A struct holding a writable reference cannot be copied out of a `let const`:
+// the copy would hand the freeze's reference back writable.
+struct holder =
+    at: i32*
+
+let main = (args: str[]) ->
+    let mut v = 1
+    let const h = holder { at = &v }
+    let h2 = h
+    *h2.at

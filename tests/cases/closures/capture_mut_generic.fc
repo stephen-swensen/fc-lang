@@ -1,0 +1,22 @@
+// Generic functions capture their 'let mut' accumulators by reference too.
+
+let count_where = (xs: const 'a[], pred: ('a) -> bool) ->
+    let mut n = 0
+    for x in xs do
+        let check = () -> if pred(x) then n = n + 1
+        check()
+    n
+
+let fold = (xs: const 'a[], init: 'b, f: ('b, 'a) -> 'b) ->
+    let mut acc = init
+    let step = (x: 'a) -> acc = f(acc, x)
+    for x in xs do step(x)
+    acc
+
+let main = (args: str[]) ->
+    let xs = i32[] { 1, 2, 3, 4 }
+    assert(count_where(xs, (v: i32) -> v > 2) == 2)
+    assert(fold(xs, 0i64, (a: i64, v: i32) -> a + (i64) v) == 10i64)
+    let names = (const str)[] { "a", "bb" }
+    assert(fold(names, 0i64, (a: i64, s: const str) -> a + s.len) == 3i64)
+    0

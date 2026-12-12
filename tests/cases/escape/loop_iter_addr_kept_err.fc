@@ -1,0 +1,10 @@
+// A loop-body variable's storage is reused on every iteration, so its
+// address can't be kept in a variable that outlives the iteration.
+let main = (args: str[]) ->
+    let mut p = default(i32*)
+    let mut sum = 0
+    for i in 0..4 do
+        let mut x = (i32) i
+        p = &x
+        sum = sum + *p
+    sum

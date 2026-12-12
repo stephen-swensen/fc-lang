@@ -28,10 +28,11 @@ A complete inventory of the language and its tooling. For the rationale behind a
 ## Bindings & inference
 
 - **Directional inference** — bottom-up and inside-out, never global unification. Bindings never carry type annotations; function parameters always do
-- **`let` / `let mut`** — immutability governs reassignment, not content; shadowing is allowed; `let … in` is the expression form
+- **`let` / `let mut`** — `let` makes the variable's own bytes read-only (fields, tuple and inline-array elements) and `let mut` writable; the keyword stops at a pointer or slice the variable holds; the same rule for locals, parameters, loop and pattern variables, file-level and module bindings; shadowing is allowed; `let … in` is the expression form
+- **`let const`** — read-only all the way down: the type's references become `const` and every reference read out of it is too; at every scope, including destructuring
 - **Struct destructuring** in both bindings and patterns
 - **Implicit widening only where lossless** — `i32` → `i64` and `i32` → `f64` yes; `i32` → `f32`, which can round, and anything to or from `isize`/`usize` need a cast
-- **Module constants are read-only** — a module-level non-function `let` is deeply frozen and lands in `.rodata`
+- **Module constants are read-only** — a module-level non-function `let` has read-only own bytes and lands in `.rodata`; a `let const` table is placed in `.rodata` with everything it builds; constants naming a table share one backing
 
 ## Control flow
 
@@ -45,7 +46,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 - **Return types are always inferred** — `->` introduces the body, never a return type
 - **No overloading** — a name resolves to exactly one function
-- **Closures capture by copy** of immutable bindings; `alloc` promotes a capturing closure to the heap so it can outlive its creator
+- **Closures see the variables around them** — a `let` or `let const` is read-only inside as outside (copied into the context), a `let mut` is shared by reference; `alloc` promotes a capturing closure to the heap so it can outlive its creator
 
 ## Generics
 
@@ -59,7 +60,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 - **Manual memory** — `alloc` returns an option, `free` releases; no GC, no borrow checker, no hidden allocation
 - **Explicit stack allocation** — `alloca` and bounded forms like `c"%.Ns{s}"` make stack cost visible at the call site
-- **Escape analysis** — returning a stack pointer, freeing non-heap memory, or storing a stack pointer into the heap are compile errors
+- **Escape analysis** — returning a stack pointer, freeing non-heap memory, storing a stack pointer into the heap, or keeping a loop body's stack storage (a closure context, slice literal, interpolated string, address of a body variable) past its iteration are compile errors
 - **Defined behavior by default** — bounds-checked slice access, divide-by-zero checks, float→int saturation, wrapping signed overflow, masked shift amounts, deterministic left-to-right evaluation
 - **Two orthogonal opt-out axes** — `unguarded`/`guarded` toggles precondition checks; `checked`/`unchecked` toggles overflow detection. A marker that would change nothing is a compile error
 - **`assert`** and single-line abort diagnostics on any runtime failure

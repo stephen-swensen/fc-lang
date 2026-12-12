@@ -122,10 +122,10 @@ module point =
     // a static backing array at C file scope.  Const-expr lets may reference
     // other const-expr lets by name (order-independent, including imports).
     let zero = point { x = 0, y = 0 }
-    let steps = i32[] { 1, 2, 4, 8 }
+    let const steps = i32[] { 1, 2, 4, 8 }
     let first = some(0)
     let base = 10
-    let offsets = i32[] { base, base + 1, base + 2 }     // refs `base`
+    let const offsets = i32[] { base, base + 1, base + 2 }     // refs `base`
     // Fixed-width integer arithmetic is evaluated at compile time, so integer
     // division/modulo/shift fold to literals (div-by-zero is a compile error).
     let half = base / 2                                     // folds to 5
@@ -137,13 +137,15 @@ module point =
     let mid = i32.max / 2 + 1                             // type prop in const div
     let nbits = i64.bits                                  // folds to 64
 
-    // A module-level `let` is a module *constant*: frozen contents, everywhere,
-    // and placed in read-only memory.  `zero.x = 3` and `steps[0] = 9` are
-    // compile errors from any module, as is `point.zero = other`.  Reads that
-    // yield a reference carry the freeze — `steps` has type `const i32[]` — so
-    // it only passes to a `const i32[]` parameter.  A writable global says
-    // `let mut`; the freeze stops at an address the constant merely holds, so
-    // a `(u8*) 0xA0000usize` constant stays writable *through*.
+    // A module-level `let` is a module *constant*: its own bytes are read-only
+    // everywhere, so `zero.x = 3` and `point.zero = other` are compile errors
+    // from any module.  As for any `let`, the freeze stops at a reference it
+    // holds: a `let` table is writable through its slice, and lives in
+    // writable memory.  `let const` is read-only all the way down and placed
+    // in read-only memory: `steps[0] = 9` is an error, and `steps` has type
+    // `const i32[]`, so it only passes to a `const i32[]` parameter.  A
+    // writable global says `let mut`.
+    let scratch = u8[] { len = 16 }                       // writable elements
     let mut hits = 0                                      // the writable global
 
 // ============================================================
@@ -245,18 +247,33 @@ let main = (args: str[]) ->
     assert(three == 3.0)
 
     // --------------------------------------------------------
-    // Bindings: let (immutable) and let mut (mutable)
+    // Bindings: let (read-only), let mut (writable), let const (read-only
+    // all the way down)
     // --------------------------------------------------------
 
-    let x = 10                  // immutable — cannot reassign; &x gives const T*
-    let mut y = 20              // mutable — can reassign; &y gives writable T*
+    let x = 10                  // read-only; &x gives const T*
+    let mut y = 20              // writable; &y gives writable T*
     y = 30
     assert(y == 30)
 
-    // let controls reassignment, not content mutation
+    // let freezes everything stored in the variable: its fields too
     let p = point { x = 1, y = 2 }
-    p.x = 10                   // field mutation on let binding is good
-    assert(p.x == 10)
+    // p.x = 10                 // error: p is a let
+    let mut q = point { x = 1, y = 2 }
+    q.x = 10                    // a let mut's fields change
+    assert(p.x == 1 && q.x == 10)
+
+    // the keyword stops at a reference: a let holding a pointer writes
+    // through it, as the pointer's own type allows
+    let pq = &q
+    pq.y = 20
+    assert(q.y == 20)
+
+    // let const doesn't stop at a reference: everything reached through it
+    // is read-only, and a reference read out of it is const
+    let const cq = &q
+    // cq.y = 30                // error: cq is a let const
+    assert(cq.y == 20)
 
     // Shadowing — any combination of let/let mut
     let z = 1
@@ -555,11 +572,17 @@ let main = (args: str[]) ->
     assert(pack(bump(&tick), bump(&tick)) == 12)  // args run 1 then 2, not 2 then 1
     assert(bump(&tick) - bump(&tick) == -1)       // lhs(3) before rhs(4)
 
-    // Closures capture let bindings by copy (let mut cannot be captured)
+    // A closure sees the variables around it: a let reads the same inside
+    // as outside, a let mut is shared, so the closure's writes are seen
     let threshold = 50
     let above = (n: i32) -> n > threshold
     assert(above(60))
     assert(!above(40))
+    let mut seen = 0
+    let count = (n: i32) -> if n > threshold then seen = seen + 1
+    count(60)
+    count(70)
+    assert(seen == 2)
 
     // Higher-order: passing functions as arguments
     assert(apply(21, double) == 42)
@@ -571,6 +594,7 @@ let main = (args: str[]) ->
     // Heap closures: alloc(lambda) copies the context to the heap so the
     // closure outlives its creator (see make_adder above). alloc(f) works
     // too when f is an immutable let bound directly to a capturing lambda.
+    // A heap closure can't use a let mut: the variable stays in the frame.
     let add5 = make_adder(5)
     assert(add5(3) == 8)
     free(add5)                       // frees the context block
@@ -1061,13 +1085,15 @@ let main = (args: str[]) ->
     // *cp = 10                   // would be a compile error
 
     // String literals are already const str
-    // Slice bindings are non-const by default — element writes work
-    // on plain `let` (let mut is only needed to rebind the variable).
-    // Const-ness is a type-level property (const T[]), independent
-    // of the let / let mut binding distinction.
+    // A let freezes the slice it holds, not the elements behind it: those
+    // have the writability of the slice's own type (const T[] or T[]).
+    // `let const` freezes them too: its slice has type const T[].
     let mbuf = i32[] { 1, 2 }
     mbuf[0] = 99
     assert(mbuf[0] == 99)
+    let const table = i32[] { 3, 4 }
+    // table[0] = 7              // would be a compile error
+    assert(table[1] == 4)
     let cmbuf = (const i32[]) mbuf
     // cmbuf[0] = 7              // would be a compile error
     assert(cmbuf[0] == 99)

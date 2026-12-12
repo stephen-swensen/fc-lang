@@ -1,0 +1,6 @@
+// A `let const` freezes through a pointer it holds too, wherever it points.
+let main = (args: str[]) ->
+    let mut v = 1
+    let const p = &v
+    *p = 3
+    v

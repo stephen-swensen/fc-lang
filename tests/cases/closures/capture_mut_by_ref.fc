@@ -1,0 +1,74 @@
+// A closure sees the enclosing function's variables themselves. A 'let mut'
+// is shared by reference: the closure reads its current value and its writes
+// are seen outside, call after call. A 'let' is read-only on both sides, so
+// copying it into the closure's context is indistinguishable.
+
+struct point =
+    x: i32
+    y: i32
+
+let apply = (f: () -> void, n: i32) ->
+    for _ in 0..n do
+        f()
+
+let main = (args: str[]) ->
+    // a counter the closure bumps
+    let mut count = 0
+    let bump = () -> count = count + 1
+    bump()
+    bump()
+    assert(count == 2)
+    apply(bump, 3)
+    assert(count == 5)
+
+    // the closure sees later changes made outside it
+    let mut base = 10
+    let read = () -> base
+    base = 20
+    assert(read() == 20)
+
+    // struct fields through the captured variable
+    let mut p = point { x = 1, y = 2 }
+    let shift = (dx: i32) ->
+        p.x = p.x + dx
+    shift(5)
+    assert(p.x == 6)
+
+    // nested closures share the one variable
+    let mut total = 0
+    let outer = (n: i32) ->
+        let add = (k: i32) -> total = total + k
+        for i in 0..n do
+            add((i32) i)
+    outer(4)
+    assert(total == 6)
+
+    // a let mut function value, called through the capture
+    let mut op = (a: i32) -> a + 1
+    let run = (v: i32) -> op(v)
+    assert(run(1) == 2)
+    op = (a: i32) -> a * 10
+    assert(run(3) == 30)
+
+    // &x inside the closure is the variable's own address
+    let mut target = 0
+    let setter = () ->
+        let pt = &target
+        *pt = 42
+    setter()
+    assert(target == 42)
+
+    // a let is still copied (and read-only)
+    let k = 7
+    let get_k = () -> k
+    assert(get_k() == 7)
+
+    // inside a loop body: a closure over a loop-local let mut
+    let mut sum = 0
+    for i in 0..3 do
+        let mut local = (i32) i
+        let twice = () -> local = local * 2
+        twice()
+        sum = sum + local
+    assert(sum == 6)
+    0

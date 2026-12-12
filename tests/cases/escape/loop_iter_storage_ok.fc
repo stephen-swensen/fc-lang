@@ -1,0 +1,46 @@
+// Storage a loop body makes is fine to use within its iteration, to keep in
+// a variable of the same iteration (at any inner depth), to yield as a
+// loop's break value, or to copy to the heap.
+let main = (args: str[]) ->
+    let mut total = 0
+    for i in 0..3 do
+        let k = (i32) i
+        let f = () -> k * 2
+        let xs = i32[] { k, k }
+        total = total + f() + xs[1]
+    assert(total == 9)
+
+    // a loop's break value outlives the loop
+    let s = loop
+        break "%d{total}"
+    assert(s == "9")
+
+    // a closure yielded by a block outside any loop
+    let g =
+        let n = 5
+        () -> n
+    assert(g() == 5)
+
+    // kept in storage of the same iteration
+    for j in 0..2 do
+        let mut inner = (() -> i32)[] { len = 1 }
+        inner[0] = () -> (i32) j
+        total = total + inner[0]()
+    assert(total == 10)
+
+    // an inner loop writing a variable of the outer body with outer-body storage
+    for i in 0..2 do
+        let row = i32[] { (i32) i, 1 }
+        let mut pick = i32[] { 0, 0 }
+        for j in 0..2 do
+            pick = row
+        total = total + pick[1]
+    assert(total == 12)
+
+    // heap copies outlive the iteration
+    let mut kept = (i32[])[] { len = 2 }
+    for i in 0..2 do
+        kept[i] = alloc(i32[] { (i32) i * 7 })!
+    assert(kept[1][0] == 7)
+    for k in kept do free(k)
+    0

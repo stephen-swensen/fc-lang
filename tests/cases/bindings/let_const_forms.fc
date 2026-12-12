@@ -1,0 +1,33 @@
+// `let const` at every scope and in every binding form. Reading is unchanged:
+// a `let const` reads like any `let`, and its references read as const.
+struct holder =
+    xs: i32[]
+    n: i32
+
+let sum = (xs: const i32[]) ->
+    let mut t = 0
+    for x in xs do t = t + x
+    t
+
+module tables =
+    let const steps = i32[] { 1, 2, 4, 8 }
+    let const nested = (i32[])[] { i32[] { 1 }, i32[] { 2, 3 } }
+
+let const file_level = i32[] { 5, 6 }
+
+let main = (args: str[]) ->
+    let const local = i32[] { 10, 20 }
+    let const h = holder { xs = i32[] { 7, 8 }, n = 3 }
+    let const { xs = hx, n = hn } = h
+    let const { a, b } = { i32[] { 1 }, 2 }
+    assert(sum(tables.steps) == 15)
+    assert(sum(tables.nested[1]) == 5)
+    assert(sum(file_level) == 11)
+    assert(sum(local) == 30)
+    assert(sum(h.xs) == 15 && h.n == 3)
+    assert(sum(hx) == 15 && hn == 3)
+    assert(sum(a) == 1 && b == 2)
+    // A closure sees the `let const` itself: a copy, read-only.
+    let f = () -> local[1] + tables.steps[3]
+    assert(f() == 28)
+    0

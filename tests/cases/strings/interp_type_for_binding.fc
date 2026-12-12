@@ -1,29 +1,25 @@
 // A for-loop binding referenced only inside a %T{} interpolation must not trip
 // -Wunused-variable in the generated C under -Werror: %T reads the binding's
 // type, not its value, so it emits no runtime use of the C variable.
-// Pre-fix the plain-element and index forms failed to compile.
+// Pre-fix the plain-element and index forms failed to compile. (Each check
+// stays within its iteration: an interpolated string is formatted into
+// storage the next iteration reuses.)
 let main = (args: str[]) ->
     let xs = i32[] { 10, 20, 30 }
 
     // Plain element binding used only in %T
-    let mut e = ""
+    let mut n = 0
     for x in xs[0..3] do
-        e = "%T{x}"
-    assert(e == "i32")
+        if "%T{x}" == "i32" then n = n + 1
+    assert(n == 3)
 
     // Index + element bindings, both used only in %T
-    let mut it = ""
-    let mut et = ""
     for i, y in xs[0..3] do
-        it = "%T{i}"
-        et = "%T{y}"
-    assert(it == "i64")
-    assert(et == "i32")
+        assert("%T{i}" == "i64")
+        assert("%T{y}" == "i32")
 
     // Destructured tuple element used only in %T
     let pairs = {i32, bool}[] { { 1, true }, { 2, false } }
-    let mut dt = ""
     for { a, b } in pairs do
-        dt = "%T{a}/%T{b}"
-    assert(dt == "i32/bool")
+        assert("%T{a}/%T{b}" == "i32/bool")
     0

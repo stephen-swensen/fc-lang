@@ -1,0 +1,1 @@
+cannot heap-allocate a closure that uses 'n', a 'let mut' of the enclosing function: the closure sees the variable itself, which lives in that function's frame

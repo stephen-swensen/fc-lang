@@ -1,0 +1,8 @@
+// A `let const`'s slice is a `const i32[]`, so it cannot be passed where a
+// writable slice is wanted.
+let fill = (xs: i32[]) -> for i in 0..xs.len do xs[i] = 0
+
+let main = (args: str[]) ->
+    let const xs = i32[] { 1, 2, 3 }
+    fill(xs)
+    xs[0]

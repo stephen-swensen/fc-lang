@@ -1,0 +1,63 @@
+// A `let` freezes only the bytes stored in the variable. What a pointer or
+// slice it holds refers to follows that reference's own type, so a `let`
+// can write through a writable pointer or slice it was handed.
+struct point =
+    x: i32
+    y: i32
+
+struct holder =
+    at: point*
+    xs: i32[]
+    n: i32
+
+let set_all = (xs: i32[], v: i32) -> for i in 0..xs.len do xs[i] = v
+
+// A parameter holding a slice: the parameter is read-only, the elements it
+// refers to are not.
+let first_to = (xs: i32[], v: i32) -> xs[0] = v
+
+let main = (args: str[]) ->
+    // a heap slice held by a `let`
+    let heap = alloc(i32[] { len = 3 })!
+    heap[0] = 5
+    set_all(heap, 7)
+    assert(heap[2] == 7)
+
+    // a pointer to a `let mut` held by a `let`
+    let mut target = point { x = 1, y = 2 }
+    let p = &target
+    p.x = 10
+    assert(target.x == 10)
+
+    // a `let` struct holding references: its own fields are read-only, what
+    // they refer to is not
+    let backing = i32[] { 1, 2, 3 }
+    let h = holder { at = &target, xs = backing, n = 3 }
+    h.at.y = 20
+    h.xs[1] = 30
+    assert(target.y == 20)
+    assert(backing[1] == 30)
+
+    // a slice literal is a reference too: its elements are behind the slice
+    backing[2] = 50
+    assert(h.xs[2] == 50)
+
+    // a `let` subslice of it
+    let view = backing[0..2]
+    view[0] = 40
+    assert(backing[0] == 40)
+
+    first_to(backing, 50)
+    assert(backing[0] == 50)
+
+    // reading through the read-only forms is fine
+    let q = point { x = 3, y = 4 }
+    let qx = &q.x
+    assert(*qx == 3)
+    let qq = &q
+    assert(qq.y == 4)
+    let lit = i32[] { 6, 7 }
+    assert(lit[1] == 7)
+
+    free(heap)
+    0

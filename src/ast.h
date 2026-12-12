@@ -7,10 +7,26 @@
 
 typedef enum {
     PROV_UNKNOWN,   /* default: function params, call returns, extern results */
-    PROV_STACK,     /* stack-allocated: &local, slice literals, interp strings, cstr casts */
     PROV_HEAP,      /* heap-allocated: alloc() results */
     PROV_STATIC,    /* static storage: string/cstring literals */
+    PROV_STACK,     /* stack-allocated: &local, slice literals, interp strings, cstr casts */
+    /* PROV_STACK + n, for n >= 1: stack storage the function reuses on every
+     * iteration of its n-th enclosing loop (counted within the function), so
+     * it lives for one iteration. A slice literal's backing, an interpolated
+     * string's buffer and a capturing closure's context each have one slot per
+     * site in the frame; a local declared in a loop body is one variable per
+     * frame. PROV_STACK itself (n = 0) lives for the whole call. Always test
+     * with prov_is_stack, never == PROV_STACK. */
 } Provenance;
+
+static inline bool prov_is_stack(Provenance p) { return p >= PROV_STACK; }
+/* The loop depth a stack value's storage is reused at (0: the whole call). */
+static inline int prov_loop_level(Provenance p) {
+    return p > PROV_STACK ? (int)(p - PROV_STACK) : 0;
+}
+static inline Provenance prov_stack_at(int loop_level) {
+    return (Provenance)(PROV_STACK + (loop_level > 0 ? loop_level : 0));
+}
 
 /* ---- Expression nodes ---- */
 
@@ -96,6 +112,14 @@ typedef struct Capture {
     Provenance prov;            /* provenance of the captured value, recorded at
                                    capture time so alloc(closure) can reject
                                    promoting a context that holds stack data */
+    /* A `let mut` is captured by reference: the closure sees the variable
+     * itself. `type` is then a pointer to it, the context holds that pointer,
+     * and pass2 rewrote each use in the body to a dereference of it. The
+     * creator fills the slot with the variable's address when it owns the
+     * variable (`take_address`), and copies its own pointer when it is itself
+     * a closure that captured the variable by reference. */
+    bool by_ref;
+    bool take_address;
 } Capture;
 
 struct FieldInit {
@@ -150,6 +174,14 @@ typedef struct FieldPattern {
     Pattern *pattern;       /* inner pattern (binding, literal, nested struct, etc.) */
     Type *resolved_type;    /* filled by pass2: resolved type of this field */
 } FieldPattern;
+
+/* What introduced a local binding; diagnostics name it. */
+typedef enum {
+    BIND_LET,       /* let / let mut, including a destructuring let */
+    BIND_PARAM,     /* a function parameter */
+    BIND_FOR,       /* a for-loop variable */
+    BIND_PATTERN,   /* a match-arm pattern binding */
+} BindingKind;
 
 struct Expr {
     ExprKind kind;
@@ -206,6 +238,18 @@ struct Expr {
             struct Expr *static_fn;            /* a local `let` bound to a static function
                                                   (fn_static_target): the expression naming
                                                   that function (set by pass2) */
+            int binding_loop_level;            /* a local: the loop depth (within its
+                                                  function) its binding was declared at;
+                                                  its storage lives for one iteration there */
+            uint8_t binding_kind;              /* a local: BindingKind of what declared it */
+            bool is_capture;                   /* a local read across a lambda boundary */
+            bool is_by_ref_capture;            /* the pointer a closure holds to a `let mut`
+                                                  it captured by reference; pass2 wrapped this
+                                                  ident in the dereference that stands for the
+                                                  variable (see Capture.by_ref) */
+            bool binding_is_const;             /* names a `let const`: read-only all the
+                                                  way down, so every reference read out of
+                                                  it is const */
         } ident;
 
         /* EXPR_BINARY */
@@ -358,11 +402,18 @@ struct Expr {
                                                  static (const context) or a
                                                  function-entry local (stack context,
                                                  reused per loop iteration) */
-            bool codegen_backing_rodata;      /* the lifted backing belongs to a frozen
-                                                 module constant, so it is emitted
-                                                 `static const` and the slice header
+            bool codegen_backing_rodata;      /* the lifted backing belongs to a
+                                                 `let const` module constant (set by pass2
+                                                 when it folds that constant), so it is
+                                                 emitted `static const` and the slice header
                                                  casts its .ptr; FC has already
                                                  rejected every write through it */
+            struct Expr *backing_of;          /* a module constant's copy of a slice
+                                                 literal another constant wrote, made when
+                                                 that constant's value was substituted
+                                                 (const_clone_expr): it is the same slice,
+                                                 so it names the original's backing
+                                                 rather than one of its own */
         } array_lit;
 
         /* EXPR_SLICE_LIT: T[] { ptr = expr, len = expr } */
@@ -460,6 +511,7 @@ struct Expr {
             const char *let_name;
             const char *codegen_name;   /* unique C name for shadowing */
             bool let_is_mut;
+            bool let_is_const;          /* `let const`: read-only all the way down */
             Expr *let_init;
             Type *let_type;     /* filled by pass2 */
             SrcLoc let_name_loc;        /* source loc of the binding name (editor go-to-def) */
@@ -469,6 +521,7 @@ struct Expr {
         struct {
             Pattern *pattern;       /* PAT_STRUCT (named) or PAT_TUPLE (positional) */
             bool is_mut;
+            bool is_const;          /* `let const { ... } =` */
             Expr *init;
             Type *init_type;        /* filled by pass2 */
             const char *tmp_name;   /* codegen temp name for the RHS */
@@ -670,15 +723,12 @@ struct Decl {
             const char *codegen_name;   /* mangled C name for module members */
             bool is_mut;
             bool is_module_member;      /* true if declared inside a module body */
-            /* Read-only module constant (is_module_member && !is_mut && non-function)
-             * whose storage is all emitted by the compiler: no pointer value and no
-             * slice built over a raw address anywhere in its initializer. Only then
-             * are its contents frozen: reference-typed reads out of it carry const and
-             * its lifted backing arrays emit `static const`. Set in pass2's
-             * check_decl_let. When false, only the constant's own storage is
-             * read-only, which keeps `let vga = (u8*) 0xA0000usize` writable
-             * through. */
-            bool is_frozen;
+            /* `let const`: read-only all the way down. Its type is const-qualified,
+             * every reference read out of it is const, and a module member's
+             * lifted backing arrays are emitted `static const`. A plain `let`
+             * makes only its own bytes read-only, which keeps
+             * `let vga = (u8*) 0xA0000usize` writable through. */
+            bool is_const;
             Expr *init;
             /* An immutable non-function `let` bound to a static function
              * (fn_static_target), such as `let alias = inc`: the expression

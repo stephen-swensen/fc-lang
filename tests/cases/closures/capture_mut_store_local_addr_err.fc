@@ -1,0 +1,9 @@
+// A closure's own locals die when the call returns; storing their address in
+// a shared variable of the enclosing function would leave it dangling.
+let main = (args: str[]) ->
+    let mut slot = default(i32*)
+    let keep = () ->
+        let mut y = 5
+        slot = &y
+    keep()
+    0

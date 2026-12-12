@@ -1027,7 +1027,8 @@ static void read_file_decls(const char *file) {
         for (int i = 0; i + 1 < count; i++) {
             if (t[i].col != 1) continue;
             int j = i + 1;
-            if (t[i].kind == TOK_LET && t[j].kind == TOK_MUT && j + 1 < count) j++;
+            if (t[i].kind == TOK_LET && (t[j].kind == TOK_MUT || t[j].kind == TOK_CONST) &&
+                j + 1 < count) j++;
             else if (t[i].kind == TOK_IDENT && t[i].length == 6 &&
                      memcmp(t[i].start, "packed", 6) == 0 && t[j].kind == TOK_STRUCT &&
                      j + 1 < count) j++;     /* packed struct name */

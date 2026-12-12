@@ -1,0 +1,10 @@
+// An inline array on a `let` is viewed as a read-only slice.
+struct samples =
+    v: i32[4]
+
+let zero = (xs: i32[]) -> for i in 0..xs.len do xs[i] = 0
+
+let main = (args: str[]) ->
+    let s = default(samples)
+    zero(s.v)
+    s.v[0]

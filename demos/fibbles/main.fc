@@ -359,7 +359,7 @@ let main = (args: str[]) ->
     let mut pcg_state = pcg_random.make((u64) sys.time_ns())
 
     // Init audio (square wave sound effects)
-    let desired = default(audio_spec)
+    let mut desired = default(audio_spec)
     desired.freq = 44100
     desired.format = sdl2.audio_s16sys
     desired.channels = 1u8

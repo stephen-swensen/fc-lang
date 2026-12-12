@@ -1,1 +1,1 @@
-cannot return stack-allocated i32*
+cannot return stack-allocated const i32*

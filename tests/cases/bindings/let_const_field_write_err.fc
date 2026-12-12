@@ -1,0 +1,9 @@
+// A `let const`'s own bytes are read-only, as a `let`'s are.
+struct point =
+    x: i32
+    y: i32
+
+let main = (args: str[]) ->
+    let const p = point { x = 1, y = 2 }
+    p.x = 5
+    p.x

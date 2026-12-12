@@ -25,6 +25,10 @@ typedef struct {
                                    layout through the binding */
     Expr *static_fn;            /* an immutable binding to a static function
                                    (fn_static_target): the expression naming it */
+    int decl_level;             /* loop depth (within its function) of the scope
+                                   that declared it */
+    uint8_t kind;               /* BindingKind */
+    bool is_const;              /* a `let const`: read-only all the way down */
 } LocalBinding;
 
 typedef struct Scope Scope;
@@ -36,6 +40,9 @@ struct Scope {
     int local_cap;
     bool is_lambda_boundary;
     bool is_global;          /* root scope; bindings here are not captures */
+    int loop_level;          /* loop bodies enclosing this scope within its
+                                function: a loop body's scope is one deeper than
+                                the scope around the loop; a function body is 0 */
 };
 
 typedef struct LambdaCtx LambdaCtx;
@@ -71,6 +78,7 @@ static Scope *scope_new(Arena *a, Scope *parent) {
     Scope *s = arena_alloc(a, sizeof(Scope));
     s->parent = parent;
     s->arena = a;
+    s->loop_level = parent ? parent->loop_level : 0;
     return s;
 }
 
@@ -115,7 +123,8 @@ static LocalBinding *scope_add(Scope *s, const char *name, const char *codegen_n
     LocalBinding *b = &s->locals[s->local_count++];
     *b = (LocalBinding){ .name = name, .codegen_name = codegen_name, .type = type,
                          .is_mut = is_mut, .prov = PROV_UNKNOWN,
-                         .elem_prov = PROV_UNKNOWN, .def_loc = def_loc };
+                         .elem_prov = PROV_UNKNOWN, .def_loc = def_loc,
+                         .decl_level = s->loop_level, .kind = BIND_LET };
     return b;
 }
 
@@ -205,11 +214,24 @@ static Provenance scope_lookup_elem_prov(Scope *s, const char *name) {
     return b ? b->elem_prov : PROV_UNKNOWN;
 }
 
-/* Conservative merge: if any branch is STACK, result is STACK */
+/* Conservative merge: if any branch is stack, the result is stack, reused at
+ * the deepest loop level either side is (the shortest lifetime). */
 static Provenance merge_prov(Provenance a, Provenance b) {
     if (a == b) return a;
-    if (a == PROV_STACK || b == PROV_STACK) return PROV_STACK;
+    if (prov_is_stack(a) || prov_is_stack(b)) {
+        int la = prov_is_stack(a) ? prov_loop_level(a) : 0;
+        int lb = prov_is_stack(b) ? prov_loop_level(b) : 0;
+        return prov_stack_at(la > lb ? la : lb);
+    }
     return PROV_UNKNOWN;
+}
+
+/* A value leaving a loop whose surrounding scope is at `outer_level`: stack
+ * storage reused per iteration of that loop (or a deeper one) now lives until
+ * the loop is entered again, one pass of the surrounding scope. */
+static Provenance prov_leave_loop(Provenance p, int outer_level) {
+    if (prov_is_stack(p) && prov_loop_level(p) > outer_level) return prov_stack_at(outer_level);
+    return p;
 }
 
 /* A node that passes a value through unchanged (an unwrap, a cast, a block, a
@@ -353,7 +375,7 @@ static Type *struct_field_type(Type *st, const char *name) {
 
 /* A returned value must not point into the returning function's frame. */
 static void check_returned_value(Expr *value, SrcLoc loc) {
-    if (value->prov != PROV_STACK || !type_has_provenance(value->type)) return;
+    if (!prov_is_stack(value->prov) || !type_has_provenance(value->type)) return;
     if (value->type->kind == TYPE_FUNC)
         diag_error(loc, "cannot return a capturing closure");
     else
@@ -423,8 +445,8 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e);
 static bool elems_may_yield_stack(const Pretaint *pt, Expr *e) {
     if (e->kind == EXPR_IDENT)
         return pretaint_has_name(pt, e->ident.name) ||
-               scope_lookup_prov(pt->scope, e->ident.name) == PROV_STACK ||
-               scope_lookup_elem_prov(pt->scope, e->ident.name) == PROV_STACK;
+               prov_is_stack(scope_lookup_prov(pt->scope, e->ident.name)) ||
+               prov_is_stack(scope_lookup_elem_prov(pt->scope, e->ident.name));
     if (e->kind == EXPR_ARRAY_LIT) {
         for (int i = 0; i < e->array_lit.elem_count; i++)
             if (expr_may_yield_stack(pt, e->array_lit.elems[i])) return true;
@@ -535,7 +557,7 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
 
     case EXPR_IDENT:
         return pretaint_has_name(pt, e->ident.name) ||
-               scope_lookup_prov(pt->scope, e->ident.name) == PROV_STACK;
+               prov_is_stack(scope_lookup_prov(pt->scope, e->ident.name));
     case EXPR_UNARY_PREFIX:
         if (e->unary_prefix.op == TOK_AMP) {
             /* &x is a stack address, except &fn, a static C function pointer. */
@@ -716,7 +738,7 @@ static void pretaint_walk(Expr *e, void *pretaint) {
             LocalBinding *b = scope_find(pt->scope, target->ident.name, false);
             if (!b)
                 pretaint_add_name(pt, target->ident.name);   /* a body-local mut */
-            else if (b->is_mut && b->prov != PROV_STACK && type_has_provenance(b->type)) {
+            else if (b->is_mut && !prov_is_stack(b->prov) && type_has_provenance(b->type)) {
                 b->prov = PROV_STACK;
                 pt->changed = true;
             }
@@ -730,7 +752,7 @@ static void pretaint_walk(Expr *e, void *pretaint) {
             LocalBinding *b = scope_find(pt->scope, name, false);
             if (!b)
                 pretaint_add_name(pt, name);
-            else if (b->elem_prov != PROV_STACK) {
+            else if (!prov_is_stack(b->elem_prov)) {
                 b->elem_prov = PROV_STACK;
                 pt->changed = true;
             }
@@ -3251,7 +3273,7 @@ static Type *resolve_type(CheckCtx *ctx, Type *t) {
         Type *inner = resolve_type(ctx, t->pointer.pointee);
         if (inner != t->pointer.pointee) {
             Type *r = type_pointer(ctx->arena, inner);
-            r->is_const = t->is_const;
+            if (t->is_const) r = type_make_const(ctx->arena, r);
             return r;
         }
         return t;
@@ -3270,7 +3292,7 @@ static Type *resolve_type(CheckCtx *ctx, Type *t) {
         Type *inner = resolve_type(ctx, t->slice.elem);
         if (inner != t->slice.elem) {
             Type *r = type_slice(ctx->arena, inner);
-            r->is_const = t->is_const;
+            if (t->is_const) r = type_make_const(ctx->arena, r);
             return r;
         }
         return t;
@@ -3562,7 +3584,7 @@ static void atomic_operand_fit(CheckCtx *ctx, Expr **slot, Type *vt, Type *cell,
 /* An atomic write of v into the cell p points at escapes as `*p = v` does: a
  * stack address may not land in heap or static memory. */
 static void atomic_store_escape(Expr *p, Expr *v, const char *op, SrcLoc loc) {
-    if (v->prov != PROV_STACK || !type_has_provenance(v->type)) return;
+    if (!prov_is_stack(v->prov) || !type_has_provenance(v->type)) return;
     if (p->prov == PROV_HEAP || p->prov == PROV_STATIC)
         diag_error(loc, "%s cannot store stack-allocated %s in %s memory", op,
                    type_name(v->type), p->prov == PROV_HEAP ? "heap-allocated" : "static");
@@ -3921,7 +3943,7 @@ static Type *resolve_generic_types_in_ret(CheckCtx *ctx, Type *t) {
         Type *inner = resolve_generic_types_in_ret(ctx, t->pointer.pointee);
         if (inner != t->pointer.pointee) {
             Type *r = type_pointer(ctx->arena, inner);
-            r->is_const = t->is_const;
+            if (t->is_const) r = type_make_const(ctx->arena, r);
             return r;
         }
         return t;
@@ -3940,7 +3962,7 @@ static Type *resolve_generic_types_in_ret(CheckCtx *ctx, Type *t) {
         Type *inner = resolve_generic_types_in_ret(ctx, t->slice.elem);
         if (inner != t->slice.elem) {
             Type *r = type_slice(ctx->arena, inner);
-            r->is_const = t->is_const;
+            if (t->is_const) r = type_make_const(ctx->arena, r);
             return r;
         }
         return t;
@@ -4366,19 +4388,102 @@ static Symbol *ro_const_sym(Expr *e) {
     return sym_is_ro_module_const(s) ? s : NULL;
 }
 
+/* The binding whose own storage this path names, or NULL: the root of a path
+ * that goes only through value fields, inline-array elements and tuple
+ * elements, which all lie inside the binding's bytes. A dereference, a field
+ * through a pointer, or a slice element leaves the binding for memory it only
+ * points at, whose writability is the reference's type's business (spec: "let
+ * and let mut"). A module member is judged as a module constant instead. */
+static Expr *own_storage_root(Expr *t) {
+    if (!t) return NULL;
+    switch (t->kind) {
+    case EXPR_IDENT:
+        return (t->type && t->type->kind != TYPE_FUNC && !t->ident.is_std_stream) ? t : NULL;
+    case EXPR_FIELD:
+        if (t->field.resolved_member) return NULL;
+        return own_storage_root(t->field.object);
+    case EXPR_INDEX: {
+        Expr *o = t->index.object;
+        if ((o->kind == EXPR_FIELD || o->kind == EXPR_DEREF_FIELD) && o->field.fixed_array_type)
+            return own_storage_root(o);
+        if (o->type && (o->type->kind == TYPE_STRUCT || o->type->kind == TYPE_FIXED_ARRAY))
+            return own_storage_root(o);
+        return NULL;
+    }
+    case EXPR_GUARD:
+        return own_storage_root(t->guard.body);
+    default:
+        return NULL;
+    }
+}
+
+/* The immutable binding whose own storage this path names, or NULL. */
+static Expr *readonly_binding_root(Expr *t) {
+    Expr *r = own_storage_root(t);
+    return r && !r->ident.is_mut ? r : NULL;
+}
+
+/* Rejects a write into the own storage of the immutable binding `root`,
+ * worded for what kind of binding it is. */
+static void report_readonly_binding_write(SrcLoc loc, Expr *root) {
+    const char *n = root->ident.name;
+    if (root->ident.is_capture)
+        diag_error(loc, "cannot change '%s': it is a 'let' of the enclosing function, "
+            "read-only in the closure as outside it; declare it 'let mut' to share "
+            "it with the closure", n);
+    else switch (root->ident.binding_kind) {
+    case BIND_PARAM:
+        diag_error(loc, "cannot change parameter '%s': a parameter is read-only, its "
+            "fields and elements too; shadow it with 'let mut %s = %s' to change a copy",
+            n, n, n);
+        break;
+    case BIND_FOR:
+        diag_error(loc, "cannot change '%s': a for-loop variable is a read-only copy of "
+            "the element; write the element through the slice (xs[i].f = v), or shadow "
+            "it with 'let mut %s = %s' to change a copy", n, n, n);
+        break;
+    case BIND_PATTERN:
+        diag_error(loc, "cannot change '%s': a pattern binding is a read-only copy of "
+            "part of the matched value; shadow it with 'let mut %s = %s' to change a copy",
+            n, n, n);
+        break;
+    default:
+        if (root->ident.binding_is_const)
+            diag_error(loc, "cannot change '%s': it is declared with 'let const', so it "
+                "is read-only all the way down; declare it with 'let mut'", n);
+        else
+            diag_error(loc, "cannot change '%s': it is declared with 'let', so its value "
+                "is read-only, fields and elements included; declare it with 'let mut'", n);
+        break;
+    }
+}
+
 /* The read-only module constant whose own storage this lvalue writes into,
- * or NULL. Descends only through value field access (the bytes of the
- * constant itself). It stops at `*p`, `p.field` on a pointer, and `s[i]`:
- * those write through an address the constant merely holds, to memory it does
- * not own (`let vga = (u8*) 0xA0000usize` must keep `vga[i] = c` legal).
- * Writes to storage the compiler did emit for the constant, such as a slice
- * literal's backing array, are rejected instead by the const-qualified type
- * its reads carry, through the cases below. */
+ * or NULL. Descends through what lies inside the constant's bytes: value
+ * fields, tuple elements and inline-array elements. It stops at `*p`,
+ * `p.field` on a pointer, and `s[i]` on a slice: those write through an
+ * address the constant holds, to memory whose writability its type decides
+ * (`let vga = (u8*) 0xA0000usize` keeps `vga[i] = c` legal). What a
+ * `let const` holds is rejected instead by the const-qualified type its reads
+ * carry, through the cases below. */
 static Expr *ro_const_storage_root(Expr *target) {
     if (!target) return NULL;
     if (ro_const_sym(target)) return target;
-    if (target->kind == EXPR_FIELD) return ro_const_storage_root(target->field.object);
-    return NULL;
+    switch (target->kind) {
+    case EXPR_FIELD:
+        return ro_const_storage_root(target->field.object);
+    case EXPR_INDEX: {
+        Expr *o = target->index.object;
+        if ((o->kind == EXPR_FIELD && o->field.fixed_array_type) ||
+            (o->type && (o->type->kind == TYPE_STRUCT || o->type->kind == TYPE_FIXED_ARRAY)))
+            return ro_const_storage_root(o);
+        return NULL;
+    }
+    case EXPR_GUARD:
+        return ro_const_storage_root(target->guard.body);
+    default:
+        return NULL;
+    }
 }
 
 /* For diagnostics only: the module constant an lvalue path runs through,
@@ -4401,16 +4506,26 @@ static Symbol *ro_const_on_path(Expr *target) {
     }
 }
 
-/* Does this read reach inside storage the compiler emitted for a frozen module
- * constant? Descends the whole access path (value field, index, slice) so a
- * reference read out of any depth of a frozen constant can be const-qualified
- * and cannot escape as a writable view of read-only memory. Like
- * ro_const_storage_root it stops at a dereference: past one, the path has left
- * the constant's own bytes for whatever address it held. */
+/* Does this expression name a `let const` binding, at any scope? A local or
+ * a bare global name carries it on the ident; a qualified or imported module
+ * member on its Symbol. */
+static bool names_const_binding(Expr *e) {
+    if (!e) return false;
+    if (e->kind == EXPR_IDENT && e->ident.binding_is_const) return true;
+    Symbol *s = expr_symbol(e);
+    return s && s->decl && s->decl->kind == DECL_LET && s->decl->let.is_const;
+}
+
+/* Does this read reach inside a `let const` binding's storage? Descends the
+ * value path (field, index, slice) so a reference read out of any depth of it
+ * is const-qualified: everything a `let const` holds is read-only. Past a
+ * dereference the path has left the binding's own bytes, but the pointer it
+ * went through was read out of the binding, so it is const already and deep
+ * const covers the rest. */
 static bool reads_frozen_const_storage(Expr *e) {
     if (!e) return false;
-    Symbol *here = ro_const_sym(e);
-    if (here) return here->decl->let.is_frozen;
+    if (names_const_binding(e)) return true;
+    if (ro_const_sym(e)) return false;
     switch (e->kind) {
     case EXPR_FIELD: return reads_frozen_const_storage(e->field.object);
     case EXPR_INDEX: return reads_frozen_const_storage(e->index.object);
@@ -4615,7 +4730,8 @@ static Provenance lvalue_storage_prov(Expr *target) {
     if (!target) return PROV_UNKNOWN;
     switch (target->kind) {
     case EXPR_IDENT:
-        return target->ident.is_local ? PROV_STACK : PROV_STATIC;
+        return target->ident.is_local ? prov_stack_at(target->ident.binding_loop_level)
+                                      : PROV_STATIC;
     case EXPR_UNARY_PREFIX:
         if (target->unary_prefix.op == TOK_STAR)
             return target->unary_prefix.operand->prov;
@@ -5582,7 +5698,16 @@ static bool reject_stack_captures(Expr *alloc_e, Expr *lam) {
     bool bad = false;
     for (int i = 0; i < lam->func.capture_count; i++) {
         Capture *c = &lam->func.captures[i];
-        if (c->prov != PROV_STACK || !type_has_provenance(c->type)) continue;
+        if (c->by_ref) {
+            diag_error(alloc_e->loc,
+                "cannot heap-allocate a closure that uses '%s', a 'let mut' of the "
+                "enclosing function: the closure sees the variable itself, which lives "
+                "in that function's frame; to keep its current value, bind it with "
+                "'let' first (let %s_now = %s) and use that", c->name, c->name, c->name);
+            bad = true;
+            continue;
+        }
+        if (!prov_is_stack(c->prov) || !type_has_provenance(c->type)) continue;
         diag_error(alloc_e->loc,
             "cannot heap-allocate a closure capturing stack-allocated %s '%s'; "
             "the context outlives the frame that value lives in",
@@ -5938,9 +6063,9 @@ static Type *check_variant_call(CheckCtx *ctx, Expr *e, Type *ft) {
             e->type = union_type;
             /* Propagate stack provenance so a variant carrying a stack
                pointer taints the union value. */
-            if (e->call.args[0]->prov == PROV_STACK &&
+            if (prov_is_stack(e->call.args[0]->prov) &&
                 type_has_provenance(e->call.args[0]->type))
-                e->prov = PROV_STACK;
+                e->prov = e->call.args[0]->prov;
             e->elem_prov = e->call.args[0]->elem_prov;
             return e->type;
         }
@@ -6523,6 +6648,10 @@ static Type *check_value_field(CheckCtx *ctx, Expr *e, Type *obj_type) {
                 }
                 e->field.fixed_array_type = ft;
                 e->type = type_slice(ctx->arena, ft->fixed_array.elem);
+                /* A view of an inline array inside an immutable binding's
+                 * own storage is a read-only view. */
+                if (readonly_binding_root(e->field.object))
+                    e->type = type_make_const(ctx->arena, e->type);
                 /* The view points into the struct's own storage: stack
                  * for a local (or by-value parameter), static for a
                  * global, the pointee's for a path through a pointer. */
@@ -6805,7 +6934,7 @@ static Type *check_alloc_value(CheckCtx *ctx, Expr *e) {
             ProvPair c;
             Type *carrier;
             if (field_init_prov(struct_field_type(ie->type, fi->name), fi->value, &c, &carrier) &&
-                c.prov == PROV_STACK)
+                prov_is_stack(c.prov))
                 diag_error(fi->value->loc,
                     "cannot store stack-allocated %s in heap-allocated struct",
                     type_name(carrier));
@@ -6818,7 +6947,7 @@ static Type *check_alloc_value(CheckCtx *ctx, Expr *e) {
          * The copy is one level deep: the elements are copied as they
          * are, so stack-derived element values would be stored in heap
          * memory, the same store the struct-literal check above rejects. */
-        if (ie->elem_prov == PROV_STACK &&
+        if (prov_is_stack(ie->elem_prov) &&
             type_has_provenance(t->slice.elem)) {
             diag_error(ie->loc,
                 "cannot heap-copy a slice of stack-allocated %s; the copy "
@@ -6833,7 +6962,7 @@ static Type *check_alloc_value(CheckCtx *ctx, Expr *e) {
         /* alloc(union_variant): T*?. The union constructor tags itself
          * PROV_STACK when its payload is stack-derived; this is the union
          * counterpart of the struct-literal field check above. */
-        if (ie->prov == PROV_STACK) {
+        if (prov_is_stack(ie->prov)) {
             Expr *payload = (ie->kind == EXPR_CALL && ie->call.arg_count > 0)
                 ? ie->call.args[0] : ie;
             diag_error(payload->loc,
@@ -7152,6 +7281,7 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     /* Create inner scope for function body with lambda boundary */
     Scope *inner = scope_new(ctx->arena, ctx->scope);
     inner->is_lambda_boundary = true;
+    inner->loop_level = 0;              /* a function body: loops count from here */
     for (int i = 0; i < pc; i++) {
         ctx->type_loc = e->func.params[i].loc;  /* precise loc for unknown-type errors */
         ptypes[i] = resolve_type(ctx, e->func.params[i].type);
@@ -7355,9 +7485,10 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
         e->func.self_referenced = lctx.self_referenced;
     }
 
-    /* Capturing closures have stack-allocated context (compound literal) */
+    /* A capturing closure's context has one slot per site in the creating
+       frame, reused on each iteration of a loop around the site. */
     if (lctx.count > 0)
-        e->prov = PROV_STACK;
+        e->prov = prov_stack_at(ctx->scope->loop_level);
 
     /* Generate lifted_name for lambdas (non-top-level functions) */
     if (!is_top) {
@@ -7505,6 +7636,11 @@ static Type *check_address_of(CheckCtx *ctx, Expr *e, Type *ot) {
     } else if (is_binding && !binding_mut) {
         /* Read-only address-of an immutable binding yields const T*. */
         make_const = true;
+    } else if (!is_binding && readonly_binding_root(operand)) {
+        /* An address inside an immutable binding's own storage (a field,
+         * an inline-array or tuple element) grants what the path grants:
+         * reading. */
+        make_const = true;
     }
     /* An address reached through a const pointer/slice is a read-only
      * address, not an error: &cp.field yields const F*. A write through it
@@ -7523,11 +7659,12 @@ static Type *check_address_of(CheckCtx *ctx, Expr *e, Type *ot) {
         if (make_const) pt = type_make_const(ctx->arena, pt);
         e->type = pt;
         if (is_binding)
-            e->prov = binding_static ? PROV_STATIC : PROV_STACK;
+            e->prov = binding_static ? PROV_STATIC
+                                     : prov_stack_at(operand->ident.binding_loop_level);
         else if (is_lvalue_expr(operand))
             e->prov = lvalue_storage_prov(operand);
         else
-            e->prov = PROV_STACK;   /* a temporary's address */
+            e->prov = prov_stack_at(ctx->scope->loop_level);   /* a temporary's address */
     }
     return e->type;
 }
@@ -7615,6 +7752,8 @@ static Type *check_unary_prefix(CheckCtx *ctx, Expr *e) {
 static Type *check_ident(CheckCtx *ctx, Expr *e) {
     bool code_use = ctx->code_use;
     ctx->code_use = false;
+    /* Already rewritten as a by-reference capture (a re-check). */
+    if (e->ident.is_by_ref_capture && e->type) return e->type;
     if (is_wildcard_name(e->ident.name)) {
         diag_error(e->loc, "'_' binds nothing, so it cannot be read; "
                    "give the value a name to use it");
@@ -7632,14 +7771,15 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
         &local_is_param);
     if (t) {
         if (boundary_crossings > 0) {
-            if (is_mut) {
-                diag_error(e->loc, "cannot capture mutable binding '%s'",
-                    e->ident.name);
-                return poison(e);
-            }
+            /* A closure sees the variables around it themselves (spec:
+             * "Closures & Capture"). A `let` cannot change, so a copy of it is the same
+             * thing; a `let mut` is captured by reference: the context holds
+             * its address and each use reads or writes through it. */
+            bool by_ref = is_mut && !type_is_error(t);
+            Type *cap_type = by_ref ? type_pointer(ctx->arena, t) : t;
             /* Add capture to each lambda_ctx level, unless the name is
              * used only as code whose function is known here. */
-            bool named_as_code = code_use &&
+            bool named_as_code = !by_ref && code_use &&
                                  scope_lookup_static_fn(ctx->scope, e->ident.name) != NULL;
             LambdaCtx *lc = named_as_code ? NULL : ctx->lambda_ctx;
             for (int bc = 0; bc < boundary_crossings && lc; bc++) {
@@ -7657,13 +7797,19 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
                      * A container whose elements are stack-derived counts
                      * as stack for that purpose. */
                     Provenance cprov = scope_lookup_prov(ctx->scope, e->ident.name);
-                    if (cprov != PROV_STACK && type_has_provenance(t) &&
-                        scope_lookup_elem_prov(ctx->scope, e->ident.name) == PROV_STACK)
+                    if (!prov_is_stack(cprov) && type_has_provenance(t) &&
+                        prov_is_stack(scope_lookup_elem_prov(ctx->scope, e->ident.name)))
                         cprov = PROV_STACK;
+                    if (by_ref) cprov = PROV_STACK;   /* the variable's own address */
+                    /* The outermost closure is created where the variable
+                     * lives and takes its address; one nested in it copies
+                     * the pointer its creator holds. */
                     Capture cap = { .name = e->ident.name,
                                     .codegen_name = cg_name,
-                                    .type = t,
-                                    .prov = cprov };
+                                    .type = cap_type,
+                                    .prov = cprov,
+                                    .by_ref = by_ref,
+                                    .take_address = by_ref && bc == boundary_crossings - 1 };
                     DA_APPEND(lc->entries, lc->count, lc->cap, cap);
                 }
                 lc = lc->parent;
@@ -7684,6 +7830,16 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
         e->ident.codegen_name = cg_name;
         e->ident.is_local = !is_global_binding;
         e->ident.is_mut = is_mut;
+        {
+            LocalBinding *lb = scope_find(ctx->scope, e->ident.name, false);
+            e->ident.is_capture = boundary_crossings > 0;
+            /* A captured copy lives in the closure's own call, so from
+             * inside the closure it is storage of the whole call. */
+            e->ident.binding_loop_level =
+                (lb && !is_global_binding && boundary_crossings == 0) ? lb->decl_level : 0;
+            e->ident.binding_kind = !lb ? BIND_LET : lb->is_param ? BIND_PARAM : lb->kind;
+            e->ident.binding_is_const = lb && lb->is_const;
+        }
         /* Record the binding's definition site for editor go-to-definition.
          * Only for block-locals (params, lets, for-vars, match bindings);
          * global bindings resolve through resolved_sym below. */
@@ -7707,6 +7863,35 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
         e->type = t;
         e->prov = scope_lookup_prov(ctx->scope, e->ident.name);
         e->elem_prov = scope_lookup_elem_prov(ctx->scope, e->ident.name);
+        /* Across a lambda boundary the loop levels are the creator's; the
+         * closure cannot outlive one pass of them, so inside it the value
+         * is stack storage that outlives the call. */
+        if (boundary_crossings > 0) {
+            if (prov_is_stack(e->prov)) e->prov = PROV_STACK;
+            if (prov_is_stack(e->elem_prov)) e->elem_prov = PROV_STACK;
+        }
+        /* A `let mut` used across a lambda boundary is the variable itself:
+         * rewrite this use as `*ref`, where `ref` is the pointer the closure
+         * captured. Both backends then see an ordinary pointer capture. */
+        if (boundary_crossings > 0 && is_mut && !type_is_error(t)) {
+            Expr *ref = arena_alloc(ctx->arena, sizeof(Expr));
+            *ref = *e;
+            ref->type = type_pointer(ctx->arena, t);
+            ref->prov = PROV_STACK;
+            ref->elem_prov = PROV_UNKNOWN;
+            ref->ident.is_mut = false;
+            ref->ident.is_by_ref_capture = true;
+            Provenance vprov = e->prov, velem = e->elem_prov;
+            SrcLoc loc = e->loc;
+            memset(&e->unary_prefix, 0, sizeof e->unary_prefix);
+            e->kind = EXPR_UNARY_PREFIX;
+            e->loc = loc;
+            e->unary_prefix.op = TOK_STAR;
+            e->unary_prefix.operand = ref;
+            e->type = t;
+            e->prov = vprov;
+            e->elem_prov = velem;
+        }
         return t;
     }
     /* 2. Module members, imports and the global table (resolve_name), with
@@ -7950,7 +8135,7 @@ static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
         Type *carrier;
         if (!field_init_prov(struct_field_type(st, fi->name), fi->value, &c, &carrier))
             continue;
-        if (c.prov == PROV_STACK) e->prov = PROV_STACK;
+        if (prov_is_stack(c.prov)) e->prov = merge_prov(e->prov, c.prov);
         e->elem_prov = merge_prov(e->elem_prov, c.elem_prov);
     }
     return e->type;
@@ -8064,7 +8249,7 @@ static Type *check_array_lit(CheckCtx *ctx, Expr *e) {
      * is stack. What it holds is a separate question: `(const str)[] { "a", "b" }`
      * is a stack slice of static strings, and only the element provenance
      * decides whether a load out of it can dangle. */
-    e->prov = PROV_STACK;
+    e->prov = prov_stack_at(ctx->scope->loop_level);   /* one backing per site */
     if (type_has_provenance(elem_type)) {
         for (int i = 0; i < e->array_lit.elem_count; i++)
             e->elem_prov = i == 0 ? e->array_lit.elems[i]->prov
@@ -8198,12 +8383,16 @@ static Type *check_let(CheckCtx *ctx, Expr *e) {
         *self_placeholder = *actual_ret;
     }
 
+    /* A `let const` is read-only all the way down: whatever reference it
+     * holds is a read-only one (spec: "let and let mut"). */
+    if (e->let_expr.let_is_const) t = type_make_const(ctx->arena, t);
     e->let_expr.let_type = t;
     if (e == ctx->recursive_tail_let)
         maybe_anchor_recursive(ctx, t);   /* the variable the function ends with */
     Expr *init = e->let_expr.let_init;
     LocalBinding *b = scope_add(ctx->scope, e->let_expr.let_name, cg, t,
                                 e->let_expr.let_is_mut, e->let_expr.let_name_loc);
+    b->is_const = e->let_expr.let_is_const;
     b->prov = init->prov;
     b->elem_prov = init->elem_prov;
     /* Mark binding as capturing if init is a lambda with captures, and record
@@ -8226,6 +8415,7 @@ static Type *check_for(CheckCtx *ctx, Expr *e) {
     Type *iter_type = check_operand(ctx, e->for_expr.iter);
 
     Scope *inner = scope_new(ctx->arena, ctx->scope);
+    inner->loop_level++;                /* header bindings and body: per iteration */
     Scope *saved = ctx->scope;
     ctx->scope = inner;
 
@@ -8325,6 +8515,8 @@ static Type *check_for(CheckCtx *ctx, Expr *e) {
      * destructuring pattern, or between the element and index vars
      * (`for a, a in s`), which no pattern walk would see. */
     check_dup_bindings(ctx->scope, 0, "for-loop header");
+    for (int bi = 0; bi < ctx->scope->local_count; bi++)
+        ctx->scope->locals[bi].kind = BIND_FOR;
 
     /* Save/set loop context for break checking */
     Type **saved_break = ctx->loop_break_type;
@@ -8433,7 +8625,7 @@ static Type *check_cast(CheckCtx *ctx, Expr *e) {
     /* str-to-cstr creates a stack copy; cstr-to-str wraps the same bytes
      * with a strlen */
     if (str_to_cstr)
-        e->prov = PROV_STACK;
+        e->prov = prov_stack_at(ctx->scope->loop_level);   /* one buffer per site */
     else if (cstr_to_str) {
         inherit_prov(e, e->cast.operand);   /* the same bytes */
         if (from->is_const && is_str_type(to)) {
@@ -8444,6 +8636,83 @@ static Type *check_cast(CheckCtx *ctx, Expr *e) {
         inherit_prov(e, e->cast.operand);   /* pointer casts preserve provenance */
     }
     return e->type;
+}
+
+/* For a diagnostic only: the `let const` binding a write path runs through
+ * (`xs[i] = v`, `cfg.tbl[i].f = v`, `*p = v`), or NULL. */
+static Expr *const_binding_on_path(Expr *t) {
+    while (t) {
+        if (names_const_binding(t)) return t;
+        switch (t->kind) {
+        case EXPR_FIELD: case EXPR_DEREF_FIELD: t = t->field.object; break;
+        case EXPR_SLICE: t = t->slice.object; break;
+        case EXPR_INDEX: t = t->index.object; break;
+        case EXPR_GUARD: t = t->guard.body; break;
+        case EXPR_UNARY_PREFIX:
+            if (t->unary_prefix.op != TOK_STAR) return NULL;
+            t = t->unary_prefix.operand;
+            break;
+        default: return NULL;
+        }
+    }
+    return NULL;
+}
+
+/* Does this assignment target lie in an enclosing function's frame, reached
+ * from inside a closure through a captured pointer: a `let mut` the closure
+ * captured by reference, or a captured pointer or slice to stack storage?
+ * Such storage outlives the closure's call. */
+static bool is_captured_value(const Expr *e) {
+    if (e->kind == EXPR_IDENT) return e->ident.is_capture;
+    return e->kind == EXPR_UNARY_PREFIX && e->unary_prefix.op == TOK_STAR &&
+           e->unary_prefix.operand->kind == EXPR_IDENT &&
+           e->unary_prefix.operand->ident.is_by_ref_capture;
+}
+
+static bool target_in_enclosing_frame(Expr *t) {
+    while (t) {
+        switch (t->kind) {
+        case EXPR_FIELD:
+            if (t->field.resolved_member) return false;
+            t = t->field.object;
+            break;
+        case EXPR_GUARD: t = t->guard.body; break;
+        case EXPR_INDEX: {
+            Expr *o = t->index.object;
+            if (o->type && (o->type->kind == TYPE_STRUCT || o->type->kind == TYPE_FIXED_ARRAY)) {
+                t = o;
+                break;
+            }
+            return is_captured_value(o) && prov_is_stack(o->prov);
+        }
+        case EXPR_DEREF_FIELD:
+            t = t->field.object;
+            return is_captured_value(t) && prov_is_stack(t->prov);
+        case EXPR_UNARY_PREFIX:
+            if (t->unary_prefix.op != TOK_STAR) return false;
+            t = t->unary_prefix.operand;
+            return is_captured_value(t) && prov_is_stack(t->prov);
+        default:
+            return false;
+        }
+    }
+    return false;
+}
+
+/* A value whose storage lives for one loop iteration, stored where it would
+ * outlive it. */
+static void report_iteration_escape(SrcLoc loc, Expr *value, Type *vt) {
+    if (vt->kind == TYPE_FUNC)
+        diag_error(loc, "cannot keep a capturing closure past the loop iteration "
+            "that made it: its context is reused on every iteration; call it "
+            "within the iteration, or keep a heap copy with alloc(...)");
+    else
+        diag_error(loc, "cannot keep %s past the loop iteration that made it: "
+            "its storage is reused on every iteration; use it within the "
+            "iteration, or copy it to the heap with alloc(...)",
+            value->kind == EXPR_UNARY_PREFIX && value->unary_prefix.op == TOK_AMP
+                ? "the address of a variable declared in the loop"
+                : type_name(vt));
 }
 
 /* An assignment: the target must be writable through its whole path, and
@@ -8483,11 +8752,22 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
                                                  target->field.name);
         if (bf) bits_check_constant(ctx, bf, &e->assign.value);
     }
-    if (is_write_through_const(e->assign.target)) {
-        Symbol *roc = ro_const_on_path(e->assign.target);
-        if (roc)
+    Expr *ro_root = e->assign.target->kind != EXPR_IDENT && !ro_const_on_path(e->assign.target)
+                  ? readonly_binding_root(e->assign.target) : NULL;
+    if (ro_root) {
+        report_readonly_binding_write(e->loc, ro_root);
+    } else if (is_write_through_const(e->assign.target)) {
+        Expr *own = ro_const_storage_root(e->assign.target);
+        Expr *cb = own ? NULL : const_binding_on_path(e->assign.target);
+        if (own)
             diag_error(e->loc, "cannot write to module constant '%s'; a module-level "
-                "'let' is read-only; use 'let mut' for a writable global", roc->name);
+                "'let' is read-only; use 'let mut' for a writable global",
+                ro_const_sym(own)->name);
+        else if (cb)
+            diag_error(e->loc, "cannot write through '%s': it is declared with "
+                "'let const', so what it holds is read-only too; declare it with "
+                "'let' to write through it",
+                cb->kind == EXPR_IDENT ? cb->ident.name : cb->field.name);
         else
             diag_error(e->loc, "cannot assign through const pointer/slice");
     }
@@ -8501,7 +8781,7 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
                        : ot->kind == TYPE_OPTION ? "option" : "result", name);
     }
     /* Escape check: storing stack-allocated values where they outlive the stack frame. */
-    if (e->assign.value->prov == PROV_STACK && type_has_provenance(vt)) {
+    if (prov_is_stack(e->assign.value->prov) && type_has_provenance(vt)) {
         Expr *target = e->assign.target;
         if (target->kind == EXPR_IDENT && !target->ident.is_local) {
             /* Direct store to a global binding. */
@@ -8522,6 +8802,36 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
                     dest == PROV_HEAP ? "heap-allocated" : "static",
                     is_field ? "struct field" : "memory");
             }
+        }
+    }
+    /* From inside a closure, the enclosing function's variables outlive the
+     * call: storing the address of the closure's own stack data there would
+     * leave it dangling when the call returns. */
+    if (prov_is_stack(e->assign.value->prov) && type_has_provenance(vt) &&
+        target_in_enclosing_frame(target)) {
+        if (vt->kind == TYPE_FUNC)
+            diag_error(e->loc, "cannot store a capturing closure made in this call in a "
+                "variable of the enclosing function: its context dies when the call "
+                "returns; keep a heap copy with alloc(...)");
+        else
+            diag_error(e->loc, "cannot store stack-allocated %s made in this call in a "
+                "variable of the enclosing function: it dies when the call returns; "
+                "copy it to the heap with alloc(...)", type_name(vt));
+    }
+    /* Storage the frame reuses on every iteration of a loop (a slice
+     * literal's backing, an interpolated string's buffer, a closure's
+     * context, a variable declared in the loop body) lives for one
+     * iteration: a value pointing into it may not be stored where it would
+     * outlive that iteration. Stores into heap or static memory, and into a
+     * global, were rejected above for any stack value. */
+    if (prov_is_stack(e->assign.value->prov) && type_has_provenance(vt) &&
+        prov_loop_level(e->assign.value->prov) > 0 &&
+        !(target->kind == EXPR_IDENT && !target->ident.is_local)) {
+        Provenance dp = lvalue_storage_prov(target);
+        if (dp != PROV_HEAP && dp != PROV_STATIC) {
+            int dl = prov_is_stack(dp) ? prov_loop_level(dp) : 0;
+            if (prov_loop_level(e->assign.value->prov) > dl)
+                report_iteration_escape(e->loc, e->assign.value, vt);
         }
     }
     /* Reassignment of a mut local: merge the value's provenance into the
@@ -8641,10 +8951,10 @@ static Type *check_interp_string(CheckCtx *ctx, Expr *e) {
     }
     if (e->interp_string.is_cstr) {
         e->type = type_pointer(ctx->arena, type_uint8());
-        e->prov = PROV_STACK;
+        e->prov = prov_stack_at(ctx->scope->loop_level);   /* one buffer per site */
     } else {
         e->type = type_str();
-        e->prov = PROV_STACK;
+        e->prov = prov_stack_at(ctx->scope->loop_level);
     }
     return e->type;
 }
@@ -8999,7 +9309,8 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         bool saved_ro = ctx->bind_readonly;
         Expr *saved_owner = ctx->bind_owner;
         ctx->bind_prov = prov_of(e->let_destruct.init);
-        ctx->bind_readonly = reads_readonly_storage(e->let_destruct.init);
+        ctx->bind_readonly = e->let_destruct.is_const ||
+                             reads_readonly_storage(e->let_destruct.init);
         ctx->bind_owner = e;
         int errs = diag_error_count();
         if (e->let_destruct.pattern->kind == PAT_TUPLE)
@@ -9132,7 +9443,8 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
          * literals do, so a tuple holding a stack pointer can't escape. */
         for (int i = 0; i < n; i++) {
             if (!type_has_provenance(e->tuple_lit.elems[i]->type)) continue;
-            if (e->tuple_lit.elems[i]->prov == PROV_STACK) e->prov = PROV_STACK;
+            if (prov_is_stack(e->tuple_lit.elems[i]->prov))
+                e->prov = merge_prov(e->prov, e->tuple_lit.elems[i]->prov);
             e->elem_prov = merge_prov(e->elem_prov, e->tuple_lit.elems[i]->elem_prov);
         }
         return e->type;
@@ -9295,7 +9607,9 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         /* ptr must be a T*. The head is the slice type the literal yields, so
          * a read-only view is written `const T[] { ... }` and takes a T* or a
          * const T*, while a writable T[] cannot be built over a const T*. */
-        if (pt->kind != TYPE_POINTER || !type_eq(pt->pointer.pointee, elem_type)) {
+        Type *want_pt = type_pointer(ctx->arena, elem_type);
+        if (pt->is_const) want_pt = type_make_const(ctx->arena, want_pt);
+        if (pt->kind != TYPE_POINTER || !type_eq(pt, want_pt)) {
             diag_error(e->slice_lit.ptr_expr->loc,
                 "slice ptr field: expected %s*, got %s",
                 type_name(elem_type), type_name(pt));
@@ -9303,7 +9617,9 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
             diag_error(e->slice_lit.ptr_expr->loc,
                 "slice ptr field is read-only (%s), so the view must be the "
                 "read-only slice: write 'const %s[] { ptr = ..., len = ... }'",
-                type_name(pt), type_name(elem_type));
+                type_name(pt),
+                type_name(type_make_const(ctx->arena, type_slice(ctx->arena, elem_type))
+                              ->slice.elem));
         }
         /* len must be i64 (or widen to i64) */
         Type *len_type = type_int64();
@@ -9445,6 +9761,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
 
     case EXPR_LOOP: {
         Scope *inner = scope_new(ctx->arena, ctx->scope);
+        inner->loop_level++;            /* the body runs once per iteration */
         Scope *saved = ctx->scope;
         ctx->scope = inner;
 
@@ -9469,9 +9786,12 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         /* Loop type comes from break values; void if no break-with-value */
         e->type = break_type ? break_type : type_void();
         /* ...and so does its provenance: `loop ... break &x` produces a
-         * value, so it joins provenance the way if/match do. */
-        e->prov = break_prov.prov;
-        e->elem_prov = break_prov.elem_prov;
+         * value, so it joins provenance the way if/match do. Storage the body
+         * reuses on each iteration is next overwritten only when the loop
+         * runs again, so the value it yields lives as long as one pass of
+         * the scope around the loop. */
+        e->prov = prov_leave_loop(break_prov.prov, saved->loop_level);
+        e->elem_prov = prov_leave_loop(break_prov.elem_prov, saved->loop_level);
         return e->type;
     }
 
@@ -9562,7 +9882,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         /* Escape analysis: reject free on non-heap memory */
         if (e->free_expr.operand->prov == PROV_STATIC) {
             diag_error(e->loc, "cannot free static memory (string literal)");
-        } else if (e->free_expr.operand->prov == PROV_STACK) {
+        } else if (prov_is_stack(e->free_expr.operand->prov)) {
             if (ot->kind == TYPE_FUNC)
                 diag_error(e->loc, "cannot free a stack closure; its context was "
                     "not heap-allocated; promote with alloc(lambda) first");
@@ -11397,6 +11717,8 @@ static Type *check_match(CheckCtx *ctx, Expr *e) {
         ctx->bind_readonly = saved_ro;
         ctx->bind_owner = saved_owner;
         check_dup_bindings(arm_scope, 0, "pattern");
+        for (int bi = 0; bi < arm_scope->local_count; bi++)
+            arm_scope->locals[bi].kind = BIND_PATTERN;
 
         /* Type-check the optional `when` guard in the arm scope, so
            destructured pattern bindings are visible. Guard must be bool. */
@@ -11486,8 +11808,22 @@ enum {
 static bool is_const_expr(Expr *e);
 static Expr *const_fold_expr(CheckCtx *ctx, Expr *e);
 
+/* Mark the backings of the slice literals a module constant writes itself
+ * read-only when it is a `let const`. A copy of another constant's literal
+ * (backing_of) is that constant's to place. */
+static void mark_backing_placement(Expr *e, void *is_const) {
+    if (!e) return;
+    if (e->kind == EXPR_ARRAY_LIT) {
+        if (e->array_lit.backing_of) return;
+        e->array_lit.codegen_backing_rodata = *(bool *)is_const;
+    }
+    expr_for_each_child(e, mark_backing_placement, is_const);
+}
+
 /* Replace a module constant's initializer with its folded form. */
 static void set_folded_init(Decl *d, Expr *folded) {
+    bool is_const = d->let.is_const;
+    mark_backing_placement(folded, &is_const);
     if (!d->let.written_init) d->let.written_init = d->let.init;
     d->let.init = folded;
     d->let.const_fold_value = folded;
@@ -11519,8 +11855,11 @@ static Expr *fold_module_let(CheckCtx *ctx, Decl *d) {
 }
 
 /* Clone an Expr subtree for const-expr substitution.  Aggregate nodes are
- * freshly allocated so mutable per-node codegen state (EXPR_ARRAY_LIT's
- * codegen_backing_name) is not aliased across substitution sites. */
+ * freshly allocated so mutable per-node codegen state is not aliased across
+ * substitution sites. A slice literal is the exception in what it names: the
+ * copy is the same slice as the constant it came from, so it shares that
+ * literal's backing (backing_of) instead of getting one of its own, and a
+ * write through either is seen through both. */
 static Expr *const_clone_expr(CheckCtx *ctx, Expr *src) {
     if (!src) return NULL;
     switch (src->kind) {
@@ -11586,15 +11925,8 @@ static Expr *const_clone_expr(CheckCtx *ctx, Expr *src) {
     case EXPR_ARRAY_LIT: {
         Expr *n = arena_alloc(ctx->arena, sizeof(Expr));
         *n = *src;
-        n->array_lit.codegen_backing_name = NULL;  /* fresh backing per clone */
-        int ec = src->array_lit.elem_count;
-        if (ec > 0) {
-            Expr **elems = arena_alloc(ctx->arena, sizeof(Expr*) * (size_t)ec);
-            for (int i = 0; i < ec; i++)
-                elems[i] = const_clone_expr(ctx, src->array_lit.elems[i]);
-            n->array_lit.elems = elems;
-        }
-        n->array_lit.size_expr = const_clone_expr(ctx, src->array_lit.size_expr);
+        n->array_lit.codegen_backing_name = NULL;
+        n->array_lit.backing_of = src->array_lit.backing_of ? src->array_lit.backing_of : src;
         return n;
     }
     case EXPR_SLICE_LIT: {
@@ -12117,24 +12449,12 @@ static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
  * (INIT_FILE) is initialized at the start of main, so it may also allocate,
  * unwrap, divide, compare aggregates and convert between str and cstr.
  * Neither may call a function (other than constructing a union variant) or
- * read a variable. Called after type checking, so e->type is set.
- *
- * `all_emitted` (optional, INIT_CONST) answers a second question in the same
- * walk: is every byte of this value storage the compiler emits? A pointer
- * value (an address the program supplied, like `(u8*) 0xA0000usize`) and a
- * slice built over a raw address clear it, because neither names memory the
- * compiler owns, and writes through them must stay legal. The `&&`
- * short-circuits can leave part of a non-constant tree unvisited after the
- * first rejection. That is harmless: a flag left set only over-restricts
- * writes, and a cleared one only forgoes the freeze. */
+ * read a variable. Called after type checking, so e->type is set. */
 typedef enum { INIT_CONST, INIT_FILE } InitRule;
 
-static bool is_init_expr(Expr *e, InitRule rule, bool *all_emitted) {
+static bool is_init_expr(Expr *e, InitRule rule) {
     if (!e) return true;
     bool file = rule == INIT_FILE;
-    if (all_emitted && e->type &&
-        (e->type->kind == TYPE_POINTER || e->type->kind == TYPE_ANY_PTR))
-        *all_emitted = false;
     switch (e->kind) {
     case EXPR_INT_LIT:
     case EXPR_FLOAT_LIT:
@@ -12159,11 +12479,11 @@ static bool is_init_expr(Expr *e, InitRule rule, bool *all_emitted) {
         if (e->unary_prefix.op != TOK_MINUS && e->unary_prefix.op != TOK_BANG &&
             e->unary_prefix.op != TOK_TILDE)
             return false;
-        return is_init_expr(e->unary_prefix.operand, rule, all_emitted);
+        return is_init_expr(e->unary_prefix.operand, rule);
     case EXPR_UNARY_POSTFIX:
         /* x! checks at run time; x? needs an enclosing function to return from. */
         return file && e->unary_postfix.op != TOK_QUESTION &&
-               is_init_expr(e->unary_postfix.operand, rule, all_emitted);
+               is_init_expr(e->unary_postfix.operand, rule);
     case EXPR_BINARY:
         if (!file) {
             switch (e->binary.op) {
@@ -12180,15 +12500,15 @@ static bool is_init_expr(Expr *e, InitRule rule, bool *all_emitted) {
                 break;
             }
         }
-        return is_init_expr(e->binary.left, rule, all_emitted) &&
-               is_init_expr(e->binary.right, rule, all_emitted);
+        return is_init_expr(e->binary.left, rule) &&
+               is_init_expr(e->binary.right, rule);
     case EXPR_CAST:
         /* str <-> cstr conversions copy at run time */
         if (!file && e->cast.operand->type &&
             ((is_str_type(e->cast.operand->type) && is_cstr_type(e->cast.target)) ||
              (is_cstr_type(e->cast.operand->type) && is_str_type(e->cast.target))))
             return false;
-        return is_init_expr(e->cast.operand, rule, all_emitted);
+        return is_init_expr(e->cast.operand, rule);
     case EXPR_FIELD:
         /* Extern constants (C macros/enums), union and enum variants, static
          * type properties (i32.min, f64.nan, ...) and declared error codes. */
@@ -12197,46 +12517,45 @@ static bool is_init_expr(Expr *e, InitRule rule, bool *all_emitted) {
                fn_static_target(e) != NULL;
     case EXPR_STRUCT_LIT:
         for (int i = 0; i < e->struct_lit.field_count; i++)
-            if (!is_init_expr(e->struct_lit.fields[i].value, rule, all_emitted)) return false;
+            if (!is_init_expr(e->struct_lit.fields[i].value, rule)) return false;
         return true;
     case EXPR_TUPLE_LIT:
         for (int i = 0; i < e->tuple_lit.elem_count; i++)
-            if (!is_init_expr(e->tuple_lit.elems[i], rule, all_emitted)) return false;
+            if (!is_init_expr(e->tuple_lit.elems[i], rule)) return false;
         return true;
     case EXPR_ARRAY_LIT:
         /* A module constant's backing array is lifted to file scope. */
         for (int i = 0; i < e->array_lit.elem_count; i++)
-            if (!is_init_expr(e->array_lit.elems[i], rule, all_emitted)) return false;
-        return is_init_expr(e->array_lit.size_expr, rule, all_emitted);
+            if (!is_init_expr(e->array_lit.elems[i], rule)) return false;
+        return is_init_expr(e->array_lit.size_expr, rule);
     case EXPR_SLICE_LIT:
         /* A slice over an address the program supplies
          * (`u8[] { ptr = (u8*) 0xA0000usize, len = ... }`) is not storage the
          * compiler owns, so it must stay writable. */
-        if (all_emitted) *all_emitted = false;
-        return is_init_expr(e->slice_lit.ptr_expr, rule, all_emitted) &&
-               is_init_expr(e->slice_lit.len_expr, rule, all_emitted);
+        return is_init_expr(e->slice_lit.ptr_expr, rule) &&
+               is_init_expr(e->slice_lit.len_expr, rule);
     case EXPR_ALLOC:
-        return file && is_init_expr(e->alloc_expr.size_expr, rule, all_emitted) &&
-               is_init_expr(e->alloc_expr.init_expr, rule, all_emitted);
+        return file && is_init_expr(e->alloc_expr.size_expr, rule) &&
+               is_init_expr(e->alloc_expr.init_expr, rule);
     case EXPR_SOME:
-        return is_init_expr(e->some_expr.value, rule, all_emitted);
+        return is_init_expr(e->some_expr.value, rule);
     case EXPR_OK:
-        return is_init_expr(e->ok_expr.value, rule, all_emitted);
+        return is_init_expr(e->ok_expr.value, rule);
     case EXPR_ERR:
         /* A possibly-zero err code is rejected separately by const_fold_expr. */
-        return is_init_expr(e->err_expr.code, rule, all_emitted);
+        return is_init_expr(e->err_expr.code, rule);
     case EXPR_CALL:
         if (e->call.func->kind != EXPR_FIELD || !e->call.func->field.is_variant_constructor)
             return false;
         for (int i = 0; i < e->call.arg_count; i++)
-            if (!is_init_expr(e->call.args[i], rule, all_emitted)) return false;
+            if (!is_init_expr(e->call.args[i], rule)) return false;
         return true;
     default:
         return false;
     }
 }
 
-static bool is_const_expr(Expr *e) { return is_init_expr(e, INIT_CONST, NULL); }
+static bool is_const_expr(Expr *e) { return is_init_expr(e, INIT_CONST); }
 
 static void check_decl_let(CheckCtx *ctx, Decl *d) {
     /* For function declarations, pre-register a partial function type
@@ -12286,21 +12605,13 @@ static void check_decl_let(CheckCtx *ctx, Decl *d) {
         *recursive_ret = *actual_ret;
     }
 
-    /* Freeze a read-only module constant whose storage is entirely
-     * compiler-emitted. Its type is const-qualified here, before the decl, its
-     * Symbol and the module scope entry below each take a copy of `t`, so
-     * every way of naming it (bare, qualified `m.x`, imported, cross-namespace)
-     * sees the const. type_make_const affects only a pointer, slice or any*;
-     * a reference read from inside a frozen struct is made const on the access
-     * path (reads_frozen_const_storage). */
-    if (d->let.is_module_member && !d->let.is_mut &&
-        d->let.init && d->let.init->kind != EXPR_FUNC) {
-        bool all_emitted = true;
-        is_init_expr(d->let.init, INIT_CONST, &all_emitted);
-        d->let.is_frozen = all_emitted;
-        if (all_emitted) t = type_make_const(ctx->arena, t);
-    }
-
+    /* A `let const` is read-only all the way down. Its type is const-qualified
+     * here, before the decl, its Symbol and the scope entry below each take a
+     * copy of `t`, so every way of naming it (bare, qualified `m.x`, imported,
+     * cross-namespace) sees the const. type_make_const affects only a
+     * pointer, slice or any*; a reference read from inside a struct is made
+     * const on the access path (reads_frozen_const_storage). */
+    if (d->let.is_const) t = type_make_const(ctx->arena, t);
     d->let.resolved_type = t;
     if (sym) sym->type = t;
     /* An immutable binding to a static function stands for that function. */
@@ -12310,7 +12621,8 @@ static void check_decl_let(CheckCtx *ctx, Decl *d) {
     const char *cg_name = d->let.codegen_name ? d->let.codegen_name : d->let.name;
     /* Global binding: go-to-def resolves via the Symbol, so the def_loc is unused
      * here, but pass the decl loc for consistency. */
-    scope_add(ctx->scope, d->let.name, cg_name, t, d->let.is_mut, d->loc);
+    LocalBinding *gb = scope_add(ctx->scope, d->let.name, cg_name, t, d->let.is_mut, d->loc);
+    gb->is_const = d->let.is_const;
 }
 
 /* Fold every fixed-array size expression in a field type, wherever it sits:
@@ -13365,7 +13677,7 @@ void pass2_check(Program *prog, SymbolTable *symtab, InternTable *intern_tbl, Mo
 
             check_decl_let(&ctx, d);
             if (d->let.init && d->let.init->kind != EXPR_FUNC && !d->let.is_session &&
-                !is_init_expr(d->let.init, INIT_FILE, NULL)) {
+                !is_init_expr(d->let.init, INIT_FILE)) {
                 diag_error(d->loc,
                     "file-level initializer for '%s' must not contain "
                     "function calls or variable references",

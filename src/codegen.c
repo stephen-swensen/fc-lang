@@ -3424,8 +3424,9 @@ static void emit_alloc(Expr *e, FILE *out) {
         if (literal) {
             fprintf(out, "if (_cp%d) { ", tid);
             for (int i = 0; i < lam->func.capture_count; i++)
-                fprintf(out, "_cp%d->%s = %s; ", tid,
+                fprintf(out, "_cp%d->%s = %s%s; ", tid,
                     lam->func.captures[i].codegen_name,
+                    lam->func.captures[i].take_address ? "&" : "",
                     lam->func.captures[i].codegen_name);
             fprintf(out, "} _cp%d ? (", tid);
             emit_type(e->type, out);
@@ -4648,20 +4649,21 @@ static void emit_array_lit(Expr *e, FILE *out) {
      * arrays); those emit a NULL/0 slice.  The zero-initialized form
      * `T[] { len = n }` with n > 0 references a `{0}`-initialized backing. */
     if (g_const_context) {
+        Expr *own = e->array_lit.backing_of ? e->array_lit.backing_of : e;
         fprintf(out, "(");
         emit_type(e->type, out);
-        if (!e->array_lit.codegen_backing_name) {
+        if (!own->array_lit.codegen_backing_name) {
             fprintf(out, "){ .ptr = 0, .len = ");
             emit_expr(e->array_lit.size_expr, out);
             fprintf(out, " }");
         } else {
             fprintf(out, "){ .ptr = ");
-            if (e->array_lit.codegen_backing_rodata) {
+            if (own->array_lit.codegen_backing_rodata) {
                 fprintf(out, "(");
                 emit_elem_type(e->array_lit.elem_type, out);
                 fprintf(out, "*)");
             }
-            fprintf(out, "%s, .len = ", e->array_lit.codegen_backing_name);
+            fprintf(out, "%s, .len = ", own->array_lit.codegen_backing_name);
             emit_expr(e->array_lit.size_expr, out);
             fprintf(out, " }");
         }
@@ -5680,10 +5682,14 @@ static void emit_expr(Expr *e, FILE *out) {
              * dangle.  The single slot is reused per loop iteration. */
             const char *bk = e->func.codegen_ctx_backing_name;
             fprintf(out, "({ ");
+            /* A `let mut` captured by reference: the creator that owns
+             * the variable stores its address; a closure that captured it
+             * by reference itself already holds that address. */
             for (int i = 0; i < e->func.capture_count; i++)
-                fprintf(out, "%s.%s = %s; ",
+                fprintf(out, "%s.%s = %s%s; ",
                     bk,
                     e->func.captures[i].codegen_name,
+                    e->func.captures[i].take_address ? "&" : "",
                     e->func.captures[i].codegen_name);
             fprintf(out, "(");
             emit_type(e->type, out);
@@ -6466,21 +6472,29 @@ static void trampolineset_add(TrampolineSet *ts, const char *name, Type *type) {
  * name to every EXPR_ARRAY_LIT inside a constant initializer, and appends
  * the node to g_const_backings so the file-scope emission pass can emit
  * `static T _fc_const_backing_N[] = {...};` before the module-member defs.
- * pass2 has already restricted the initializer to constant forms. A struct
- * field whose type is a fixed array takes an inline aggregate initializer at
- * the use site rather than a backing array. `rodata` points to a bool: the
- * constant is frozen, so its backings are emitted `static const`. */
-static void collect_const_backings(Expr *e, void *rodata) {
+ * pass2 has already restricted the initializer to constant forms, and marked
+ * the backings of `let const` constants (codegen_backing_rodata), which are
+ * emitted `static const`. A struct field whose type is a fixed array takes an
+ * inline aggregate initializer at the use site rather than a backing array. */
+static void collect_const_backings(Expr *e, void *u) {
     if (!e) return;
     switch (e->kind) {
     case EXPR_ARRAY_LIT: {
+        /* A copy of another constant's literal names that literal's backing,
+         * which must be declared before anything that uses it: lift it now
+         * if its own constant has not been reached yet. */
+        if (e->array_lit.backing_of) {
+            collect_const_backings(e->array_lit.backing_of, u);
+            return;
+        }
+        if (e->array_lit.codegen_backing_name) return;   /* already lifted */
         /* Children first.  A backing array's initializer names the backing
          * arrays of any slice literals nested inside it, and at C file scope
          * a name must be declared before it is used, so the nested ones have
          * to be emitted first.  g_const_backings is emitted in order, so
          * post-order collection is dependency order. */
         for (int i = 0; i < e->array_lit.elem_count; i++)
-            collect_const_backings(e->array_lit.elems[i], rodata);
+            collect_const_backings(e->array_lit.elems[i], u);
         /* Zero-length literals don't need a backing: the use site emits a
          * NULL/0 slice (C rejects zero-length arrays).  The zero-initialized
          * form `T[] { len = N }` with N > 0 means N zero elements and does
@@ -6495,7 +6509,6 @@ static void collect_const_backings(Expr *e, void *rodata) {
         if (e->array_lit.elem_count > 0 || zero_fill) {
             e->array_lit.codegen_backing_name =
                 arena_sprintf(g_arena, "_fc_const_backing_%d", g_const_backing_counter++);
-            e->array_lit.codegen_backing_rodata = *(bool *)rodata;
             DA_APPEND(g_const_backings, g_const_backing_count,
                       g_const_backing_cap, e);
         }
@@ -6521,9 +6534,9 @@ static void collect_const_backings(Expr *e, void *rodata) {
             if (is_fixed_field && v && v->kind == EXPR_ARRAY_LIT) {
                 /* Recurse into elements but do not lift the outer array */
                 for (int j = 0; j < v->array_lit.elem_count; j++)
-                    collect_const_backings(v->array_lit.elems[j], rodata);
+                    collect_const_backings(v->array_lit.elems[j], u);
             } else {
-                collect_const_backings(v, rodata);
+                collect_const_backings(v, u);
             }
         }
         return;
@@ -6531,7 +6544,7 @@ static void collect_const_backings(Expr *e, void *rodata) {
     default:
         break;
     }
-    expr_for_each_child(e, collect_const_backings, rodata);
+    expr_for_each_child(e, collect_const_backings, u);
 }
 
 /* The externs used as FC values, each once: each gets a wrapper,
@@ -8101,10 +8114,8 @@ static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode
     for (int i = 0; i < all_count; i++) {
         Decl *d = all_decls[i];
         if (d->kind == DECL_LET && !is_func_decl(d) && d->let.is_module_member &&
-            d->let.init && d->let.init->kind != EXPR_FUNC) {
-            bool rodata = d->let.is_frozen;
-            collect_const_backings(d->let.init, &rodata);
-        }
+            d->let.init && d->let.init->kind != EXPR_FUNC)
+            collect_const_backings(d->let.init, NULL);
     }
 
     /* Emit the static backing arrays themselves.  Each is `static T name[] =
@@ -8114,7 +8125,7 @@ static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode
         g_const_context = true;
         for (int i = 0; i < g_const_backing_count; i++) {
             Expr *al = g_const_backings[i];
-            /* A frozen module constant's backing is emitted `static const` so
+            /* A `let const` module constant's backing is emitted `static const` so
              * it can live in read-only memory. pass2 rejects every write
              * through it, so the .ptr cast at the use site casts away a const
              * nothing can reach. */

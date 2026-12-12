@@ -1,0 +1,6 @@
+// The names a `let const` destructures are read-only all the way down.
+let main = (args: str[]) ->
+    let xs = i32[] { 1, 2 }
+    let const { a, b } = { xs, 2 }
+    a[0] = 5
+    b

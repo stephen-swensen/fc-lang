@@ -1,0 +1,14 @@
+// The fix the alloc-of-a-`let mut`-capture diagnostic suggests: bind the
+// current value with `let`, which a heap closure copies into its context.
+let make = () ->
+    let mut n = 0
+    n = n + 41
+    let n_now = n
+    alloc(() -> n_now + 1)!
+
+let main = (args: str[]) ->
+    let f = make()
+    let r = f()
+    free(f)
+    assert(r == 42)
+    0

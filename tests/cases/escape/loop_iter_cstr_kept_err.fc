@@ -1,0 +1,7 @@
+// A bounded str -> cstr copy in a loop body is made in a buffer reused on
+// every iteration.
+let main = (args: str[]) ->
+    let mut last = c""
+    for a in args do
+        last = c"%.15s{a}"
+    0

@@ -1,0 +1,11 @@
+struct point =
+    x: i32
+    y: i32
+
+// A file-level `let mut` patches its contents: the same rule as a local.
+let mut origin = point { x = 1, y = 2 }
+
+let main = (args: str[]) ->
+    origin.x = 30
+    assert(origin.x == 30)
+    0

@@ -256,10 +256,10 @@ module game =
     // Prices climb with the miles from Missouri.
     let price_factor = (w: const world*) -> 1.0 + w.miles / 1000.0 * 0.8
 
-    let item_names = (const str)[] { len = 7,
+    let const item_names = (const str)[] { len = 7,
         "Oxen (a yoke of two)", "Food (pounds)", "Clothing (sets)",
         "Ammunition (boxes of 20)", "Wagon wheels", "Wagon axles", "Wagon tongues" }
-    let item_price = f64[] { 40.0, 0.20, 10.0, 2.0, 10.0, 10.0, 10.0 }
+    let const item_price = f64[] { 40.0, 0.20, 10.0, 2.0, 10.0, 10.0, 10.0 }
 
     let item_have = (w: const world*, i: i32) ->
         match i with
@@ -272,7 +272,7 @@ module game =
         | _ -> w.tongues
 
     // What the wagon can hold of each, in the store's units.
-    private let item_cap = i32[] { 10, 2000, 50, 99, 3, 3, 3 }
+    private let const item_cap = i32[] { 10, 2000, 50, 99, 3, 3, 3 }
 
     // ============================================================
     // Setting out
@@ -329,9 +329,9 @@ module game =
     // Weather
     // ============================================================
 
-    private let month_temp = i32[] { 24, 30, 42, 55, 65, 75, 82, 80, 70, 56, 42, 30 }
-    private let month_wet = f64[] { 0.12, 0.14, 0.2, 0.24, 0.22, 0.16, 0.1, 0.1, 0.1, 0.12, 0.16, 0.16 }
-    private let region_temp = i32[] { 0, -6, -18, -4 }
+    private let const month_temp = i32[] { 24, 30, 42, 55, 65, 75, 82, 80, 70, 56, 42, 30 }
+    private let const month_wet = f64[] { 0.12, 0.14, 0.2, 0.24, 0.22, 0.16, 0.1, 0.1, 0.1, 0.12, 0.16, 0.16 }
+    private let const region_temp = i32[] { 0, -6, -18, -4 }
 
     let region = (w: const world*) -> lore.places[w.place].region
 
@@ -348,7 +348,7 @@ module game =
     // A day on the trail
     // ============================================================
 
-    private let pace_miles = f64[] { 0.0, 16.0, 20.0, 24.0 }
+    private let const pace_miles = f64[] { 0.0, 16.0, 20.0, 24.0 }
 
     // How many miles today, as things stand.
     let day_miles = (w: const world*) ->
@@ -458,7 +458,7 @@ module game =
     // Things that happen
     // ============================================================
 
-    private let part_names = (const str)[] { "", "wheel", "axle", "tongue" }
+    private let const part_names = (const str)[] { "", "wheel", "axle", "tongue" }
 
     // The spares on hand for a part (1 wheel, 2 axle, 3 tongue): the
     // wagon's own counter, to read or spend.
@@ -680,7 +680,7 @@ module game =
     // Rivers
     // ============================================================
 
-    private let river_season = f64[] { 0.8, 0.85, 1.1, 1.25, 1.35, 1.3, 1.0, 0.8, 0.7, 0.7, 0.8, 0.9 }
+    private let const river_season = f64[] { 0.8, 0.85, 1.1, 1.25, 1.35, 1.3, 1.0, 0.8, 0.7, 0.7, 0.8, 0.9 }
 
     private let open_river = (w: world*) ->
         let pl = lore.places[w.place]
@@ -873,7 +873,7 @@ module game =
         | _ -> w.tongues = w.tongues + n
         mend_if_spare(w)
 
-    let trade_names = (const str)[] { len = 6, "oxen", "pounds of food", "sets of clothing", "bullets",
+    let const trade_names = (const str)[] { len = 6, "oxen", "pounds of food", "sets of clothing", "bullets",
                                        "wagon wheels", "wagon axles" }
 
     private let have_trade = (w: const world*, item: i32) ->

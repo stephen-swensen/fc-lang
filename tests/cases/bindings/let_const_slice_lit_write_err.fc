@@ -1,0 +1,6 @@
+// A `let const` is read-only all the way down: the elements of the slice it
+// holds included.
+let main = (args: str[]) ->
+    let const xs = i32[] { 1, 2, 3 }
+    xs[0] = 9
+    xs[0]

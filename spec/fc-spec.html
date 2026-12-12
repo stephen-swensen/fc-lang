@@ -1099,23 +1099,30 @@ Overflow detection is **deterministic**, independent of optimization level — F
 
 ## let and let mut
 
-| Keyword | Terminology | Reassignable | Addressable | Contents assignable | Capturable in closure |
-|---------|-------------|---------|-------------|---------------------|-----------------------|
-| let | let binding | no | read-only (`&x` → `const T*`) | yes | yes — captured by copy |
-| let mut | mutable let binding | yes | yes (`&x` → `T*`) | yes | no |
+| Keyword | Terminology | Its value | What a reference in it points at | Its address (`&x`, `&x.f`) | In a closure |
+|---------|-------------|-----------|----------------------------------|----------------------------|--------------|
+| let | let binding | read-only: no reassignment, no field or element write | as the reference's type says | `const T*` | read-only, as outside |
+| let mut | mutable let binding | writable | as the reference's type says | `T*` | shared: the closure uses the variable itself |
+| let const | constant let binding | read-only | read-only | `const T*` | read-only, as outside |
 
-The **Contents assignable** column reads `yes` for a local or file-level binding. At *module* scope it reads `no` for `let`: a module-level non-function `let` is a module constant and its contents are frozen (§Module constants are read-only). `let mut` is unchanged at every scope.
+**`let` makes the bytes stored in the variable read-only; `let mut` makes them writable.** The bytes stored in the variable are its whole value: every field of a struct, every element of a tuple or an inline (fixed) array, at any depth (§What a `let` freezes). **The keyword stops at a reference:** what a pointer or slice the variable holds refers to is not stored in the variable, and whether it can be written follows the reference's own type — `T*` and `T[]` are writable through, `const T*` and `const T[]` are not — whatever keyword bound the variable. A slice literal is a reference like any other: `let xs = i32[] { 1, 2, 3 }` holds an `i32[]`, a slice the `let` freezes, over three elements that are writable through it.
 
-A function follows the same table, with one difference in the **Addressable** column: `&f` on a function names its code, as a C function pointer, not the binding's storage, so it is valid on a `let` bound to a static function and an error on a `let mut` (§Address-of, §Static functions).
+**`let const` is read-only all the way down.** It freezes the variable's bytes as `let` does and does not stop at a reference: its type is the initializer's with the reference made read-only, so `let const xs = i32[] { 1, 2, 3 }` holds a `const i32[]`, and every reference read out of it, at any depth, is read-only too (§`let const`).
+
+The rule is the same for every binding. `let` and `let mut` bind a local, a parameter (§Parameters are let bindings), a `for` loop's variables, a pattern binding, a file-level binding, and a module-level one, where a `let` is a module constant (§Module constants are read-only); `let const` binds a local, a file-level binding, a module-level one, and the names a destructuring `let` takes. Everything else in the table follows from it: the address of a `let`, or of anything stored in one, is read-only, because `&` grants what the path grants (§Address-of); and a closure sees the variables around it themselves, so a `let` or `let const` is read-only inside it and a `let mut` is shared with it (§Closures & Capture).
+
+A function follows the same table, with one difference in the address column: `&f` on a function names its code, as a C function pointer, not the binding's storage, so it is valid on a `let` bound to a static function and an error on a `let mut` (§Address-of, §Static functions).
 
 All bindings must be initialized at declaration. Types are always inferred — there are no explicit type annotations on bindings.
 
 ```fc
 let x = 42
 let mut y = 42
+let const t = i32[] { 1, 2 }
 
 y = y + 1           // ok — reassigning a mutable let binding
 x = x + 1           // compile error — x is a let binding, cannot be reassigned
+t[0] = 3            // compile error — t is read-only all the way down
 ```
 
 Assigning a binding to itself — `x = x` — is a compile error, since it is always a no-op. This is detected for a **bare-identifier** target only; an assignment through a field or index (`p.x = p.x`, `buf[i] = buf[i]`) is not flagged, because the target path may involve a side-effecting subexpression and is not necessarily a no-op.
@@ -1145,56 +1152,98 @@ let r = let x = 7 in use(x); x * 2     // x scopes over both; value is x * 2
 
 The binding is still scoped to the `in` body and does not leak past the boundary. Both spellings — the offside bare `let` and the explicit `in` — are fully interchangeable; `in` is *required* only in expression position (no following block to serve as the body). Destructuring works in either form: `let { a, b } = pair in a + b`.
 
-### Binding reassignment vs. content mutation
+### What a `let` freezes
 
-`let` vs `let mut` controls only whether the **binding itself** can be reassigned — whether you can make it refer to a new value entirely. It says nothing about whether the *contents* of the bound value can be mutated.
-
-Struct field assignment and slice element assignment are valid on both `let` and `let mut` bindings, because they mutate the contents of the value, not the binding:
+A `let` freezes the variable's own bytes, so it rejects every write that lands in them — a reassignment, a field write, an element write — at any depth. `let mut` allows them all:
 
 ```fc
 let p = point { x = 1.0, y = 2.0 }
-p.x = 3.0               // ok — mutating a field, not reassigning p
-
-let buf = i32[] { 0, 1, 2, 3 }
-buf[2] = 99             // ok — mutating an element, not reassigning buf
+p.x = 3.0               // compile error: p is a let, its fields too
 
 let mut q = point { x = 1.0, y = 2.0 }
-q = point { x = 5.0, y = 6.0 }   // ok — reassigning q to a new value
+q.x = 3.0               // ok
+q = point { x = 5.0, y = 6.0 }   // ok
+
+let t = { 1, 2 }
+t[0] = 9                // compile error: a tuple's elements are stored in it
+
+let h = default(samples)        // samples has a field v: i32[4]
+h.v[2] = 7              // compile error: an inline array's elements are stored in it
 ```
 
-This is consistent with the pointer rule — writing through a `let` binding pointer (`*px = 99`) is valid because you are not changing the pointer, you are changing what it points to.
-
-**Module scope is where this stops.** A non-function `let` declared in a module body is a **module constant**, and its contents are frozen — see §Module constants are read-only. Locals and file-level top-level bindings are unaffected: `let p = point { … }` followed by `p.x = 3` stays legal in both.
-
-#### One rule, three knobs
-
-A binding appears to have three separate mutability properties — reassignability, addressability, and content mutability (the table at §let and let mut). They are assigned by one rule: **the keyword governs the *binding*; the contents of the bound value are always assignable.** The two derived columns follow from reassignability:
-
-- **Addressability is universal; the pointer's const-ness tracks reassignability.** A pointer to a binding can reassign it by another name — `*pp = v` writes the whole value, which is exactly what `let` forbids. So `&p` on a `let` yields a read-only `const T*` that forecloses that write (not a compile error, and not a door reopened); `&p` on a `let mut` yields a writable `T*`. Either binding is addressable — only `let mut` gives a pointer you can write the binding through (§Address-of).
-- **Capturability is its complement.** Capture is by copy, and a copy of a binding that can still be reassigned would silently go stale. A `let` can never be reassigned, so its captured copy stays honest; a `let mut` cannot be captured — capture a pointer to it instead (§Closures & Capture).
-
-The pairing this produces is worth stating head-on: **you can write a field of `p` freely, but a pointer to `p` itself is read-only.**
+**A reference the variable holds is not part of it.** A pointer or slice stored in a `let` cannot be changed to point elsewhere, but what it points at is not the variable's storage, so writing there follows the reference's own type:
 
 ```fc
-let p = point { x = 1.0, y = 2.0 }
-p.x = 3.0      // ok — mutates the value (a field write, not a reassignment)
-let pp = &p    // ok — const point*; a write *pp = v (reassigning p) won't compile
+let mut target = point { x = 1.0, y = 2.0 }
+let pt = &target        // pt is a let holding a point*
+pt.x = 3.0              // ok: writes target, through a writable pointer
+
+let heap = alloc(i32[] { len = 4 })!
+heap[0] = 7             // ok: the elements are on the heap, not in heap
+
+let view = (const i32[]) heap
+view[0] = 7             // compile error: the slice's own type is read-only
 ```
 
-This is not a contradiction: `p.x = v` operates on the *value* (always allowed), while `&p` and `p = v` operate on the *binding* — and `&p` grants only what the binding permits, which for a `let` is reading, not reassigning. The split mirrors F#'s: `let` vs `let mutable` divides reassignment the same way, and mutable locals likewise cannot be captured by closures (F# directs you to a heap `ref` cell where FC directs you to capturing a pointer); and a record field declared `mutable` is assignable through an immutable binding — `let p = {...}` then `p.X <- 10` — exactly as every FC field is.
+The same holds for a reference stored in a field of a `let` (`let h = holder { at = &target }` then `h.at.x = 3.0`), and it is what keeps memory-mapped I/O expressible from a binding that is itself constant (§Module constants are read-only).
 
-Where FC departs from the ML school is only the default: OCaml and F# freeze record fields unless a field opts in with `mutable`, while FC follows C — every field of every struct is assignable, with no per-field opt-out. The `const` qualifier (below) recovers content-immutability at the pointer/slice boundary: `const T*` / `const T[]` are read-only *views* through which no write compiles, deeply (§Deep const). A view is a property of an access path, not of the data, and for locals, fields, and file-level bindings that is all FC offers — deliberately, not by oversight: systems code initializes, patches, and reuses structures in place, and where a read-only guarantee matters it is at a boundary — an API handing out access to data it owns — which is exactly where a `const` view sits.
+**A slice literal is a reference too.** `let xs = i32[] { 1, 2, 3 }` builds three elements and binds a slice of them. The slice is stored in the variable; the elements are not, and `xs` has the type the literal's head spells, `i32[]`. So the `let` keeps `xs` pointing at those three elements, and they are writable through it:
 
-**Module constants are the one exception, and it is a fact about storage rather than a discipline imposed on users.** At module scope a `let` is not a binding over a value you own and evolve — it *is* the object: singular, program-lifetime, with no shadowing or scoping available to evolve it, and an initializer already required to be a constant expression. There is nothing to evolve, so its contents are frozen and it can be placed in read-only memory (§Module constants are read-only). A writable global says `let mut`.
+```fc
+let buf = u8[] { len = 64 }         // u8[]: the slice is fixed, the bytes are not
+buf[0] = 7u8                        // ok
+buf = u8[] { len = 8 }              // compile error: buf is a let
+
+let const primes = i32[] { 2, 3, 5 }   // const i32[]: a read-only table
+primes[0] = 1                          // compile error: primes is a let const
+```
+
+**A copy is a new variable.** A parameter, a `for` loop's variables and a pattern binding are copies of a value someone else holds, and each is a `let`: changing the copy would change nothing anyone else sees, so it is rejected, and the diagnostic says where the original is. To work on a copy, shadow it: `let mut p = p` (§Shadowing).
+
+#### One rule
+
+A binding has three properties that look separate — whether it can be reassigned, whether its contents can be written, and what its address and a closure can do — and they are set by one rule: **the keyword decides whether the variable's own bytes can change.** Reassignment and content writes are the same thing at different sizes, a write to some of the variable's bytes. The other two follow:
+
+- **`&` grants what the path grants.** A pointer to a `let`, or to a field or element stored in one, could write those bytes by another name, so it is a read-only `const T*`; the address of anything in a `let mut` is a writable `T*` (§Address-of).
+- **A closure sees the variable itself.** A `let` cannot change, so a closure that reads it sees the same value whenever it runs; a `let mut` is shared, so the closure reads its current value and its writes are seen outside (§Closures & Capture).
+
+Where the variable's bytes end, the keyword's reach ends too. Writability past a pointer or slice is the business of that reference's type and the `const` qualifier (§The const qualifier) — a separate question answered at the reference, since the memory behind it may be shared with other holders the binding knows nothing about.
+
+This is the split C, Rust, Zig and Swift share for a value they hold directly. A C `const struct point p` rejects `p.x = 3`, while a `struct node *const n` still writes `n->next->data`; Rust's `let` and `let mut` freeze a whole owned value including its fields, while writing through a `&mut T` the value holds is governed by the reference; Zig's `const` and `var` and Swift's `let` and `var` divide the same way between a struct's own fields and what a pointer or class reference reaches. FC uses the binding keyword for the first half and the reference's type for the second, with the same answer at every scope. `let const` is the one keyword that reaches past a reference, and it says so where it does.
+
+### `let const`
+
+`let const` is a `let` that is read-only all the way down: nothing reached through the variable can be written through it. Its type is the initializer's with the reference made read-only — a `T*` becomes a `const T*`, a `T[]` a `const T[]` — and a reference read out of it at any depth is read-only too, through struct fields, tuple and array elements, options and union payloads (§Deep const). It is a `let` in every other way: its own bytes are read-only, `&` of it is a `const T*`, and a closure sees it as a read-only copy.
+
+```fc
+let mut v = 1
+let const p = &v                 // const i32*
+*p = 2                           // compile error: p is a let const
+v = 2                            // ok: v is a let mut; p only cannot write it
+
+let const h = holder { xs = i32[] { 1, 2 }, at = &v }
+h.xs[0] = 9                      // compile error: what h holds is read-only
+let n = h.xs[1]                  // ok: reading is unchanged
+```
+
+The read-only type is the value's, so it travels with every copy: `let mut ys = xs` of a `let const` slice is a variable that can be pointed elsewhere, but its view of those elements is still a `const i32[]`. A value that cannot take a read-only type — a struct, tuple or union holding a writable reference — cannot be copied out of a `let const` at all, since the copy would hand that reference out writable; read the member in place instead (§Deep const). In a destructuring `let const`, each name takes its piece read-only the same way.
+
+`let const` is a declaration form, used where a `let` declares a name: a local, a file-level binding, a module-level one, and a destructuring `let`. At module scope it is how a table is placed in read-only memory (§Module constants are read-only). Parameters, `for` variables and match bindings have no `let const` form; a parameter that should only read through a reference says so in its type (`xs: const i32[]`).
+
+In a generic function, `let const` makes read-only what its type shows: a `let const` of a slice of `'a` holds a `const 'a[]`. A value of a bare type variable `'a` has nothing the function could write through — generic code cannot index, dereference or take a field of an `'a` — so it goes back to the caller with the access the caller gave it (§Generics).
+
+D is the precedent: its `const` and `immutable`, used as a declaration's storage class (`immutable table = [1, 2, 3];`), infer the type and make everything reached through the name read-only. Nim (`var`, `let`, `const`) and Kotlin (`var`, `val`, `const val`) also have three binding forms, though their third is a compile-time constant rather than a freeze that reaches through references.
 
 ### The const qualifier
 
-`let` vs `let mut` controls whether a *binding* can be reassigned. The `const` qualifier controls whether data can be *written through* a pointer or slice. These are orthogonal:
+`let` vs `let mut` controls whether the variable's own bytes can change. The `const` qualifier controls whether data can be *written through* a pointer or slice. For a variable holding a reference the two are orthogonal, and `let const` is the binding that sets both:
 
 | | `let` binding | `let mut` binding |
 |--|--|--|
 | Non-const pointer/slice | Can't reassign binding, can write through pointer | Can reassign and write through pointer |
 | Const pointer/slice | Can't reassign binding, can't write through pointer | Can reassign binding, can't write through pointer |
+
+A `let const` binding is a `let` whose reference is always the const one: it can't be reassigned or written through.
 
 `const` is a prefix on pointer, slice, and `any*` types:
 
@@ -1206,7 +1255,7 @@ const cstr       // read-only C string (alias for const u8*)
 const any*       // read-only opaque pointer (maps to const void* in C)
 ```
 
-`const` is not valid on bare value types — `const i32` is a compile error. A value binding needs no qualifier to prevent reassignment (that is `let`), and a *local* has no frozen-contents form (§One rule, three knobs) — a read-only view of a value is expressed at the pointer/slice boundary. A module constant is frozen without a qualifier, by virtue of where it is declared (§Module constants are read-only); there is no `const` keyword to write on a binding.
+`const` is not valid on bare value types — `const i32` is a compile error. A value binding needs no qualifier: `let` already makes its value read-only, fields and elements included (§What a `let` freezes). On a binding, `let const` applies the qualifier to every reference the value holds (§`let const`); in a type, `const` qualifies the memory one reference reaches.
 
 #### Const sources
 
@@ -1215,8 +1264,8 @@ Const enters the type system at five sites and propagates from there through inf
 - **String and cstring literals**: `"hello"` has type `const str`, `c"hello"` has type `const cstr`. The data lives in static read-only memory.
 - **Function parameter annotations**: `let f = (s: const str) -> ...` declares that `f` will not modify `s`.
 - **Struct field declarations**: `struct config = name: const str` declares a read-only field.
-- **Address-of an immutable binding**: `&p` where `p` is a `let` binding (including a parameter or an immutable global) has type `const T*`. Reassignment through the pointer is the write `let` forecloses, so the address is read-only (§Address-of).
-- **Reads out of a module constant**: a pointer or slice read from a module constant's own storage — at any depth — is `const`-qualified, so the freeze cannot escape as a writable view (§Module constants are read-only).
+- **Address-of a `let`'s storage**: `&p`, `&p.x`, `&p.cells[i]` and `&t[0]`, where `p` or `t` is a `let` binding (a local, a parameter, a loop or pattern variable, a global), have type `const T*`, and an inline array of a `let` is viewed as a `const T[]`. A write through the address would change the `let`'s bytes, so it is read-only (§Address-of).
+- **A `let const` binding**: `let const xs = i32[] { 1, 2 }` has type `const i32[]`, and a pointer or slice read out of a `let const` — at any depth — is `const`-qualified, so the freeze cannot escape as a writable view (§`let const`).
 
 Since FC has no type annotations on `let` bindings, local variable types are always inferred from the right-hand side. A binding inherits whatever constness the expression produces.
 
@@ -1273,7 +1322,7 @@ Deep const chains naturally: `const_ptr.a.b.c.d.e` — every pointer dereference
 
 `.ptr` on a const slice gives a const pointer: if `s` is `const i32[]`, then `s.ptr` is `const i32*`. Loading a reference *out of* a read-only slice is const too — by indexing or as a `for` loop's element — so an element cannot be laundered into a writable view: over `s: const str[]`, both `s[0]` and the `w` of `for w in s` are `const str`. A dereference obeys the same rule: `*p` where `p` is `const str*` is a `const str`, and where `p` is `const i32*` it is an ordinary `i32`, since a value pointee needs no type change to be unwritable.
 
-The same chain runs from a module constant, which is a read-only **root** rather than a read-only view: `cfg.a.b.c` and `cfg.rows[i].data` are frozen at every depth, and any pointer or slice they yield is const. The chain stops where the path leaves the constant's own storage — at a dereference of an address the constant holds (§Module constants are read-only).
+The same chain runs from a `let const`, which is a read-only **root** rather than a read-only view: `cfg.a.b.c` and `cfg.rows[i].data` are frozen at every depth, and any pointer or slice they yield is const. Past a dereference the chain goes on through the pointer it read, which was const already (§`let const`).
 
 ##### Const on the container, const on the element
 
@@ -1301,10 +1350,10 @@ Adding const to the container is what permits dropping it from the element: the 
 
 ##### Copying out of read-only storage
 
-*Read-only storage* is memory reached through a read-only view — an element of a `const T[]`, the pointee of a `const T*`, a field of either — or emitted for a frozen module constant. Two rules keep it read-only however it is read:
+*Read-only storage* is memory reached through a read-only view — an element of a `const T[]`, the pointee of a `const T*`, a field of either — or through a `let const`. Two rules keep it read-only however it is read:
 
 - **A reference read out of it is read-only**, whatever the route: a field, a tuple element, an index, a dereference, an unwrap (`x!`, `x?`), a pattern binding, a `for` element. A reference wrapped in an option or result reads with the reference read-only (`n.next` above is `const node*?`).
-- **A value holding a writable reference cannot be copied out of it.** A struct, tuple, union, option or result with a writable pointer or slice anywhere in its own bytes has no read-only form a copy could take, so binding, passing, returning or storing such a value straight out of read-only storage is a compile error. A copy of a frozen module constant would otherwise hand out a writable view of memory that is read-only at run time.
+- **A value holding a writable reference cannot be copied out of it.** A struct, tuple, union, option or result with a writable pointer or slice anywhere in its own bytes has no read-only form a copy could take, so binding, passing, returning or storing such a value straight out of read-only storage is a compile error. A copy out of a module `let const` would otherwise hand out a writable view of memory that is read-only at run time.
 
 ```fc
 struct holder =
@@ -1374,31 +1423,26 @@ At the top level of a file, `let`, `let mut`, `struct`, `union`, `enum`, `module
 
 #### Module constants are read-only
 
-Because a module-level non-function `let` is initialized from a constant expression, it is a single object the compiler lays out once, initializes once, and never writes. FC treats it accordingly: it is a **module constant**, and its contents are frozen everywhere, not just where it is declared.
+Because a module-level non-function `let` is initialized from a constant expression, it is a single object the compiler lays out once and initializes once. FC treats it accordingly: it is a **module constant**, and it follows the binding rules as every binding does. A `let`'s own bytes are read-only everywhere it is named (§What a `let` freezes), and the constant itself is placed in read-only memory. A `let const` is read-only all the way down (§`let const`), and everything its initializer builds is placed in read-only memory with it. A `let mut` is the writable global.
 
 ```fc
 module cfg =
     let origin = point { x = 1, y = 2 }
-    let steps  = i32[] { 1, 2, 4, 8 }
+    let const steps = i32[] { 1, 2, 4, 8 }
+    let scratch = u8[] { len = 64 }
     let mut hits = 0                  // the writable global
 
 cfg.origin.x = 30       // compile error — cannot write to module constant 'origin'
-cfg.steps[0] = 99       // compile error — element of a module constant
 cfg.origin = other      // compile error — reassignment through the qualified name
+cfg.steps[0] = 99       // compile error — steps is a let const
+cfg.scratch[0] = 7u8    // ok — the bytes behind a let's slice are writable
+cfg.scratch = other     // compile error — the slice itself is the constant
 cfg.hits = 1            // ok — let mut is the writable global
 ```
 
-Two guarantees follow, and they do not reach equally far.
+**A lookup table is a `let const`.** Its bytes, at every depth, are placed in read-only memory; on targets where read-only data is genuinely read-only (ROM, `.rodata`), this is what makes a table cost no RAM. A reference read out of it is `const`-qualified — `cfg.steps` has type `const i32[]` — so it cannot be handed to a function that could write it. Since a plain `T[]` coerces to `const T[]`, marking such a parameter `const` accepts both and breaks no existing caller. Value reads need no qualification: a copy of a constant is an ordinary value the recipient owns.
 
-**Its own storage is read-only — always, for every module constant.** Reassigning it, and writing any field of it at any depth, are compile errors wherever they appear. This holds unconditionally: no analysis decides it, and there is no module constant it does not cover.
-
-**Its contents are frozen, and it is placed in read-only memory, when every byte it occupies is storage the compiler emitted** — no pointer value and no raw-address slice anywhere in its initializer. That is the case the placement matters for: a lookup table's bytes, which would otherwise occupy writable memory for the life of the program. On targets where read-only data is genuinely read-only (ROM, `.rodata`), this is what makes a table cost no RAM.
-
-For such a constant the freeze is **deep**: it follows every field, element, and subslice of its storage, whatever the nesting, and it travels with the value. A reference read out of it is `const`-qualified — `cfg.steps` has type `const i32[]` — so it cannot be handed to a function that could write it. Since a plain `T[]` coerces to `const T[]`, marking such a parameter `const` accepts both and breaks no existing caller. Value reads need no qualification: a copy of a constant is an ordinary value the recipient owns.
-
-The second condition is judged **per declaration**, not per field. A constant that mixes a lifted table with a raw address keeps its own storage read-only, but its table stays writable and in writable memory — a conservative whole-declaration answer, preferred to a partial one that would have to prove which subobject a given access path reaches. Splitting the two apart into separate constants recovers the placement for the table.
-
-The freeze **stops at an address the constant merely holds**. A pointer value, and a slice built over a raw address, name memory the program supplied rather than storage the compiler emitted, so writes through them stay legal — which is what keeps memory-mapped I/O expressible:
+**A plain `let` stops at a reference**, at module scope as everywhere. A slice literal it holds is a static buffer, writable through the slice and placed in writable memory. A pointer value or a slice built over a raw address is the same: what it points at is the program's memory, written as the reference's type allows. This is what keeps memory-mapped I/O expressible:
 
 ```fc
 module hw =
@@ -1410,7 +1454,9 @@ hw.vram[1] = 9u8        // ok — a slice over an address hw does not own
 hw.vga = other_ptr      // compile error — the pointer itself is the constant
 ```
 
-Neither the freeze nor the placement changes constant evaluation: a module constant still folds in a fixed-array size slot (`u8[cfg.words]`), in `static_assert`, and in another constant's initializer.
+**A constant that names another holds the same reference.** `let alias = steps`, or a struct literal with a field `xs = steps`, copies the slice, not the elements it points at, as a copy of any `let` does: both name the same table. A write through one plain-`let` table is seen through every constant that names it, and a `let const` table stays read-only however it is reached.
+
+None of this changes constant evaluation: a module constant still folds in a fixed-array size slot (`u8[cfg.words]`), in `static_assert`, and in another constant's initializer.
 
 **Compile-time evaluation.** Fixed-width integer and `bool` constant subexpressions are *evaluated* by the compiler and replaced with a single literal. This covers integer `+ - * / % << >> & | ^` and unary `- ~`, comparisons, the logical operators (`&& || !`), and `int`→`int` casts. Evaluation follows FC's runtime semantics exactly — 2's-complement wraparound and shift-amount masking — so the folded literal equals what the same expression would compute at runtime. Because the work happens in the compiler, integer **division and modulo are allowed** in const-exprs (they fold to a literal rather than emitting a runtime by-zero check), and **division or modulo by zero in a constant expression is a compile-time error** rather than a runtime abort. `isize`/`usize` and floating-point subexpressions are deliberately *not* evaluated by the compiler: their widths/rounding are target-defined, so the values are left for the C compiler to fold (this keeps constants correct under cross-compilation). One consequence is that `isize`/`usize` division and modulo remain disallowed in a module-member initializer — they need a runtime context — while their `+`, `-`, `*`, shift, and bitwise forms are fine. Static type properties follow the same split: a fixed-width integer `.min`, `.max`, or `.bits` is folded to its literal value (so it can take part in const division/modulo and comparisons, e.g. `i32.min / 2`), while float properties and the target-defined `isize`/`usize` `.min`/`.max`/`.bits` are emitted as their C macro and left to the C compiler.
 
@@ -2364,7 +2410,15 @@ for i in 0..readings.len do
 
 #### Closures in `for` bodies
 
-Closures created inside a `for` body may capture loop bindings. Since each binding is a fresh `let` per iteration and capture is by copy, each closure receives its own independent copy — there is no aliasing between iterations.
+A closure made in a loop body may use the loop's variables and the body's own, and sees the values of the iteration that made it. Like everything a loop body makes on the stack, its context is made in storage the next iteration reuses, so the closure is valid until its iteration ends: it can be called and passed within the iteration, or leave the loop as a `break` value, but keeping it past the iteration is a compile error (§Stack frames and lifetime). To keep one closure per iteration, copy each to the heap:
+
+```fc
+let mut fs = (() -> i32)[] { len = 3 }
+for i in 0..3 do
+    let k = (i32) i * 10
+    fs[i] = () -> k                // compile error: the context is reused next iteration
+    fs[i] = alloc(() -> k)!        // ok: each heap copy has its own context
+```
 
 ### Inline bodies
 
@@ -2587,7 +2641,7 @@ let hypotenuse = (a: f64, b: f64) ->
 
 ### Parameters are let bindings
 
-Function parameters are let bindings — immutable within the function body. Like any `let`, a parameter is addressable read-only: `&p` yields a `const T*` (useful for passing to a `const`-pointer C function without a spurious mutable copy). If you need a mutable local copy of a parameter, shadow it with a mutable let binding:
+Function parameters are let bindings — read-only within the function body, fields and elements included (§What a `let` freezes). A parameter holds a copy of the argument, so a write to it would change nothing the caller sees; what a pointer or slice parameter refers to is the caller's memory, written as the reference's type allows (`(xs: i32[]) -> xs[0] = 1` changes the caller's element). Like any `let`, a parameter is addressable read-only: `&p` yields a `const T*` (useful for passing to a `const`-pointer C function without a spurious mutable copy). If you need a mutable local copy of a parameter, shadow it with a mutable let binding:
 
 ```fc
 let factorial = (n: i32) ->
@@ -2676,69 +2730,72 @@ let f = () ->
 
 A pointer to a local binding is valid for the entire function call. It must not escape the function — storing it in a heap-allocated struct, returning it, or passing it to something that outlives the call will result in a dangling pointer. Use heap allocation for data that must outlive a function call.
 
-The compiler performs **escape analysis** on pointer and slice expressions, tracking whether they refer to stack, heap, or static memory. Returning a stack-derived pointer from a function, freeing a stack pointer, and storing a stack pointer in heap or static memory (including through an assignment such as `h.field = &x`) are all compile errors. See §Stack Allocation for details.
+**A loop body's storage lasts one iteration.** What a loop body makes on the stack — a variable declared in the body whose address is taken, the elements of a slice literal, an interpolated string or bounded C-string copy, a capturing closure's context — is made in storage that every iteration reuses, as C reuses a block's storage. A pointer, slice or closure made from it is valid until the iteration that made it ends: it can be used and passed within the iteration, stored in variables declared in the same loop body (at any depth), and leave the loop as a `break` value, but storing it in a variable declared outside the loop body is a compile error, since the next iteration would overwrite what it refers to. Copy it to the heap with `alloc` to keep it.
+
+```fc
+let mut rows = (i32[])[] { len = 3 }
+for i in 0..3 do
+    let row = i32[] { (i32) i, (i32) i * 2 }
+    total = total + sum(row)       // ok: used within the iteration
+    rows[i] = row                  // compile error: cannot keep i32[] past the loop iteration that made it
+    rows[i] = alloc(row)!          // ok: a heap copy
+```
+
+The compiler performs **escape analysis** on pointer and slice expressions, tracking whether they refer to stack, heap, or static memory. Returning a stack-derived pointer from a function, freeing a stack pointer, storing a stack pointer in heap or static memory (including through an assignment such as `h.field = &x`), and keeping a loop body's storage past its iteration are all compile errors. See §Stack Allocation for details.
 
 ---
 
 ## Closures & Capture
 
-Lambdas may capture immutable `let` bindings from the enclosing *local* scope by copy. `let mut` bindings cannot be captured.
+A lambda may use the local variables of the functions around it. **A closure sees those variables themselves**, under the rule they have outside it:
 
-**What a capture copies.** The copy is taken **when the closure is created**, and each call works on a fresh copy of it. A captured name therefore behaves as if the body began with `let <name> = <the value copied at creation>` — an ordinary immutable binding, one per call, under the ordinary rules (§One rule, three knobs): its *contents* are assignable, the binding itself is not, and a mutation is visible for the rest of that call and through whatever the body returns, but it never reaches the enclosing binding and never carries into the next call. This is precisely how a by-value parameter behaves — a captured `point` and a `(p: point)` parameter differ in nothing but where the value came from:
+- **A `let` is read-only**, inside the closure as outside it, its fields and elements included (§What a `let` freezes). It can never change, so the closure keeps a copy of it, which no program can tell apart from the variable. A `let const` is the same, and the copy is read-only all the way down, as the variable is.
+- **A `let mut` is shared.** The closure uses the variable itself: each call reads its current value, and its writes are seen by the enclosing function and by every other closure that uses it.
 
 ```fc
-let shift = (p: point) ->
-    p.x = p.x + 10       // mutates this call's copy
-    p                      // and returns it
-
-let base = point { x = 1, y = 2 }
-let shifted = () ->
-    base.x = base.x + 10   // the captured copy — same story
-    base
-
-let a = shifted()         // a.x == 11
-let b = shifted()         // b.x == 11 — a fresh copy each call, not 21
-// base.x is still 1
+let demo = () ->
+    let threshold = 10
+    let above = (x: i32) -> x > threshold      // reads threshold
+    let mut count = 0
+    let tally = (x: i32) -> if above(x) then count = count + 1
+    tally(20)
+    tally(30)
+    count                                        // 2: tally changed demo's count
 ```
 
-Taking the address of a captured value's field is the same as taking a parameter's: `&base.x` refers to that call's copy and does not outlive the call (returning it is rejected by escape analysis — §Stack Allocation).
+Because the variable is shared rather than snapshotted, its value is whatever was last written, by anyone:
 
-The copy is **one level deep**, so whatever the captured value *refers to* is shared rather than snapshotted. Writing through a captured pointer, or into the backing of a captured slice, mutates the storage everyone else sees — those writes persist across calls and are visible outside the closure. The distinction cuts both ways: a change made to the captured *value* after the closure was created is not seen by it (the snapshot was already taken), while a change made through a reference it holds is.
+```fc
+let mut base = point { x = 1, y = 2 }
+let shift = () ->
+    base.x = base.x + 10
+    base
+let a = shift()           // a.x == 11
+let b = shift()           // b.x == 21: the same variable, changed again
+base.x = 0
+let c = shift()           // c.x == 10: the closure sees the change made outside it
+```
+
+Taking an address inside a closure follows the same rule: `&base.x` on a captured `let mut` is the address of the enclosing function's variable, and `&threshold` on a captured `let` is a read-only `const i32*`.
+
+A pointer or slice a captured variable holds reaches what it reaches outside: writing through a captured pointer, or into the elements of a captured slice, changes the memory everyone else sees, as the reference's own type allows.
 
 ```fc
 let buf = i32[] { 1, 2 }
 let bump = () ->
-    buf[0] = buf[0] + 1    // the fat pointer is copied; the backing array is not
+    buf[0] = buf[0] + 1    // the slice is copied; the elements are not
 bump()
 bump()
 // buf[0] is now 3
 ```
 
+**Lifetime.** A closure that uses a local variable can be called, and passed to functions, while the function that made it is running; it cannot be returned, or stored where it would outlive that call, and a closure made in a loop body lasts only for its iteration (§Stack frames and lifetime). `alloc` copies a closure's context to the heap so the closure can outlive its creator (§Heap closures). A `let mut` lives in its function's frame, so a closure that uses one cannot be promoted: to keep a heap closure over the variable's current value, bind it with `let` first (`let n_now = n`) and use that.
+
 **Top-level bindings are not captures.** When a lambda references a top-level `let` or `let mut` binding, it accesses the global directly — no copy is made and no capture occurs. This means the function sees mutations to the global, and the function is *not* a closure for C interop purposes (it can be passed to `extern` function pointer parameters). Only references that cross a local lambda boundary produce captures.
 
 **A self-recursive call is not a capture.** When a `let`-bound lambda calls itself by name, that name is treated as a local of the function's own body, not a captured value, so self-recursion adds nothing to the closure's context. A self-recursive lambda that captures *other* local bindings is still a capturing closure subject to the usual lifetime rules (it cannot be returned or stored beyond its creator's frame unless promoted with `alloc` — see §Heap closures; recursive calls thread the promoted context). If a *nested* lambda refers to an enclosing self-recursive function, that reference is an ordinary capture of the enclosing function's value.
 
-```fc
-let demo = () ->
-    let threshold = 10
-    let above = (x: i32) -> x > threshold    // captures threshold by copy (threshold is local)
-    let mut counter = 0
-    let f = () -> counter + 1                  // compile error — cannot capture mutable let binding
-    above(20)
-```
-
-Capture only happens across a *local* lambda boundary, as above. In contrast, a top-level mutable binding can be freely referenced — it is a global access, not a capture:
-
-```fc
-let mut total = 0
-let add = (n: i32) ->                    // not a closure — total is a global, not a capture
-    total = total + n
-    total
-```
-
-Capturing a pointer value (a `let` binding that holds a pointer) is allowed. The programmer is responsible for ensuring the pointed-to memory remains live for the lifetime of the closure. A `const T*` obtained from `&<a let binding>` is an ordinary pointer value, so it composes the same way — a closure may capture it by copy, giving read-only access to the pointee (again, the programmer owns the lifetime).
-
-If you want to mutate a mutable let binding from another function, there are two approaches. The first passes a pointer as an explicit parameter — this is a plain function, not a closure:
+A function that changes a caller's variable without being a closure — a top-level function, or a callback handed to C, which must capture nothing — takes the variable's address as a parameter:
 
 ```fc
 let mut x = 3
@@ -2748,20 +2805,6 @@ let modify = (px: i32*) ->
 modify(&x)
 // x is now 4
 ```
-
-The second captures a pointer to the mutable binding, producing a true closure:
-
-```fc
-let mut x = 3
-let px = &x
-let modify = () ->
-    *px = 4
-
-modify()
-// x is now 4
-```
-
-Here `px` is a `let` binding holding an `i32*`, so it is capturable by copy. The copied pointer still points at `x`, and writing through it mutates `x`. The programmer is responsible for ensuring `x` remains live for the lifetime of the closure.
 
 > **Transpilation**
 > All function values in FC use a uniform **fat-pointer representation** — a two-word struct containing a C function pointer and a `void*` context pointer. The general form for a function type `(A) -> R` is:
@@ -2773,25 +2816,28 @@ Here `px` is a `let` binding holding an `i32*`, so it is capturable by copy. The
 > ```
 > Every function value of a given function type has the same size and layout, regardless of what it captures. This uniformity is what makes function values composable — an `arraylist<() -> i32>` works correctly because every element is the same two-word struct.
 >
-> **Capturing lambdas** — the compiler generates a context struct containing copies of the captured values and allocates it on the **stack frame of the function that creates the lambda**. For example, given this FC code:
+> **Capturing lambdas** — the compiler generates a context struct holding a copy of each `let` the lambda uses and the address of each `let mut`, and allocates it on the **stack frame of the function that creates the lambda**. For example, given this FC code:
 > ```fc
 > let threshold = 10
-> let above = (x: i32) -> x > threshold
+> let mut count = 0
+> let tally = (x: i32) -> if x > threshold then count = count + 1
 > ```
-> The compiler emits:
+> The compiler emits (simplified):
 > ```c
-> // context struct — one field per captured value
-> typedef struct { i32_t threshold; } _ctx_above;
+> // context struct: a let's value, a let mut's address
+> typedef struct { i32_t threshold; i32_t* count; } _ctx_tally;
 >
-> // generated function — receives context as void*
-> bool _above_impl(i32_t x, void* _ctx) {
->     return x > ((_ctx_above*)_ctx).threshold;
+> // generated function: receives the context as void*
+> void _tally_impl(i32_t x, void* _ctx) {
+>     _ctx_tally* c = (_ctx_tally*)_ctx;
+>     if (x > c->threshold) *c->count = *c->count + 1;
 > }
 >
 > // in the creating function's body:
-> _ctx_above _above_ctx = { .threshold = threshold };
-> fc_fn_i32_bool above = { .fn_ptr = _above_impl, .ctx = &_above_ctx };
+> _ctx_tally _tally_ctx = { .threshold = threshold, .count = &count };
+> fc_fn_i32_void tally = { .fn_ptr = _tally_impl, .ctx = &_tally_ctx };
 > ```
+> A lambda nested in another copies the enclosing closure's copy of a `let` and its address of a `let mut`, so every closure that uses a `let mut` reaches the one variable.
 >
 > **Non-capturing lambdas** set the context pointer to null. No context struct is generated.
 >
@@ -2802,6 +2848,7 @@ Here `px` is a `let` binding holding an `i32*`, so it is capturable by copy. The
 > - Passing a capturing closure as an argument to a function call: safe — the callee returns before the creator's frame is popped.
 > - Returning a capturing closure from the function that created it: **compile error** — the context pointer would dangle.
 > - Storing a capturing closure into heap memory that outlives the creating function: **compile error** — escape analysis detects the stack-provenance context and rejects it, both for `alloc(struct { f = capturing })` and for `heap_ptr.field = capturing`.
+> - Keeping a capturing closure made in a loop body past its iteration: **compile error** — the context is rebuilt in the same storage by the next iteration.
 > - Non-capturing closures have no lifetime restriction — the null context pointer is always valid.
 >
 > The safe rule: a capturing closure must not outlive the function that created it. To let one escape, promote it with `alloc` (below), or heap-allocate the captured state explicitly and capture the pointer — a `let` binding holding a pointer has no lifetime restriction on the closure itself, only the usual programmer responsibility to keep the pointed-to memory live.
@@ -2810,7 +2857,7 @@ Here `px` is a `let` binding holding an `i32*`, so it is capturable by copy. The
 
 `alloc` of a capturing lambda copies its context to the heap, exactly as `alloc` of a stack string copies its bytes. The result is `F?` where `F` is the lambda's function type — an option like every other heap allocation, `none` on failure. The promoted closure has heap provenance, so every escape restriction lifts: it can be returned, stored in heap structs, and captured by other lambdas. The caller owns the context and releases it with `free(f)`:
 
-The copy is one level deep, so what it captures must itself outlive the frame: promoting a closure that captures stack data — a stack slice, the address of a local, or another capturing closure — is a compile error, the same judgment `alloc(struct { f = ... })` already takes. Capture heap or static values (or a pointer to heap-allocated state) instead.
+The copy is one level deep, so what it captures must itself outlive the frame: promoting a closure that captures stack data — a stack slice, the address of a local, or another capturing closure — is a compile error, the same judgment `alloc(struct { f = ... })` already takes. So is promoting one that uses a `let mut`: the closure uses the variable itself, which stays in the frame. Capture heap or static values (or a pointer to heap-allocated state) instead, or bind a `let mut`'s current value with `let` and use that.
 
 ```fc
 let make_adder = (n: i32) ->
@@ -2835,7 +2882,7 @@ No other operand qualifies: a fat pointer carries no context size, so an arbitra
 
 Semantics of the promoted closure:
 
-- **Capture rules are unchanged.** Captures are still copies of immutable bindings, taken when the closure is created; `let mut` still cannot be captured. `alloc` changes *where the copied context lives*, not what capture means. For shared mutable state, the existing idiom composes: heap-allocate the state, capture the pointer — and now the closure holding that pointer can itself escape.
+- **Capture rules are unchanged.** The context holds copies of the `let` bindings the closure uses, taken when the closure is created; `alloc` changes *where that context lives*, not what capture means. For mutable state the heap closure shares with others, heap-allocate the state and capture the pointer — the closure holding that pointer can escape with it.
 - **Copies share the context.** The value is still the same two-word fat pointer; copying it copies `{ fn_ptr, ctx }`, so all copies alias one heap block. Free it exactly once, through any copy. Function equality (`==`) compares `fn_ptr` and `ctx`, so copies compare equal and separately-promoted closures do not.
 - **`free(f)` frees only the context.** Heap data the captures point at is a separate allocation with its own owner. Freeing a function value whose context is null (a non-capturing function) is a runtime no-op; freeing a *stack* closure is a compile error.
 - **The extern boundary is unchanged.** A heap closure still cannot cross to a C function pointer parameter — that limit is the C ABI's missing context channel, not lifetime.
@@ -3025,7 +3072,7 @@ let raw = bit_cast(u8, pit_command { channel = 0u8, access = 3u8, mode = 2u8 }) 
 
 - **Literal**: `pit_command { mode = 2u8, access = 3u8 }`. An omitted field is zero, as are the bits no field covers. Values are evaluated in written order.
 - **Field read**: `c.mode` is the field's bits as its type; a signed field sign-extends.
-- **Field write**: `c.mode = 3u8` replaces the field's bits and keeps every other bit of the integer, other fields and uncovered bits alike. The usual rules apply: the root binding must be `let mut` (§One rule, three knobs), and a write through a `pit_command*` changes the integer it points to.
+- **Field write**: `c.mode = 3u8` replaces the field's bits and keeps every other bit of the integer, other fields and uncovered bits alike. The usual rules apply: the root binding must be `let mut` (§What a `let` freezes), and a write through a `pit_command*` changes the integer it points to.
 - `default` is zero, `==` compares the integers, and struct patterns and destructuring match on field values (`| { vretrace = true } -> ...`). A bit-layout struct may be a type argument, a field, a slice element and an option or union payload.
 
 **A value that does not fit its field.** A field holds fewer bits than its type, so a store could lose bits. FC never loses them silently:
@@ -3244,11 +3291,11 @@ let t = { &p, 99 }        // type {point*, i32}
 
 t[0].x                   // read a field through a pointer element
 t[0].x = 10              // write through it  → mutates p (the pointee)
-&t[1]                     // address of an element (a content address, so `let` is fine)
+&t[1]                     // address of an element (const on a `let` tuple)
 t[0].pair[1]             // chains left-to-right like any postfix run
 ```
 
-The element here is a pointer, so `.` auto-dereferences it one level — the very same `.` a struct value would use, which is what makes the accessor uniform; if it were an array the next `[…]` would be a runtime, bounds-checked index. In each case `t[N]` participates as a plain field access. Mutating through `t[N]` follows the same rule as a struct field: `let` vs `let mut` governs only whole-tuple **reassignment** (`t = { … }`), never the contents — assigning an element (`t[0] = 7`) and taking its address (`&t[0]`) are both valid on a `let` tuple, exactly as `p.x = 7` and `&p.x` are on a `let` struct (§One rule, three knobs). Nor does it block writing *through* a pointer element, since that mutates the pointee: a `let` tuple holding `&p` can drive `t[0].x = 10`.
+The element here is a pointer, so `.` auto-dereferences it one level — the very same `.` a struct value would use, which is what makes the accessor uniform; if it were an array the next `[…]` would be a runtime, bounds-checked index. In each case `t[N]` participates as a plain field access. Mutating through `t[N]` follows the same rule as a struct field: a tuple's elements are stored in the variable, so assigning one (`t[0] = 7`) needs `let mut`, and `&t[0]` on a `let` tuple is a read-only `const T*`, exactly as `p.x = 7` and `&p.x` are on a `let` struct (§What a `let` freezes). Writing *through* a pointer element is another matter, since that changes the pointee, not the tuple: a `let` tuple holding `&p`, where `p` is a `let mut`, can drive `t[0].x = 10`.
 
 ### Destructuring
 
@@ -3690,7 +3737,7 @@ This is why `any*` is a valid and faithful representation of an opaque C handle:
 
 ### Address-of
 
-`&x` takes the address of a binding. The pointer's const-ness tracks the binding's reassignability: a `let mut` yields a writable `T*`, and a `let` yields a read-only `const T*`. Writing the whole value through the pointer (`*pp = v`) is reassignment by another name — the very thing `let` forbids (§One rule, three knobs) — so `&` on a `let` produces a const pointer that forecloses exactly that write, while still permitting reads.
+`&x` takes the address of a binding, and `&x.f`, `&x.cells[i]` or `&t[0]` the address of something stored in it. **`&` grants what the path grants:** a write through the pointer would change the binding's own bytes, so a path rooted at a `let` yields a read-only `const T*`, and one rooted at a `let mut` a writable `T*` (§What a `let` freezes).
 
 ```fc
 let mut x = 42
@@ -3702,7 +3749,15 @@ let py = &y    // y is a let binding — py inferred as const i32* (read-only)
 // *py = 99    // compile error — cannot write through a const pointer
 ```
 
-This is a rule about the *binding*, not the value: the contents of a `let` value are independently assignable and addressable — `p.x = 10` and `&p.x` (a writable `i32*`) are fine on a `let` struct (as are `b[0] = 10` and `&b[0]` on a `let` slice, and `t[0] = 10` and `&t[0]` on a `let` tuple), because a field or element write is not a reassignment of the binding.
+```fc
+let p = point { x = 1, y = 2 }
+let px2 = &p.x      // const i32*: p's field is p's storage
+let mut q = point { x = 1, y = 2 }
+let qx = &q.x       // i32*
+*qx = 10            // ok: q.x is now 10
+```
+
+The path's grant ends where the binding's storage does. Past a pointer or slice the binding holds, the address has the access that reference gives: with `let pt = &q` (a `let` holding a `point*`), `&pt.x` is a writable `i32*`, and with `let heap = alloc(i32[] { len = 4 })!`, `&heap[0]` is a writable `i32*`. An inline (fixed) array is stored in the binding, so on a `let` it is viewed as a read-only slice: `p.cells` has type `const T[]`.
 
 Two kinds of field have no address of their own type: a field of a bit-layout struct, which is bits of an integer, and a field that lies in a packed struct, unless its type has alignment 1 (§Packed structs). `&` on either is a compile error.
 
@@ -5530,7 +5585,7 @@ A pure-integer program with no string interpolation and no floats gets a 7-heade
 
 ## Memory Management
 
-FC's memory model is manual — no garbage collector, no borrow checker. Memory lives on the stack, on the heap, or in **static storage**, and the programmer is responsible for managing heap allocations explicitly. Static storage is not allocated or freed: it is laid out by the compiler and lives for the whole program. Module constants, their lifted slice-literal backing arrays, and string literals live there, and because none of them can be written they are placed in *read-only* static storage — `.rodata` on a hosted target, ROM on a target that has one (§Module constants are read-only). A `let mut` module-level binding is static storage too, but writable.
+FC's memory model is manual — no garbage collector, no borrow checker. Memory lives on the stack, on the heap, or in **static storage**, and the programmer is responsible for managing heap allocations explicitly. Static storage is not allocated or freed: it is laid out by the compiler and lives for the whole program. Module constants, the slice-literal backing arrays their initializers build, and string literals live there. What cannot be written is placed in *read-only* static storage — `.rodata` on a hosted target, ROM on a target that has one: a module constant's own bytes, everything a `let const` builds, and string literals (§Module constants are read-only). A slice-literal backing that a plain `let` builds, and a `let mut` module-level binding, are static storage too, but writable.
 
 Five built-in compile-time operators handle memory and runtime checking operations that require compiler participation to resolve:
 
@@ -5726,7 +5781,7 @@ The same judgment covers every way `alloc` performs that store implicitly, since
 A container's provenance describes its **backing store**; the provenance of the values it *holds* is tracked separately. A slice literal always lives on the stack, but what it holds may be static, heap, or stack data — and it is that second tag an element load carries:
 
 ```fc
-let bufs = (i32[])[] { len = 2 }    // the container is stack-backed…
+let mut bufs = (i32[])[] { len = 2 }   // the container is stack-backed…
 bufs[0] = alloc(i32[] { len = 4 })! // …but this element is heap
 free(bufs[0])                       // OK — the load carries the element's provenance
 

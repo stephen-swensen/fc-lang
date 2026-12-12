@@ -434,6 +434,21 @@ script("volatile access and inline asm", """\
     val b: u16 = 2
     """)
 
+script("let const is read-only all the way down", """\
+    let const ys = i32[] { 1, 2 }
+    let const { a, b } = { i32[] { 7 }, 8 }
+    a[0] + b + ys[1]
+    """, """\
+    val ys: const i32[] = { 1, 2 }
+    val a: const i32[] = { 7 }
+    val b: i32 = 8
+    val it: i32 = 17
+    """)
+
+script("a let const cannot be written through", "let const ys = i32[] { 1, 2 }\nys[0] = 3\n", """\
+    stdin:2:7: error: cannot write through 'ys': it is declared with 'let const', so what it holds is read-only too; declare it with 'let' to write through it
+    """, status=1)
+
 script("slices and strings", """\
     let xs = i32[] { 4, 5, 6 }
     xs[0] = 9

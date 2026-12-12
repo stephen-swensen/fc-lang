@@ -105,7 +105,7 @@ void parser_collect_generic_names(Token *toks, int count, InternTable *it,
              * generic iff the lambda header (explicit prefix or parameter
              * list) mentions a type variable. */
             int j = i + 1;
-            if (j < count && toks[j].kind == TOK_MUT) j++;
+            if (j < count && (toks[j].kind == TOK_MUT || toks[j].kind == TOK_CONST)) j++;
             if (j + 1 >= count || toks[j].kind != TOK_IDENT ||
                 toks[j + 1].kind != TOK_EQ)
                 break;
@@ -808,15 +808,11 @@ static Type *apply_const(Arena *a, Type *inner, SrcLoc loc) {
         return type_error();
     }
     if (inner->kind == TYPE_OPTION || inner->kind == TYPE_RESULT) {
-        Type *ci = arena_alloc(a, sizeof(Type));
-        *ci = inner->kind == TYPE_OPTION ? *inner->option.inner : *inner->result.inner;
-        ci->is_const = true;
+        Type *ci = type_make_const(a, inner->kind == TYPE_OPTION ? inner->option.inner
+                                                                 : inner->result.inner);
         return inner->kind == TYPE_OPTION ? type_option(a, ci) : type_result(a, ci);
     }
-    Type *c = arena_alloc(a, sizeof(Type));
-    *c = *inner;
-    c->is_const = true;
-    return c;
+    return type_make_const(a, inner);
 }
 
 static Type *parse_type(Parser *p) {
@@ -1532,7 +1528,19 @@ static Expr *parse_let_in(Parser *p, Expr *letnode) {
     return blk;
 }
 
-/* Parse a let-binding: `let [mut] <target> = <init>`. When an explicit `in`
+/* After `let`: `mut`, `const` or neither. */
+static void parse_let_modifier(Parser *p, bool *is_mut, bool *is_const) {
+    *is_mut = check(p, TOK_MUT);
+    *is_const = !*is_mut && check(p, TOK_CONST);
+    if (*is_mut || *is_const) advance_p(p);
+    if ((*is_mut && check(p, TOK_CONST)) || (*is_const && check(p, TOK_MUT))) {
+        diag_error(loc_from_token(current(p)), "a binding is 'let', 'let mut' or "
+                   "'let const'; it cannot be both 'mut' and 'const'");
+        advance_p(p);
+    }
+}
+
+/* Parse a let-binding: `let [mut|const] <target> = <init>`. When an explicit `in`
    follows (required if require_in), `let x = v in body` desugars to an
    EXPR_BLOCK of the `let` followed by `body`, which gives the binding an inner
    scope and yields body's value. Without `in` (the offside form) the bare let
@@ -1540,11 +1548,8 @@ static Expr *parse_let_in(Parser *p, Expr *letnode) {
 static Expr *parse_let_binding(Parser *p, bool require_in) {
     SrcLoc loc = loc_from_token(current(p));
     advance_p(p); /* consume 'let' */
-    bool is_mut = false;
-    if (check(p, TOK_MUT)) {
-        advance_p(p);
-        is_mut = true;
-    }
+    bool is_mut, is_const;
+    parse_let_modifier(p, &is_mut, &is_const);
 
     Expr *letnode;
     /* Struct destructuring: let { field = name, ... } = expr */
@@ -1556,6 +1561,7 @@ static Expr *parse_let_binding(Parser *p, bool require_in) {
         letnode = alloc_expr(p, EXPR_LET_DESTRUCT, loc);
         letnode->let_destruct.pattern = pat;
         letnode->let_destruct.is_mut = is_mut;
+        letnode->let_destruct.is_const = is_const;
         letnode->let_destruct.init = init;
     } else {
         Token *name_tok = expect_name(p);
@@ -1576,6 +1582,7 @@ static Expr *parse_let_binding(Parser *p, bool require_in) {
         letnode->let_expr.let_name = name;
         letnode->let_expr.let_name_loc = name_loc;
         letnode->let_expr.let_is_mut = is_mut;
+        letnode->let_expr.let_is_const = is_const;
         letnode->let_expr.let_init = init;
     }
 
@@ -3729,11 +3736,8 @@ static Decl *parse_let_decl(Parser *p) {
     SrcLoc loc = tok_loc(p, current(p));
     expect(p, TOK_LET);
 
-    bool is_mut = false;
-    if (check(p, TOK_MUT)) {
-        advance_p(p);
-        is_mut = true;
-    }
+    bool is_mut, is_const;
+    parse_let_modifier(p, &is_mut, &is_const);
 
     const char *name = tok_intern(p, expect_name(p));
     expect(p, TOK_EQ);
@@ -3759,6 +3763,7 @@ static Decl *parse_let_decl(Parser *p) {
     d->loc = loc;
     d->let.name = name;
     d->let.is_mut = is_mut;
+    d->let.is_const = is_const;
     d->let.init = init;
     int n = p->ref_count - refs_from;
     int field_from = p->ref_field_count;
@@ -4797,11 +4802,12 @@ Program *parse_files(Token **tokens, const int *counts, const char **filenames, 
 
 /* ---- Interactive input ---- */
 
-/* `let`, then `mut` or not, a name and `=`: a binding of a name, which the
+/* `let`, then `mut`, `const` or neither, a name and `=`: a binding of a name, which the
  * prompt reads as a declaration, unless an `in` follows it (a destructuring
  * `let { ... } =` is read as a statement). */
 static bool at_let_binding_decl(Parser *p) {
-    int off = peek_at(p, 1)->kind == TOK_MUT ? 2 : 1;
+    TokenKind k = peek_at(p, 1)->kind;
+    int off = k == TOK_MUT || k == TOK_CONST ? 2 : 1;
     return peek_at(p, off)->kind == TOK_IDENT && peek_at(p, off + 1)->kind == TOK_EQ;
 }
 
@@ -4839,6 +4845,7 @@ SessionItem *parse_session_input(Token *tokens, int count, const char *filename,
                 Expr *let = alloc_expr(p, EXPR_LET, d->loc);
                 let->let_expr.let_name = d->let.name;
                 let->let_expr.let_is_mut = d->let.is_mut;
+                let->let_expr.let_is_const = d->let.is_const;
                 let->let_expr.let_init = d->let.init;
                 item = (SessionItem){ .stmt = parse_let_in(p, let) };
             }

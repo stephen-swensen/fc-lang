@@ -1,0 +1,12 @@
+// A heap closure outlives the frame, and a `let mut` it uses lives in the
+// frame: rejected. Binding the current value with `let` first makes a copy.
+let make = () ->
+    let mut n = 0
+    n = n + 1
+    alloc(() -> n + 1)!
+
+let main = (args: str[]) ->
+    let f = make()
+    let r = f()
+    free(f)
+    r

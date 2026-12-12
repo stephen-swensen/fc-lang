@@ -1,0 +1,10 @@
+// A file-level `let` follows the same rule as a local one.
+struct point =
+    x: i32
+    y: i32
+
+let origin = point { x = 1, y = 2 }
+
+let main = (args: str[]) ->
+    origin.x = 30
+    origin.x

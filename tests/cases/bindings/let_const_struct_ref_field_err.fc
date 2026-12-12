@@ -1,0 +1,11 @@
+// Every reference read out of a `let const` is read-only, at any depth.
+struct holder =
+    xs: i32[]
+    at: i32*
+
+let main = (args: str[]) ->
+    let mut v = 1
+    let xs = i32[] { 1, 2 }
+    let const h = holder { xs = xs, at = &v }
+    h.xs[0] = 9
+    0
