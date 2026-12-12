@@ -1,0 +1,8 @@
+// A top-level constant is a const generic argument, as a module constant is.
+let width = 8
+
+let f = <'n>(x: i32) -> x + 'n
+
+let main = (args: str[]) ->
+    assert(f<width>(2) == 10)
+    0

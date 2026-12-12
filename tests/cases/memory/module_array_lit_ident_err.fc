@@ -1,5 +1,5 @@
-// Array literal with an ident element is not const
-let outside = 7
+// A slice literal in a constant may not name a `let mut`: it is no constant.
+let mut outside = 7
 
 module bad =
     let arr = i32[] { outside }

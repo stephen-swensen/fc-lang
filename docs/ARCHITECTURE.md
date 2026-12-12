@@ -206,15 +206,21 @@ Besides typing, pass2 does:
   whose path stays inside a binding's bytes (fields, tuple and inline-array
   elements) needs `let mut`, `&` of such a path is const, and a view of an
   inline array on it is a const slice. One walker, `readonly_storage_root`,
-  finds that binding for all three, at every scope: a local, a file-level
-  binding, or a module constant named bare or qualified. Keep it the only
+  finds that binding for all three, at every scope: a local, a session
+  binding, or a constant named bare or qualified. Keep it the only
   one; a second copy for module constants once drifted from it. A `let const` is a read-only root: its type goes through
   `type_make_const`, and every reference read out of it is const
   (`binding_is_const` on a local's ident, `let.is_const` on a global;
   `reads_frozen_const_storage`). `type_make_const` keeps a read-only
   reference's element const-free (`const (const T)[]` is `const T[]`), so
   build const types through it rather than setting `is_const` directly.
-- **Module constant backings.** Folding a module constant clones the folded
+- **Constants.** Every `let` outside a function, at the top level or in a
+  module, is a constant (`decl_is_static`; the one exception is a session
+  binding): `check_static_let` folds its initializer, which must be a
+  constant expression, and both backends emit it as static data, so no
+  initializer runs before `main`. The predicate is the line between the two
+  kinds of global; `is_module_member` only says where a `let` was declared.
+- **Constant backings.** Folding a constant clones the folded
   trees of the constants it names; a cloned slice literal points at the
   original through `array_lit.backing_of`, so both backends emit one backing
   and every constant naming a table aliases it. A backing is placed in
@@ -837,7 +843,7 @@ compiles it:
 
 - a `let` is itself, marked `is_session`; one that does not bind a function is
   a session binding, a global whose initializer may be any expression (pass2
-  skips the file-level initializer rule for it, and does not let it see its
+  skips the constant rule for it, and does not let it see its
   own name);
 - a statement is a `let it = <statement>` marked `is_session_stmt`, which may
   be `void` (then the unit's table drops `it`, so nothing is bound);

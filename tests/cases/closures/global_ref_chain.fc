@@ -1,5 +1,10 @@
+// A top-level constant may name another, in either order: both are computed
+// by the compiler.
 let a = 10
 let b = a + 5
+let d = c * 2
+let c = b + 1
 
 let main = (args: str[]) ->
-    a + b + 17
+    assert(a == 10 && b == 15 && c == 16 && d == 32)
+    0

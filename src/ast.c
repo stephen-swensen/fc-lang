@@ -272,6 +272,10 @@ bool decl_is_variable(const Decl *d) {
     return d && d->kind == DECL_LET && !decl_is_function(d);
 }
 
+bool decl_is_static(const Decl *d) {
+    return d && d->kind == DECL_LET && !d->let.is_session;
+}
+
 bool is_wildcard_name(const char *name) {
     return name && name[0] == '_' && name[1] == '\0';
 }

@@ -1,1 +1,1 @@
-top-level initializer for 'arr' must be a constant expression
+cannot reference mutable binding 'outside' in constant expression

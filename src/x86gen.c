@@ -7772,7 +7772,7 @@ static void emit_global(Decl *d) {
     if (g_debug)
         dbg_global(asm_sym(name), d->let.name, dbg_type_of(t),
                    d->loc.filename ? file_id(d->loc.filename) : 0, d->loc.line);
-    if (d->let.is_module_member && d->let.init) {
+    if (decl_is_static(d) && d->let.init) {
         DataImg img = { 0 };
         img.size = size;
         img.data = xcalloc((size_t)size, 1);
@@ -7807,11 +7807,10 @@ static void emit_global(Decl *d) {
     DA_APPEND(g_runtime_globals, g_rg_n, g_rg_cap, d);
 }
 
-/* The C entry point. Like the emitted C's main, it runs the initializers
- * that are not static data first (module constants, then the entry file's
- * globals in order), in its own frame: a global's slice literal backing or
- * interpolation buffer lives there for the whole program. Then it builds
- * the str[] arguments and calls fc_main. */
+/* The C entry point. It runs the initializers of the constants that could not
+ * be laid out as static data first, in its own frame: a slice literal
+ * backing there lives for the whole program. Then it builds the str[]
+ * arguments and calls fc_main. */
 static void emit_c_main(SrcLoc main_def) {
     begin_function();
     g_fn_ret = type_int32();
@@ -7823,7 +7822,7 @@ static void emit_c_main(SrcLoc main_def) {
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < g_rg_n; i++) {
             Decl *d = g_runtime_globals[i];
-            if ((pass == 0) != d->let.is_module_member) continue;
+            if ((pass == 0) != decl_is_static(d)) continue;
             if (!d->let.init) continue;
             emit_loc(d->loc);
             const char *name = d->let.codegen_name ? d->let.codegen_name : d->let.name;
@@ -7891,7 +7890,7 @@ static void emit_unit_runner(const char *sym) {
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < g_rg_n; i++) {
             Decl *d = g_runtime_globals[i];
-            if ((pass == 0) != d->let.is_module_member) continue;
+            if ((pass == 0) != decl_is_static(d)) continue;
             if (!d->let.init) continue;
             emit_loc(d->loc);
             defer_push(false);

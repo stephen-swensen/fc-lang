@@ -1,0 +1,8 @@
+// A top-level `let _` binds no name, any number of times, and is a constant
+// like any other `let` outside a function: an unwrap is code that runs, so
+// it is rejected.
+let _ = 1
+let _ = 2
+let _ = (none(i32))!
+
+let main = (args: str[]) -> 0

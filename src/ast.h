@@ -754,8 +754,9 @@ struct Decl {
             int static_assert_count;
             /* Entered at the prompt of an interactive session (fcc
              * --interactive). Its initializer runs when it is entered, after
-             * everything entered before it, so it may be any expression: the
-             * file-level initializer rules do not apply. */
+             * everything entered before it, so it may be any expression: it
+             * is the one `let` outside a function that is not a constant
+             * (decl_is_static). */
             bool is_session;
             /* A statement entered at the prompt rather than a `let`: the
              * binding is `it` when the statement yields a value, and a void
@@ -917,12 +918,18 @@ bool decl_is_function(const Decl *d);
  * a function or extern it names is code. */
 bool decl_is_variable(const Decl *d);
 
+/* Whether `d` is a `let` the compiler initializes: one outside any function,
+ * at the top level or in a module, other than a binding entered at an
+ * interactive session's prompt (whose initializer runs when it is entered).
+ * Its initializer is a constant expression, and its value is static data. */
+bool decl_is_static(const Decl *d);
+
 /* Whether `name` is `_`, which binds nothing wherever a name is bound (a
  * `let`, a parameter, a loop variable), as it does in a pattern: no binding
  * named `_` can be read, and a top-level `let _` declares nothing. */
 bool is_wildcard_name(const char *name);
 
 /* Whether `d` is a top-level or module `let _`: it is checked, and its
- * initializer runs, as any `let`'s does, but it declares no symbol. */
+ * initializer folded, as any constant's is, but it declares no symbol. */
 bool decl_binds_nothing(const Decl *d);
 

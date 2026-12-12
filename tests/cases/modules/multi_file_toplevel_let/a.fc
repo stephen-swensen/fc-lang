@@ -1,0 +1,5 @@
+// A top-level `let` may live in any global:: file: a function, a constant
+// computed from main.fc's, and a writable global main.fc changes.
+let helper = (x: i32) -> x * 2
+let limit = base + 1
+let mut hits = 0

@@ -2270,9 +2270,8 @@ static void register_modules(Program *prog, SymbolTable *symtab, InternTable *in
 /* Register top-level (non-module) decls.
  *
  * Restrictions:
- * - Top-level 'let' bindings are entry-point-file-only (the file with
- *   'let main'), and thus implicitly global::-only since 'let main'
- *   must live in global::.
+ * - Top-level 'let' bindings are global::-only, in any file: a namespace
+ *   holds types and modules, and its values live in modules.
  * - Top-level struct/union/enum are permitted in any file under any namespace
  *   (following the same rules as top-level modules). They are mangled
  *   with their namespace prefix to avoid C identifier collisions across
@@ -2280,39 +2279,16 @@ static void register_modules(Program *prog, SymbolTable *symtab, InternTable *in
 static void register_top_level_decls(Program *prog, SymbolTable *symtab,
                                     InternTable *intern, bool require_main) {
     const char *current_ns = NULL;
-    /* Pre-scan: find the entry-point file (the one containing let main). */
-    const char *entry_file = NULL;
-    for (int i = 0; i < prog->decl_count; i++) {
-        Decl *d = prog->decls[i];
-        if (d->kind == DECL_LET && strcmp(d->let.name, "main") == 0) {
-            entry_file = d->loc.filename;
-            break;
+    if (require_main) {
+        bool has_main = false;
+        for (int i = 0; i < prog->decl_count && !has_main; i++) {
+            Decl *d = prog->decls[i];
+            has_main = d->kind == DECL_LET && strcmp(d->let.name, "main") == 0;
         }
-    }
-    if (!entry_file && require_main) {
-        diag_error((SrcLoc){0}, "no entry point: program must contain 'let main'");
-    }
-    /* The entry-point-file restriction on top-level 'let' needs an entry-point
-     * file. In library mode (require_main == false, no main) there is none, so
-     * top-level 'let' is permitted anywhere and the check is skipped. */
-    current_ns = NULL;
-    for (int i = 0; entry_file && i < prog->decl_count; i++) {
-        Decl *d = prog->decls[i];
-        if (d->kind == DECL_NAMESPACE) { current_ns = d->ns.name; continue; }
-        if (current_ns) continue; /* non-global namespace: checked below */
-        /* Only top-level 'let' is restricted to the entry-point file. */
-        if (d->kind == DECL_LET) {
-            if (d->loc.filename != entry_file) {
-                diag_error(d->loc,
-                    "top-level let '%s' not allowed here: "
-                    "top-level 'let' bindings are only allowed in the "
-                    "entry-point file (the file containing 'let main')",
-                    d->let.name);
-            }
-        }
+        if (!has_main)
+            diag_error((SrcLoc){0}, "no entry point: program must contain 'let main'");
     }
 
-    current_ns = NULL;
     for (int i = 0; i < prog->decl_count; i++) {
         Decl *d = prog->decls[i];
         if (d->kind == DECL_NAMESPACE) {
@@ -2339,12 +2315,10 @@ static void register_top_level_decls(Program *prog, SymbolTable *symtab,
                 Symbol *let_sym = symtab_add(symtab, d->let.name, DECL_LET, d);
                 detect_generic_func(intern->arena, d, let_sym);
             }
-            /* Mangle non-main top-level names (functions and file-level
-             * globals) into the reserved `fc__` namespace, so neither collides
-             * with a C keyword or libc symbol at C file scope (e.g. a global
-             * named `log`). File-level globals are distinguished from module
-             * members by is_module_member (false here), not by the presence
-             * of codegen_name. */
+            /* Mangle non-main top-level names (functions and constants)
+             * into the reserved `fc__` namespace, so neither collides with a
+             * C keyword or libc symbol at C file scope (e.g. a global named
+             * `log`). */
             if (strcmp(d->let.name, "main") != 0 && !d->let.codegen_name &&
                 d->let.init) {
                 d->let.codegen_name = decl_binds_nothing(d)

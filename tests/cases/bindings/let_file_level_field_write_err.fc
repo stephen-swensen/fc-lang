@@ -1,4 +1,5 @@
-// A file-level `let` follows the same rule as a local one.
+// A top-level `let` is a constant: its own bytes are read-only, as a
+// local `let`'s are.
 struct point =
     x: i32
     y: i32

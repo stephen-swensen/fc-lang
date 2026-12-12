@@ -153,11 +153,7 @@ static void internal_error(SrcLoc loc, const char *fmt, ...) {
     free(msg);
 }
 
-/* File-level non-function globals whose initialization is hoisted into C main */
-static Decl **g_file_globals = NULL;
-static int g_file_global_count = 0;
-
-/* True while emitting a module constant's initializer at C file scope, where
+/* True while emitting a constant's initializer at C file scope, where
  * C allows only constant expressions. Slice literals and struct literals with
  * fixed-array fields take an aggregate-initializer path instead of a statement
  * expression, and the runtime guards and operand sequencing that need
@@ -5888,14 +5884,6 @@ static void emit_func_decl(Decl *d, FILE *out) {
     /* Emit C main wrapper that converts argc/argv to str[] */
     if (is_main) {
         fprintf(out, "int main(int argc, char **argv) {\n");
-        /* Hoisted file-level global initializations */
-        for (int gi = 0; gi < g_file_global_count; gi++) {
-            Decl *gd = g_file_globals[gi];
-            fprintf(out, "    %s = ",
-                gd->let.codegen_name ? gd->let.codegen_name : gd->let.name);
-            emit_expr(gd->let.init, out);
-            fprintf(out, ";\n");
-        }
         fprintf(out, "    fc_str *_args = (fc_str*)__builtin_alloca((size_t)argc * sizeof(fc_str));\n");
         fprintf(out, "    for (int _i = 0; _i < argc; _i++) {\n");
         fprintf(out, "        _args[_i].ptr = (uint8_t*)argv[_i];\n");
@@ -7888,29 +7876,6 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
     fprintf(out, "\n");
 }
 
-/* The file-level globals of the entry file, whose initializers run at the
- * start of C main (g_file_globals). */
-static void collect_file_globals(Decl **all_decls, int all_count) {
-    /* Collect file-level non-function globals for hoisted initialization in C
-     * main. (The program has a main: pass1 requires one for a compile.) */
-    g_file_global_count = 0;
-    g_file_globals = NULL;
-    for (int i = 0; i < all_count; i++) {
-        Decl *d = all_decls[i];
-        if (d->kind == DECL_LET && !is_func_decl(d) && !d->let.is_module_member)
-            g_file_global_count++;
-    }
-    if (g_file_global_count > 0) {
-        g_file_globals = xmalloc(sizeof(Decl*) * (size_t)g_file_global_count);
-        int idx = 0;
-        for (int i = 0; i < all_count; i++) {
-            Decl *d = all_decls[i];
-            if (d->kind == DECL_LET && !is_func_decl(d) && !d->let.is_module_member)
-                g_file_globals[idx++] = d;
-        }
-    }
-}
-
 /* Prototypes for every function and generic instance, so definitions may
  * appear in any order. */
 static void emit_prototypes(FILE *out, Decl **all_decls, int all_count, MonoTable *mono) {
@@ -8094,26 +8059,25 @@ static void emit_init_lambda_protos(Expr *e, void *out) {
 }
 
 static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode *code) {
-    /* A module member's initializer may name a lambda or an extern used as a
+    /* A constant's initializer may name a lambda or an extern used as a
      * value (a function variable's initial value, a table of functions),
      * whose code is defined further down; declare it first. */
     for (int i = 0; i < code->extern_wraps.count; i++)
         emit_extern_wrapper(code->extern_wraps.syms[i], false, out);
     for (int i = 0; i < all_count; i++) {
         Decl *d = all_decls[i];
-        if (d->kind == DECL_LET && !is_func_decl(d) && d->let.is_module_member)
+        if (decl_is_static(d) && !is_func_decl(d))
             emit_init_lambda_protos(d->let.init, out);
     }
 
-    /* Pre-pass: walk module-member inits and lift every EXPR_ARRAY_LIT into a
-     * static backing array.  Nested array lits inside struct/variant/some
+    /* Pre-pass: walk every constant's initializer (a `let` outside a
+     * function, decl_is_static) and lift every EXPR_ARRAY_LIT into a static
+     * backing array.  Nested array lits inside struct/variant/some
      * initializers are all collected; the use sites then emit slice headers
-     * referencing these backings.  Only module members are walked: file-level
-     * lets are initialized in C main and use the normal function-scope
-     * emission. */
+     * referencing these backings. */
     for (int i = 0; i < all_count; i++) {
         Decl *d = all_decls[i];
-        if (d->kind == DECL_LET && !is_func_decl(d) && d->let.is_module_member &&
+        if (decl_is_static(d) && !is_func_decl(d) &&
             d->let.init && d->let.init->kind != EXPR_FUNC)
             collect_const_backings(d->let.init, NULL);
     }
@@ -8125,7 +8089,7 @@ static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode
         g_const_context = true;
         for (int i = 0; i < g_const_backing_count; i++) {
             Expr *al = g_const_backings[i];
-            /* A `let const` module constant's backing is emitted `static const` so
+            /* A `let const` constant's backing is emitted `static const` so
              * it can live in read-only memory. pass2 rejects every write
              * through it, so the .ptr cast at the use site casts away a const
              * nothing can reach. */
@@ -8150,40 +8114,31 @@ static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode
         fprintf(out, "\n");
     }
 
-    /* Emit non-function global variable definitions.
-     * Must come before lifted lambdas so they can reference globals.
-     * Module members are emitted with const-expr initializers at C file scope.
-     * File-level globals are declared without initializers here; their
-     * initialization is hoisted into the C main wrapper.  Both carry a mangled
-     * codegen_name (fc__name); the two are told apart by is_module_member. */
+    /* Emit non-function global variable definitions, each with its constant
+     * initializer at C file scope. Must come before lifted lambdas so they
+     * can reference globals. (A compiled program has no session binding,
+     * the one `let` outside a function that is not static.) */
     for (int i = 0; i < all_count; i++) {
         Decl *d = all_decls[i];
         if (d->kind == DECL_LET && !is_func_decl(d)) {
             const char *cname = d->let.codegen_name ? d->let.codegen_name : d->let.name;
             emit_type(d->let.resolved_type, out);
-            if (d->let.is_module_member) {
-                /* Module member: emit with initializer (must be const expr).
-                 * Flip const context so array/struct-with-fixed-array/etc.
-                 * take the aggregate-initializer path.
-                 *
-                 * A read-only module constant takes C's `const` so the object
-                 * itself can live in read-only memory. It is spelled east
-                 * (`T const name`) because that is the one placement that is
-                 * correct for every emitted type form: on a pointer constant
-                 * `uint8_t *const` freezes the pointer while leaving the
-                 * pointee writable, which is the MMIO rule
-                 * (`let vga = (u8*) 0xA0000usize`); a leading `const` would
-                 * freeze the pointee instead. */
-                if (!d->let.is_mut) fprintf(out, " const");
-                fprintf(out, " %s = ", cname);
-                g_const_context = true;
-                emit_expr(d->let.init, out);
-                g_const_context = false;
-                fprintf(out, ";\n");
-            } else {
-                /* File-level global: declare only, init hoisted into C main */
-                fprintf(out, " %s;\n", cname);
-            }
+            /* Flip const context so array/struct-with-fixed-array/etc. take
+             * the aggregate-initializer path.
+             *
+             * A read-only constant takes C's `const` so the object itself can
+             * live in read-only memory. It is spelled east (`T const name`)
+             * because that is the one placement that is correct for every
+             * emitted type form: on a pointer constant `uint8_t *const`
+             * freezes the pointer while leaving the pointee writable, which
+             * is the MMIO rule (`let vga = (u8*) 0xA0000usize`); a leading
+             * `const` would freeze the pointee instead. */
+            if (!d->let.is_mut) fprintf(out, " const");
+            fprintf(out, " %s = ", cname);
+            g_const_context = true;
+            emit_expr(d->let.init, out);
+            g_const_context = false;
+            fprintf(out, ";\n");
         }
     }
     fprintf(out, "\n");
@@ -8419,7 +8374,6 @@ void codegen_emit(Program *prog, FILE *out, MonoTable *mono,
      * runtime support, body. The rewrite is at least as long as the body, so
      * it covers every byte written before. */
     emit_types(out, all_decls, all_count, mono);
-    collect_file_globals(all_decls, all_count);
     emit_prototypes(out, all_decls, all_count, mono);
     EmittedCode code = {0};
     collect_code(&code, all_decls, all_count, mono);
@@ -8448,8 +8402,5 @@ void codegen_emit(Program *prog, FILE *out, MonoTable *mono,
     if (g_backtraces) emit_backtrace_table(out);
 
     symmap_reset();
-    free(g_file_globals);
-    g_file_globals = NULL;
-    g_file_global_count = 0;
     free(all_decls);
 }

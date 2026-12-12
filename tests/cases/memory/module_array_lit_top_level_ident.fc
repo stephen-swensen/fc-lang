@@ -1,0 +1,9 @@
+// A module constant's slice literal may name a top-level constant.
+let outside = 7
+
+module m =
+    let arr = i32[] { outside, outside * 2 }
+
+let main = (args: str[]) ->
+    assert(m.arr[0] == 7 && m.arr[1] == 14)
+    0

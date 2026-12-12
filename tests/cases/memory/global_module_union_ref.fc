@@ -1,4 +1,4 @@
-// Reading a module's union constant is a variable reference.
+// A top-level constant may name a module's constant.
 union shape =
     | circle(i32)
     | empty
@@ -10,5 +10,5 @@ let g = m.unit
 
 let main = (args: str[]) ->
     match g with
-    | circle(r) -> r
-    | empty -> 0
+    | circle(r) -> r - 1
+    | empty -> 1

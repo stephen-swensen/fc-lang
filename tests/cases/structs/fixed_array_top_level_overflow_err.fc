@@ -1,0 +1,9 @@
+// A top-level constant is computed by the compiler, so a slice literal longer
+// than its fixed-array field is a compile-time error, as in a module.
+struct box =
+    data: i32[2]
+
+let b = box { data = i32[] { 1, 2, 3 } }
+
+let main = (args: str[]) ->
+    (i32) b.data.len

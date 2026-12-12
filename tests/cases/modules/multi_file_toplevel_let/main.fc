@@ -1,0 +1,6 @@
+let base = 40
+
+let main = (args: str[]) ->
+    hits = hits + 1
+    assert(helper(21) == 42 && limit == 41 && hits == 1)
+    0

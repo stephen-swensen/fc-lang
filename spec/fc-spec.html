@@ -1112,7 +1112,7 @@ Overflow detection is **deterministic**, independent of optimization level — F
 
 **`let const` is read-only all the way down.** It freezes the variable's bytes as `let` does and does not stop at a reference: its type is the initializer's with the reference made read-only, so `let const xs = i32[] { 1, 2, 3 }` holds a `const i32[]`, and every reference read out of it, at any depth, is read-only too (§`let const`).
 
-The rule is the same for every binding. `let` and `let mut` bind a local, a parameter (§Parameters are let bindings), a `for` loop's variables, a pattern binding, a file-level binding, and a module-level one, where a `let` is a module constant (§Module constants are read-only); `let const` binds a local, a file-level binding, a module-level one, and the names a destructuring `let` takes. Everything else in the table follows from it: the address of a `let`, or of anything stored in one, is read-only, because `&` grants what the path grants (§Address-of); and a closure sees the variables around it themselves, so a `let` or `let const` is read-only inside it and a `let mut` is shared with it (§Closures & Capture).
+The rule is the same for every binding. `let` and `let mut` bind a local, a parameter (§Parameters are let bindings), a `for` loop's variables, a pattern binding, a top-level binding, and a module-level one, where a `let` is a constant (§Constants are read-only); `let const` binds a local, a top-level binding, a module-level one, and the names a destructuring `let` takes. Everything else in the table follows from it: the address of a `let`, or of anything stored in one, is read-only, because `&` grants what the path grants (§Address-of); and a closure sees the variables around it themselves, so a `let` or `let const` is read-only inside it and a `let mut` is shared with it (§Closures & Capture).
 
 A function follows the same table, with one difference in the address column: `&f` on a function names its code, as a C function pointer, not the binding's storage, so it is valid on a `let` bound to a static function and an error on a `let mut` (§Address-of, §Static functions).
 
@@ -1188,7 +1188,7 @@ let view = (const i32[]) heap
 view[0] = 7             // compile error: the slice's own type is read-only
 ```
 
-The same holds for a reference stored in a field of a `let` (`let h = holder { at = &target }` then `h.at.x = 3.0`), and it is what keeps memory-mapped I/O expressible from a binding that is itself constant (§Module constants are read-only).
+The same holds for a reference stored in a field of a `let` (`let h = holder { at = &target }` then `h.at.x = 3.0`), and it is what keeps memory-mapped I/O expressible from a binding that is itself constant (§Constants are read-only).
 
 **A slice literal is a reference too.** `let xs = i32[] { 1, 2, 3 }` builds three elements and binds a slice of them. The slice is stored in the variable; the elements are not, and `xs` has the type the literal's head spells, `i32[]`. So the `let` keeps `xs` pointing at those three elements, and they are writable through it:
 
@@ -1231,7 +1231,7 @@ let n = h.xs[1]                  // ok: reading is unchanged
 
 The read-only type is the value's, so it travels with every copy: `let mut ys = xs` of a `let const` slice is a variable that can be pointed elsewhere, but its view of those elements is still a `const i32[]`. A value that cannot take a read-only type — a struct, tuple or union holding a writable reference — cannot be copied out of a `let const` at all, since the copy would hand that reference out writable; read the member in place instead (§Deep const). In a destructuring `let const`, each name takes its piece read-only the same way.
 
-`let const` is a declaration form, used where a `let` declares a name: a local, a file-level binding, a module-level one, and a destructuring `let`. At module scope it is how a table is placed in read-only memory (§Module constants are read-only). Parameters, `for` variables and match bindings have no `let const` form; a parameter that should only read through a reference says so in its type (`xs: const i32[]`).
+`let const` is a declaration form, used where a `let` declares a name: a local, a top-level binding, a module-level one, and a destructuring `let`. Outside a function it is how a table is placed in read-only memory (§Constants are read-only). Parameters, `for` variables and match bindings have no `let const` form; a parameter that should only read through a reference says so in its type (`xs: const i32[]`).
 
 In a generic function, `let const` makes read-only what its type shows: a `let const` of a slice of `'a` holds a `const 'a[]`. A value of a bare type variable `'a` has nothing the function could write through — generic code cannot index, dereference or take a field of an `'a` — so it goes back to the caller with the access the caller gave it (§Generics).
 
@@ -1422,11 +1422,21 @@ The copy is one level deep, so each element is what the source hands out: a refe
 
 At the top level of a file, `let`, `let mut`, `struct`, `union`, `enum`, `module`, `import`, and `namespace` are **statements** — they are processed by the first compiler pass, have no type, and produce no value. Inside module bodies, the same applies to `let`, `let mut`, `struct`, `union`, `enum`, `module`, `import`, and `extern`.
 
-**Module-level** non-function `let` bindings must be initialized with **constant expressions** — literals, arithmetic on literals, casts of constants, `size_of`, `align_of`, `default`, static type properties (`i32.min`, `f64.nan`, `isize.bits`, …), enum variants and `E.count`, struct literals with constant fields, slice literals (backed and raw-part forms) with constant elements, `some(...)` wrapping a constant, union variant constructors with constant payloads, and **functions** — the name of a static function, or a non-capturing lambda literal (§Static functions), so a table of functions is a constant. A module-level const-expr may also **reference other module-level const-expr `let` bindings by name**; references are resolved using FC's normal lookup rules (same module, imports, and parent modules), so forward and cross-module references are both fine as long as the target is itself a const-expr let. `let mut` targets and local bindings cannot be referenced. Value cycles (`let a = b`, `let b = a`) are rejected. Function calls, `alloc`, option unwrap (`!`), and string interpolation remain disallowed. This matches C's requirement that file-scope variable initializers be constant expressions; slice literals are lifted to a `static` backing array at file scope, and referenced const-exprs are folded into the initializer at compile time.
+**A `let` outside a function is a constant.** A non-function `let` at the top level of a file or in a module body is computed by the compiler, so it must be initialized with a **constant expression** — literals, arithmetic on literals, casts of constants, `size_of`, `align_of`, `default`, static type properties (`i32.min`, `f64.nan`, `isize.bits`, …), enum variants and `E.count`, struct literals with constant fields, slice literals (backed and raw-part forms) with constant elements, `some(...)` wrapping a constant, union variant constructors with constant payloads, and **functions** — the name of a static function, or a non-capturing lambda literal (§Static functions), so a table of functions is a constant. A constant may also **reference other constants by name**; references are resolved using FC's normal lookup rules (same module, imports, parent modules, and the top level), so forward and cross-module references are both fine as long as the target is itself a constant. `let mut` targets and local bindings cannot be referenced. Value cycles (`let a = b`, `let b = a`) are rejected. Function calls, `alloc`, option unwrap (`!`), and string interpolation are not constant expressions. This matches C's requirement that file-scope variable initializers be constant expressions; slice literals are lifted to a `static` backing array at file scope, and referenced constants are folded into the initializer at compile time.
 
-#### Module constants are read-only
+**Nothing runs before `main`.** No initializer outside a function runs code, so the program starts at `main` with every global already in place, and code that must run, such as an allocation, is written in a function, where its order is visible. A global the program fills at run time starts empty and is assigned there:
 
-Because a module-level non-function `let` is initialized from a constant expression, it is a single object the compiler lays out once and initializes once. FC treats it accordingly: it is a **module constant**, and it follows the binding rules as every binding does. A `let`'s own bytes are read-only everywhere it is named (§What a `let` freezes), and the constant itself is placed in read-only memory. A `let const` is read-only all the way down (§`let const`), and everything its initializer builds is placed in read-only memory with it. A `let mut` is the writable global.
+```fc
+let mut buf = u8[] { }        // a constant start: empty
+
+let main = (args: str[]) ->
+    buf = alloc(u8[] { len = 4096 })!
+    ...
+```
+
+#### Constants are read-only
+
+Because a non-function `let` outside a function is initialized from a constant expression, it is a single object the compiler lays out once and initializes once. FC treats it accordingly: it is a **constant** (a *module constant* when a module declares it), and it follows the binding rules as every binding does. A `let`'s own bytes are read-only everywhere it is named (§What a `let` freezes), and the constant itself is placed in read-only memory. A `let const` is read-only all the way down (§`let const`), and everything its initializer builds is placed in read-only memory with it. A `let mut` is the writable global.
 
 ```fc
 module cfg =
@@ -1435,7 +1445,7 @@ module cfg =
     let scratch = u8[] { len = 64 }
     let mut hits = 0                  // the writable global
 
-cfg.origin.x = 30       // compile error — cannot write to module constant 'origin'
+cfg.origin.x = 30       // compile error — cannot write to constant 'origin'
 cfg.origin = other      // compile error — reassignment through the qualified name
 cfg.steps[0] = 99       // compile error — steps is a let const
 cfg.scratch[0] = 7u8    // ok — the bytes behind a let's slice are writable
@@ -1445,7 +1455,7 @@ cfg.hits = 1            // ok — let mut is the writable global
 
 **A lookup table is a `let const`.** Its bytes, at every depth, are placed in read-only memory; on targets where read-only data is genuinely read-only (ROM, `.rodata`), this is what makes a table cost no RAM. A reference read out of it is `const`-qualified — `cfg.steps` has type `const i32[]` — so it cannot be handed to a function that could write it. Since a plain `T[]` coerces to `const T[]`, marking such a parameter `const` accepts both and breaks no existing caller. Value reads need no qualification: a copy of a constant is an ordinary value the recipient owns.
 
-**A plain `let` stops at a reference**, at module scope as everywhere. A slice literal it holds is a static buffer, writable through the slice and placed in writable memory. A pointer value or a slice built over a raw address is the same: what it points at is the program's memory, written as the reference's type allows. This is what keeps memory-mapped I/O expressible:
+**A plain `let` stops at a reference**, outside a function as everywhere. A slice literal it holds is a static buffer, writable through the slice and placed in writable memory. A pointer value or a slice built over a raw address is the same: what it points at is the program's memory, written as the reference's type allows. This is what keeps memory-mapped I/O expressible:
 
 ```fc
 module hw =
@@ -1459,14 +1469,14 @@ hw.vga = other_ptr      // compile error — the pointer itself is the constant
 
 **A constant that names another holds the same reference.** `let alias = steps`, or a struct literal with a field `xs = steps`, copies the slice, not the elements it points at, as a copy of any `let` does: both name the same table. A write through one plain-`let` table is seen through every constant that names it, and a `let const` table stays read-only however it is reached.
 
-None of this changes constant evaluation: a module constant still folds in a fixed-array size slot (`u8[cfg.words]`), in `static_assert`, and in another constant's initializer.
+None of this changes constant evaluation: a constant still folds in a fixed-array size slot (`u8[cfg.words]`), in `static_assert`, and in another constant's initializer.
 
-**Compile-time evaluation.** Fixed-width integer and `bool` constant subexpressions are *evaluated* by the compiler and replaced with a single literal. This covers integer `+ - * / % << >> & | ^` and unary `- ~`, comparisons, the logical operators (`&& || !`), and `int`→`int` casts. Evaluation follows FC's runtime semantics exactly — 2's-complement wraparound and shift-amount masking — so the folded literal equals what the same expression would compute at runtime. Because the work happens in the compiler, integer **division and modulo are allowed** in const-exprs (they fold to a literal rather than emitting a runtime by-zero check), and **division or modulo by zero in a constant expression is a compile-time error** rather than a runtime abort. `isize`/`usize` and floating-point subexpressions are deliberately *not* evaluated by the compiler: their widths/rounding are target-defined, so the values are left for the C compiler to fold (this keeps constants correct under cross-compilation). One consequence is that `isize`/`usize` division and modulo remain disallowed in a module-member initializer — they need a runtime context — while their `+`, `-`, `*`, shift, and bitwise forms are fine. Static type properties follow the same split: a fixed-width integer `.min`, `.max`, or `.bits` is folded to its literal value (so it can take part in const division/modulo and comparisons, e.g. `i32.min / 2`), while float properties and the target-defined `isize`/`usize` `.min`/`.max`/`.bits` are emitted as their C macro and left to the C compiler.
+**Compile-time evaluation.** Fixed-width integer and `bool` constant subexpressions are *evaluated* by the compiler and replaced with a single literal. This covers integer `+ - * / % << >> & | ^` and unary `- ~`, comparisons, the logical operators (`&& || !`), and `int`→`int` casts. Evaluation follows FC's runtime semantics exactly — 2's-complement wraparound and shift-amount masking — so the folded literal equals what the same expression would compute at runtime. Because the work happens in the compiler, integer **division and modulo are allowed** in const-exprs (they fold to a literal rather than emitting a runtime by-zero check), and **division or modulo by zero in a constant expression is a compile-time error** rather than a runtime abort. `isize`/`usize` and floating-point subexpressions are deliberately *not* evaluated by the compiler: their widths/rounding are target-defined, so the values are left for the C compiler to fold (this keeps constants correct under cross-compilation). One consequence is that `isize`/`usize` division and modulo remain disallowed in a constant's initializer — they need a runtime context — while their `+`, `-`, `*`, shift, and bitwise forms are fine. Static type properties follow the same split: a fixed-width integer `.min`, `.max`, or `.bits` is folded to its literal value (so it can take part in const division/modulo and comparisons, e.g. `i32.min / 2`), while float properties and the target-defined `isize`/`usize` `.min`/`.max`/`.bits` are emitted as their C macro and left to the C compiler.
 
-**File-level** non-function `let` bindings — those at the top level of the entry-point file, the only place a top-level `let` may appear (see §Top-level declarations and the entry-point file) — accept all module-level constant-expression *forms* plus runtime forms: `alloc`, option unwrap (`!`), and other expressions that would require runtime evaluation. The one thing they are stricter about is references: a file-level initializer may not reference other bindings (unlike module level, where const-expr members may reference each other) other than by naming a static function, which is a constant (§Static functions), and function calls are not allowed. These initializations are hoisted into the program's startup code before `main` runs, so the entry-point file acts as an extended main function.
+The same rule holds at the top level of a file and in a module, so a constant moves between them unchanged:
 
 ```fc
-// constant expressions — allowed at both file and module level
+// constant expressions — at the top level and in a module alike
 let max_size = 1024             // ok — integer literal
 let mask = 0xFF & 0x0F          // ok — constant arithmetic
 let scale = 2 * 3 + 1           // ok — constant arithmetic
@@ -1481,14 +1491,15 @@ let answer = some(42)                     // ok — some wrapping a constant
 let flag = color.green                    // ok — no-payload variant constructor
 let tagged = shape.circle(5)              // ok — variant with constant payload
 
-// file-level only — not allowed in modules
-let buf = alloc(i32[] { len = 100 })!  // ok — alloc + unwrap
-let p = alloc(point2d)!                // ok — alloc + unwrap
+// not constant expressions — code that runs belongs in a function
+let buf = alloc(i32[] { len = 100 })!  // ERROR — alloc and unwrap run code
+let z = compute()                      // ERROR — function call
 
+// constants can reference each other by name, in any order
 let x = 10
-let z = compute()               // ERROR — function call
+let y = x * 2 + z_offset
+let z_offset = 4
 
-// module-level const-expr lets can reference each other by name
 module music =
     let getthem = 3
     let searchn = 11
@@ -1549,7 +1560,7 @@ Shadowing a `let mut` binding with a `let` binding is a useful pattern for "free
 
 ### `_` binds nothing
 
-`_` is the one name that binds nothing, wherever a name is bound — a `let` or `let mut`, a parameter, a loop variable — just as it binds nothing in a pattern (§Wildcard patterns). Reading `_` is a compile error, and `_` may be bound any number of times in one scope, at file and module level too. Everything else about the binding is unchanged: a `let _` is checked like any `let`, and its initializer runs when that `let`'s would — in a block where it stands, at file level before `main` — and the value is dropped. It is also how a result is ignored as a binding (§Results cannot be silently ignored).
+`_` is the one name that binds nothing, wherever a name is bound — a `let` or `let mut`, a parameter, a loop variable — just as it binds nothing in a pattern (§Wildcard patterns). Reading `_` is a compile error, and `_` may be bound any number of times in one scope, at the top level and in a module too. Everything else about the binding is unchanged: a `let _` is checked like any `let`, its initializer runs where that `let`'s would — in a block, where it stands — and the value is dropped. Outside a function it is a constant like any other, so there it only checks its initializer. It is also how a result is ignored as a binding (§Results cannot be silently ignored).
 
 ```fc
 let _ = size_of(header)             // checked, and binds nothing
@@ -2912,7 +2923,7 @@ Every other function value is known only at run time: a `let mut`, a parameter, 
 
 The distinction matters in exactly two places.
 
-**A static function's name is a constant.** A module constant or a file-level `let` may alias one, a table may list them, and a function variable may start out as one:
+**A static function's name is a constant.** A constant may alias one, a table may list them, and a function variable may start out as one:
 
 ```fc
 module c from "stdlib.h" =
@@ -3359,7 +3370,7 @@ let a = { 1, 2 }; let mut b = a   // b is an independent copy
 b[0] = 99                         // element mutation (contents — a `let` binding takes it too)
 ```
 
-Tuples also work where structs do: as struct fields and union variant payloads, as the element type of a slice literal, in `option`, and as module- or file-level constants — all subject to the same rules as named structs.
+Tuples also work where structs do: as struct fields and union variant payloads, as the element type of a slice literal, in `option`, and as constants at the top level or in a module — all subject to the same rules as named structs.
 
 ```fc
 let xs = {i32, i32}[] { { 1, 2 }, { 3, 4 } }   // slice of tuples
@@ -4837,7 +4848,7 @@ val it: i32 = 84
 
 **What an input holds.** An input is a sequence of items, separated as a block's statements are (a newline or `;`). An item is a top-level declaration (`struct`, `union`, `enum`, `error`, `module`, `import`, or a `let` binding a function), a `let` or `let mut` binding a value to a name, or any statement a function body may hold. A session is like a `main` body that grows as inputs are entered, with its declarations at the top level:
 
-- **A `let` binding a value** is a **session binding**: a top-level binding, visible to every function and module entered after it, whose initializer runs when it is entered. The initializer may be any expression, calls included; the file-level initializer rules (§Statements vs. expressions) do not apply. It does not see the name it binds: `let x = x + 1` reads the `x` entered before it.
+- **A `let` binding a value** is a **session binding**: a top-level binding, visible to every function and module entered after it, whose initializer runs when it is entered. The initializer may be any expression, calls included: a session binding is the one `let` outside a function that is not a constant (§Statements vs. expressions), since the prompt runs code where it is typed. It does not see the name it binds: `let x = x + 1` reads the `x` entered before it.
 - **A destructuring `let`** makes a session binding of each name its pattern binds, in the pattern's order: `let { q, r } = { 17 / 5, 17 % 5 }` binds `q` and `r`. It is one statement, so if it fails it binds none of them. With `in` it is an ordinary statement, and its names are scoped to the body.
 - **A statement** runs when it is entered. One that yields a value binds it to `it`, a session binding like any other. One that yields nothing (`void`, or a statement that diverges) binds nothing and leaves `it` as it was.
 - **`let _ = value`** binds nothing, as in a block: it is a statement whose value is computed and dropped, so nothing is shown and `it` is left as it was.
@@ -4876,7 +4887,7 @@ val it: i32 = 10
 prog.fc:3:25: error: 'helper' is not defined in this session yet (prog.fc declares it at line 10)
 ```
 
-**Files.** The `.fc` inputs on the command line are loaded before the first prompt, with the standard library. They are one program, compiled together under the file rules (forward references, and top-level `let`s in any file), and their file-level initializers run before the first prompt. A `main` among them is an ordinary function and does not run. The `.fcx` inputs (FC scripts) then follow in order, each one input, shown at the prompt as if typed. A script whose first line is `#!/usr/bin/env -S fcc --interactive` can be run as a program: the system runs `fcc --interactive` with the script's path, and the `#!` line is a comment (§Comments). `-l`, `-L` and `-I` are as for `--native`, except that only shared libraries can be loaded into a session: an object file or an archive named on the command line or found for a `-l` is an error, unless the archive is empty, as glibc's `libpthread.a` is. One that a linker script names, as `libc.so` names `libc_nonshared.a`, is left out, and a symbol that only it defines stays undefined.
+**Files.** The `.fc` inputs on the command line are loaded before the first prompt, with the standard library. They are one program, compiled together under the file rules: forward references, and constants computed by the compiler, so nothing in them runs before the first prompt. A `main` among them is an ordinary function and does not run. The `.fcx` inputs (FC scripts) then follow in order, each one input, shown at the prompt as if typed. A script whose first line is `#!/usr/bin/env -S fcc --interactive` can be run as a program: the system runs `fcc --interactive` with the script's path, and the `#!` line is a comment (§Comments). `-l`, `-L` and `-I` are as for `--native`, except that only shared libraries can be loaded into a session: an object file or an archive named on the command line or found for a `-l` is an error, unless the archive is empty, as glibc's `libpthread.a` is. One that a linker script names, as `libc.so` names `libc_nonshared.a`, is left out, and a symbol that only it defines stays undefined.
 
 **Without a terminal.** When stdin is not a terminal (a pipe, or a redirected file), there is no prompt and the input is not shown. The `.fcx` inputs run, then all of stdin as one input, and the session ends. Its exit status tells how:
 
@@ -4997,9 +5008,9 @@ A namespace name consists of one or more `::` separated segments and always ends
 
 Namespaces are purely a compile-time disambiguation mechanism. They have no presence in expressions or at runtime.
 
-### Top-level declarations and the entry-point file
+### Top-level declarations
 
-`module`, `struct`, and `union` may be declared at the top level of any file under any namespace — including the implicit `global::`. Top-level `let` bindings are more restricted: they are only allowed in the **entry-point file** — the file containing `let main`. Every program must have exactly one `let main`, and it must live in `global::` (not inside any explicit namespace).
+`module`, `struct`, `union`, and `enum` may be declared at the top level of any file under any namespace — including the implicit `global::`. A top-level `let` may be declared in any `global::` file; a file under an explicit namespace holds types and modules, and its values live in modules. Every program must have exactly one `let main`, and it must live in `global::` (not inside any explicit namespace); the file that holds it is the **entry-point file**, and is otherwise like any other.
 
 ```fc
 // main.fc — the entry-point file
@@ -5026,13 +5037,19 @@ module geom =                             // modules coexist with types
     let origin = () -> point { x = 0, y = 0 }
 ```
 
-The rule boils down to: *the entry-point file is the only place top-level `let` bindings may live; everything else — modules, structs, unions — is permitted in any file.* A non-entry-point file in `global::` is therefore functionally identical to a file under an explicit namespace: both may contain modules and top-level types, but not `let` bindings. The sole distinguishing feature of `global::` is that it hosts the entry-point file.
+```fc
+// limits.fc — any global:: file may declare top-level lets
+let max_players = 4
+let clamp_players = (n: i32) -> if n > max_players then max_players else n
+```
+
+The rule boils down to: *types and modules may be declared in any file; a value is declared in a module, or at the top level of `global::`, in any of its files.* Which file declares a top-level `let` does not matter, because a `let` outside a function is a constant (§Statements vs. expressions): no initializer runs before `main`, so there is no order between files to get right.
 
 Top-level types in an explicit namespace are mangled with their namespace prefix in generated C (e.g. `struct point` in `namespace geometry::` becomes `geometry__point`), so the same bare name may be declared in multiple namespaces without collision. A duplicate declaration *within* a single namespace is a compile error.
 
 ### Global scope and implicit visibility
 
-Types and modules declared at the top level of a file reside in that file's **namespace scope** — `global::` for files with no `namespace` declaration, or the declared namespace otherwise. Top-level declarations are implicitly visible to all code in the same namespace, across all files in that namespace, with no import required. The entry-point file's top-level `let` bindings follow the same rule: they're visible to all modules in `global::`.
+Types and modules declared at the top level of a file reside in that file's **namespace scope** — `global::` for files with no `namespace` declaration, or the declared namespace otherwise. Top-level declarations are implicitly visible to all code in the same namespace, across all files in that namespace, with no import required. Top-level `let` bindings follow the same rule: they're visible to all code in `global::`, whichever file declares them.
 
 ```fc
 // main.fc — entry-point file
@@ -5082,7 +5099,7 @@ module shapes =
     let make = () -> point { x = 1.0, y = 2.0 }   // uses shapes.point
 ```
 
-**Design rationale.** Restricting top-level `let` bindings to the entry-point file means there is exactly one source of mutable global state in a program. This avoids the ordering and visibility problems that arise when multiple files can inject globals, while still giving application code a lightweight mechanism for program-wide state. Top-level types face no such hazard — they have no initializer to order — and so may be declared freely in any file under any namespace, giving libraries the same structural flexibility as applications.
+**Design rationale.** A global's initializer is computed by the compiler, as in C and Zig, so globals have no initialization order to manage: the hazard of Go- or C++-style globals initialized by code before `main` (the order across files, a global read before it is set) does not arise, and code that must run is written in `main`, where its order is visible. That is what lets a top-level `let` live in any `global::` file, as a type does. A namespace holds no values, as an F# namespace holds none: a library's values live in its modules, so a name from another namespace is always reached through a module or an import.
 
 ### Visibility
 
@@ -5215,7 +5232,7 @@ The compiler resolves identifiers through a scope chain, innermost to outermost:
    - Grandparent module's declarations → grandparent module's imports
    - *(and so on, to any depth)*
 3. **File-level imports** — imports declared at the top level of the current file. These are per-file: each file's imports are visible only to modules defined in that file, never to modules in other files (even in the same namespace). File-level imports sit at the bottom of the import chain, after all module-level imports.
-4. **Global declarations** — module definitions and entry-point file declarations
+4. **Global declarations** — module definitions and top-level declarations
 
 At each level, members take priority over imports. A child's import shadows a parent's member — consistent with the rule that imports follow the same lexical scoping rules as `let` bindings. Later declarations shadow earlier ones at each level.
 
@@ -5490,7 +5507,7 @@ module build_info =
 fcc --flag version=1.4.2 --flag data_dir=/usr/local/share/game/data main.fc ...
 ```
 
-The replacement is made at the token level, with `#if`, so `#flag` is accepted wherever a string literal is: a binding, a module constant, a match pattern, an interpolation segment, or the path of an `#embed`. The result is exactly the literal written out: its type is `const str` and its bytes are in read-only static storage. The value is taken byte for byte; a `\`, `"`, `%` or `{` in it has no special meaning. The built-in flags read the same way: `#flag os` is `"linux"` on a Linux host.
+The replacement is made at the token level, with `#if`, so `#flag` is accepted wherever a string literal is: a binding, a constant, a match pattern, an interpolation segment, or the path of an `#embed`. The result is exactly the literal written out: its type is `const str` and its bytes are in read-only static storage. The value is taken byte for byte; a `\`, `"`, `%` or `{` in it has no special meaning. The built-in flags read the same way: `#flag os` is `"linux"` on a Linux host.
 
 A flag that is not set, or is set bare (with no value), is a compile error at the `#flag`. There is no default form; a default is written with `#if`, which tests whether the flag is set:
 
@@ -5519,7 +5536,7 @@ let load_title = () ->
     midi.parse(assets.title_music)
 ```
 
-The result is a string literal like any other: a `const str`, which is a read-only `u8[]` (FC gives string data no encoding, §Strings are byte strings), whose bytes are in read-only static storage. Bound to a module constant, they are part of the program image (ROM, on a cartridge target). The file may hold any bytes, including NUL. Its size is not part of the type: `.len` gives it, and a file longer than the length representation's capacity is a compile error, as an over-long written literal is (§Length representation). Writing through the slice and `free` are rejected as for any literal.
+The result is a string literal like any other: a `const str`, which is a read-only `u8[]` (FC gives string data no encoding, §Strings are byte strings), whose bytes are in read-only static storage. Bound to a constant, they are part of the program image (ROM, on a cartridge target). The file may hold any bytes, including NUL. Its size is not part of the type: `.len` gives it, and a file longer than the length representation's capacity is a compile error, as an over-long written literal is (§Length representation). Writing through the slice and `free` are rejected as for any literal.
 
 **The path** is a string literal, or a `#flag`, on the same line as `#embed`:
 
@@ -5588,7 +5605,7 @@ A pure-integer program with no string interpolation and no floats gets a 7-heade
 
 ## Memory Management
 
-FC's memory model is manual — no garbage collector, no borrow checker. Memory lives on the stack, on the heap, or in **static storage**, and the programmer is responsible for managing heap allocations explicitly. Static storage is not allocated or freed: it is laid out by the compiler and lives for the whole program. Module constants, the slice-literal backing arrays their initializers build, and string literals live there. What cannot be written is placed in *read-only* static storage — `.rodata` on a hosted target, ROM on a target that has one: a module constant's own bytes, everything a `let const` builds, and string literals (§Module constants are read-only). A slice-literal backing that a plain `let` builds, and a `let mut` module-level binding, are static storage too, but writable.
+FC's memory model is manual — no garbage collector, no borrow checker. Memory lives on the stack, on the heap, or in **static storage**, and the programmer is responsible for managing heap allocations explicitly. Static storage is not allocated or freed: it is laid out by the compiler and lives for the whole program. Constants (every `let` outside a function), the slice-literal backing arrays their initializers build, and string literals live there. What cannot be written is placed in *read-only* static storage — `.rodata` on a hosted target, ROM on a target that has one: a constant's own bytes, everything a `let const` builds, and string literals (§Constants are read-only). A slice-literal backing that a plain `let` builds, and a `let mut` outside a function, are static storage too, but writable.
 
 Five built-in compile-time operators handle memory and runtime checking operations that require compiler participation to resolve:
 
@@ -6236,9 +6253,9 @@ Outputs (`out` and `inout`, in any mix) come first, then inputs, then clobbers; 
 
 **Value.** With no outputs an `asm` is `void`; with one, its value is that output; with several, a tuple of them in written order, which a destructuring `let` takes apart.
 
-**Evaluation.** Inputs and `inout` initial values are evaluated left to right before the instructions run. An input that is a compile-time constant (a literal, a module constant, an enum variant, a C constant, `size_of`, `align_of`, a type property, a const type parameter, or operators over them) is passed as a literal, which constraints that demand an immediate require.
+**Evaluation.** Inputs and `inout` initial values are evaluated left to right before the instructions run. An input that is a compile-time constant (a literal, a constant, an enum variant, a C constant, `size_of`, `align_of`, a type property, a const type parameter, or operators over them) is passed as a literal, which constraints that demand an immediate require.
 
-**Immediates.** A constraint whose every alternative accepts only an immediate (`"i"`, `"n"`, and the machine-defined integer ranges `"I"` through `"P"`, such as x86's `"N"` for 0 to 255) takes only a compile-time constant as an input, and an output can't have one, since an instruction cannot write to a constant. Either is a compile error at the operand. A constraint that also allows a register or memory (`"Nd"`, `"ri"`, `"g"`) takes any value. A file-level `let` is not a constant (§Module constants are read-only), so an immediate comes from a literal or a module:
+**Immediates.** A constraint whose every alternative accepts only an immediate (`"i"`, `"n"`, and the machine-defined integer ranges `"I"` through `"P"`, such as x86's `"N"` for 0 to 255) takes only a compile-time constant as an input, and an output can't have one, since an instruction cannot write to a constant. Either is a compile error at the operand. A constraint that also allows a register or memory (`"Nd"`, `"ri"`, `"g"`) takes any value. A constant may be declared at the top level or in a module (§Constants are read-only):
 
 ```fc
 module port =

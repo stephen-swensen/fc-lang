@@ -195,12 +195,6 @@ gets more than one error, or an error that reads worse than it should. None misc
   that `check_propagations` (`pass2.c`) reports without poisoning the return type. (A
   rejected `ok`/`err` pattern already binds its inner names as poison, so `v` raises no
   "undefined name".)
-- **A file-level cycle reports three errors.** `let a = b + 1` / `let b = a + 1` at file
-  level gives "circular dependency: 'b' depends on itself" plus "file-level initializer
-  for 'a'/'b' must not contain ... variable references". A file-level initializer may not
-  reference another binding at all (§Statements vs. expressions), so the reference errors
-  alone describe the mistake; the cycle check should not run on them, or should suppress
-  them.
 - **`(pt!) p` gets a generic syntax error.** Since parentheses holding a name under `!` or
   `?` are always an expression (§Casting), `(pt!) p`, meant as a cast to a result type,
   reports "expected a newline or ';' between statements, got identifier" at `p`. A message

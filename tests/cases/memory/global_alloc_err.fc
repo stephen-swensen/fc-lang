@@ -1,0 +1,7 @@
+// A top-level initializer is computed by the compiler, so it cannot allocate:
+// the allocation belongs in main (see global_alloc_in_main).
+let n = 10
+let buf = alloc(i32[] { len = n })!
+
+let main = (args: str[]) ->
+    0

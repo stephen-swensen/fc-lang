@@ -1,19 +1,19 @@
-// File-level alloc-init and module-level const-init coexist in one file.
-// File-level init hoists to the C main wrapper; module-level is emitted
-// as a file-scope definition with a static backing array.
+// Top-level and module constants follow one rule: both are computed by the
+// compiler and emitted as static data, and either may name the other.
 module table =
     let lookup = i32[] { 10, 20, 30, 40 }
     let origin = some(0)
+    let scaled = i32[] { base, base * 2 }
 
-let heap = alloc(i32, 3)!
+let base = 5
+let mut counts = i32[] { len = 3 }
 
 let main = (args: str[]) ->
-    heap[0] = 100
-    heap[1] = 200
-    heap[2] = 300
+    counts[0] = 100
+    counts[2] = 300
     assert(table.lookup.len == 4)
     assert(table.lookup[2] == 30)
     assert(table.origin! == 0)
-    assert(heap[0] == 100)
-    assert(heap[2] == 300)
+    assert(table.scaled[1] == 10)
+    assert(counts[0] == 100 && counts[1] == 0 && counts[2] == 300)
     0

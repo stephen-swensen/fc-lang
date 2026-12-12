@@ -1,4 +1,4 @@
-// if expression in file-level init should be rejected
+// An if expression in a top-level initializer is rejected: it is no constant.
 let x = if true then 1 else 2
 
 let main = (args: str[]) ->

@@ -2761,8 +2761,8 @@ static Type *try_named_const_arg(CheckCtx *ctx, const char *name, SrcLoc loc) {
                                  &is_global, NULL, NULL) && !is_global) {
             diag_error(loc,
                 "'%s' is not a compile-time constant; a const generic argument "
-                "must be an integer literal, a const parameter, or a "
-                "module-level immutable let with a constant initializer", name);
+                "must be an integer literal, a const parameter, or a constant "
+                "(a 'let' outside a function)", name);
             return type_error();
         }
     }
@@ -2781,8 +2781,8 @@ static Type *try_named_const_arg(CheckCtx *ctx, const char *name, SrcLoc loc) {
         if (diag_error_count() == errs_before)
             diag_error(loc,
                 "'%s' is not a compile-time constant; a const generic argument "
-                "must be an integer literal, a const parameter, or a "
-                "module-level immutable let with a constant initializer", name);
+                "must be an integer literal, a const parameter, or a constant "
+                "(a 'let' outside a function)", name);
         return type_error();
     }
     return type_const_int(ctx->arena, (int64_t)folded->int_lit.value);
@@ -4365,32 +4365,28 @@ static Type *resolve_type_property(const char *type_name, const char *prop,
     return pt;
 }
 
-/* A non-function `let` at module scope is read-only: its initializer is
- * already required to be a constant expression, so it is a single
- * program-lifetime object the compiler statically initializes, emitted `const`
- * into read-only memory. `let mut` at module scope is the writable global.
- *
- * File-level top-level bindings are exempt. That scope is the script zone
- * (entry-file-only, a looser init gate that admits alloc, hoisted into main
- * rather than statically initialized) and stays as permissive as possible.
+/* A non-function `let` outside any function (decl_is_static: at the top
+ * level or in a module) is a constant: its initializer is a constant
+ * expression, so it is a single program-lifetime object the compiler
+ * statically initializes, emitted `const` into read-only memory. `let mut`
+ * there is the writable global.
  *
  * Both spellings of a reference carry the Symbol: a bare name resolves onto
  * EXPR_IDENT.resolved_sym (set by every global path in name resolution), a
  * qualified `m.x` onto EXPR_FIELD.resolved_member. Reading them here derives
  * read-only-ness in one place rather than stamping it alongside is_mut on
  * each global resolution path. */
-static bool sym_is_ro_module_const(Symbol *s) {
-    return s && s->decl && s->decl->kind == DECL_LET &&
-           s->decl->let.is_module_member && !s->decl->let.is_mut &&
+static bool sym_is_static_const(Symbol *s) {
+    return s && s->decl && decl_is_static(s->decl) && !s->decl->let.is_mut &&
            s->decl->let.init && s->decl->let.init->kind != EXPR_FUNC;
 }
 
-/* The read-only module constant this expression names directly, or NULL. This
- * is the one place the two spellings are turned into a Symbol. */
+/* The constant this expression names directly, or NULL. This is the one
+ * place the two spellings are turned into a Symbol. */
 static Symbol *ro_const_sym(Expr *e) {
     if (!e) return NULL;
     Symbol *s = expr_symbol(e);
-    return sym_is_ro_module_const(s) ? s : NULL;
+    return sym_is_static_const(s) ? s : NULL;
 }
 
 /* The read-only binding whose own bytes this path lies in, or NULL. The path
@@ -4402,11 +4398,11 @@ static Symbol *ro_const_sym(Expr *e) {
  *
  * This is the `let` rule's one walker, the same at every scope (spec: "The
  * rule is the same for every binding"): the root is a local, parameter, loop
- * or pattern variable, or a file-level binding (an EXPR_IDENT that is not a
- * `let mut`), or a module constant, named bare or qualified (ro_const_sym
- * tells it apart, for its diagnostic). A `let mut` at any scope is not a
- * root, and neither is a qualified module member that is not a constant: a
- * `let mut` global, or a function. */
+ * or pattern variable, or a session binding (an EXPR_IDENT that is not a
+ * `let mut`), or a constant, named bare or qualified (ro_const_sym tells it
+ * apart, for its diagnostic). A `let mut` at any scope is not a root, and
+ * neither is a qualified module member that is not a constant: a `let mut`
+ * global, or a function. */
 static Expr *readonly_storage_root(Expr *t) {
     if (!t) return NULL;
     if (ro_const_sym(t)) return t;
@@ -4432,8 +4428,8 @@ static Expr *readonly_storage_root(Expr *t) {
 }
 
 /* Rejects a write into the own storage of the immutable binding `root`, a
- * local or file-level name (readonly_storage_root), worded for what kind of
- * binding it is. A module constant root has its own wording (check_assign). */
+ * local or session name (readonly_storage_root), worded for what kind of
+ * binding it is. A constant root has its own wording (check_assign). */
 static void report_readonly_binding_write(SrcLoc loc, Expr *root) {
     const char *n = root->ident.name;
     if (root->ident.is_capture)
@@ -8713,15 +8709,16 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
                                                  target->field.name);
         if (bf) bits_check_constant(ctx, bf, &e->assign.value);
     }
-    /* A write into a read-only binding's own bytes. A bare local or file-level
-     * name was reported above as a reassignment; a module constant has its own
+    /* A write into a read-only binding's own bytes. A bare local or session
+     * name was reported above as a reassignment; a constant has its own
      * wording, whichever way it is named. */
     Expr *ro_root = readonly_storage_root(e->assign.target);
     Symbol *ro_const = ro_root ? ro_const_sym(ro_root) : NULL;
     if (ro_const) {
-        diag_error(e->loc, "cannot write to module constant '%s'; a module-level "
-            "'let' is read-only; use 'let mut' for a writable global",
-            ro_const->name);
+        if (e->assign.target->kind != EXPR_IDENT)
+            diag_error(e->loc, "cannot write to constant '%s': a 'let' outside a "
+                "function is read-only, fields and elements included; use 'let mut' "
+                "for a writable global", ro_const->name);
     } else if (ro_root) {
         if (e->assign.target->kind != EXPR_IDENT)
             report_readonly_binding_write(e->loc, ro_root);
@@ -11379,8 +11376,8 @@ static void check_match_patterns(CheckCtx *ctx, Expr *e, Type *subj_type,
     free(arm_of);
 }
 
-/* Whether a value may be a compile-time constant: literals, module
- * constants, type properties and operators over them. Judged before folding
+/* Whether a value may be a compile-time constant: literals, constants
+ * (decl_is_static), type properties and operators over them. Judged before folding
  * so that folding never reports (a mutable binding, say) on an operand that
  * was never meant as a constant. Used where a constant is treated specially
  * but not required: an asm input, a bit field's value. */
@@ -11397,8 +11394,7 @@ static bool may_fold_const(Expr *e) {
         return may_fold_const(e->binary.left) && may_fold_const(e->binary.right);
     case EXPR_IDENT: {
         Symbol *s = e->ident.resolved_sym;
-        return s && s->decl && s->decl->kind == DECL_LET &&
-               s->decl->let.is_module_member && !s->decl->let.is_mut;
+        return s && decl_is_static(s->decl) && !s->decl->let.is_mut;
     }
     case EXPR_FIELD: {
         if (e->field.is_type_property) return true;
@@ -11469,7 +11465,7 @@ static bool asm_const_input(Expr *e, Expr **culprit) {
         Decl *d = s ? s->decl : NULL;
         if (d && d->kind == DECL_EXTERN && d->ext.type && d->ext.type->kind != TYPE_FUNC)
             return true;
-        if (d && d->kind == DECL_LET && d->let.is_module_member && !d->let.is_mut)
+        if (decl_is_static(d) && !d->let.is_mut)
             return true;
         if (!*culprit) *culprit = e;
         return false;
@@ -11587,15 +11583,15 @@ static Type *check_asm(CheckCtx *ctx, Expr *e) {
                         why = "is mutable";
                     else if (culprit->kind == EXPR_IDENT && culprit->ident.is_local)
                         why = "is a local value";
-                    else if (d && d->kind == DECL_LET && !d->let.is_module_member)
-                        why = "is a file-level binding (only a let inside a module is a constant)";
+                    else if (d && d->kind == DECL_LET && !decl_is_static(d))
+                        why = "is a session binding, set when it is entered";
                 }
                 if (why)
                     diag_error(op->value->loc, "the asm constraint \"%.*s\" takes only a "
                         "compile-time constant; '%s' %s", op->text_len, op->text, name, why);
                 else
                     diag_error(op->value->loc, "the asm constraint \"%.*s\" takes only a "
-                        "compile-time constant: a literal, a module constant, an enum "
+                        "compile-time constant: a literal, a constant, an enum "
                         "variant, size_of, a type property, or operators over them",
                         op->text_len, op->text);
                 bad = true;
@@ -11776,7 +11772,7 @@ enum {
 static bool is_const_expr(Expr *e);
 static Expr *const_fold_expr(CheckCtx *ctx, Expr *e);
 
-/* Mark the backings of the slice literals a module constant writes itself
+/* Mark the backings of the slice literals a constant writes itself
  * read-only when it is a `let const`. A copy of another constant's literal
  * (backing_of) is that constant's to place. */
 static void mark_backing_placement(Expr *e, void *is_const) {
@@ -11788,7 +11784,7 @@ static void mark_backing_placement(Expr *e, void *is_const) {
     expr_for_each_child(e, mark_backing_placement, is_const);
 }
 
-/* Replace a module constant's initializer with its folded form. */
+/* Replace a constant's initializer with its folded form. */
 static void set_folded_init(Decl *d, Expr *folded) {
     bool is_const = d->let.is_const;
     mark_backing_placement(folded, &is_const);
@@ -11798,10 +11794,10 @@ static void set_folded_init(Decl *d, Expr *folded) {
     d->let.const_fold_state = CONST_FOLD_DONE;
 }
 
-/* Fold module constant `d`'s initializer, once: the result (or the failure) is
+/* Fold constant `d`'s initializer (decl_is_static), once: the result (or the failure) is
  * recorded on the declaration. Returns the folded initializer, or NULL when it
  * is not a constant expression. */
-static Expr *fold_module_let(CheckCtx *ctx, Decl *d) {
+static Expr *fold_static_let(CheckCtx *ctx, Decl *d) {
     switch (d->let.const_fold_state) {
     case CONST_FOLD_DONE:   return d->let.const_fold_value;
     case CONST_FOLD_FAILED: return NULL;
@@ -12216,9 +12212,7 @@ static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
         /* A static function's name is a constant: its code. */
         if (fn_static_target(e)) return e;
         Symbol *s = e->ident.resolved_sym;
-        if (!s || !s->decl || s->decl->kind != DECL_LET)
-            return NULL;
-        if (!s->decl->let.is_module_member)
+        if (!s || !decl_is_static(s->decl))
             return NULL;
         if (s->decl->let.is_mut) {
             diag_error(e->loc,
@@ -12226,7 +12220,7 @@ static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
                 e->ident.name);
             return NULL;
         }
-        Expr *folded = fold_module_let(ctx, s->decl);
+        Expr *folded = fold_static_let(ctx, s->decl);
         return folded ? const_clone_expr(ctx, folded) : NULL;
     }
     case EXPR_UNARY_PREFIX: {
@@ -12412,17 +12406,12 @@ static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
     }
 }
 
-/* What a top-level initializer may contain. A module constant (INIT_CONST)
- * is emitted as a C constant expression. A file-level let of the entry file
- * (INIT_FILE) is initialized at the start of main, so it may also allocate,
- * unwrap, divide, compare aggregates and convert between str and cstr.
- * Neither may call a function (other than constructing a union variant) or
- * read a variable. Called after type checking, so e->type is set. */
-typedef enum { INIT_CONST, INIT_FILE } InitRule;
-
-static bool is_init_expr(Expr *e, InitRule rule) {
+/* What the initializer of a `let` outside a function (decl_is_static) may
+ * contain once folded: what is emitted as a C constant expression. It may not
+ * call a function (other than constructing a union variant), read a variable,
+ * allocate or run a check. Called after type checking, so e->type is set. */
+static bool is_const_expr(Expr *e) {
     if (!e) return true;
-    bool file = rule == INIT_FILE;
     switch (e->kind) {
     case EXPR_INT_LIT:
     case EXPR_FLOAT_LIT:
@@ -12447,36 +12436,29 @@ static bool is_init_expr(Expr *e, InitRule rule) {
         if (e->unary_prefix.op != TOK_MINUS && e->unary_prefix.op != TOK_BANG &&
             e->unary_prefix.op != TOK_TILDE)
             return false;
-        return is_init_expr(e->unary_prefix.operand, rule);
-    case EXPR_UNARY_POSTFIX:
-        /* x! checks at run time; x? needs an enclosing function to return from. */
-        return file && e->unary_postfix.op != TOK_QUESTION &&
-               is_init_expr(e->unary_postfix.operand, rule);
+        return is_const_expr(e->unary_prefix.operand);
     case EXPR_BINARY:
-        if (!file) {
-            switch (e->binary.op) {
-            case TOK_SLASH: case TOK_PERCENT:
-                /* integer div/mod emits a zero check, not a C constant */
-                if (e->type && type_is_integer(e->type)) return false;
-                break;
-            case TOK_EQEQ: case TOK_BANGEQ:
-                /* aggregate equality calls a generated comparison function */
-                if (e->binary.left->type && type_needs_eq_func(e->binary.left->type))
-                    return false;
-                break;
-            default:
-                break;
-            }
+        switch (e->binary.op) {
+        case TOK_SLASH: case TOK_PERCENT:
+            /* integer div/mod emits a zero check, not a C constant */
+            if (e->type && type_is_integer(e->type)) return false;
+            break;
+        case TOK_EQEQ: case TOK_BANGEQ:
+            /* aggregate equality calls a generated comparison function */
+            if (e->binary.left->type && type_needs_eq_func(e->binary.left->type))
+                return false;
+            break;
+        default:
+            break;
         }
-        return is_init_expr(e->binary.left, rule) &&
-               is_init_expr(e->binary.right, rule);
+        return is_const_expr(e->binary.left) && is_const_expr(e->binary.right);
     case EXPR_CAST:
         /* str <-> cstr conversions copy at run time */
-        if (!file && e->cast.operand->type &&
+        if (e->cast.operand->type &&
             ((is_str_type(e->cast.operand->type) && is_cstr_type(e->cast.target)) ||
              (is_cstr_type(e->cast.operand->type) && is_str_type(e->cast.target))))
             return false;
-        return is_init_expr(e->cast.operand, rule);
+        return is_const_expr(e->cast.operand);
     case EXPR_FIELD:
         /* Extern constants (C macros/enums), union and enum variants, static
          * type properties (i32.min, f64.nan, ...) and declared error codes. */
@@ -12485,45 +12467,40 @@ static bool is_init_expr(Expr *e, InitRule rule) {
                fn_static_target(e) != NULL;
     case EXPR_STRUCT_LIT:
         for (int i = 0; i < e->struct_lit.field_count; i++)
-            if (!is_init_expr(e->struct_lit.fields[i].value, rule)) return false;
+            if (!is_const_expr(e->struct_lit.fields[i].value)) return false;
         return true;
     case EXPR_TUPLE_LIT:
         for (int i = 0; i < e->tuple_lit.elem_count; i++)
-            if (!is_init_expr(e->tuple_lit.elems[i], rule)) return false;
+            if (!is_const_expr(e->tuple_lit.elems[i])) return false;
         return true;
     case EXPR_ARRAY_LIT:
         /* A module constant's backing array is lifted to file scope. */
         for (int i = 0; i < e->array_lit.elem_count; i++)
-            if (!is_init_expr(e->array_lit.elems[i], rule)) return false;
-        return is_init_expr(e->array_lit.size_expr, rule);
+            if (!is_const_expr(e->array_lit.elems[i])) return false;
+        return is_const_expr(e->array_lit.size_expr);
     case EXPR_SLICE_LIT:
         /* A slice over an address the program supplies
          * (`u8[] { ptr = (u8*) 0xA0000usize, len = ... }`) is not storage the
          * compiler owns, so it must stay writable. */
-        return is_init_expr(e->slice_lit.ptr_expr, rule) &&
-               is_init_expr(e->slice_lit.len_expr, rule);
-    case EXPR_ALLOC:
-        return file && is_init_expr(e->alloc_expr.size_expr, rule) &&
-               is_init_expr(e->alloc_expr.init_expr, rule);
+        return is_const_expr(e->slice_lit.ptr_expr) &&
+               is_const_expr(e->slice_lit.len_expr);
     case EXPR_SOME:
-        return is_init_expr(e->some_expr.value, rule);
+        return is_const_expr(e->some_expr.value);
     case EXPR_OK:
-        return is_init_expr(e->ok_expr.value, rule);
+        return is_const_expr(e->ok_expr.value);
     case EXPR_ERR:
         /* A possibly-zero err code is rejected separately by const_fold_expr. */
-        return is_init_expr(e->err_expr.code, rule);
+        return is_const_expr(e->err_expr.code);
     case EXPR_CALL:
         if (e->call.func->kind != EXPR_FIELD || !e->call.func->field.is_variant_constructor)
             return false;
         for (int i = 0; i < e->call.arg_count; i++)
-            if (!is_init_expr(e->call.args[i], rule)) return false;
+            if (!is_const_expr(e->call.args[i])) return false;
         return true;
     default:
         return false;
     }
 }
-
-static bool is_const_expr(Expr *e) { return is_init_expr(e, INIT_CONST); }
 
 static void check_decl_let(CheckCtx *ctx, Decl *d) {
     /* For function declarations, pre-register a partial function type
@@ -12806,6 +12783,27 @@ static void visit_type_decls(CheckCtx *ctx, Program *prog, FileImportScopes *fil
     ctx->current_ns = NULL;
 }
 
+/* Type-check a `let` outside any function, and when it is a constant
+ * (decl_is_static), fold its initializer, which must be a constant
+ * expression: at the top level and in a module alike. */
+static void check_static_let(CheckCtx *ctx, Decl *d) {
+    check_decl_let(ctx, d);
+    if (!decl_is_static(d)) return;
+    /* Skip the const-expr gate if type-checking already errored (e.g.
+     * type-level cycle, undefined name); otherwise fold would emit a second,
+     * redundant diagnostic. */
+    bool type_ok = d->let.resolved_type && d->let.resolved_type->kind != TYPE_ERROR;
+    if (type_ok && d->let.init && d->let.init->kind != EXPR_FUNC &&
+        d->let.const_fold_state != CONST_FOLD_DONE &&
+        d->let.const_fold_state != CONST_FOLD_FAILED) {
+        int errs_before = diag_error_count();
+        if (!fold_static_let(ctx, d) && diag_error_count() == errs_before)
+            diag_error(d->loc, "top-level initializer for '%s' must be a constant "
+                "expression; code that must run belongs in a function, such as main",
+                d->let.name);
+    }
+}
+
 /* Recursively type-check module members, including arbitrarily nested submodules.
  * parent_members is the symbol table to look up submodule symbols in. */
 static void check_module_members(CheckCtx *ctx, Decl *mod_decl,
@@ -12813,22 +12811,7 @@ static void check_module_members(CheckCtx *ctx, Decl *mod_decl,
     for (int i = 0; i < mod_decl->module.decl_count; i++) {
         Decl *child = mod_decl->module.decls[i];
         if (child->kind == DECL_LET) {
-            check_decl_let(ctx, child);
-            /* Skip the const-expr gate if type-checking already errored
-             * (e.g. type-level cycle, undefined name); otherwise fold would
-             * emit a second, redundant diagnostic. */
-            bool type_ok = child->let.resolved_type &&
-                           child->let.resolved_type->kind != TYPE_ERROR;
-            if (type_ok &&
-                child->let.init && child->let.init->kind != EXPR_FUNC &&
-                child->let.const_fold_state != CONST_FOLD_DONE &&
-                child->let.const_fold_state != CONST_FOLD_FAILED) {
-                int errs_before = diag_error_count();
-                if (!fold_module_let(ctx, child) && diag_error_count() == errs_before)
-                    diag_error(child->loc,
-                        "top-level initializer for '%s' must be a constant expression",
-                        child->let.name);
-            }
+            check_static_let(ctx, child);
         } else if (child->kind == DECL_MODULE) {
             Symbol *sub_sym = symtab_lookup_kind(parent_members,
                 child->module.name, DECL_MODULE);
@@ -13643,14 +13626,7 @@ void pass2_check(Program *prog, SymbolTable *symtab, InternTable *intern_tbl, Mo
             ImportScope file_import_scope = { .table = file_tbl, .parent = NULL };
             ctx.import_scope = file_tbl ? &file_import_scope : NULL;
 
-            check_decl_let(&ctx, d);
-            if (d->let.init && d->let.init->kind != EXPR_FUNC && !d->let.is_session &&
-                !is_init_expr(d->let.init, INIT_FILE)) {
-                diag_error(d->loc,
-                    "file-level initializer for '%s' must not contain "
-                    "function calls or variable references",
-                    d->let.name);
-            }
+            check_static_let(&ctx, d);
             ctx.import_scope = NULL;
         }
     }

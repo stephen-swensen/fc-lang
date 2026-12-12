@@ -1,4 +1,4 @@
-// A call is not allowed in a file-level initializer even when it returns a
+// A call is not allowed in a top-level initializer even when it returns a
 // union; only constructing a variant directly is.
 union shape =
     | circle(i32)

@@ -1,1 +1,1 @@
-file-level initializer for 's' must not contain function calls or variable references
+top-level initializer for 's' must be a constant expression; code that must run belongs in a function, such as main

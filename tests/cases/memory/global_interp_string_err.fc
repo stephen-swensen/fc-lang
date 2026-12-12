@@ -1,5 +1,5 @@
-// Interpolated string in file-level init should be rejected
-let s = alloc("value: %d{42}")!
+// An interpolated string formats at run time, so it is no constant.
+let s = "value: %d{42}"
 
 let main = (args: str[]) ->
     0

@@ -1,0 +1,18 @@
+// A global the program allocates at run time starts empty, and main fills it:
+// a `let` outside a function is computed by the compiler, so the code that
+// must run (the allocation) is written where it runs.
+let mut buf = i32[] { }
+
+let set = (i: i32, v: i32) ->
+    buf[i] = v
+
+let get = (i: i32) -> buf[i]
+
+let main = (args: str[]) ->
+    assert(buf.len == 0)
+    buf = alloc(i32[] { len = 10 })!
+    set(0, 42)
+    set(9, 99)
+    assert(get(0) == 42 && get(9) == 99 && buf.len == 10)
+    free(buf)
+    0

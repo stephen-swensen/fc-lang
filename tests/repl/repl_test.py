@@ -745,7 +745,7 @@ PROG = write("prog.fc", """\
     import io from std::
 
     let mut counter = 100
-    let table = alloc(i32[] { len = 3 })!
+    let table = i32[] { len = 3 }
 
     module geo =
         struct vec =
@@ -763,7 +763,7 @@ SETUP = write("setup.fcx", """\
     geo.len2(v)
     """)
 
-script("a loaded file's initializers run, and its main does not", """\
+script("a loaded file's constants are in place, and its main does not run", """\
     counter
     table
     main(str[] {})

@@ -28,11 +28,11 @@ A complete inventory of the language and its tooling. For the rationale behind a
 ## Bindings & inference
 
 - **Directional inference** — bottom-up and inside-out, never global unification. Bindings never carry type annotations; function parameters always do
-- **`let` / `let mut`** — `let` makes the variable's own bytes read-only (fields, tuple and inline-array elements) and `let mut` writable; the keyword stops at a pointer or slice the variable holds; the same rule for locals, parameters, loop and pattern variables, file-level and module bindings; shadowing is allowed; `let … in` is the expression form
+- **`let` / `let mut`** — `let` makes the variable's own bytes read-only (fields, tuple and inline-array elements) and `let mut` writable; the keyword stops at a pointer or slice the variable holds; the same rule for locals, parameters, loop and pattern variables, top-level and module bindings; shadowing is allowed; `let … in` is the expression form
 - **`let const`** — read-only all the way down: the type's references become `const` and every reference read out of it is too; at every scope, including destructuring
 - **Struct destructuring** in both bindings and patterns
 - **Implicit widening only where lossless** — `i32` → `i64` and `i32` → `f64` yes; `i32` → `f32`, which can round, and anything to or from `isize`/`usize` need a cast
-- **Module constants are read-only** — a module-level non-function `let` has read-only own bytes and lands in `.rodata`; a `let const` table is placed in `.rodata` with everything it builds; constants naming a table share one backing
+- **Globals are constants** — every non-function `let` outside a function, at the top level or in a module, is a constant expression the compiler computes (naming other constants in any order, cycles rejected), so nothing runs before `main`; it has read-only own bytes and lands in `.rodata`; a `let const` table is placed in `.rodata` with everything it builds; constants naming a table share one backing
 
 ## Control flow
 
@@ -72,7 +72,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 ## Program structure
 
-- **Modules and namespaces** — arbitrary nesting, `private` members, explicit imports that must appear first, and a well-defined name-resolution order
+- **Modules and namespaces** — arbitrary nesting, `private` members, explicit imports that must appear first, and a well-defined name-resolution order; top-level `let`s in any `global::` file, while a namespace holds types and modules
 - **Whole-program compilation** — all sources compile together into one self-contained C translation unit; declaration order never matters
 - **Conditional compilation** — `#if` / `#else if` / `#else` / `#end` over `--flag` names and auto-detected `os`/`arch`/`env`, resolved at the token level
 - **Flag values** — `#flag name` is a string literal holding a `--flag name=value`, for versions and install paths passed by the build
