@@ -1,0 +1,13 @@
+// A view of a module constant's inline array is read-only however the constant
+// is named. Regression: named qualified, the view was a writable slice, and a
+// write through it reached the constant in read-only memory at run time.
+struct blk =
+    bytes: u8[4]
+
+module store =
+    let b = blk { bytes = u8[] { 1u8, 2u8, 3u8, 4u8 } }
+
+let main = (args: str[]) ->
+    let view = store.b.bytes
+    view[0] = 9u8
+    (i32) view[0]

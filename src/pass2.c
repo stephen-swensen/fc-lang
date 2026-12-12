@@ -4380,51 +4380,54 @@ static bool sym_is_ro_module_const(Symbol *s) {
 }
 
 /* The read-only module constant this expression names directly, or NULL. This
- * is the one place the two spellings are turned into a Symbol, so the walkers
- * below differ only in how far down a path they look. */
+ * is the one place the two spellings are turned into a Symbol. */
 static Symbol *ro_const_sym(Expr *e) {
     if (!e) return NULL;
     Symbol *s = expr_symbol(e);
     return sym_is_ro_module_const(s) ? s : NULL;
 }
 
-/* The binding whose own storage this path names, or NULL: the root of a path
- * that goes only through value fields, inline-array elements and tuple
- * elements, which all lie inside the binding's bytes. A dereference, a field
- * through a pointer, or a slice element leaves the binding for memory it only
- * points at, whose writability is the reference's type's business (spec: "let
- * and let mut"). A module member is judged as a module constant instead. */
-static Expr *own_storage_root(Expr *t) {
+/* The read-only binding whose own bytes this path lies in, or NULL. The path
+ * goes only through value fields, tuple elements and inline-array elements,
+ * which all lie inside the binding's bytes, and ends at the binding's name. A
+ * dereference, a field through a pointer, or a slice element leaves the
+ * binding for memory it only points at, whose writability is the reference's
+ * type's business (spec: "What a `let` freezes"), so the path has no root.
+ *
+ * This is the `let` rule's one walker, the same at every scope (spec: "The
+ * rule is the same for every binding"): the root is a local, parameter, loop
+ * or pattern variable, or a file-level binding (an EXPR_IDENT that is not a
+ * `let mut`), or a module constant, named bare or qualified (ro_const_sym
+ * tells it apart, for its diagnostic). A `let mut` at any scope is not a
+ * root, and neither is a qualified module member that is not a constant: a
+ * `let mut` global, or a function. */
+static Expr *readonly_storage_root(Expr *t) {
     if (!t) return NULL;
+    if (ro_const_sym(t)) return t;
     switch (t->kind) {
     case EXPR_IDENT:
-        return (t->type && t->type->kind != TYPE_FUNC && !t->ident.is_std_stream) ? t : NULL;
+        return (t->type && t->type->kind != TYPE_FUNC && !t->ident.is_std_stream &&
+                !t->ident.is_mut) ? t : NULL;
     case EXPR_FIELD:
         if (t->field.resolved_member) return NULL;
-        return own_storage_root(t->field.object);
+        return readonly_storage_root(t->field.object);
     case EXPR_INDEX: {
         Expr *o = t->index.object;
-        if ((o->kind == EXPR_FIELD || o->kind == EXPR_DEREF_FIELD) && o->field.fixed_array_type)
-            return own_storage_root(o);
-        if (o->type && (o->type->kind == TYPE_STRUCT || o->type->kind == TYPE_FIXED_ARRAY))
-            return own_storage_root(o);
+        if ((o->kind == EXPR_FIELD && o->field.fixed_array_type) ||
+            (o->type && (o->type->kind == TYPE_STRUCT || o->type->kind == TYPE_FIXED_ARRAY)))
+            return readonly_storage_root(o);
         return NULL;
     }
     case EXPR_GUARD:
-        return own_storage_root(t->guard.body);
+        return readonly_storage_root(t->guard.body);
     default:
         return NULL;
     }
 }
 
-/* The immutable binding whose own storage this path names, or NULL. */
-static Expr *readonly_binding_root(Expr *t) {
-    Expr *r = own_storage_root(t);
-    return r && !r->ident.is_mut ? r : NULL;
-}
-
-/* Rejects a write into the own storage of the immutable binding `root`,
- * worded for what kind of binding it is. */
+/* Rejects a write into the own storage of the immutable binding `root`, a
+ * local or file-level name (readonly_storage_root), worded for what kind of
+ * binding it is. A module constant root has its own wording (check_assign). */
 static void report_readonly_binding_write(SrcLoc loc, Expr *root) {
     const char *n = root->ident.name;
     if (root->ident.is_capture)
@@ -4458,54 +4461,6 @@ static void report_readonly_binding_write(SrcLoc loc, Expr *root) {
     }
 }
 
-/* The read-only module constant whose own storage this lvalue writes into,
- * or NULL. Descends through what lies inside the constant's bytes: value
- * fields, tuple elements and inline-array elements. It stops at `*p`,
- * `p.field` on a pointer, and `s[i]` on a slice: those write through an
- * address the constant holds, to memory whose writability its type decides
- * (`let vga = (u8*) 0xA0000usize` keeps `vga[i] = c` legal). What a
- * `let const` holds is rejected instead by the const-qualified type its reads
- * carry, through the cases below. */
-static Expr *ro_const_storage_root(Expr *target) {
-    if (!target) return NULL;
-    if (ro_const_sym(target)) return target;
-    switch (target->kind) {
-    case EXPR_FIELD:
-        return ro_const_storage_root(target->field.object);
-    case EXPR_INDEX: {
-        Expr *o = target->index.object;
-        if ((o->kind == EXPR_FIELD && o->field.fixed_array_type) ||
-            (o->type && (o->type->kind == TYPE_STRUCT || o->type->kind == TYPE_FIXED_ARRAY)))
-            return ro_const_storage_root(o);
-        return NULL;
-    }
-    case EXPR_GUARD:
-        return ro_const_storage_root(target->guard.body);
-    default:
-        return NULL;
-    }
-}
-
-/* For diagnostics only: the module constant an lvalue path runs through,
- * looking through index and deref as well so `m.tbl[i] = v` can name `tbl`.
- * Never decides a rejection: it is consulted only once one has fired, to say
- * which constant is in the way and how to make it writable. */
-static Symbol *ro_const_on_path(Expr *target) {
-    if (!target) return NULL;
-    Symbol *here = ro_const_sym(target);
-    if (here) return here;
-    switch (target->kind) {
-    case EXPR_FIELD:
-    case EXPR_DEREF_FIELD: return ro_const_on_path(target->field.object);
-    case EXPR_INDEX:       return ro_const_on_path(target->index.object);
-    case EXPR_SLICE:       return ro_const_on_path(target->slice.object);
-    case EXPR_UNARY_PREFIX:
-        return target->unary_prefix.op == TOK_STAR
-             ? ro_const_on_path(target->unary_prefix.operand) : NULL;
-    default: return NULL;
-    }
-}
-
 /* Does this expression name a `let const` binding, at any scope? A local or
  * a bare global name carries it on the ident; a qualified or imported module
  * member on its Symbol. */
@@ -4535,12 +4490,12 @@ static bool reads_frozen_const_storage(Expr *e) {
 }
 
 /* Writes rejected because a type on the access path is const-qualified (the
- * const-view rule). Kept separate from the read-only-root check above, and
- * self-recursive, so that reaching an element or a pointee asks only whether
- * the reference it went through was const: a module constant's slice header is
- * its own storage (frozen), while what that slice points at is frozen only
- * when the compiler emitted it, and its const-qualified element type records
- * that. */
+ * const-view rule). Kept separate from the read-only-root check
+ * (readonly_storage_root), and self-recursive, so that reaching an element or
+ * a pointee asks only whether the reference it went through was const: a
+ * module constant's slice header is its own storage (read-only), while what
+ * that slice points at is read-only only when the slice's type says so, as it
+ * does for every reference read out of a `let const`. */
 static bool is_write_through_const_type(Expr *target) {
     if (!target) return false;
     switch (target->kind) {
@@ -4562,11 +4517,6 @@ static bool is_write_through_const_type(Expr *target) {
     default:
         return false;
     }
-}
-
-static bool is_write_through_const(Expr *target) {
-    return ro_const_storage_root(target) != NULL ||
-           is_write_through_const_type(target);
 }
 
 /* Does reading `e` read storage the program may only read? That is storage
@@ -6649,8 +6599,8 @@ static Type *check_value_field(CheckCtx *ctx, Expr *e, Type *obj_type) {
                 e->field.fixed_array_type = ft;
                 e->type = type_slice(ctx->arena, ft->fixed_array.elem);
                 /* A view of an inline array inside an immutable binding's
-                 * own storage is a read-only view. */
-                if (readonly_binding_root(e->field.object))
+                 * own storage is a read-only view, at every scope. */
+                if (readonly_storage_root(e->field.object))
                     e->type = type_make_const(ctx->arena, e->type);
                 /* The view points into the struct's own storage: stack
                  * for a local (or by-value parameter), static for a
@@ -7636,16 +7586,16 @@ static Type *check_address_of(CheckCtx *ctx, Expr *e, Type *ot) {
     } else if (is_binding && !binding_mut) {
         /* Read-only address-of an immutable binding yields const T*. */
         make_const = true;
-    } else if (!is_binding && readonly_binding_root(operand)) {
+    } else if (!is_binding && readonly_storage_root(operand)) {
         /* An address inside an immutable binding's own storage (a field,
-         * an inline-array or tuple element) grants what the path grants:
-         * reading. */
+         * an inline-array or tuple element), at any scope, grants what the
+         * path grants: reading. */
         make_const = true;
     }
     /* An address reached through a const pointer/slice is a read-only
      * address, not an error: &cp.field yields const F*. A write through it
-     * is rejected at the assignment (is_write_through_const). */
-    if (ot->kind != TYPE_FUNC && is_write_through_const(operand)) {
+     * is rejected at the assignment (is_write_through_const_type). */
+    if (ot->kind != TYPE_FUNC && is_write_through_const_type(operand)) {
         make_const = true;
     }
     /* &f on a function value yields a raw C function pointer, typed
@@ -8752,18 +8702,21 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
                                                  target->field.name);
         if (bf) bits_check_constant(ctx, bf, &e->assign.value);
     }
-    Expr *ro_root = e->assign.target->kind != EXPR_IDENT && !ro_const_on_path(e->assign.target)
-                  ? readonly_binding_root(e->assign.target) : NULL;
-    if (ro_root) {
-        report_readonly_binding_write(e->loc, ro_root);
-    } else if (is_write_through_const(e->assign.target)) {
-        Expr *own = ro_const_storage_root(e->assign.target);
-        Expr *cb = own ? NULL : const_binding_on_path(e->assign.target);
-        if (own)
-            diag_error(e->loc, "cannot write to module constant '%s'; a module-level "
-                "'let' is read-only; use 'let mut' for a writable global",
-                ro_const_sym(own)->name);
-        else if (cb)
+    /* A write into a read-only binding's own bytes. A bare local or file-level
+     * name was reported above as a reassignment; a module constant has its own
+     * wording, whichever way it is named. */
+    Expr *ro_root = readonly_storage_root(e->assign.target);
+    Symbol *ro_const = ro_root ? ro_const_sym(ro_root) : NULL;
+    if (ro_const) {
+        diag_error(e->loc, "cannot write to module constant '%s'; a module-level "
+            "'let' is read-only; use 'let mut' for a writable global",
+            ro_const->name);
+    } else if (ro_root) {
+        if (e->assign.target->kind != EXPR_IDENT)
+            report_readonly_binding_write(e->loc, ro_root);
+    } else if (is_write_through_const_type(e->assign.target)) {
+        Expr *cb = const_binding_on_path(e->assign.target);
+        if (cb)
             diag_error(e->loc, "cannot write through '%s': it is declared with "
                 "'let const', so what it holds is read-only too; declare it with "
                 "'let' to write through it",

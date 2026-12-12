@@ -204,8 +204,11 @@ Besides typing, pass2 does:
   test with `prov_is_stack`, never `== PROV_STACK`.
 - **The `let` rule.** A `let` is read-only through its own storage: a write
   whose path stays inside a binding's bytes (fields, tuple and inline-array
-  elements, found by `own_storage_root`) needs `let mut`, and `&` of such a
-  path is const. A `let const` is a read-only root: its type goes through
+  elements) needs `let mut`, `&` of such a path is const, and a view of an
+  inline array on it is a const slice. One walker, `readonly_storage_root`,
+  finds that binding for all three, at every scope: a local, a file-level
+  binding, or a module constant named bare or qualified. Keep it the only
+  one; a second copy for module constants once drifted from it. A `let const` is a read-only root: its type goes through
   `type_make_const`, and every reference read out of it is const
   (`binding_is_const` on a local's ident, `let.is_const` on a global;
   `reads_frozen_const_storage`). `type_make_const` keeps a read-only

@@ -1,0 +1,12 @@
+// A write into a module constant's inline array is rejected under `unguarded`
+// too: the marker changes whether an index is checked, not what it writes.
+struct blk =
+    bytes: u8[4]
+
+module store =
+    let b = blk { bytes = u8[] { 1u8, 2u8, 3u8, 4u8 } }
+
+let main = (args: str[]) ->
+    let i = args.len - 1
+    unguarded store.b.bytes[i] = 9u8
+    (i32) store.b.bytes[0]

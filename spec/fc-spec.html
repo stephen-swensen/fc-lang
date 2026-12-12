@@ -2749,7 +2749,7 @@ The compiler performs **escape analysis** on pointer and slice expressions, trac
 
 A lambda may use the local variables of the functions around it. **A closure sees those variables themselves**, under the rule they have outside it:
 
-- **A `let` is read-only**, inside the closure as outside it, its fields and elements included (§What a `let` freezes). It can never change, so the closure keeps a copy of it, which no program can tell apart from the variable. A `let const` is the same, and the copy is read-only all the way down, as the variable is.
+- **A `let` is read-only**, inside the closure as outside it, its fields and elements included (§What a `let` freezes). It can never change, so the closure keeps a copy of it, and every read of the copy gives the variable's value; only an address tells the two apart (below). A `let const` is the same, and the copy is read-only all the way down, as the variable is.
 - **A `let mut` is shared.** The closure uses the variable itself: each call reads its current value, and its writes are seen by the enclosing function and by every other closure that uses it.
 
 ```fc
@@ -2776,7 +2776,7 @@ base.x = 0
 let c = shift()           // c.x == 10: the closure sees the change made outside it
 ```
 
-Taking an address inside a closure follows the same rule: `&base.x` on a captured `let mut` is the address of the enclosing function's variable, and `&threshold` on a captured `let` is a read-only `const i32*`.
+Taking an address inside a closure follows the same rule: `&base.x` on a captured `let mut` is the address of the enclosing function's variable, and `&threshold` on a captured `let` is a read-only `const i32*` to the closure's copy, so it does not compare equal to `&threshold` taken outside the closure.
 
 A pointer or slice a captured variable holds reaches what it reaches outside: writing through a captured pointer, or into the elements of a captured slice, changes the memory everyone else sees, as the reference's own type allows.
 

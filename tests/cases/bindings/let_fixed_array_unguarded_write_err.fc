@@ -1,0 +1,10 @@
+// A write into a `let`'s inline array is rejected under `unguarded` too: the
+// marker changes whether an index is checked, not what the write may change.
+struct samples =
+    v: i32[4]
+
+let main = (args: str[]) ->
+    let s = default(samples)
+    let i = args.len - 1
+    unguarded s.v[i] = 7
+    s.v[0]

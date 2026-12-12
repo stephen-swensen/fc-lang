@@ -1,0 +1,53 @@
+// An inline array is part of the bytes of the binding that holds it, so a
+// view of it is read-only wherever that binding is a `let`, and writable
+// wherever it is a `let mut`: the same rule at every scope, however the
+// binding is named. Past a pointer the view follows the pointer's type.
+import k from m
+
+struct samples =
+    v: i32[4]
+
+module m =
+    let k = samples { v = i32[] { 1, 2, 3, 4 } }
+    let const kc = samples { v = i32[] { 1, 2, 3, 4 } }
+    let mut km = samples { v = i32[] { 1, 2, 3, 4 } }
+    let bare = () -> assert("%T{k.v}" == "const i32[]")
+
+let fl = samples { v = i32[] { 1, 2, 3, 4 } }
+let mut flm = samples { v = i32[] { 1, 2, 3, 4 } }
+
+let of_param = (s: samples) -> assert("%T{s.v}" == "const i32[]")
+
+let main = (args: str[]) ->
+    let l = default(samples)
+    let mut lm = default(samples)
+    assert("%T{l.v}" == "const i32[]")
+    assert("%T{lm.v}" == "i32[]")
+    of_param(l)
+    for s in samples[] { l } do
+        assert("%T{s.v}" == "const i32[]")
+    match some(l) with
+    | some(s) -> assert("%T{s.v}" == "const i32[]")
+    | none -> void()
+    let in_closure = () -> assert("%T{l.v}" == "const i32[]" && l.v[0] == 0)
+    in_closure()
+    let in_closure_mut = () -> assert("%T{lm.v}" == "i32[]" && lm.v[0] == 0)
+    in_closure_mut()
+
+    // file-level bindings
+    assert("%T{fl.v}" == "const i32[]")
+    assert("%T{flm.v}" == "i32[]")
+
+    // module bindings: named bare inside the module, qualified, and imported
+    m.bare()
+    assert("%T{m.k.v}" == "const i32[]")
+    assert("%T{k.v}" == "const i32[]")
+    assert("%T{m.kc.v}" == "const i32[]")
+    assert("%T{m.km.v}" == "i32[]")
+
+    // past a pointer, the pointer's type decides
+    let p = &lm
+    assert("%T{p.v}" == "i32[]")
+    let q = &l
+    assert("%T{q.v}" == "const i32[]")
+    0
