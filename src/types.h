@@ -256,9 +256,9 @@ Type *type_builtin_member_type(Arena *a, Type *t, const char *name);
 int type_fixed_int_bits(Type *t);
 
 /* Whether `E.name` names enum type `t`'s variant-count property, an i32
- * constant: `count`, unless a variant is declared with that name, which then
- * takes it. The one statement of the rule, for type checking, constant folding
- * and editor completion. */
+ * constant: `count`, which no variant or companion module member may be
+ * named (pass1 reports one). The one statement of the rule, for type
+ * checking, constant folding and editor completion. */
 #define ENUM_COUNT_PROPERTY "count"
 bool type_enum_count_is(Type *t, const char *name);
 

@@ -2063,10 +2063,7 @@ int type_fixed_int_bits(Type *t) {
 }
 
 bool type_enum_count_is(Type *t, const char *name) {
-    if (!t || t->kind != TYPE_ENUM || strcmp(name, ENUM_COUNT_PROPERTY) != 0) return false;
-    for (int i = 0; i < t->enu.variant_count; i++)
-        if (strcmp(t->enu.variants[i].name, name) == 0) return false;
-    return true;
+    return t && t->kind == TYPE_ENUM && strcmp(name, ENUM_COUNT_PROPERTY) == 0;
 }
 
 /* The one list of numeric type properties (an enum's is type_enum_count_is). Every reader (type checking, the

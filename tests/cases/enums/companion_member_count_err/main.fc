@@ -1,0 +1,3 @@
+import outer from acme::
+
+let main = (args: str[]) -> outer.mode.count

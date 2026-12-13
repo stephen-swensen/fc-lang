@@ -1263,6 +1263,11 @@ static void resolve_enum_values(Decl *d) {
     for (int i = 0; i < d->enu.variant_count; i++) {
         EnumVariant *vi = &d->enu.variants[i];
         if (vi->value_bits == 0) has_zero = true;
+        /* `E.name` names one thing: `count` is the variant count. */
+        if (strcmp(vi->name, ENUM_COUNT_PROPERTY) == 0)
+            diag_error(vi->loc, "variant 'count' would hide '%s.count', the "
+                "number of variants in enum '%s'; rename the variant",
+                ename, ename);
         if (any_poisoned[i]) continue;  /* fit errors already reported; don't cascade */
         for (int j = 0; j < i; j++) {
             EnumVariant *vj = &d->enu.variants[j];
@@ -1922,6 +1927,35 @@ static void set_module_parents(SymbolTable *tab, Symbol *parent) {
     }
 }
 
+/* `E.name` names one thing. An enum's companion module shares the `E.`
+ * names with the enum, so a member named `count` would hide the variant
+ * count. A type and its companion module are the same-named struct, union
+ * or enum and module of one table; the top-level table holds every
+ * namespace, so there they must also share one (a module's members are all
+ * in its namespace, and only nested modules carry its prefix). */
+static void check_companion_members(SymbolTable *tab, bool top) {
+    for (int i = 0; i < tab->count; i++) {
+        Symbol *s = &tab->symbols[i];
+        if (s->kind == DECL_MODULE && s->members)
+            check_companion_members(s->members, false);
+        if (s->kind != DECL_ENUM) continue;
+        for (int j = 0; j < tab->count; j++) {
+            Symbol *m = &tab->symbols[j];
+            if (m->kind != DECL_MODULE || m->name != s->name || !m->members ||
+                (top && m->ns_prefix != s->ns_prefix))
+                continue;
+            for (int k = 0; k < m->members->count; k++) {
+                Symbol *mem = &m->members->symbols[k];
+                if (strcmp(mem->name, ENUM_COUNT_PROPERTY) != 0) continue;
+                SrcLoc at = mem->decl ? mem->decl->loc : (SrcLoc){0};
+                diag_error(at, "'count' in module '%s' would hide '%s.count', "
+                    "the number of variants in enum '%s'; rename it",
+                    s->name, s->name, s->name);
+            }
+        }
+    }
+}
+
 /* Process imports for all top-level modules in global symtab */
 static void resolve_module_imports(SymbolTable *symtab) {
     for (int i = 0; i < symtab->count; i++) {
@@ -2476,6 +2510,7 @@ void pass1_collect(Program *prog, SymbolTable *symtab, InternTable *intern,
      * top-level types to their defining symbols and members to their modules. */
     set_type_resolved_syms(symtab);
     set_module_parents(symtab, NULL);
+    check_companion_members(symtab, true);
 
     /* Infer const-vs-type kinds for generic parameters (whole-symtab fixpoint;
      * see infer_param_kinds above). Runs after all symbols and their

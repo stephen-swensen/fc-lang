@@ -1,0 +1,8 @@
+// `E.count` is the number of variants, so no variant may take the name: it
+// would hide the property, and `e.count` would read as either.
+enum stat =
+    | min
+    | max
+    | count
+
+let main = (args: str[]) -> (i32) stat.max

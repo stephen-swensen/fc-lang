@@ -1,0 +1,12 @@
+// A companion module shares the `E.` names with its enum, so a member named
+// `count` would hide the variant count. Checked at any depth of nesting, in a
+// namespace too.
+namespace acme::
+
+module outer =
+    enum mode =
+        | idle
+        | busy
+
+    module mode =
+        let count = 7

@@ -1,0 +1,8 @@
+import levels from acme::
+
+module level =
+    let count = 10
+
+let main = (args: str[]) ->
+    assert(levels() == 3 && level.count == 10)
+    0

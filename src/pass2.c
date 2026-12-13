@@ -5940,7 +5940,7 @@ static bool enum_has_member(Type *et, const char *name) {
 }
 
 /* `E.name` where E names the enum type `et`: a variant, or the variant-count
- * property `count` (an i32 constant; a declared variant named `count` wins).
+ * property `count` (an i32 constant; no variant may be named `count`).
  * Like check_union_variant_ref, shared by every spelling of the type. */
 static Type *check_enum_member(CheckCtx *ctx, Expr *e, Type *et) {
     if (e->field.type_arg_count > 0) {

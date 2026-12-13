@@ -1,0 +1,1 @@
+'count' in module 'mode' would hide 'mode.count', the number of variants in enum 'mode'; rename it

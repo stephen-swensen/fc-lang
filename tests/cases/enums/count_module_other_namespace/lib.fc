@@ -1,0 +1,10 @@
+// An enum and a module of the same name in different namespaces are not a
+// companion pair, so the module may have a `count`; each name keeps its own.
+namespace acme::
+
+enum level =
+    | low
+    | mid
+    | high
+
+let levels = () -> level.count

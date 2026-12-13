@@ -1,0 +1,1 @@
+variant 'count' would hide 'stat.count', the number of variants in enum 'stat'; rename the variant
