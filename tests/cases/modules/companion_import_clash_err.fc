@@ -1,0 +1,15 @@
+// Two imports pair a type and a module of one name; when a name is in both,
+// the clash is reported at the import that completes the pair.
+import shape from geo
+import shape from ops
+
+module geo =
+    union shape =
+        | circle(f64)
+        | dot
+
+module ops =
+    module shape =
+        let dot = 3
+
+let main = (args: str[]) -> 0

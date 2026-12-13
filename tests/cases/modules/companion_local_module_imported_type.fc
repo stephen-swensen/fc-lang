@@ -1,0 +1,19 @@
+// A local module pairs with an imported type of the same name, as it would
+// if it were imported too: `shape.` reaches the union's variants and the
+// module's members. (The import once hid the module.)
+import shape from geo
+
+module geo =
+    union shape =
+        | circle(f64)
+        | dot
+
+module shape =
+    let extra = 5
+
+let main = (args: str[]) ->
+    let d = shape.dot
+    match d with
+    | dot -> assert(shape.extra == 5)
+    | circle(_) -> assert(false)
+    0

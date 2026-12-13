@@ -162,9 +162,11 @@ order: local scopes, then for the current module its members and then its
 imports, then the same for each enclosing module in turn, then the importing
 file's file-level imports, then global declarations. File-level imports are
 visible only to the file that wrote them. `resolve_name` in pass2 is the one
-implementation of this order; it also reports where it found the name, so a
-caller looking for the companion half of a type/module pair looks in the same
-place.
+implementation of this order. The two halves of a type/module pair are each
+found by it, filtered to their kind (`companion_of`), so a type and a module
+of one name pair at whatever levels they were declared or imported; and
+`check_companion_clashes` judges each pair, with that same lookup, at the
+level where it forms, reporting a name that both halves define.
 
 ### pass2: type checking
 

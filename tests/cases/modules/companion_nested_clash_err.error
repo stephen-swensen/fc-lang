@@ -1,0 +1,1 @@
+'dot' is both a variant of union 'b.shape' and a member of its companion module, so 'shape.dot' would name either; rename one

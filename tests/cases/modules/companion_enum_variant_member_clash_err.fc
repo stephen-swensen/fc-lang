@@ -1,0 +1,9 @@
+// An enum's companion module may not have a member named like a variant.
+enum dir =
+    | north
+    | south
+
+module dir =
+    let north = 7
+
+let main = (args: str[]) -> 0

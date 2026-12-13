@@ -22,7 +22,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 - **Fixed-size inline arrays** — `T[N]` for struct layout and C interop
 - **Pointers** — `T*`, `const T*`, address-of, pointer arithmetic, `any*` (opaque `void*`)
 - **Function types** — `(i32) -> i32`; functions and closures are first-class values
-- **Type-associated modules** — a module may share a type's name and act as its namespace of operations
+- **Type-associated modules** — a module may share a type's name and act as its namespace of operations, declared beside the type or imported, at any level; a name in both halves (a member named like a variant) is an error where the pair forms
 - **Types and values with one name** — a value may be named after its type (`(sector: sector*)`); a type position reads the type, a value position the value, and the two positions that take either (`.` and `alloc`'s operand) report a clash instead of guessing
 - **Static type properties** — `i32.min`, `u8.bits`, `f64.epsilon`/`nan`/`inf`, `size_of`, `align_of`, `bit_cast`, `default`
 

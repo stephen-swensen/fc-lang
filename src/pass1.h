@@ -76,6 +76,7 @@ typedef struct ImportRef {
     const char *local_name;        /* interned; name visible in importing scope */
     DeclKind kind;
     Symbol *sym;                   /* the imported symbol */
+    SrcLoc loc;                    /* the import that brought it in */
 } ImportRef;
 
 typedef struct ImportTable {

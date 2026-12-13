@@ -1,0 +1,19 @@
+// A local union pairs with an imported module of the same name: `shape.dot`
+// builds the variant and `shape.extra` reads the module. (The import once hid
+// the union, which could then not be built.)
+import shape from ops
+
+module ops =
+    module shape =
+        let extra = 5
+
+union shape =
+    | circle(f64)
+    | dot
+
+let main = (args: str[]) ->
+    let d = shape.dot
+    match d with
+    | dot -> assert(shape.extra == 5)
+    | circle(_) -> assert(false)
+    0

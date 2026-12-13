@@ -1,0 +1,1 @@
+this import pairs enum 'cfg.level' with a module of the same name, whose member 'count' would clash with 'level.count', the number of variants; import one of them under another name

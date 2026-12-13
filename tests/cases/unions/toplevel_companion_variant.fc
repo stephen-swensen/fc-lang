@@ -9,7 +9,8 @@ union shape =
     | empty
 
 module shape =
-    // Module members take priority; variant names (circle/rect/empty) fall through.
+    // `shape.` reaches the module's members and the union's variants
+    // (circle/rect/empty); no name is both.
     let area = (s: shape) ->
         match s with
         | circle(r) -> r * r

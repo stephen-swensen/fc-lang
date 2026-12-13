@@ -1,0 +1,1 @@
+'circle' is both a variant of union 'shape' and a member of its companion module, so 'shape.circle' would name either; rename one

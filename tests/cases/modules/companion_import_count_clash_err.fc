@@ -1,0 +1,15 @@
+// An import that pairs an enum with a module holding a `count` member would
+// make `level.count` name either the member or the number of variants.
+import level from cfg
+import level from tuning
+
+module cfg =
+    enum level =
+        | low
+        | high
+
+module tuning =
+    module level =
+        let count = 4
+
+let main = (args: str[]) -> 0

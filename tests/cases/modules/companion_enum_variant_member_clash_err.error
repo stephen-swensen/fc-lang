@@ -1,0 +1,1 @@
+'north' is both a variant of enum 'dir' and a member of its companion module, so 'dir.north' would name either; rename one

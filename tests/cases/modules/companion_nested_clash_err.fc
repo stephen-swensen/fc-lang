@@ -1,0 +1,11 @@
+// A union nested in a module pairs with an outer module of its name; when the
+// inner half is the type, the clash is reported at its variant.
+module shape =
+    let dot = 3
+
+module b =
+    union shape =
+        | circle(f64)
+        | dot
+
+let main = (args: str[]) -> 0

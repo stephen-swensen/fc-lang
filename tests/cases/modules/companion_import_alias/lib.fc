@@ -1,0 +1,8 @@
+module geo =
+    union shape =
+        | circle(f64)
+        | dot
+
+module ops =
+    module shape =
+        let dot = 3

@@ -1,0 +1,36 @@
+// The halves of a pair may sit at different levels: each is found by the
+// ordinary lookup for its kind. An outer type pairs with a module nested
+// inside another module, and a type nested in a module pairs with an outer
+// module. (The inner half once hid the outer one.)
+import shape from lib
+
+module lib =
+    union shape =
+        | circle(f64)
+        | dot
+
+module b =
+    module shape =
+        let extra = 5
+
+    let g = () ->
+        match shape.dot with
+        | dot -> shape.extra
+        | circle(_) -> 0
+
+module tag =
+    let extra = 7
+
+module c =
+    union tag =
+        | a
+        | b(i32)
+
+    let h = () ->
+        match tag.b(2) with
+        | b(n) -> n + tag.extra
+        | a -> 0
+
+let main = (args: str[]) ->
+    assert(b.g() == 5 && c.h() == 9)
+    0

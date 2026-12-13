@@ -1,0 +1,13 @@
+// Importing a type and a module of one name pairs them; when a name is in
+// both, importing one of them under another name keeps them apart. (The
+// libraries are in their own file: this file's imports are visible inside its
+// modules, where `ops.shape` would pair with the imported union.)
+import shape from geo
+import shape as shape_ops from ops
+
+let main = (args: str[]) ->
+    let d = shape.dot
+    match d with
+    | dot -> assert(shape_ops.dot == 3)
+    | circle(_) -> assert(false)
+    0

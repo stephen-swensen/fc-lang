@@ -19,7 +19,7 @@ module outer =
         let make_rect = (w: i32) -> shape.rect(w)
         let make_empty = () -> shape.empty
 
-    // Also test that module members still take priority over variants
+    // A module member and a variant are both reached through `test_u.`
     module priority =
         union test_u =
             | foo(i32)
@@ -27,7 +27,7 @@ module outer =
         module test_u =
             let bar = () -> 99
 
-            // "bar" should resolve as module member, not variant
+            // "bar" is the module's member; no variant has that name
             let get_bar = () -> test_u.bar()
 
 let main = (args: str[]) ->
@@ -52,6 +52,6 @@ let main = (args: str[]) ->
     let e2 = outer.shape.make_empty()
     assert(outer.shape.area(e2) == 0)
 
-    // Module members take priority over variant names
+    // The module's member, through the type's name
     assert(outer.priority.test_u.get_bar() == 99)
     0

@@ -1,0 +1,1 @@
+this import pairs union 'geo.shape' with a module of the same name, and 'dot' is both a variant of the union and a member of the module, so 'shape.dot' would name either; import one of them under another name

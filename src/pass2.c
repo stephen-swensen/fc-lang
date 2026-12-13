@@ -1816,23 +1816,53 @@ static Symbol *global_lookup_kind(SymbolTable *symtab, const char *name, DeclKin
     return symtab_lookup_kind_ns(symtab, name, kind, current_ns);
 }
 
-/* A lookup filter: one declaration kind, or any. */
+/* A lookup filter: one declaration kind, any type (a struct, union or enum),
+ * or any. */
 #define ANY_DECL_KIND ((DeclKind)-1)
+#define ANY_TYPE_KIND ((DeclKind)-2)
+
+static bool is_type_decl_kind(DeclKind k);
 
 static Symbol *table_lookup(SymbolTable *t, const char *name, DeclKind kind) {
-    return kind == ANY_DECL_KIND ? symtab_lookup(t, name) : symtab_lookup_kind(t, name, kind);
+    if (kind == ANY_DECL_KIND) return symtab_lookup(t, name);
+    if (kind == ANY_TYPE_KIND) return symtab_lookup_type(t, name);
+    return symtab_lookup_kind(t, name, kind);
+}
+
+/* The innermost import of a struct, union or enum named `name`, searching
+ * from `scope` up to (not including) `stop`. */
+static Symbol *import_scope_lookup_type_until(ImportScope *scope, const char *name,
+                                              ImportScope *stop) {
+    for (ImportScope *s = scope; s && s != stop; s = s->parent) {
+        if (!s->table) continue;
+        for (int i = s->table->count - 1; i >= 0; i--) {
+            ImportRef *ref = &s->table->entries[i];
+            if (ref->local_name == name && is_type_decl_kind(ref->kind)) return ref->sym;
+        }
+    }
+    return NULL;
 }
 
 static Symbol *imports_lookup(ImportScope *imp, const char *name, DeclKind kind,
                               ImportScope *stop) {
-    return kind == ANY_DECL_KIND ? import_scope_lookup_until(imp, name, stop)
-                                 : import_scope_lookup_kind_until(imp, name, kind, stop);
+    if (kind == ANY_DECL_KIND) return import_scope_lookup_until(imp, name, stop);
+    if (kind == ANY_TYPE_KIND) return import_scope_lookup_type_until(imp, name, stop);
+    return import_scope_lookup_kind_until(imp, name, kind, stop);
+}
+
+/* A struct, union or enum named `name` in the global table, in namespace
+ * `ns`: a struct, else a union, else an enum, as symtab_lookup_type orders
+ * them. */
+static Symbol *global_lookup_type(SymbolTable *symtab, const char *name, const char *ns) {
+    Symbol *s = global_lookup_kind(symtab, name, DECL_STRUCT, ns);
+    if (!s) s = global_lookup_kind(symtab, name, DECL_UNION, ns);
+    if (!s) s = global_lookup_kind(symtab, name, DECL_ENUM, ns);
+    return s;
 }
 
 /* Where name resolution found a symbol: a member table, one level of imports
  * (the scopes from `imports` up to `imports_stop`), or neither (the global
- * table). A caller looks for the companion half of a type/module pair in the
- * same place. */
+ * table). */
 typedef struct {
     Symbol *sym;
     SymbolTable *members;
@@ -1871,6 +1901,8 @@ static Resolution resolve_name(CheckCtx *ctx, const char *name, DeclKind kind) {
     }
     if (kind == DECL_MODULE)
         r.sym = symtab_lookup_module(ctx->symtab, name, ctx->current_ns);
+    else if (kind == ANY_TYPE_KIND)
+        r.sym = global_lookup_type(ctx->symtab, name, ctx->current_ns);
     else if (kind != ANY_DECL_KIND)
         r.sym = global_lookup_kind(ctx->symtab, name, kind, ctx->current_ns);
     else if (!(r.sym = global_lookup(ctx->symtab, name, ctx->current_ns)))
@@ -1887,13 +1919,13 @@ static Symbol *resolve_symbol_kind(CheckCtx *ctx, const char *name, DeclKind kin
 }
 
 /* An identifier that resolves to a module may name a companion module: one that
- * shares its name with a struct, union or enum in the same scope. When it does, bind the
+ * shares its name with a struct, union or enum visible here. When it does, bind the
  * EXPR_IDENT to the type with the module recorded as its companion (the shape
  * EXPR_FIELD/find_callee_symbol expect: try module members first, fall through to
  * variant construction on a miss). Whether name lookup finds the type or the
  * module first depends on registration order; bind_resolved_symbol's type branch
  * records the companion module, and this handles the module-first case.
- * `companion_type` is the same-scope type symbol (NULL if none, in which
+ * `companion_type` is the type half (companion_of; NULL if none, in which
  * case this is a plain module and the function is a no-op). Returns true and sets
  * e->type when it bound a companion type. */
 static bool bind_companion_type(Expr *e, Symbol *mod_sym, Symbol *companion_type) {
@@ -1971,9 +2003,9 @@ static bool is_type_decl_kind(DeclKind k) {
 }
 
 /* Bind identifier `e` to the non-local symbol name resolution found for it.
- * `companion` is the other half of a companion pair at the level `sym` was
- * found on (the module sharing a type's name, or the type sharing a module's
- * name), or NULL. A let whose type is not known yet is checked on demand;
+ * `companion` is the other half of a companion pair (companion_of: the
+ * module sharing a type's name, or the type sharing a module's name), or
+ * NULL. A let whose type is not known yet is checked on demand;
  * `via_import` words the cycle diagnostic for a let reached through an
  * import. */
 static Type *bind_resolved_symbol(CheckCtx *ctx, Expr *e, Symbol *sym, Symbol *companion,
@@ -2007,30 +2039,14 @@ static Type *bind_resolved_symbol(CheckCtx *ctx, Expr *e, Symbol *sym, Symbol *c
 }
 
 /* The other half of `sym`'s companion pair (a struct, union or enum and a
- * module sharing the name `name`), looked up where resolve_name found `sym`
- * (`r`): in the same member table, in the same span of imports, or in the
- * global table, namespace-aware. A type half is a struct, else a union, else an
- * enum, as symtab_lookup_type orders them. NULL when there is none. */
-static Symbol *companion_of(CheckCtx *ctx, const Resolution *r, Symbol *sym,
-                            const char *name) {
-    static const DeclKind type_kinds[] = { DECL_STRUCT, DECL_UNION, DECL_ENUM };
-    bool want_module = is_type_decl_kind(sym->kind);
-    if (!want_module && sym->kind != DECL_MODULE) return NULL;
-    if (r->members)
-        return want_module ? symtab_lookup_kind(r->members, name, DECL_MODULE)
-                           : symtab_lookup_type(r->members, name);
-    Symbol *c = NULL;
-    if (r->imports) {
-        if (want_module)
-            return import_scope_lookup_kind_until(r->imports, name, DECL_MODULE, r->imports_stop);
-        for (size_t i = 0; !c && i < sizeof type_kinds / sizeof type_kinds[0]; i++)
-            c = import_scope_lookup_kind_until(r->imports, name, type_kinds[i], r->imports_stop);
-        return c;
-    }
-    if (want_module) return symtab_lookup_module(ctx->symtab, name, ctx->current_ns);
-    for (size_t i = 0; !c && i < sizeof type_kinds / sizeof type_kinds[0]; i++)
-        c = symtab_lookup_kind_ns(ctx->symtab, name, type_kinds[i], ctx->current_ns);
-    return c;
+ * module sharing the name `name`): the module, or the type, that ordinary name
+ * resolution finds for that kind from here, at whatever level each half was
+ * declared or imported. A type and a module never hide each other (spec:
+ * Type-associated modules). NULL when there is none. */
+static Symbol *companion_of(CheckCtx *ctx, Symbol *sym, const char *name) {
+    if (is_type_decl_kind(sym->kind)) return resolve_name(ctx, name, DECL_MODULE).sym;
+    if (sym->kind == DECL_MODULE) return resolve_name(ctx, name, ANY_TYPE_KIND).sym;
+    return NULL;
 }
 
 /* True when an already-checked expression denotes a type, not a value: a bare
@@ -7956,12 +7972,12 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
         return t;
     }
     /* 2. Module members, imports and the global table (resolve_name), with
-     * the companion half of a type/module pair looked up where the symbol
-     * was found. */
+     * the companion half of a type/module pair found by its own kind's
+     * lookup (companion_of). */
     Resolution r = resolve_name(ctx, e->ident.name, ANY_DECL_KIND);
     if (r.members || r.imports)
         return bind_resolved_symbol(ctx, e, r.sym,
-                                    companion_of(ctx, &r, r.sym, e->ident.name),
+                                    companion_of(ctx, r.sym, e->ident.name),
                                     r.imports != NULL);
     Symbol *sym = r.sym;
     if (!sym) {
@@ -8014,8 +8030,8 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
      * module; bind_resolved_symbol then resolves to the type with the module
      * as its companion (the shape the member and import paths produce), so
      * `t.x` tries the module first and falls through to variant construction
-     * on a miss. */
-    return bind_resolved_symbol(ctx, e, sym, companion_of(ctx, &r, sym, e->ident.name), false);
+     * on a miss (a name in both is an error, check_companion_clashes). */
+    return bind_resolved_symbol(ctx, e, sym, companion_of(ctx, sym, e->ident.name), false);
 }
 
 /* A struct literal: every field named once, each value checked against its
@@ -13661,6 +13677,191 @@ static void find_fn_cycles(CheckCtx *ctx, Program *prog) {
     }
 }
 
+/* ---- Companion clashes ----
+ * A type and a module of one name pair under that name, wherever each half
+ * was declared or imported (companion_of), and `T.name` reaches a member of
+ * either: a variant (or an enum's `count`) or a module member. A name in both
+ * halves would make `T.name` name either, so it is an error, reported where
+ * the pair forms: at the import that completes it, else at the inner half's
+ * declaration (the clashing member, or the clashing variant). Each level of
+ * scope (a module, a file's imports, the global table) is visited once with
+ * the scope it sees, and a pair is judged at the level holding its inner
+ * half, using the lookup `.` uses, so no pair is missed or judged twice. */
+
+typedef enum { CLASH_AT_MEMBER, CLASH_AT_VARIANT, CLASH_AT_IMPORT } ClashSite;
+
+typedef struct { Symbol *type, *mod; } SeenPair;
+typedef struct { SeenPair *items; int count, cap; } SeenPairs;
+
+/* The variant of type `t` named `name` (a union's or an enum's), with its
+ * declaration in *loc; false when there is none. */
+static bool type_variant_named(Type *t, const char *name, SrcLoc *loc) {
+    if (t && t->kind == TYPE_UNION) {
+        for (int i = 0; i < t->unio.variant_count; i++)
+            if (strcmp(t->unio.variants[i].name, name) == 0) {
+                *loc = t->unio.variants[i].loc;
+                return true;
+            }
+    } else if (t && t->kind == TYPE_ENUM) {
+        for (int i = 0; i < t->enu.variant_count; i++)
+            if (strcmp(t->enu.variants[i].name, name) == 0) {
+                *loc = t->enu.variants[i].loc;
+                return true;
+            }
+    }
+    return false;
+}
+
+/* Report each name both halves of the pair `ty` + `mod` define, at `site`
+ * (`import_loc` for an import). */
+static void report_pair_clashes(Symbol *ty, Symbol *mod, ClashSite site,
+                                SrcLoc import_loc) {
+    Type *t = ty->type;
+    const char *tn = type_name(t);
+    const char *kind = t->kind == TYPE_ENUM ? "enum" : "union";
+    for (int i = 0; i < mod->members->count; i++) {
+        Symbol *m = &mod->members->symbols[i];
+        SrcLoc vloc = {0};
+        bool variant = type_variant_named(t, m->name, &vloc);
+        bool count = !variant && t->kind == TYPE_ENUM &&
+                     type_enum_count_is(t, m->name);
+        if (!variant && !count) continue;
+        SrcLoc at = site == CLASH_AT_IMPORT ? import_loc
+                  : site == CLASH_AT_MEMBER && m->decl ? m->decl->loc
+                  : variant && vloc.line ? vloc
+                  : ty->decl ? ty->decl->loc : import_loc;
+        if (site == CLASH_AT_IMPORT && count)
+            diag_error(at, "this import pairs enum '%s' with a module of the "
+                "same name, whose member 'count' would clash with '%s.count', "
+                "the number of variants; import one of them under another name",
+                tn, ty->name);
+        else if (site == CLASH_AT_IMPORT)
+            diag_error(at, "this import pairs %s '%s' with a module of the same "
+                "name, and '%s' is both a variant of the %s and a member of the "
+                "module, so '%s.%s' would name either; import one of them under "
+                "another name", kind, tn, m->name, kind, ty->name, m->name);
+        else if (count)
+            diag_error(at, "'count' is a member of the companion module of enum "
+                "'%s', where '%s.count' is the number of variants; rename the "
+                "member", tn, ty->name);
+        else
+            diag_error(at, "'%s' is both a variant of %s '%s' and a member of its "
+                "companion module, so '%s.%s' would name either; rename one",
+                m->name, kind, tn, ty->name, m->name);
+    }
+}
+
+/* Judge the pair `cand` belongs to, seen from the scope ctx is set to, if
+ * `cand` is the half that name resolution finds there for its kind. */
+static void judge_pair(CheckCtx *ctx, Symbol *cand, const char *name, ClashSite site,
+                       SrcLoc import_loc, SeenPairs *seen) {
+    Symbol *ty = resolve_name(ctx, name, ANY_TYPE_KIND).sym;
+    Symbol *mod = resolve_name(ctx, name, DECL_MODULE).sym;
+    if (!ty || !mod || (cand != ty && cand != mod)) return;
+    if (!ty->type || !mod->members) return;
+    if (ty->type->kind != TYPE_UNION && ty->type->kind != TYPE_ENUM) return;
+    for (int i = 0; i < seen->count; i++)
+        if (seen->items[i].type == ty && seen->items[i].mod == mod) return;
+    SeenPair p = { ty, mod };
+    DA_APPEND(seen->items, seen->count, seen->cap, p);
+    report_pair_clashes(ty, mod, site, import_loc);
+}
+
+/* One level of scope, as ctx sees it: the pairs whose inner half is one of
+ * `imports` (imports first, as they complete a pair the declarations began)
+ * or one of `members`. */
+static void judge_level(CheckCtx *ctx, SymbolTable *members, ImportTable *imports) {
+    SeenPairs seen = {0};
+    for (int i = 0; imports && i < imports->count; i++) {
+        ImportRef *ref = &imports->entries[i];
+        if (ref->kind == DECL_MODULE || is_type_decl_kind(ref->kind))
+            judge_pair(ctx, ref->sym, ref->local_name, CLASH_AT_IMPORT, ref->loc, &seen);
+    }
+    for (int i = 0; members && i < members->count; i++) {
+        Symbol *m = &members->symbols[i];
+        if (m->kind == DECL_MODULE)
+            judge_pair(ctx, m, m->name, CLASH_AT_MEMBER, (SrcLoc){0}, &seen);
+    }
+    for (int i = 0; members && i < members->count; i++) {
+        Symbol *m = &members->symbols[i];
+        if (is_type_decl_kind(m->kind))
+            judge_pair(ctx, m, m->name, CLASH_AT_VARIANT, (SrcLoc){0}, &seen);
+    }
+    free(seen.items);
+}
+
+/* A module's level, then each nested module's, each in the scope it sees. */
+static void judge_module_levels(CheckCtx *ctx, Symbol *mod) {
+    judge_level(ctx, mod->members, mod->imports);
+    for (int i = 0; i < mod->members->count; i++) {
+        Symbol *sub = &mod->members->symbols[i];
+        if (sub->kind != DECL_MODULE || !sub->members) continue;
+        SubmoduleFrame f;
+        enter_submodule(ctx, sub, &f);
+        judge_module_levels(ctx, sub);
+        restore_scope(ctx, &f.saved);
+    }
+}
+
+/* The namespace file `filename` declares (NULL for global::). */
+static const char *file_namespace(Program *prog, const char *filename) {
+    for (int i = 0; i < prog->decl_count; i++) {
+        Decl *d = prog->decls[i];
+        if (d->kind != DECL_NAMESPACE) continue;
+        if (!filename || (d->loc.filename && strcmp(d->loc.filename, filename) == 0))
+            return d->ns.name;
+    }
+    return NULL;
+}
+
+static void check_companion_clashes(CheckCtx *ctx, Program *prog,
+                                    FileImportScopes *file_scopes) {
+    SavedCtxScope saved;
+    save_scope(ctx, &saved);
+    /* The global table, each top-level name in its own namespace. */
+    ctx->module_symtab = NULL;
+    ctx->parent_modules = NULL;
+    ctx->import_scope = NULL;
+    SeenPairs seen = {0};
+    for (int i = 0; i < ctx->symtab->count; i++) {
+        Symbol *s = &ctx->symtab->symbols[i];
+        if (s->kind != DECL_MODULE) continue;
+        ctx->current_ns = s->ns_prefix;
+        judge_pair(ctx, s, s->name, CLASH_AT_MEMBER, (SrcLoc){0}, &seen);
+    }
+    for (int i = 0; i < ctx->symtab->count; i++) {
+        Symbol *s = &ctx->symtab->symbols[i];
+        if (!is_type_decl_kind(s->kind)) continue;
+        ctx->current_ns = s->ns_prefix;
+        judge_pair(ctx, s, s->name, CLASH_AT_VARIANT, (SrcLoc){0}, &seen);
+    }
+    free(seen.items);
+    /* Each file's imports, over the global table of its namespace. */
+    for (int i = 0; file_scopes && i < file_scopes->count; i++) {
+        FileImportScope *fs = &file_scopes->scopes[i];
+        ImportScope scope = { .table = &fs->imports, .parent = NULL };
+        ctx->import_scope = &scope;
+        ctx->current_ns = file_namespace(prog, fs->filename);
+        judge_level(ctx, NULL, &fs->imports);
+        ctx->import_scope = NULL;
+    }
+    /* Each module, at every depth. */
+    const char *ns = NULL;
+    for (int i = 0; i < prog->decl_count; i++) {
+        Decl *d = prog->decls[i];
+        if (d->kind == DECL_NAMESPACE) { ns = d->ns.name; continue; }
+        if (d->kind != DECL_MODULE) continue;
+        Symbol *mod = symtab_lookup_module(ctx->symtab, d->module.name,
+            d->module.ns_prefix ? d->module.ns_prefix : ns);
+        if (!mod || !mod->members) continue;
+        SavedCtxScope ms;
+        enter_module_scope(ctx, mod, &ms);
+        judge_module_levels(ctx, mod);
+        restore_scope(ctx, &ms);
+    }
+    restore_scope(ctx, &saved);
+}
+
 void pass2_check(Program *prog, SymbolTable *symtab, InternTable *intern_tbl, MonoTable *mono,
                  FileImportScopes *file_scopes, Arena *arena) {
     Scope *root_scope = scope_new(arena, NULL);
@@ -13703,6 +13904,10 @@ void pass2_check(Program *prog, SymbolTable *symtab, InternTable *intern_tbl, Mo
     visit_type_decls(&ctx, prog, file_scopes, instantiate_type_decl_fields);
 
     find_fn_cycles(&ctx, prog);
+
+    /* A name both halves of a type/module pair define, reported where the
+     * pair forms. */
+    check_companion_clashes(&ctx, prog, file_scopes);
 
     /* First pass: type-check all module member decls (including nested submodules) */
     const char *ns_tracker = NULL;

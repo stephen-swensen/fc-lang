@@ -1,0 +1,12 @@
+// A module member named like a variant of its companion union would make
+// `shape.circle` name either. A variant is built only through `shape.circle`,
+// so neither may win: a validating constructor named after its variant would
+// call itself. The clash is reported at the member.
+union shape =
+    | circle(f64)
+    | dot
+
+module shape =
+    let circle = (r: f64) -> if r < 0.0 then shape.dot else shape.circle(r)
+
+let main = (args: str[]) -> 0

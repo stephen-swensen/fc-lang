@@ -1,1 +1,1 @@
-'count' in module 'mode' would hide 'mode.count', the number of variants in enum 'mode'; rename it
+'count' is a member of the companion module of enum 'acme::outer.mode', where 'mode.count' is the number of variants; rename the member

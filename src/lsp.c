@@ -1074,11 +1074,12 @@ static const char *module_keyword(const Decl *d) {
     return (d && d->kind == DECL_MODULE && d->module.is_error_group) ? "error" : "module";
 }
 
-/* Companion module of a type Symbol: the same-scope DECL_MODULE sharing the
- * type's source name (an error group is one too, as in pass2's companion_of).
- * pass2 stamps this on identifier and module-member references
- * (companion_module); this recovers it for reference hits that carry only the
- * type symbol: annotations and struct-literal type names. */
+/* Companion module of a type Symbol, for hover: the same-scope DECL_MODULE
+ * sharing the type's source name (an error group is one too). pass2 stamps
+ * the companion it resolved, at whatever level, on identifier and
+ * module-member references (companion_module); this recovers the same-scope
+ * one for reference hits that carry only the type symbol: annotations and
+ * struct-literal type names. */
 static Symbol *companion_of_type_sym(AnalysisResult *r, Symbol *ts) {
     if (!ts) return NULL;
     if (ts->kind != DECL_STRUCT && ts->kind != DECL_UNION && ts->kind != DECL_ENUM)

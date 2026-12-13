@@ -3221,7 +3221,7 @@ Exhaustiveness is *sound*, not advisory: `enum_of` (below) is the only way an in
 | Slice index | `table[d]` — an enum value is accepted directly in index position. Indexing is the one implicit use of the underlying value: the position is unambiguous (there is no second operand to confuse, no literal to magic-number against). |
 | Cast out | `(i32) e` — explicit and **total**: the value *is* its representation. Any numeric target works; a narrowing cast follows the same `checked`/`unchecked` rules as narrowing from the representation type itself. |
 | Conversion in | `enum_of(E, x)` — see below. A plain cast `(E) x` is a compile error. |
-| `E.count` | The number of declared variants, as an `i32` constant expression (usable in slice-literal lengths and module-level initializers). `E.count` names nothing else: a variant named `count`, or a member named `count` in the enum's companion module, is a compile error (§Types and values with one name). |
+| `E.count` | The number of declared variants, as an `i32` constant expression (usable in slice-literal lengths and module-level initializers). `E.count` names nothing else: a variant named `count`, or a member named `count` in the enum's companion module, is a compile error (§Type-associated modules). |
 | `default(E)` | The zero variant. |
 | Arithmetic, bitwise, shifts, unary ops | Compile errors on enum operands — any operation that could produce a value outside the declared set would break the closedness that makes exhaustive matching sound. Cast out first: `(i32) e + 1`. |
 
@@ -5343,9 +5343,22 @@ module game =
         let make_circle = (r: i32) -> shape.circle(r)
 ```
 
-When a module and union share a name, **module members take priority**. If a name is not found in the module, the compiler falls through to check if it matches a variant of the companion union. This means `shape.area(s)` resolves to the module function, while `shape.circle(5)` resolves to variant construction (since there is no module member named `circle`). If a module member and a variant share the same name, the module member wins.
+When a module and a union share a name, `shape.` reaches a member of either: `shape.area(s)` calls the module's function, and `shape.circle(5)` builds the variant. A name in both — a module member named like a variant, or, for an enum, a member named `count` (§Enums) — would make `shape.name` name either, so it is a compile error. Neither half can be allowed to win: a variant is built only through `shape.circle`, so a member that hid it would leave the variant impossible to build, and a validating constructor named after its variant would call itself:
 
-Companionship is a rule of *name resolution*, not of declaration: a `module` and a same-named `struct` or `union` never shadow each other. (An `enum` pairs the same way, and an `error` group counts as a module here, §Named error codes.) The scope at which each half is declared does not matter — they may sit inside an enclosing module (as above), at file top level, or at namespace scope, and they need not be declared or imported together. Wherever both halves are visible under one name in a lexical scope — written side by side, imported as a pair (`import shape from ns::` brings both), or imported separately from different locations (the type from one, the module from another) — the name refers to both at once: `shape.member` checks the module's members first and falls through to a same-named variant on a miss.
+```fc
+union shape =
+    | circle(f64)
+    | dot
+
+module shape =
+    let circle = (r: f64) -> if r < 0.0 then shape.dot else shape.circle(r)
+    // compile error: 'circle' is both a variant of union 'shape' and a member
+    // of its companion module, so 'shape.circle' would name either
+```
+
+The error is reported where the pair forms, so a library's own build reports a clash in its own companion module, whether or not anything writes the clashing name: at the import that completes the pair; otherwise at the inner half's declaration — the clashing member, or the clashing variant when the type is the inner half — and at the member when both are declared side by side. Importing one of the two under another name keeps them apart (`import shape as shape_ops from ops`).
+
+Companionship is a rule of *name resolution*, not of declaration: a `module` and a same-named `struct` or `union` never shadow each other. (An `enum` pairs the same way, and an `error` group counts as a module here, §Named error codes.) The scope at which each half is declared does not matter — they may sit inside an enclosing module (as above), at file top level, or at namespace scope, and they need not be declared or imported together. Wherever both halves are visible under one name in a lexical scope — written side by side, imported as a pair (`import shape from ns::` brings both), imported separately from different locations (the type from one, the module from another), or one declared and the other imported, at one level or at different ones — the name refers to both at once: each half is the one the ordinary lookup for its kind finds there. Modules never merge with modules: a module declared in an inner scope hides an outer module of its name, as any inner declaration hides an outer one, and pairs with whichever type of that name is visible.
 
 ### Qualified type names in diagnostics
 
