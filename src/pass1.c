@@ -2325,7 +2325,8 @@ static void register_top_level_decls(Program *prog, SymbolTable *symtab,
         }
         /* `private` hides a top-level name from other namespaces. global::
          * is never imported, so there it would hide nothing. */
-        if (!current_ns && d->is_private && d->kind != DECL_NAMESPACE) {
+        if (!current_ns && d->is_private && d->kind != DECL_NAMESPACE &&
+            d->kind != DECL_IMPORT) {
             diag_error(d->loc,
                 "'private' at the top level hides a name from other "
                 "namespaces, and global:: is never imported, so here it has "

@@ -1,0 +1,5 @@
+// `private` marks a declared name; a namespace declaration declares none.
+private namespace acme::
+
+struct p =
+    x: i32

@@ -1,0 +1,11 @@
+// An import is never passed on: a module's imports are not its members, and a
+// file's are not visible to other files. So `private` on one would hide
+// nothing, and it is an error rather than a modifier without effect.
+module a =
+    let x = 1
+
+module b =
+    private import x from a
+    let y = x
+
+let main = (args: str[]) -> 0

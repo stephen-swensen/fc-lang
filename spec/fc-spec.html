@@ -3369,7 +3369,7 @@ Because a tuple is a struct, the following all work without anything tuple-speci
 { 1, 2 } == { 1, 2 }              // structural equality (recurses into nested tuples)
 default({i32, i32})           // zero-initialized: {0, 0}
 let a = { 1, 2 }; let mut b = a   // b is an independent copy
-b[0] = 99                         // element mutation (contents — a `let` binding takes it too)
+b[0] = 99                         // element mutation — b is a let mut
 ```
 
 Tuples also work where structs do: as struct fields and union variant payloads, as the element type of a slice literal, in `option`, and as constants at the top level or in a module — all subject to the same rules as named structs.
@@ -3410,7 +3410,7 @@ default(i32?)    // i32? with no value — identical to none(i32)
 - a **provably-null** payload is a compile error: `some(default(T*))` and `some((T*) 0usize)` are rejected outright;
 - any other pointer payload is **guarded at construction**: if it is null at runtime, the program aborts with a diagnostic (`file.fc:N: some() of a null pointer`), exactly as unwrapping a `none` aborts. The guard is elided when the payload is provably non-null (`some(&x)`, `some(alloc(T)!)`, `some(c"…")`, `some((T*) <nonzero usize literal>)`), so the common cases pay nothing.
 
-The guard is a runtime check, so a `some()` of a not-provably-non-null pointer cannot appear in a constant initializer (a module-member `let` emitted at C file scope) — wrap a provably non-null pointer there, or initialize at runtime. Value options (`i32?`, `point?`, …) carry an explicit tag and have no such restriction. This applies only to `some`: a `T*?` *returned from C* still maps null → `none` directly (the intended ABI encoding), and `default(T*)` / a zero-initialized raw pointer field are still physically null (see §Pointers).
+The guard is a runtime check, so a `some()` of a not-provably-non-null pointer cannot initialize a `let` outside a function, which is a constant (§Statements vs. expressions) — wrap a provably non-null pointer there, or build the value in a function. Value options (`i32?`, `point?`, …) carry an explicit tag and have no such restriction. This applies only to `some`: a `T*?` *returned from C* still maps null → `none` directly (the intended ABI encoding), and `default(T*)` / a zero-initialized raw pointer field are still physically null (see §Pointers).
 
 ### Checking options
 
@@ -3488,7 +3488,7 @@ err(node*, 5)      // node*! carrying error code 5
 - a **provably-zero** code is a compile error: `err(T, 0)` and `err(T, default(i32))` are rejected outright;
 - any other code is **guarded at construction**: if it is zero at runtime, the program aborts with a diagnostic (`file.fc:N: err() with code 0`). The guard is elided when the code is provably non-zero (a non-zero literal, possibly negated or cast), so the common cases pay nothing.
 
-As with `some`'s null guard, the runtime check cannot appear in a constant initializer (a module-member `let` emitted at C file scope) — use a code that const-folds to a non-zero value there, or initialize at runtime.
+As with `some`'s null guard, the runtime check cannot initialize a `let` outside a function — use a code that folds to a non-zero constant there, or build the value in a function.
 
 ### Checking results
 
@@ -5128,7 +5128,7 @@ module math =
         else x
 ```
 
-`private` applies to functions, structs, unions, and nested modules.
+`private` applies to every declaration in a module: values and functions, structs, unions, enums and nested modules. An import is never passed on — a module's imports are not its members (§Non-forwarding rule), and a file's are not seen by other files — so `private` on an import is a compile error, as it is on a `namespace` declaration.
 
 At the top level of a file in a namespace, `private` hides a name from other namespaces: every file of the namespace sees it, as Go's lowercase names are seen by every file of their package, and no other namespace can import it. A private half of a companion pair stays behind when the other half is imported. `global::` is never imported, so a top-level `private` there would hide nothing, and it is a compile error.
 
@@ -5265,7 +5265,7 @@ At each level, members take priority over imports. A child's import shadows a pa
 
 ### Types and values with one name
 
-A value may share its name with a struct, union, enum or module, and naming a value after its type is common: `(sector: sector*)`, `let player = alloc(player)!`. The two never meet where the grammar expects one or the other. A type position — an annotation, a cast, a struct literal's head, `size_of`, `default`, a type argument — reads the type; a value position reads the value.
+A local binding or a parameter may share its name with a struct, union, enum or module, and naming a value after its type is common: `(sector: sector*)`, `let player = alloc(player)!`. Within one scope — a module, or the top level of a namespace — a name declares one thing, so a value and a type declared side by side under one name is a redefinition; the one pair allowed is a type and its companion module (§Type-associated modules). Where a value and a type of one name are both in scope, they never meet where the grammar expects one or the other. A type position — an annotation, a cast, a struct literal's head, `size_of`, `default`, a type argument — reads the type; a value position reads the value.
 
 Two positions take either a type or a value, and there the rule is explicit:
 

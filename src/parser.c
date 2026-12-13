@@ -1895,8 +1895,10 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
      * error, const and type variables can only begin a type. An unknown
      * identifier followed by ',' is a type (alloc(T, n)); a bare one followed
      * by ')' is parsed as an expression, and pass2 tells type names from
-     * variables. An unknown identifier followed by '<' or '.' gets a tentative
-     * type parse that backtracks when no ')', '[' or ',' follows the type. */
+     * variables. An unknown identifier followed by '<', '.' or '*' (a generic,
+     * a module path or a pointer type, or else a comparison, a field or a
+     * product) gets a tentative type parse that backtracks when no ')', '['
+     * or ',' follows the type. */
     Token *first = current(p);
     bool is_lit = at_slice_literal(p);
     bool is_type = !is_lit &&
@@ -1926,8 +1928,9 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
                     try_type = true;
                     save = p->pos;
                 }
-            } else if (next->kind == TOK_LT) {
-                /* Generic type args or a comparison: try the type first */
+            } else if (next->kind == TOK_LT || next->kind == TOK_STAR) {
+                /* Generic type args or a comparison, a pointer type or a
+                 * product: try the type first */
                 try_type = true;
                 save = p->pos;
             }
@@ -4715,12 +4718,24 @@ static bool is_decl_start(TokenKind k) {
 static Decl *parse_decl(Parser *p, DeclList *out) {
     skip_newlines(p);
 
-    /* private modifier */
+    /* private modifier. It hides a declared name; an import declares
+     * none that leaves its scope (a module's imports are never passed on,
+     * the spec's non-forwarding rule), so on one it would mean nothing. */
     if (check(p, TOK_PRIVATE)) {
+        SrcLoc ploc = loc_from_token(current(p));
         advance_p(p);
         int first = out->count;
         Decl *d = parse_decl(p, out);
-        for (int i = first; i < out->count; i++) out->items[i]->is_private = true;
+        for (int i = first; i < out->count; i++) {
+            Decl *x = out->items[i];
+            if (x->kind == DECL_IMPORT && i == first)
+                diag_error(ploc, "'private' has no effect on an import, "
+                    "which is never passed on to importers or other files; "
+                    "remove it");
+            else if (x->kind == DECL_NAMESPACE)
+                diag_error(ploc, "'private' cannot mark a namespace declaration");
+            x->is_private = true;
+        }
         return d;
     }
     if (check(p, TOK_IMPORT)) return parse_import_decl(p, out);
