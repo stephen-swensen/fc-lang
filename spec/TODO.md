@@ -397,11 +397,6 @@ this section is the open-item backlog. None of these block release.
 - **A script whose first line is `#line`.** A session takes `#line N "file"` off the
   head of any input, an `.fcx` file's too; `analyze_script` does not, so such a script
   stops at a lexical error in the editor.
-- **Position-blind lookups in a script.** A script declares a name again by shadowing
-  it, and completion and hover resolve top-level names at the cursor
-  (`analysis_scope_at`), but the companion-module lookup for a type reference
-  (`companion_of_type_sym`) resolves through the newest declaration, so a type declared
-  again further down shows the later companion's doc.
 - **`install-vscode` is Linux-only** — it installs into `~/.vscode/extensions` and
   registers the extension in VSCode's Linux layout. `make install` itself is the generic
   GNU layout; packaging for Windows and macOS is unwritten.

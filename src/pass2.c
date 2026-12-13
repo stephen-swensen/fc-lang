@@ -13862,6 +13862,31 @@ static void check_companion_clashes(CheckCtx *ctx, Program *prog,
     restore_scope(ctx, &saved);
 }
 
+Symbol *pass2_companion_module_at(SymbolTable *symtab, FileImportScopes *file_scopes,
+                                  InternTable *intern, Symbol *mod,
+                                  ImportTable *file_imports, const char *ns,
+                                  Symbol *type_sym, const char *name) {
+    if (!type_sym || !type_sym->decl || !name) return NULL;
+    Arena tmp;
+    arena_init(&tmp);
+    CheckCtx ctx = { .symtab = symtab, .arena = &tmp, .intern = intern,
+                     .file_scopes = file_scopes };
+    SavedCtxScope saved;
+    ImportScope fs = { .table = file_imports, .parent = NULL };
+    if (mod && mod->members) {
+        enter_module_scope(&ctx, mod, &saved);
+    } else {
+        ctx.import_scope = file_imports ? &fs : NULL;
+        ctx.current_ns = ns;
+    }
+    const char *iname = intern_cstr(intern, name);
+    Symbol *ty = resolve_name(&ctx, iname, ANY_TYPE_KIND).sym;
+    Symbol *comp = ty && ty->decl == type_sym->decl
+                 ? companion_of(&ctx, ty, iname) : NULL;
+    arena_free(&tmp);
+    return comp;
+}
+
 void pass2_check(Program *prog, SymbolTable *symtab, InternTable *intern_tbl, MonoTable *mono,
                  FileImportScopes *file_scopes, Arena *arena) {
     Scope *root_scope = scope_new(arena, NULL);

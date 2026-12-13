@@ -7,6 +7,7 @@
 #include "analyze.h"
 #include "ast.h"
 #include "pass1.h"
+#include "pass2.h"   /* pass2_companion_module_at */
 #include "session.h"
 #include "types.h"
 #include "token.h"
@@ -543,6 +544,17 @@ typedef struct {
                                        kind + repr for the header when there is no Symbol.
                                        Cleared by every consider() win. */
 
+    /* The scope the walk is in (the module it has descended into, NULL at a
+     * file's top level, and the file's namespace) and, snapshotted by every
+     * consider() win, the scope of the winning token, from which pass2 finds
+     * a type reference's companion module. hit_qualified: the winning type
+     * name was written after a module path (`m.point`). */
+    Symbol *cur_module;
+    const char *cur_ns;
+    Symbol *hit_module;
+    const char *hit_ns;
+    bool hit_qualified;
+
     /* Member-completion hook: the position of the `.` of an in-progress member
      * access. During the walk, the EXPR_FIELD/EXPR_DEREF_FIELD node whose loc
      * matches is captured in op_field. Its `field.object` carries the object's
@@ -582,6 +594,9 @@ static bool consider(FindCtx *c, int line, int col, int span, Type *type,
     c->type_ref_sym = NULL;   /* post-set by the EXPR_IDENT/EXPR_FIELD/decl-site winners */
     c->companion = NULL;
     c->decl_site = NULL;
+    c->hit_module = c->cur_module;
+    c->hit_ns = c->cur_ns;
+    c->hit_qualified = false;
     return true;
 }
 
@@ -735,8 +750,11 @@ static void consider_type_annotation(FindCtx *c, Type *t, int line, int col) {
         if (off - tok_start == blen &&
             strncmp(c->src + tok_start, base, (size_t)blen) == 0) {
             int tok_col = (tok_start - ls) + 1;
-            if (consider(c, line, tok_col, blen, t, base, sym, NO_LOC, NO_LOC, false))
+            if (consider(c, line, tok_col, blen, t, base, sym, NO_LOC, NO_LOC, false)) {
                 c->type_ref_sym = sym;
+                c->hit_qualified = tok_start > ls &&
+                    (c->src[tok_start - 1] == '.' || c->src[tok_start - 1] == ':');
+            }
             return;   /* first matching token is the annotation's */
         }
     }
@@ -874,8 +892,11 @@ static void find_in_expr(Expr *e, void *find_ctx) {
                              (int)strlen(e->struct_lit.type_name), e->type,
                              e->struct_lit.type_name, e->struct_lit.resolved_sym,
                              NO_LOC, NO_LOC, false) &&
-                    is_type_or_module_sym(e->struct_lit.resolved_sym))
+                    is_type_or_module_sym(e->struct_lit.resolved_sym)) {
                     c->type_ref_sym = e->struct_lit.resolved_sym;
+                    c->hit_qualified = strchr(e->struct_lit.type_name, '.') ||
+                                       strchr(e->struct_lit.type_name, ':');
+                }
             }
             break;
         case EXPR_ARRAY_LIT:
@@ -1028,10 +1049,19 @@ static void find_in_decl(Decl *d, FindCtx *c) {
             }
             find_in_expr(d->let.init, c);
             break;
-        case DECL_MODULE:
+        case DECL_MODULE: {
             consider_decl_name(c, d, d->module.name);
+            /* The module's Symbol, as pass2 finds it to check the module. */
+            Symbol *outer = c->cur_module;
+            c->cur_module = outer && outer->members
+                ? symtab_lookup_kind(outer->members, d->module.name, DECL_MODULE)
+                : c->symtab ? symtab_lookup_module(c->symtab, d->module.name,
+                      d->module.ns_prefix ? d->module.ns_prefix : c->cur_ns)
+                : NULL;
             find_in_decls(d->module.decls, d->module.decl_count, c);
+            c->cur_module = outer;
             break;
+        }
         case DECL_STRUCT:
             if (!d->struc.is_extern) {
                 consider_decl_name(c, d, d->struc.name);
@@ -1058,8 +1088,10 @@ static void find_in_decl(Decl *d, FindCtx *c) {
         case DECL_IMPORT:
             consider_import(c, d);
             break;
-        case DECL_EXTERN:
         case DECL_NAMESPACE:
+            c->cur_ns = d->ns.name;
+            break;
+        case DECL_EXTERN:
         case DECL_ERROR:
             break;
     }
@@ -1074,12 +1106,10 @@ static const char *module_keyword(const Decl *d) {
     return (d && d->kind == DECL_MODULE && d->module.is_error_group) ? "error" : "module";
 }
 
-/* Companion module of a type Symbol, for hover: the same-scope DECL_MODULE
- * sharing the type's source name (an error group is one too). pass2 stamps
- * the companion it resolved, at whatever level, on identifier and
- * module-member references (companion_module); this recovers the same-scope
- * one for reference hits that carry only the type symbol: annotations and
- * struct-literal type names. */
+/* Companion module of a type Symbol reached through a module path (`m.point`):
+ * the DECL_MODULE of the same name in the type's own table (an error group is
+ * one too), the one `.` reaches through that path. A bare type name's
+ * companion is pass2's to find (pass2_companion_module_at). */
 static Symbol *companion_of_type_sym(AnalysisResult *r, Symbol *ts) {
     if (!ts) return NULL;
     if (ts->kind != DECL_STRUCT && ts->kind != DECL_UNION && ts->kind != DECL_ENUM)
@@ -1088,6 +1118,15 @@ static Symbol *companion_of_type_sym(AnalysisResult *r, Symbol *ts) {
     return ts->parent
         ? symtab_lookup_kind(ts->parent->members, iname, DECL_MODULE)
         : symtab_lookup_module(r->top, iname, ts->ns_prefix);
+}
+
+/* The file-level imports of `file` in analysis `r`, or NULL. */
+static ImportTable *file_import_table(AnalysisResult *r, const char *file) {
+    for (int i = 0; i < r->file_scopes.count; i++) {
+        const char *f = r->file_scopes.scopes[i].filename;
+        if (!file || !f || strcmp(f, file) == 0) return &r->file_scopes.scopes[i].imports;
+    }
+    return NULL;
 }
 
 /* Run the position lookup against a document's (unit) analysis. */
@@ -1110,10 +1149,12 @@ static bool locate(LspServer *S, LspDoc *doc, const LineIndex *idx, int line0, i
      * Declaration-site names don't merge: a module only becomes a companion
      * where a reference resolves it as one, so each half's decl hover shows
      * only its own doc. */
-    if (c.found && !c.companion && c.type_ref_sym) {
-        Symbol *m = companion_of_type_sym(r, c.type_ref_sym);
-        if (m) c.companion = m;
-    }
+    if (c.found && !c.companion && c.type_ref_sym && is_type_sym(c.type_ref_sym))
+        c.companion = c.hit_qualified
+            ? companion_of_type_sym(r, c.type_ref_sym)
+            : pass2_companion_module_at(c.symtab, &r->file_scopes, &r->intern,
+                                        c.hit_module, file_import_table(r, c.file),
+                                        c.hit_ns, c.type_ref_sym, c.name);
     *out = c;
     return c.found;
 }

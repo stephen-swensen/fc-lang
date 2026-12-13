@@ -2021,6 +2021,59 @@ check("go-to-definition from a param type annotation lands on the enum decl",
       isinstance(cp_def, dict) and cp_def.get("range", {}).get("start", {}).get("line") == 1,
       str(cp_def))
 
+# ---- a type annotation's companion found the way pass2 finds it ----
+# A type and a module of one name pair at whatever level each is declared or
+# imported. A param annotation carries no resolved companion, so hover asks
+# pass2 from the annotation's scope: an imported union pairs with a module
+# nested where the annotation is, and an imported enum with a local module.
+SL = (
+    "import shape from lib\n"                    # 0
+    "import kind from lib\n"                     # 1
+    "\n"                                         # 2
+    "module lib =\n"                             # 3
+    "    // A drawable shape.\n"                 # 4
+    "    union shape =\n"                        # 5
+    "        | circle(f64)\n"                    # 6
+    "        | dot\n"                            # 7
+    "    // A kind of thing.\n"                  # 8
+    "    enum kind =\n"                          # 9
+    "        | plain\n"                          # 10
+    "        | fancy\n"                          # 11
+    "\n"                                         # 12
+    "// Kind helpers.\n"                         # 13
+    "module kind =\n"                            # 14
+    "    let weight = 2\n"                       # 15
+    "\n"                                         # 16
+    "module b =\n"                               # 17
+    "    // Shape helpers.\n"                    # 18
+    "    module shape =\n"                       # 19
+    "        let extra = 5\n"                    # 20
+    "    let g = (s: shape) -> shape.extra\n"    # 21  annotation; companion nested here
+    "\n"                                         # 22
+    "let use = (k: kind) -> kind.weight\n"       # 23  annotation; local module companion
+    "\n"                                         # 24
+    "let main = (args: str[]) -> b.g(shape.dot) + use(kind.plain)\n"  # 25
+)
+sl = [
+    req(1, "initialize", {"capabilities": {}}), note("initialized", {}),
+    open_doc(1, SL),
+    hover(2, 21, SL.split("\n")[21].index("s: shape") + 4),
+    hover(3, 23, SL.split("\n")[23].index("k: kind") + 4),
+    req(9, "shutdown", None), note("exit", None),
+]
+slresp, sldiags, _, _, _ = run_session(sl)
+def sl_hover(rid):
+    res = slresp.get(rid, {}).get("result") or {}
+    return ((res.get("contents") or {}).get("value")) or ""
+check("annotation companion setup: document is clean",
+      bool(sldiags) and sldiags[-1] == [], str(sldiags))
+check("hover a param annotation merges a companion module nested at the annotation's level",
+      "A drawable shape." in sl_hover(2) and "Shape helpers." in sl_hover(2)
+      and "module shape" in sl_hover(2), sl_hover(2))
+check("hover a param annotation merges a local module paired with an imported type",
+      "A kind of thing." in sl_hover(3) and "Kind helpers." in sl_hover(3)
+      and "module kind" in sl_hover(3), sl_hover(3))
+
 # ---- companion members after '.' on a TYPE NAME + doc-less companion hover ----
 # The std::wideint shape: struct + companion module pairs inside a module,
 # pulled in by a wildcard import; the module half has only a blank-separated
@@ -3045,6 +3098,37 @@ check("script: completion offers only the items entered before the cursor",
 sc_hints = sorted((h["position"]["line"], h["label"]) for h in sc_result(sr, 8) or [])
 check("script: inlay hints for the bindings, none for a statement",
       sc_hints == [(1, ": i32"), (3, ": const str"), (5, ": -> i32")], str(sc_hints))
+
+# A type and its companion declared again further down: a type annotation's
+# hover shows the companion visible where the annotation is, not the newest.
+SC_COMP = (
+    "// First shape.\n"            # 0
+    "union shape =\n"              # 1
+    "    | dot\n"                  # 2
+    "// First helpers.\n"          # 3
+    "module shape =\n"             # 4
+    "    let one = 1\n"            # 5
+    "let f = (s: shape) -> 1\n"    # 6
+    "// Second shape.\n"           # 7
+    "union shape =\n"              # 8
+    "    | ring\n"                 # 9
+    "// Second helpers.\n"         # 10
+    "module shape =\n"             # 11
+    "    let two = 2\n"            # 12
+    "let g = (s: shape) -> 2\n"    # 13
+)
+scc, _, _, _, _ = run_session([req(1, "initialize", {"capabilities": {}}), note("initialized", {}),
+    sc_open(sc_uri, SC_COMP),
+    sc_req(2, "textDocument/hover", 6, SC_COMP.split("\n")[6].index("s: shape") + 4),
+    sc_req(3, "textDocument/hover", 13, SC_COMP.split("\n")[13].index("s: shape") + 4),
+    req(9, "shutdown", None), note("exit", None)])
+scc_pubs = last_pubs()
+scc_h2, scc_h3 = json.dumps(sc_result(scc, 2)), json.dumps(sc_result(scc, 3))
+check("script: declaring a type and its companion again gives no diagnostics",
+      scc_pubs.get(sc_uri) == [], json.dumps(scc_pubs)[:300])
+check("script: an annotation's companion is the one visible there, not the newest",
+      "First helpers." in scc_h2 and "Second helpers." not in scc_h2
+      and "Second helpers." in scc_h3, scc_h2 + " ||| " + scc_h3)
 
 # Every item is checked, though the session stops at the first error; an item
 # with an error still declares its name for the items after it.
