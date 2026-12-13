@@ -1,7 +1,12 @@
 // A top-level constant is an immediate, as a module constant is.
+
+#if arch == "x86_64"
 let k = 40u32
 
 let main = (args: str[]) ->
     let a = asm("mov %1, %0", out("r", u32), in("i", k))
     assert(a == 40u32)
     0
+#else
+let main = (args: str[]) -> 0
+#end
