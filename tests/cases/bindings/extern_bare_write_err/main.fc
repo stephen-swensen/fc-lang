@@ -1,0 +1,6 @@
+// An imported extern constant named bare.
+import RAND_MAX from c_lib
+
+let main = (args: str[]) ->
+    RAND_MAX = 3
+    0

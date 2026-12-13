@@ -4443,10 +4443,14 @@ static Expr *readonly_storage_root(Expr *t) {
     }
 }
 
-/* Rejects a write into the own storage of the immutable binding `root`, a
+/* Rejects a write into the own storage of the read-only binding `root`, a
  * local or session name (readonly_storage_root), worded for what kind of
- * binding it is. A constant root has its own wording (check_assign). */
-static void report_readonly_binding_write(SrcLoc loc, Expr *root) {
+ * binding it is. `whole` is a reassignment of the name itself; otherwise the
+ * write lands in a field or element, and the message says those are part of
+ * the value. Reassignment and a field write are one rule (spec: "What a `let`
+ * freezes"), so they share the wording. A constant root has its own
+ * (report_constant_write). */
+static void report_readonly_binding_write(SrcLoc loc, Expr *root, bool whole) {
     const char *n = root->ident.name;
     if (root->ident.is_capture)
         diag_error(loc, "cannot change '%s': it is a 'let' of the enclosing function, "
@@ -4454,14 +4458,15 @@ static void report_readonly_binding_write(SrcLoc loc, Expr *root) {
             "it with the closure", n);
     else switch (root->ident.binding_kind) {
     case BIND_PARAM:
-        diag_error(loc, "cannot change parameter '%s': a parameter is read-only, its "
-            "fields and elements too; shadow it with 'let mut %s = %s' to change a copy",
-            n, n, n);
+        diag_error(loc, "cannot change parameter '%s': a parameter is read-only%s; "
+            "shadow it with 'let mut %s = %s' to change a copy",
+            n, whole ? "" : ", its fields and elements too", n, n);
         break;
     case BIND_FOR:
         diag_error(loc, "cannot change '%s': a for-loop variable is a read-only copy of "
-            "the element; write the element through the slice (xs[i].f = v), or shadow "
-            "it with 'let mut %s = %s' to change a copy", n, n, n);
+            "the element; write the element through the slice (%s), or shadow it "
+            "with 'let mut %s = %s' to change a copy",
+            n, whole ? "xs[i] = v" : "xs[i].f = v", n, n);
         break;
     case BIND_PATTERN:
         diag_error(loc, "cannot change '%s': a pattern binding is a read-only copy of "
@@ -4474,9 +4479,18 @@ static void report_readonly_binding_write(SrcLoc loc, Expr *root) {
                 "is read-only all the way down; declare it with 'let mut'", n);
         else
             diag_error(loc, "cannot change '%s': it is declared with 'let', so its value "
-                "is read-only, fields and elements included; declare it with 'let mut'", n);
+                "is read-only%s; declare it with 'let mut'",
+                n, whole ? "" : ", fields and elements included");
         break;
     }
+}
+
+/* Rejects a write into a constant's own storage (a `let` outside a
+ * function), named bare or qualified, in the same words as a local's. */
+static void report_constant_write(SrcLoc loc, const char *name, bool whole) {
+    diag_error(loc, "cannot change constant '%s': a 'let' outside a function is "
+        "read-only%s; declare it with 'let mut' for a writable global",
+        name, whole ? "" : ", fields and elements included");
 }
 
 /* Does this expression name a `let const` binding, at any scope? A local or
@@ -5657,6 +5671,49 @@ static bool governed_effect_walk(Expr *e, void *overflow_axis) {
     return expr_any_child(e, governed_effect_walk, overflow_axis);
 }
 
+/* Is `e` the captured `let mut` named `name`, or something stored in it? A
+ * use of a by-reference capture was rewritten to `*ref` (check_ident). The
+ * path goes through the steps readonly_storage_root takes, value fields and
+ * inline elements; what a pointer or slice in the variable reaches is not
+ * the variable, and a copy of the variable reaches it as well. */
+static bool is_by_ref_capture_path(const Expr *e, const char *name) {
+    for (;;) {
+        switch (e->kind) {
+        case EXPR_FIELD:
+            if (e->field.resolved_member) return false;
+            e = e->field.object;
+            continue;
+        case EXPR_INDEX: {
+            const Expr *o = e->index.object;
+            if (!((o->kind == EXPR_FIELD && o->field.fixed_array_type) ||
+                  (o->type && (o->type->kind == TYPE_STRUCT ||
+                               o->type->kind == TYPE_FIXED_ARRAY))))
+                return false;
+            e = o;
+            continue;
+        }
+        case EXPR_GUARD: e = e->guard.body; continue;
+        case EXPR_UNARY_PREFIX:
+            return e->unary_prefix.op == TOK_STAR &&
+                   e->unary_prefix.operand->kind == EXPR_IDENT &&
+                   e->unary_prefix.operand->ident.is_by_ref_capture &&
+                   e->unary_prefix.operand->ident.name == name;
+        default: return false;
+        }
+    }
+}
+
+/* Does this closure body change the captured `let mut` `name`: assign it or
+ * something stored in it, or take an address that could? */
+static bool changes_capture(Expr *e, void *name) {
+    if (e->kind == EXPR_ASSIGN && is_by_ref_capture_path(e->assign.target, name))
+        return true;
+    if (e->kind == EXPR_UNARY_PREFIX && e->unary_prefix.op == TOK_AMP &&
+        is_by_ref_capture_path(e->unary_prefix.operand, name))
+        return true;
+    return expr_any_child(e, changes_capture, name);
+}
+
 /* A heap-promoted closure's context is a copy of the captured values, so a
  * capture that is (or holds) stack data still points into the frame the
  * closure is meant to outlive. This is the judgment that rejects storing stack
@@ -5667,11 +5724,33 @@ static bool reject_stack_captures(Expr *alloc_e, Expr *lam) {
     for (int i = 0; i < lam->func.capture_count; i++) {
         Capture *c = &lam->func.captures[i];
         if (c->by_ref) {
-            diag_error(alloc_e->loc,
-                "cannot heap-allocate a closure that uses '%s', a 'let mut' of the "
-                "enclosing function: the closure sees the variable itself, which lives "
-                "in that function's frame; to keep its current value, bind it with "
-                "'let' first (let %s_now = %s) and use that", c->name, c->name, c->name);
+            /* A closure that only reads the variable can keep a copy of its
+             * current value; one that changes it needs state that outlives
+             * the frame, which is a heap object the closure points at. */
+            bool changes = false;
+            for (int b = 0; b < lam->func.body_count && !changes; b++)
+                changes = changes_capture(lam->func.body[b], (void *)c->name);
+            if (changes) {
+                /* Name the type when alloc(T) can spell it as written: a
+                 * plain name, not a tuple, slice, pointer or generic type. */
+                const char *tn = c->type->kind == TYPE_POINTER
+                    ? type_name(c->type->pointer.pointee) : "T";
+                for (const char *q = tn; *q; q++)
+                    if (!((*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9') ||
+                          *q == '_')) { tn = "T"; break; }
+                diag_error(alloc_e->loc,
+                    "cannot heap-allocate a closure that changes '%s', a 'let mut' of "
+                    "the enclosing function: the closure sees the variable itself, which "
+                    "lives in that function's frame; to keep state the closure changes, "
+                    "put it on the heap (let %s = alloc(%s)!) and change it through the "
+                    "pointer", c->name, c->name, tn);
+            } else
+                diag_error(alloc_e->loc,
+                    "cannot heap-allocate a closure that uses '%s', a 'let mut' of the "
+                    "enclosing function: the closure sees the variable itself, which "
+                    "lives in that function's frame; to keep its current value, bind it "
+                    "with 'let' first (let %s_now = %s) and use that",
+                    c->name, c->name, c->name);
             bad = true;
             continue;
         }
@@ -8811,11 +8890,30 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
         e->type = type_void();
         return e->type;
     }
-    /* Reject reassignment of immutable (let) bindings */
-    if (e->assign.target->kind == EXPR_IDENT && !e->assign.target->ident.is_mut) {
-        diag_error(e->loc, "cannot assign to immutable binding '%s'",
-            e->assign.target->ident.name);
-    }
+    /* A write into a read-only binding's own bytes: a reassignment of the
+     * name, or a write to a field or element stored in it. A constant has its
+     * own wording, whichever way it is named. A `let` bound to a function, and
+     * a standard stream, are read-only names with no storage for the walker. */
+    Expr *target0 = e->assign.target;
+    bool whole = target0->kind == EXPR_IDENT || ro_const_sym(target0);
+    Expr *ro_root = readonly_storage_root(target0);
+    Symbol *ro_const = ro_root ? ro_const_sym(ro_root) : NULL;
+    Symbol *tsym = expr_symbol(target0);
+    if (tsym && tsym->kind == DECL_EXTERN) {
+        diag_error(e->loc, "cannot change '%s': it is an extern %s, which C owns",
+            tsym->name, tsym->type && tsym->type->kind == TYPE_FUNC
+                ? "function" : "constant");
+        ro_root = target0;    /* reported */
+    } else if (ro_const)
+        report_constant_write(e->loc, ro_const->name, whole);
+    else if (ro_root)
+        report_readonly_binding_write(e->loc, ro_root, whole);
+    else if (target0->kind == EXPR_IDENT && target0->ident.is_std_stream)
+        diag_error(e->loc, "cannot change '%s': the standard streams are read-only",
+            target0->ident.name);
+    else if (target0->kind == EXPR_IDENT && !target0->ident.is_mut)
+        diag_error(e->loc, "cannot change '%s': it is declared with 'let', so its "
+            "value is read-only; declare it with 'let mut'", target0->ident.name);
     /* Reject self-assignment (x = x); it is always a no-op */
     if (e->assign.target->kind == EXPR_IDENT && e->assign.value->kind == EXPR_IDENT &&
         e->assign.target->ident.name == e->assign.value->ident.name) {
@@ -8839,20 +8937,9 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
                                                  target->field.name);
         if (bf) bits_check_constant(ctx, bf, &e->assign.value);
     }
-    /* A write into a read-only binding's own bytes. A bare local or session
-     * name was reported above as a reassignment; a constant has its own
-     * wording, whichever way it is named. */
-    Expr *ro_root = readonly_storage_root(e->assign.target);
-    Symbol *ro_const = ro_root ? ro_const_sym(ro_root) : NULL;
-    if (ro_const) {
-        if (e->assign.target->kind != EXPR_IDENT)
-            diag_error(e->loc, "cannot write to constant '%s': a 'let' outside a "
-                "function is read-only, fields and elements included; use 'let mut' "
-                "for a writable global", ro_const->name);
-    } else if (ro_root) {
-        if (e->assign.target->kind != EXPR_IDENT)
-            report_readonly_binding_write(e->loc, ro_root);
-    } else if (is_write_through_const_type(e->assign.target)) {
+    /* A write through a const reference (a read-only root was reported
+     * above, with the binding's own wording). */
+    if (!ro_root && is_write_through_const_type(e->assign.target)) {
         Expr *cb = const_binding_on_path(e->assign.target);
         if (cb)
             diag_error(e->loc, "cannot write through '%s': it is declared with "

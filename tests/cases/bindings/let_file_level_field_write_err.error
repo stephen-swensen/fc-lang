@@ -1,1 +1,1 @@
-cannot write to constant 'origin': a 'let' outside a function is read-only, fields and elements included
+cannot change constant 'origin': a 'let' outside a function is read-only, fields and elements included

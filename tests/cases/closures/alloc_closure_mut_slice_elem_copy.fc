@@ -1,0 +1,15 @@
+// The fix the hint gives for a slice: a `let` copy writes the same elements.
+let make = (xs: i32[]) ->
+    let mut cur = xs
+    cur = xs[1..]
+    let cur_now = cur
+    alloc(() -> cur_now[0] = 7)!
+
+let main = (args: str[]) ->
+    let xs = alloc(i32[] { len = 4 })!
+    let f = make(xs)
+    f()
+    assert(xs[1] == 7)
+    free(f)
+    free(xs)
+    0

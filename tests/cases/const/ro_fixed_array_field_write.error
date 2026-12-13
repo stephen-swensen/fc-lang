@@ -1,1 +1,1 @@
-cannot write to constant 'b'
+cannot change constant 'b'

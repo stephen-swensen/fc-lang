@@ -1,0 +1,10 @@
+// alloc(T) can't spell a tuple type, so the hint names no type.
+let make = () ->
+    let mut t = { 1, 2 }
+    alloc(() -> t[0] = 5)!
+
+let main = (args: str[]) ->
+    let f = make()
+    f()
+    free(f)
+    0

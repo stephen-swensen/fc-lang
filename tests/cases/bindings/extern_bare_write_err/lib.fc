@@ -1,0 +1,2 @@
+module c_lib from "stdlib.h" =
+    extern RAND_MAX: i32

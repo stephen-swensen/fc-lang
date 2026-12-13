@@ -880,7 +880,7 @@ let main = (args: str[]) ->
     assert(n == 100)
 
     let c = 7
-    let cptr = &c              // const i32* — read-only view of an immutable binding
+    let cptr = &c              // const i32* — read-only view of a let
     assert(*cptr == 7)
     // *cptr = 0                // would be a compile error — write through const
 

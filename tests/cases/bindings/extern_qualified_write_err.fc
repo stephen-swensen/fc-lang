@@ -1,0 +1,8 @@
+// An extern constant is C's, named bare or through its module. A qualified
+// write passed checking once and emitted C that assigned to a macro.
+module c_lib from "stdlib.h" =
+    extern RAND_MAX: i32
+
+let main = (args: str[]) ->
+    c_lib.RAND_MAX = 3
+    0

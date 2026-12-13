@@ -1,1 +1,1 @@
-cannot assign to immutable binding 'xs'
+cannot change 'xs': it is declared with 'let', so its value is read-only; declare it with 'let mut'

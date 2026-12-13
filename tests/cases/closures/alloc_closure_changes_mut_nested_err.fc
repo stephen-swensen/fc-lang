@@ -1,0 +1,11 @@
+// A lambda nested in the heap closure changes the variable through the
+// closure's reference to it.
+let make = () ->
+    let mut n = 0
+    alloc(() -> (() -> n = 2)())!
+
+let main = (args: str[]) ->
+    let f = make()
+    f()
+    free(f)
+    0

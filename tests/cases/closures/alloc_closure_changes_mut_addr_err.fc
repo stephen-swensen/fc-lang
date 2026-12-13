@@ -1,0 +1,12 @@
+// Taking a writable address of the variable can change it.
+let set = (p: i32*) -> *p = 2
+
+let make = () ->
+    let mut n = 0
+    alloc(() -> set(&n))!
+
+let main = (args: str[]) ->
+    let f = make()
+    f()
+    free(f)
+    0

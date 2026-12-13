@@ -1,0 +1,4 @@
+// The standard streams are built in and read-only.
+let main = (args: str[]) ->
+    stdout = stderr
+    0

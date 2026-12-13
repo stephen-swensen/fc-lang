@@ -1,0 +1,5 @@
+// A `let` bound to a function is reassigned in the same words as any `let`.
+let main = (args: str[]) ->
+    let f = (x: i32) -> x + 1
+    f = (x: i32) -> x + 2
+    f(1)

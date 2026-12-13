@@ -118,6 +118,30 @@ Bit-precise register fields are bit-layout structs (spec §Bit-layout structs), 
 
 ---
 
+## `alloc`: one keyword over types and values
+
+`alloc` takes a type (`alloc(T)`: zeroed storage) or a value (`alloc(e)`: a heap copy),
+and "decided by the value's type" (spec §Heap Allocation) is seven cases: a slice or string
+copies its elements, a closure copies its context, an integer, a pointer (or an option of
+one), a value of a type variable's type and a void expression are each an error, and
+anything else is boxed as `T*?`. So `alloc(1.5)` boxes and `alloc(1)` is an error. Each
+error is a good one, but the overload is also why `alloc`'s operand is one of the two
+positions where a name that is both a type and a value is an error (spec §Types and values
+with one name).
+
+A candidate for deleting rules, not a planned change. Before proposing anything:
+
+- Count `alloc(T)` against `alloc(e)` in wolf-fc, doom-fc, the demos and the stdlib, and
+  note which value forms real code uses.
+- Lay out precedents: C's `malloc(sizeof(T))` plus a store, Rust's `Box::new(v)` (values
+  only), Zig's `allocator.create(T)` then a store (types only), Odin's `new(T)` beside
+  `new_clone(v)` (two names).
+- Weigh forms that would leave one rule, such as two operations (Odin's split), or
+  values only, with zeroed storage written as a value (`alloc(default(T))`), against
+  what each costs at the common call sites.
+
+---
+
 ## Concurrency — follow-ups
 
 The atomics (loads, stores and the four read-modify-writes, on integer, `bool`, enum,

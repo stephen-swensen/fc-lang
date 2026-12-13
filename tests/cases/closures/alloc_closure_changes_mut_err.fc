@@ -1,0 +1,11 @@
+// A heap closure that changes a `let mut` of its creator can't keep a copy
+// of it, so the hint points at heap state instead of a `let` copy.
+let make_counter = () ->
+    let mut n = 0
+    alloc(() -> n = n + 1)!
+
+let main = (args: str[]) ->
+    let f = make_counter()
+    f()
+    free(f)
+    0

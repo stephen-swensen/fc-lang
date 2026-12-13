@@ -1,1 +1,1 @@
-cannot assign to immutable binding 'limit'
+cannot change constant 'limit': a 'let' outside a function is read-only; declare it with 'let mut' for a writable global

@@ -1,0 +1,1 @@
+changes 'a', a 'let mut' of the enclosing function: the closure sees the variable itself, which lives in that function's frame; to keep state the closure changes, put it on the heap (let a = alloc(acc)!)

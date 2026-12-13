@@ -1,0 +1,11 @@
+// A write to a slice element reaches the memory the slice points at, not
+// the variable, so a `let` copy of the slice still works: the hint says so.
+let make = () ->
+    let mut xs = alloc(i32[] { len = 4 })!
+    alloc(() -> xs[0] = 1)!
+
+let main = (args: str[]) ->
+    let f = make()
+    f()
+    free(f)
+    0

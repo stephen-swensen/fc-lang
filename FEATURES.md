@@ -33,7 +33,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 - **`let const`** — read-only all the way down: the type's references become `const` and every reference read out of it is too; at every scope, including destructuring
 - **Struct destructuring** in both bindings and patterns
 - **Implicit widening only where lossless** — `i32` → `i64` and `i32` → `f64` yes; `i32` → `f32`, which can round, and anything to or from `isize`/`usize` need a cast
-- **Globals are constants** — every non-function `let` outside a function, at the top level or in a module, is a constant expression the compiler computes (naming other constants in any order, cycles rejected), so nothing runs before `main`; it has read-only own bytes and lands in `.rodata`; a `let const` table is placed in `.rodata` with everything it builds; constants naming a table share one backing
+- **Globals are computed by the compiler** — every global (a `let`, `let mut` or `let const` outside a function, at the top level or in a module) is initialized by a constant expression, naming constants in any order (cycles rejected), so nothing runs before `main`. A `let` there is a constant whose own bytes land in `.rodata`; a `let const` table lands there with everything it builds; `let mut` is the writable global. Constants naming a table share one backing
 
 ## Control flow
 

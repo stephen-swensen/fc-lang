@@ -1,0 +1,14 @@
+// A write to an inline-array element of a field is a change to the variable.
+struct acc =
+    total: i32
+    cells: i32[2]
+
+let make = () ->
+    let mut a = default(acc)
+    alloc(() -> a.cells[1] = 2)!
+
+let main = (args: str[]) ->
+    let f = make()
+    f()
+    free(f)
+    0
