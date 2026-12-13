@@ -129,16 +129,116 @@ error is a good one, but the overload is also why `alloc`'s operand is one of th
 positions where a name that is both a type and a value is an error (spec §Types and values
 with one name).
 
-A candidate for deleting rules, not a planned change. Before proposing anything:
+Status: a proposal (below), with open items to settle before building.
 
-- Count `alloc(T)` against `alloc(e)` in wolf-fc, doom-fc, the demos and the stdlib, and
-  note which value forms real code uses.
-- Lay out precedents: C's `malloc(sizeof(T))` plus a store, Rust's `Box::new(v)` (values
-  only), Zig's `allocator.create(T)` then a store (types only), Odin's `new(T)` beside
-  `new_clone(v)` (two names).
-- Weigh forms that would leave one rule, such as two operations (Odin's split), or
-  values only, with zeroed storage written as a value (`alloc(default(T))`), against
-  what each costs at the common call sites.
+**What real code uses.** A scratch build of pass2 that logged the form of every `alloc`
+operand it checked (2026-12-13, at 9bbebc85), run over the stdlib, the demos, wolf-fc and
+doom-fc, found 404 heap `alloc` sites:
+
+| Form                                   | stdlib | demos | wolf-fc | doom-fc | total |
+|----------------------------------------|-------:|------:|--------:|--------:|------:|
+| `alloc(T[] { len = n })`, runtime `n`  |     29 |    35 |      62 |      77 |   203 |
+| `alloc(T[] { len = 4 })`, literal len  |      3 |    35 |      15 |      18 |    71 |
+| `alloc("...%s{x}...")`                 |      0 |     7 |      15 |      28 |    50 |
+| `alloc(T { fields })`                  |     11 |     4 |      16 |       0 |    31 |
+| `alloc(T, n)`                          |      0 |    15 |       0 |      10 |    25 |
+| `alloc(T[] { a, b })`                  |      0 |     7 |       0 |       4 |    11 |
+| `alloc(T)`                             |      1 |     7 |       1 |       2 |    11 |
+| `alloc("literal")`                     |      0 |     0 |       2 |       0 |     2 |
+| a copy of an existing value            |      0 |     0 |       0 |       0 |     0 |
+
+None copies an existing value (a variable, a field, a call's result, `*p` or a let-bound
+closure): the box-any-value rule of fc7b9f11 has no users outside the tests. Code that needs
+a heap copy of a string it holds writes `alloc("%s{s}")` (about 15 sites), not `alloc(s)`.
+`alloca` takes no type operand (`alloca(T)` is an error) and is not part of the problem.
+
+**Where the cases come from.** Two overloads:
+
+- A type or a value in the operand. This makes the operand a dual position (a name that
+  is both is an error) and gives the parser its tentative type parse with backtracking.
+- Box or copy what the value refers to, chosen by its type. This gives the type-variable
+  error (a generic value could be either) and the pointer error (if copying a slice copies
+  what it refers to, copying a pointer might too).
+
+The integer error is a separate guard against reading `alloc(256)` as `malloc(256)`, and
+the void error is an ordinary type error.
+
+**Precedents.** No language folds copying a slice's elements and boxing a value into one
+operation: Zig has `dupe` beside `create` and a store, Rust `to_vec`/`to_owned` beside
+`Box::new`, Odin `clone` beside `new_clone`, Go `slices.Clone` beside `new`, C `strdup`
+beside `malloc` and a store. "A type or a literal" is C++'s `new T` / `new T{...}` and Go's
+`&T{...}`. Go's `new` is the one precedent for the type-or-value overload (it has taken an
+expression since Go 1.26); Go has one namespace, so a name is whatever its innermost
+declaration is.
+
+**Proposal: a type or a literal.** `alloc` makes heap storage and builds in it what its
+operand writes. The operand is a type (`alloc(T)` zeroed, `alloc(T, n)` a raw buffer) or a
+literal: a struct literal or union constructor (`T*?`), a slice literal (`T[]?`, whose
+`len` may be a runtime value when it lists no elements), a string or cstr literal, an
+interpolation or a `(cstr)` conversion (`str?`, `cstr?`), or a capturing lambda (`F?`). A
+bare name in the operand is a type, as in `size_of` and `default`. Copying an existing
+value is not an `alloc`: a slice or string is copied with `slice.copy` / `text.copy`, and
+anything else is `alloc(T)` and a store.
+
+```fc
+let w = alloc(world)!                    // a type: zeroed storage, world*
+let p = alloc(point { x = 1, y = 2 })!   // struct literal, built in place: point*
+let buf = alloc(u8[] { len = n })!       // slice literal: u8[]
+let path = alloc("%s{dir}/config")!      // interpolation: str
+let f = alloc((x: i32) -> x + k)!        // lambda: a heap closure
+
+let q = alloc(p0)     // error: alloc takes a type or a literal;
+                      //   for a copy write alloc(point)! and then *q = p0
+let s2 = alloc(s)     // error: copy a slice or string with slice.copy(s) / text.copy(s)
+let b = alloc(256)    // error under the same rule; the message suggests alloc(u8, 256)
+```
+
+- Deletes: the integer, pointer, type-variable and void rules, which become one "not a
+  type or a literal" error whose message keeps their hints; the `alloc(1.5)` boxes but
+  `alloc(1)` is an error asymmetry (both are errors); the `alloc` bullet in §Types and
+  values with one name (`.` stays the only dual position); most of the parser's
+  type-or-expression guessing.
+- Keeps: the result type still varies (`T*?`, `T[]?`, `str?`, `cstr?`, `F?`), now by the
+  literal written at the site rather than by the operand's inferred type. The emitted C
+  for every kept form is unchanged.
+- Cost: none of the 404 real sites changes. In the tests, about 50 sites use the dropped
+  forms (22 boxed values, 21 slice copies, 6 let-bound closures), plus the integer,
+  pointer, type-variable, void and ambiguous-name error tests, mostly from fc7b9f11. In
+  the spec: §Heap Allocation, the `alloc` rows of the operator table, the `alloc` bullet
+  and example in §Types and values with one name, and the examples that use `alloc(s)!`,
+  `alloc(arr)!`, `alloc(row)!` or `alloc(f)!` (§String Interpolation, §let and let mut,
+  §Stack frames and lifetime, §Heap closures, §Escape analysis).
+- Drawbacks: it reverses half of fc7b9f11, so `let v = point { ... }` followed by
+  `alloc(v)` becomes an error (never a silent change of meaning). And `alloc(pt)` with a
+  local `pt` beside a type `pt` reads the type without a word, as `size_of(pt)` does
+  today; fc7b9f11's ambiguity error guarded exactly that.
+
+**Weighed and not proposed.**
+
+- Values only, with zeroed storage written `alloc(default(T))`: deletes only the dual
+  position and keeps the six by-type cases. `default(i32)`, `default(T*)` and
+  `default('a)` hit the integer, pointer and type-variable errors, leaving `alloc(T, 1)`
+  as their only zeroed form. Without a special case the emitted C is a `malloc` and a
+  store of `(T){0}` instead of `calloc`. Changes 11 real sites.
+- Two names (Odin's split, such as a `dup(e)` beside `alloc`): a `dup` that copies any
+  value by type moves the same error rules to a new keyword with no real users; one that
+  copies only slices and strings duplicates `slice.copy` and `text.copy`.
+
+**Open before building.**
+
+1. The let-bound closure form `alloc(f)`, kept for nested lambdas where the captured
+   locals are out of scope. No real uses. Drop it (the proposal) or keep it as the one
+   value operand.
+2. `text.copy` and `slice.copy` abort when allocation fails (a `!` inside) while `alloc`
+   returns an option. As the way to copy, should they return `?`?
+3. The literal set. Before fc7b9f11 it was struct literals and union constructors;
+   tuples, `some(...)`, enum values and floats would then be `alloc(T)` and a store.
+
+**Related bug, not fixed.** A `%s` segment stops at the first NUL byte of a `str`: with
+`s` holding `a`, NUL, `b`, `alloc("%s{s}")` has length 1 and `alloc(s)` length 3, under
+both backends. The emitted C formats with `snprintf` and `%.*s`, and the spec says nothing
+about it. It affects every `%s` of a `str`, including the roughly 15 `alloc("%s{s}")`
+string copies in wolf-fc, doom-fc and the demos.
 
 ---
 
