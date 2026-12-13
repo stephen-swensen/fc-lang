@@ -1,0 +1,4 @@
+namespace acme::
+
+private module internals =
+    let k = 2

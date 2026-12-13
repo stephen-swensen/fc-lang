@@ -2715,7 +2715,7 @@ let main = (args: str[]) ->
     0
 ```
 
-`main` at the top level is the program entry point, equivalent to C's `main`. It takes `args: str[]` — a slice of command-line arguments where `args[0]` is the program name (matching C's `argv[0]`). It must return `i32`. Every program must have exactly one `let main`, and it must live in `global::`. The file containing `let main` is the **entry-point file** — it is the only file that may have top-level `let` bindings (see §Module System & Visibility).
+`main` at the top level is the program entry point, equivalent to C's `main`. It takes `args: str[]` — a slice of command-line arguments where `args[0]` is the program name (matching C's `argv[0]`). It must return `i32`. Every program must have exactly one `let main`, and it must live in `global::`; a namespace may not declare a top-level `main`. The file containing `let main` is the **entry-point file**, and is otherwise like any other (§Top-level declarations).
 
 > **Transpilation**
 > The compiler generates a C `main` wrapper that converts `argc`/`argv` into a `str[]` slice:
@@ -4998,7 +4998,7 @@ Modules are fully contained within a single file. Multiple modules may exist in 
 
 ### Namespaces
 
-A file may declare a namespace as its first line. Namespaces group modules across files and prevent name collisions between independently developed code:
+A file may declare a namespace as its first line. Namespaces group declarations across files and prevent name collisions between independently developed code:
 
 ```fc
 namespace acme::graphics::
@@ -5010,9 +5010,18 @@ A namespace name consists of one or more `::` separated segments and always ends
 
 Namespaces are purely a compile-time disambiguation mechanism. They have no presence in expressions or at runtime.
 
+A namespace and a module both group names, and they divide the work:
+
+- **A namespace is open; a module is closed.** Any number of files may declare the same namespace, and each sees every other's top-level names without an import. A module is declared once, in one file, and holds what its declaration lists. A namespace is the unit of a library, and modules organize the library inside it.
+- **A namespace is crossed only by `import`.** No expression names a namespace, so everything a file uses from another namespace is listed in its imports. Within a namespace, `.` reaches any visible module with no import at all.
+- **Names never collide across namespaces.** Each namespace's top-level names are mangled with its prefix in the generated C (`acme::point` is `fc__acme__point`), so two libraries may each declare `point`, `init` or `limit` and link into one program.
+- **Dependencies point one way.** `global::` is never imported, so a library cannot depend on the application that uses it.
+
+`global::` is a namespace like any other except in two ways: it holds `main`, and it cannot be imported.
+
 ### Top-level declarations
 
-`module`, `struct`, `union`, and `enum` may be declared at the top level of any file under any namespace — including the implicit `global::`. A top-level `let` may be declared in any `global::` file; a file under an explicit namespace holds types and modules, and its values live in modules. Every program must have exactly one `let main`, and it must live in `global::` (not inside any explicit namespace); the file that holds it is the **entry-point file**, and is otherwise like any other.
+`module`, `struct`, `union`, `enum` and `let` may be declared at the top level of any file under any namespace — including the implicit `global::`. Every program must have exactly one `let main`, and it must live in `global::` (a namespace may not declare a top-level `main`); the file that holds it is the **entry-point file**, and is otherwise like any other.
 
 ```fc
 // main.fc — the entry-point file
@@ -5040,18 +5049,20 @@ module geom =                             // modules coexist with types
 ```
 
 ```fc
-// limits.fc — any global:: file may declare top-level lets
+// limits.fc — any file may declare top-level lets, in global:: or a namespace
+namespace acme::
+
 let max_players = 4
 let clamp_players = (n: i32) -> if n > max_players then max_players else n
 ```
 
-The rule boils down to: *types and modules may be declared in any file; a value is declared in a module, or at the top level of `global::`, in any of its files.* Which file declares a top-level `let` does not matter, because a `let` outside a function is a constant (§Statements vs. expressions): no initializer runs before `main`, so there is no order between files to get right.
+The rule boils down to: *any file may declare types, modules and values at its top level, and its namespace decides who sees them.* Which file declares a top-level `let` does not matter, because a `let` outside a function is a constant (§Statements vs. expressions): no initializer runs before `main`, so there is no order between files to get right.
 
-Top-level types in an explicit namespace are mangled with their namespace prefix in generated C (e.g. `struct point` in `namespace geometry::` becomes `geometry__point`), so the same bare name may be declared in multiple namespaces without collision. A duplicate declaration *within* a single namespace is a compile error.
+Top-level types and values in an explicit namespace are mangled with their namespace prefix in generated C (e.g. `struct point` in `namespace geometry::` becomes `fc__geometry__point`), so the same bare name may be declared in multiple namespaces without collision. A duplicate declaration *within* a single namespace is a compile error, across its files as within one.
 
 ### Global scope and implicit visibility
 
-Types and modules declared at the top level of a file reside in that file's **namespace scope** — `global::` for files with no `namespace` declaration, or the declared namespace otherwise. Top-level declarations are implicitly visible to all code in the same namespace, across all files in that namespace, with no import required. Top-level `let` bindings follow the same rule: they're visible to all code in `global::`, whichever file declares them.
+Types, modules and values declared at the top level of a file reside in that file's **namespace scope** — `global::` for files with no `namespace` declaration, or the declared namespace otherwise. Top-level declarations are implicitly visible to all code in the same namespace, across all files in that namespace, with no import required, whichever file declares them.
 
 ```fc
 // main.fc — entry-point file
@@ -5075,7 +5086,7 @@ module helper =
         origin.x = origin.x + 1                       // global mutable state
 ```
 
-This works because name resolution falls through from module members and imports to the global scope (see §Name resolution order). The global scope acts as an implicit outermost layer visible to all `global::` code across all files.
+This works because name resolution falls through from module members and imports to the global scope (see §Name resolution order). The global scope acts as an implicit outermost layer visible to all `global::` code across all files, and a namespace's top-level scope is the same layer for that namespace's code.
 
 **Namespace boundary.** Code in one namespace does *not* see another namespace's top-level declarations implicitly. Cross-namespace access requires `import`:
 
@@ -5101,7 +5112,7 @@ module shapes =
     let make = () -> point { x = 1.0, y = 2.0 }   // uses shapes.point
 ```
 
-**Design rationale.** A global's initializer is computed by the compiler, as in C and Zig, so globals have no initialization order to manage: the hazard of Go- or C++-style globals initialized by code before `main` (the order across files, a global read before it is set) does not arise, and code that must run is written in `main`, where its order is visible. That is what lets a top-level `let` live in any `global::` file, as a type does. A namespace holds no values, as an F# namespace holds none: a library's values live in its modules, so a name from another namespace is always reached through a module or an import.
+**Design rationale.** A global's initializer is computed by the compiler, as in C and Zig, so globals have no initialization order to manage: the hazard of Go- or C++-style globals initialized by code before `main` (the order across files, a global read before it is set) does not arise, and code that must run is written in `main`, where its order is visible. That is what lets a top-level `let` live in any file, as a type does. F# keeps values out of namespaces because .NET namespaces hold only types, so an F# value must become a member of a module's class; C++ namespaces, Rust modules, Go packages and Zig files all hold values, and FC has no such platform limit. What a namespace is for does not depend on it: a name from another namespace is still reached only by import.
 
 ### Visibility
 
@@ -5118,6 +5129,20 @@ module math =
 ```
 
 `private` applies to functions, structs, unions, and nested modules.
+
+At the top level of a file in a namespace, `private` hides a name from other namespaces: every file of the namespace sees it, as Go's lowercase names are seen by every file of their package, and no other namespace can import it. A private half of a companion pair stays behind when the other half is imported. `global::` is never imported, so a top-level `private` there would hide nothing, and it is a compile error.
+
+```fc
+// acme/core.fc
+namespace acme::
+
+private let base = 40                      // every acme:: file may use it
+let answer = () -> base + 2
+
+// main.fc
+import answer from acme::                  // ok
+import base from acme::                    // compile error: private to namespace 'acme::'
+```
 
 ### Importing
 
@@ -5151,7 +5176,7 @@ import shape    from acme::graphics::                 // brings a top-level unio
 - `.` navigates modules in expression position too, where it requires no import at all — `outer.inner.bump(n)` reaches any depth from a visible root. An import shortens a name; it is never the only way in
 - `import *` works on modules only — not bare namespaces
 - `import T from M` (member import) brings both the type `T` (struct or union) and its type-associated module `T` (if any) into scope
-- `import T from ns::` (namespace import) works the same way: it brings a top-level `module`, `struct`, or `union` named `T` from the namespace, pulling in a same-named companion module automatically
+- `import T from ns::` (namespace import) works the same way: it brings a top-level `module`, `struct`, `union`, `enum` or value named `T` from the namespace, pulling in a same-named companion module automatically
 - Bare `import MODULE` (without `from`) is not supported — same-namespace declarations are already visible by name; cross-namespace use requires `import MODULE from ns::`
 - `import ... from global::` is not allowed — the global namespace is implicit and not importable
 

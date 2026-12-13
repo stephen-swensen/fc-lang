@@ -1,0 +1,5 @@
+// global:: is never imported, so a top-level `private` there would hide
+// nothing; it is an error rather than a modifier without effect.
+private let helper = (x: i32) -> x * 2
+
+let main = (args: str[]) -> helper(0)

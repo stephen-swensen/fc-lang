@@ -1,0 +1,6 @@
+import add_hits from acme::
+import inner from acme::
+
+let main = (args: str[]) ->
+    assert(add_hits() == 7 && inner.get() == 100)
+    0

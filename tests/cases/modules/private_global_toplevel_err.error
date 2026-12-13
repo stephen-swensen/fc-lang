@@ -1,0 +1,1 @@
+'private' at the top level hides a name from other namespaces, and global:: is never imported, so here it has no effect

@@ -1,0 +1,5 @@
+// The type counterpart of private_global_toplevel_err.
+private struct secret =
+    v: i32
+
+let main = (args: str[]) -> 0

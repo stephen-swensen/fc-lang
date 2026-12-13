@@ -7974,11 +7974,21 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
             e->type = type_any_ptr();
             return e->type;
         }
-        /* Check if a module with this name exists in a different namespace */
+        /* Check if a module or value with this name exists in a different
+         * namespace */
         Symbol *other_ns = symtab_lookup_kind(ctx->symtab, e->ident.name, DECL_MODULE);
+        Symbol *other_val = symtab_lookup_kind(ctx->symtab, e->ident.name, DECL_LET);
         if (other_ns) {
             diag_error(e->loc, "module '%s' is in a different namespace; use 'import' to access it",
                 e->ident.name);
+        } else if (other_val && other_val->ns_prefix) {
+            const char *shown = ns_display(ctx->intern, other_val->ns_prefix);
+            diag_error(e->loc, "'%s' is declared in namespace '%s::'; use "
+                "'import %s from %s::' to access it", e->ident.name, shown,
+                e->ident.name, shown);
+        } else if (other_val && ctx->current_ns) {
+            diag_error(e->loc, "'%s' is declared in global::, which code in "
+                "a namespace cannot reach", e->ident.name);
         } else if (type_from_name(e->ident.name, (int)strlen(e->ident.name))) {
             /* A type name used where a value is expected, e.g. a tuple type
              * {i32, str} in expression position instead of a value, or a
@@ -13718,10 +13728,29 @@ void pass2_check(Program *prog, SymbolTable *symtab, InternTable *intern_tbl, Mo
      * file-level imports, consistent with the uniform rule that members beat
      * imports at every level. */
     ctx.current_ns = NULL;
+    /* Each namespace's top-level lets go in a scope of their own, as its
+     * modules' members do: a name declared at the top level of acme:: is in
+     * scope for acme::'s files only, and another namespace reaches it by
+     * import. global:: keeps the root scope. */
+    typedef struct { const char *ns; Scope *scope; } NsScope;
+    NsScope *ns_scopes = NULL;
+    int ns_scope_count = 0;
     for (int i = 0; i < prog->decl_count; i++) {
         Decl *d = prog->decls[i];
         if (d->kind == DECL_NAMESPACE) {
             ctx.current_ns = d->ns.name;
+            ctx.scope = root_scope;
+            if (!ctx.current_ns) continue;
+            int k = 0;
+            while (k < ns_scope_count && ns_scopes[k].ns != ctx.current_ns) k++;
+            if (k == ns_scope_count) {
+                ns_scopes = xrealloc(ns_scopes, sizeof *ns_scopes * (size_t)(k + 1));
+                ns_scopes[k].ns = ctx.current_ns;
+                ns_scopes[k].scope = scope_new(arena, NULL);
+                ns_scopes[k].scope->is_global = true;
+                ns_scope_count++;
+            }
+            ctx.scope = ns_scopes[k].scope;
             continue;
         }
         if (d->kind == DECL_LET) {
@@ -13734,6 +13763,8 @@ void pass2_check(Program *prog, SymbolTable *symtab, InternTable *intern_tbl, Mo
             ctx.import_scope = NULL;
         }
     }
+    free(ns_scopes);
+    ctx.scope = root_scope;
 
     /* Validate main's signature: it must take str[] and return i32 */
     for (int i = 0; i < prog->decl_count; i++) {

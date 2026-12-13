@@ -1,0 +1,6 @@
+import answer from acme::
+import wrapped from acme::
+
+let main = (args: str[]) ->
+    assert(answer() == 42 && wrapped() == 41)
+    0

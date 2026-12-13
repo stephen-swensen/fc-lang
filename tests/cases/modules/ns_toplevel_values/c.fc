@@ -1,0 +1,6 @@
+// Another namespace declares a value of the same name; neither sees the
+// other's, and each gets its own C name.
+namespace other::
+
+let limit = 99
+let peek = () -> limit

@@ -1,0 +1,6 @@
+// The private companion module of an imported type is not reachable.
+import pt from acme::
+
+let main = (args: str[]) ->
+    let q = pt.make(4)
+    0

@@ -1,0 +1,5 @@
+// Two files of one namespace share its top-level names, so declaring one
+// twice is a redefinition.
+namespace acme::
+
+let limit = 5

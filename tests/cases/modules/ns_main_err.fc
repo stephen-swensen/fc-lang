@@ -1,3 +1,5 @@
+// `main` is the entry point only in global::; a namespace may hold other
+// top-level values but not one named `main`.
 namespace mylib::
 
 module math =

@@ -1,0 +1,11 @@
+// A top-level `private` in a namespace hides a name from other namespaces
+// only: every file of acme:: uses the private value, type and module.
+namespace acme::
+
+private let base = 40
+private struct secret =
+    v: i32
+private module internals =
+    let k = 2
+
+let answer = () -> base + internals.k

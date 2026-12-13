@@ -73,7 +73,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 ## Program structure
 
-- **Modules and namespaces** — arbitrary nesting, `private` members, explicit imports that must appear first, and a well-defined name-resolution order; top-level `let`s in any `global::` file, while a namespace holds types and modules
+- **Modules and namespaces** — arbitrary nesting, `private` members, explicit imports that must appear first, and a well-defined name-resolution order; any file may declare types, modules and values at its top level, and a namespace's top-level `private` names are shared by its files but cannot be imported from outside
 - **Whole-program compilation** — all sources compile together into one self-contained C translation unit; declaration order never matters
 - **Conditional compilation** — `#if` / `#else if` / `#else` / `#end` over `--flag` names and auto-detected `os`/`arch`/`env`, resolved at the token level
 - **Flag values** — `#flag name` is a string literal holding a `--flag name=value`, for versions and install paths passed by the build

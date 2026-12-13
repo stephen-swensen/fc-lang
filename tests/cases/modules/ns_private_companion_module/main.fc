@@ -1,0 +1,8 @@
+import pt from acme::
+import build from acme::
+
+let main = (args: str[]) ->
+    let p = pt { x = 3 }
+    let q = build(4)
+    assert(p.x == 3 && q.x == 4)
+    0

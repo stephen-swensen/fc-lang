@@ -2396,7 +2396,9 @@ CIMP_NS = (
     "namespace acme::\n\n"
     "struct color =\n    r: u8\n\n"
     "module color =\n    let black = () ->\n        color { r = 0u8 }\n\n"
-    "module palette =\n    let shade = () ->\n        7\n"
+    "module palette =\n    let shade = () ->\n        7\n\n"
+    "let gauge = 3\n"
+    "private let secret_level = 1\n"
 )
 CIMP_NS2 = (
     "namespace acme::deeper::\n\n"
@@ -2467,6 +2469,9 @@ check("import completion: a wildcard import offers no names",
 check("import completion: `from ns::` offers the namespace's top-level symbols",
       set(cimp_labels(64)) >= {"color", "palette"}
       and "shade" not in cimp_labels(64) and "gadget" not in cimp_labels(64),
+      str(cimp_labels(64)))
+check("import completion: `from ns::` offers a namespace's top-level values, not its private ones",
+      "gauge" in cimp_labels(64) and "secret_level" not in cimp_labels(64),
       str(cimp_labels(64)))
 check("import completion: a companion pair is offered once",
       cimp_labels(64).count("color") == 1, str(cimp_labels(64)))
@@ -3030,7 +3035,9 @@ def sc_labels(rs, i):
     return [x["label"] for x in (r.get("items") if isinstance(r, dict) else r) or []]
 sl7, sl3 = sc_labels(sr, 6), sc_labels(sr, 7)
 check("script: completion offers the items before the cursor and the loaded files' names",
-      all(x in sl7 for x in ("n", "a", "b", "f", "it", "double", "io")), str(sl7[-30:]))
+      all(x in sl7 for x in ("n", "a", "b", "f", "it", "double")), str(sl7[-30:]))
+check("script: completion leaves out another namespace's names, which need an import",
+      "io" not in sl7, str(sl7[-30:]))
 check("script: completion never offers the hidden destructuring binding",
       not any("__" in x for x in sl7), str([x for x in sl7 if "__" in x]))
 check("script: completion offers only the items entered before the cursor",

@@ -1,0 +1,1 @@
+cannot import 'base' from namespace 'acme::': it is private to that namespace

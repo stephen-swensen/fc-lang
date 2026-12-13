@@ -1,0 +1,5 @@
+// A private top-level name of a namespace cannot be imported from another
+// namespace.
+import base from acme::
+
+let main = (args: str[]) -> 0

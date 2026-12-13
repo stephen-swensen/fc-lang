@@ -1,0 +1,9 @@
+// A global:: value and a namespace's value may share a name: each namespace
+// has its own top-level names.
+import get from acme::
+
+let limit = 10
+
+let main = (args: str[]) ->
+    assert(limit == 10 && get() == 4)
+    0

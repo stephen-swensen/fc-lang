@@ -1,0 +1,4 @@
+// A namespace's value is reached from another namespace by import only.
+let main = (args: str[]) ->
+    let n = limit
+    0

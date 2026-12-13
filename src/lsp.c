@@ -3042,8 +3042,8 @@ static void emit_module_import_names(Arena *a, JsonValue *items, TextSet *used,
 }
 
 /* Candidates for `import <name> from ns::`, which names a whole top-level
- * symbol rather than a member: a module, struct, union or enum (a companion
- * pair is two symbols of one name, hence the dedup). */
+ * symbol rather than a member: a module, struct, union, enum or value (a
+ * companion pair is two symbols of one name, hence the dedup). */
 static void emit_ns_import_names(Arena *a, JsonValue *items, TextSet *used,
                                  SymbolTable *globals, const char *ns) {
     for (SymbolTable *st = globals; st; st = st->outer) {
@@ -3051,7 +3051,8 @@ static void emit_ns_import_names(Arena *a, JsonValue *items, TextSet *used,
             Symbol *s = &st->symbols[i];
             if (s->is_private || !s->name) continue;
             if (s->kind != DECL_MODULE && s->kind != DECL_STRUCT &&
-                s->kind != DECL_UNION && s->kind != DECL_ENUM) continue;
+                s->kind != DECL_UNION && s->kind != DECL_ENUM &&
+                s->kind != DECL_LET) continue;
             if (!ns_eq(s->ns_prefix, ns)) continue;
             if (symbol_is_mangled_type_twin(s)) continue;
             if (!tset_add(used, tr_of(s->name))) continue;
@@ -3306,11 +3307,14 @@ static void handle_completion(LspServer *S, JsonValue *id, JsonValue *params) {
             emit_imports(a, items, &seen, &fs->imports);
         }
 
-        /* Top-level (global) declarations. */
+        /* Top-level declarations of this file's namespace, private ones
+         * included: a top-level `private` hides a name from other
+         * namespaces only. A mangled type twin carries no namespace. */
+        const char *file_ns = file_ns_at(r, doc->path, line1);
         for (SymbolTable *st = globals; st; st = st->outer) {
             for (int i = 0; i < st->count; i++) {
                 Symbol *sym = &st->symbols[i];
-                if (sym->is_private || !sym->name) continue;
+                if (!sym->name || !ns_eq(sym->ns_prefix, file_ns)) continue;
                 if (symbol_is_mangled_type_twin(sym)) continue;
                 if (strcmp(sym->name, SESSION_DESTRUCTURED) == 0) continue;
                 if (!nameset_add(&seen, sym->name)) continue;

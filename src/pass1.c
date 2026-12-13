@@ -708,6 +708,13 @@ static void process_member_import(Decl *d, ImportTable *target,
         diag_error(d->loc, "unknown module '%s'", mod_name);
         return;
     }
+    if (from_ns && from_ns != current_ns && mod_sym->is_private) {
+        char *shown = ns_display_dup(from_ns);
+        diag_error(d->loc, "cannot import from module '%s' of namespace '%s::': "
+                   "it is private to that namespace", mod_name, shown);
+        free(shown);
+        return;
+    }
     d->import.resolved_module = mod_sym;
 
     /* Walk the rest of a dotted route (`from a.b.c`): each segment is a module
@@ -1737,8 +1744,8 @@ static void resolve_import(Decl *d, ImportTable *tbl, SymbolTable *symtab,
             return;
         }
         /* import NAME from namespace:: imports a top-level symbol (module,
-         * struct, union or enum) from another namespace. Companion pairs
-         * (same-named type + module) import both entries. */
+         * struct, union, enum or value) from another namespace. Companion
+         * pairs (same-named type + module) import both entries. */
         const char *name = d->import.name;
         const char *import_name = d->import.alias ? d->import.alias : name;
         Symbol *mod = symtab_lookup_module(symtab, name, from_ns);
@@ -1747,11 +1754,28 @@ static void resolve_import(Decl *d, ImportTable *tbl, SymbolTable *symtab,
             type_sym = symtab_lookup_kind_ns(symtab, name, DECL_UNION, from_ns);
         if (!type_sym)
             type_sym = symtab_lookup_kind_ns(symtab, name, DECL_ENUM, from_ns);
-        if (!mod && !type_sym) {
+        Symbol *val = symtab_lookup_kind_ns(symtab, name, DECL_LET, from_ns);
+        if (!mod && !type_sym && !val) {
             char *shown = ns_display_dup(from_ns);
             diag_error(d->loc, "unknown symbol '%s' in namespace '%s'", name, shown);
             free(shown);
             return;
+        }
+        /* A private top-level name is visible to every file of its own
+         * namespace and importable from none other; a private half of a
+         * companion pair stays behind. */
+        if (from_ns != current_ns) {
+            bool any = mod || type_sym || val;
+            if (mod && mod->is_private) mod = NULL;
+            if (type_sym && type_sym->is_private) type_sym = NULL;
+            if (val && val->is_private) val = NULL;
+            if (any && !mod && !type_sym && !val) {
+                char *shown = ns_display_dup(from_ns);
+                diag_error(d->loc, "cannot import '%s' from namespace '%s::': it "
+                           "is private to that namespace", name, shown);
+                free(shown);
+                return;
+            }
         }
         /* A cross-namespace whole-symbol import brings in a module and/or
          * a type, so an `as` alias onto a built-in type name would be
@@ -1763,9 +1787,10 @@ static void resolve_import(Decl *d, ImportTable *tbl, SymbolTable *symtab,
         }
         if (mod) import_table_add(tbl, import_name, DECL_MODULE, mod);
         if (type_sym) import_table_add(tbl, import_name, type_sym->kind, type_sym);
+        if (val) import_table_add(tbl, import_name, DECL_LET, val);
         /* A companion pair imports both halves under one name; the type is
          * what the name primarily denotes, the module its companion. */
-        d->import.resolved_sym = type_sym ? type_sym : mod;
+        d->import.resolved_sym = type_sym ? type_sym : val ? val : mod;
         d->import.resolved_companion = type_sym ? mod : NULL;
         return;
     }
@@ -2216,6 +2241,9 @@ static void register_modules(Program *prog, SymbolTable *symtab, InternTable *in
         if (d->kind == DECL_NAMESPACE) {
             if (d->ns.name && strcmp(d->ns.name, "global") == 0) {
                 diag_error(d->loc, "'global::' is the implicit default namespace and cannot be declared explicitly");
+                /* Reported once: read the file as the global:: it names, so
+                 * its declarations raise no errors that follow from this one. */
+                d->ns.name = NULL;
             }
             current_ns = d->ns.name;
             continue;
@@ -2267,23 +2295,23 @@ static void register_modules(Program *prog, SymbolTable *symtab, InternTable *in
     }
 }
 
-/* Register top-level (non-module) decls.
- *
- * Restrictions:
- * - Top-level 'let' bindings are global::-only, in any file: a namespace
- *   holds types and modules, and its values live in modules.
- * - Top-level struct/union/enum are permitted in any file under any namespace
- *   (following the same rules as top-level modules). They are mangled
- *   with their namespace prefix to avoid C identifier collisions across
- *   namespaces. */
+/* Register top-level (non-module) decls: lets, structs, unions and enums, in
+ * any file under any namespace, as top-level modules are. Each is registered
+ * under its namespace (ns_prefix) and mangled with the namespace's prefix, so
+ * the same name may be declared in several namespaces without collision.
+ * `main` is the entry point only in global::, and a namespace may not declare
+ * it. A top-level `private` hides a name from other namespaces, so in
+ * global::, which is never imported, it is an error. */
 static void register_top_level_decls(Program *prog, SymbolTable *symtab,
                                     InternTable *intern, bool require_main) {
     const char *current_ns = NULL;
     if (require_main) {
         bool has_main = false;
+        const char *ns = NULL;
         for (int i = 0; i < prog->decl_count && !has_main; i++) {
             Decl *d = prog->decls[i];
-            has_main = d->kind == DECL_LET && strcmp(d->let.name, "main") == 0;
+            if (d->kind == DECL_NAMESPACE) { ns = d->ns.name; continue; }
+            has_main = !ns && d->kind == DECL_LET && strcmp(d->let.name, "main") == 0;
         }
         if (!has_main)
             diag_error((SrcLoc){0}, "no entry point: program must contain 'let main'");
@@ -2295,35 +2323,46 @@ static void register_top_level_decls(Program *prog, SymbolTable *symtab,
             current_ns = d->ns.name;
             continue;
         }
-        /* Non-global namespaces may not contain top-level 'let' bindings. */
-        if (current_ns && d->kind == DECL_LET) {
+        /* `private` hides a top-level name from other namespaces. global::
+         * is never imported, so there it would hide nothing. */
+        if (!current_ns && d->is_private && d->kind != DECL_NAMESPACE) {
             diag_error(d->loc,
-                "top-level let not allowed in namespace '%s::'; "
-                "wrap it in a module or move it to a global:: file",
-                ns_display(intern, current_ns));
-            continue;
+                "'private' at the top level hides a name from other "
+                "namespaces, and global:: is never imported, so here it has "
+                "no effect; remove it, or use it inside a module");
         }
         switch (d->kind) {
         case DECL_LET: {
+            if (current_ns && strcmp(d->let.name, "main") == 0) {
+                diag_error(d->loc,
+                    "'main' is the entry point and must be declared in "
+                    "global::, not in namespace '%s::'",
+                    ns_display(intern, current_ns));
+                break;
+            }
             SymbolTable own;
             if (decl_binds_nothing(d)) {
                 /* Declares nothing, so a second one is no redefinition. */
                 detect_generic_func(intern->arena, d, NULL);
-            } else if (symtab_lookup(own_table(symtab, &own), d->let.name)) {
+            } else if (symtab_lookup_ns(own_table(symtab, &own), d->let.name,
+                                        current_ns)) {
                 diag_error(d->loc, "redefinition of '%s'", d->let.name);
             } else {
                 Symbol *let_sym = symtab_add(symtab, d->let.name, DECL_LET, d);
+                let_sym->ns_prefix = current_ns;
+                let_sym->is_private = d->is_private;
                 detect_generic_func(intern->arena, d, let_sym);
             }
             /* Mangle non-main top-level names (functions and constants)
-             * into the reserved `fc__` namespace, so neither collides with a
-             * C keyword or libc symbol at C file scope (e.g. a global named
-             * `log`). */
+             * into the reserved `fc__` namespace, with the namespace's own
+             * prefix, so none collides with a C keyword, a libc symbol at C
+             * file scope (e.g. a global named `log`), or a same-named value
+             * of another namespace. */
             if (strcmp(d->let.name, "main") != 0 && !d->let.codegen_name &&
                 d->let.init) {
                 d->let.codegen_name = decl_binds_nothing(d)
-                    ? wildcard_c_name(intern, mangle_root(intern, NULL))
-                    : make_mangled(intern, mangle_root(intern, NULL), d->let.name);
+                    ? wildcard_c_name(intern, mangle_root(intern, current_ns))
+                    : make_mangled(intern, mangle_root(intern, current_ns), d->let.name);
             }
             break;
         }
@@ -2350,7 +2389,7 @@ static void register_top_level_decls(Program *prog, SymbolTable *symtab,
                 ? intern_sprintf(intern, "%s::%s", ns_display(intern, current_ns), src_name)
                 : src_name;
             register_type_decl(symtab, intern, d, mangle_root(intern, current_ns),
-                               qualified, current_ns, false);
+                               qualified, current_ns, d->is_private);
             break;
         }
         case DECL_MODULE:

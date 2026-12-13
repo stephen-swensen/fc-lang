@@ -1,0 +1,18 @@
+// From global::, a namespace's values are reached by import, an alias
+// included.
+import limit from acme::
+import twice as acme_twice from acme::
+import scaled from acme::
+import first from acme::
+import geom from acme::
+import peek from other::
+
+let limit_here = 7
+
+let main = (args: str[]) ->
+    assert(limit == 4 && acme_twice(3) == 6 && geom.origin.x == 4)
+    assert(scaled(1) == 10)
+    assert(geom.bump() == 2 && geom.bump() == 4)
+    assert(first(i32[] { 5, 6 }) == 5 && first((const str)[] { "a" }) == "a")
+    assert(peek() == 99 && limit_here == 7)
+    0

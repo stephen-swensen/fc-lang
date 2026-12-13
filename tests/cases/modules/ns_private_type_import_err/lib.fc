@@ -1,0 +1,4 @@
+namespace acme::
+
+private struct secret =
+    v: i32

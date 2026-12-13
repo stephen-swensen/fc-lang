@@ -1,0 +1,18 @@
+// A namespace holds values at its top level, as global:: does: constants,
+// functions, a `let mut` and a generic function, visible to every file of the
+// namespace without an import.
+namespace acme::
+
+let limit = 4
+let twice = (n: i32) -> n * 2
+let mut hits = 0
+let first = (xs: 'a[]) -> xs[0]
+
+struct point =
+    x: i32
+
+module geom =
+    let origin = point { x = limit }
+    let bump = () ->
+        hits = hits + 1
+        twice(hits)

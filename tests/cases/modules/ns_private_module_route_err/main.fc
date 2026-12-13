@@ -1,0 +1,5 @@
+// A member of a private top-level module cannot be imported from another
+// namespace either.
+import k from acme::internals
+
+let main = (args: str[]) -> 0

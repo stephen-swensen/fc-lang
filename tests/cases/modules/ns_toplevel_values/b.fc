@@ -1,0 +1,6 @@
+// A second file of acme:: reads a.fc's top-level values bare, and a.fc's
+// functions can call this file's (forward across files).
+namespace acme::
+
+let doubled_limit = limit * 2
+let scaled = (n: i32) -> twice(n) + doubled_limit

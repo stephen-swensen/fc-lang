@@ -165,9 +165,8 @@ ImportTable *file_imports_find(FileImportScopes *scopes, const char *filename);
 /* Run pass 1: collect top-level declarations into symbol table.
  *
  * `require_main` gates the entry-point requirement: when true (the CLI), a
- * program with no `let main` is an error. When false (the in-process LSP, which
- * analyzes library code like the stdlib that has no entry point), the missing
- * `main` is tolerated and the entry-point-file restriction on top-level `let`
- * is skipped. */
+ * program with no global:: `let main` is an error. When false (the in-process
+ * LSP, which analyzes library code like the stdlib that has no entry point),
+ * the missing `main` is tolerated. */
 void pass1_collect(Program *prog, SymbolTable *symtab, InternTable *intern,
                    FileImportScopes *file_scopes, bool require_main);

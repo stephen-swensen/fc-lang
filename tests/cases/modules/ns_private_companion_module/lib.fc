@@ -1,0 +1,11 @@
+// A public type with a private companion module: importing the name brings
+// the type, and the module stays behind.
+namespace acme::
+
+struct pt =
+    x: i32
+
+private module pt =
+    let make = (n: i32) -> pt { x = n }
+
+let build = (n: i32) -> pt.make(n)

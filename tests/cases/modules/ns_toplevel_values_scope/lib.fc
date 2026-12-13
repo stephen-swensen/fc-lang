@@ -1,0 +1,13 @@
+// A lambda in a namespace reads the namespace's top-level values directly,
+// as global:: code reads globals (no capture), and a module member of the same
+// name shadows a top-level value inside its module.
+namespace acme::
+
+let mut hits = 3
+let limit = 4
+let apply = (f: (i32) -> i32) -> f(limit)
+let add_hits = () -> apply((n: i32) -> n + hits)
+
+module inner =
+    let limit = 100
+    let get = () -> limit
