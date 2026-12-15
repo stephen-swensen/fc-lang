@@ -1,0 +1,40 @@
+// An empty str or slice from a zero value has a null pointer, and every copy
+// of one is skipped rather than handed to memcpy, which may not be passed a
+// null pointer even for no bytes (C11-C23). Regression: these forms each
+// called memcpy(dst, NULL, 0), which an optimizer may take as a promise the
+// pointer is not null; UBSan reports it when the C is built with
+// -fsanitize=undefined (the suite's sanitizer targets sanitize fcc, not the
+// programs it compiles).
+struct rec =
+    name: str
+    tags: i32[]
+
+struct fixed =
+    name: u8[8]
+    n: i32
+
+let main = (args: str[]) ->
+    let r = default(rec)
+    let e = r.name
+    assert(e.len == 0 && r.tags.len == 0)
+
+    let a = c"%.8s{e}"
+    assert(a[0] == 0u8)
+    let b = alloc((cstr) e)!
+    assert(b[0] == 0u8)
+    free(b)
+    let c = alloca((cstr) e)
+    assert(c[0] == 0u8)
+    let d = alloc_copy(e)!
+    assert(d.len == 0)
+    free(d)
+    let t = alloc_copy(r.tags)!
+    assert(t.len == 0)
+    free(t)
+    let mut f = fixed { name = e, n = 1 }
+    assert(f.name[0] == 0u8)
+    f.name = e
+    assert(f.name[7] == 0u8 && f.n == 1)
+    let g = alloca("[%s{e}]")
+    assert(g == "[]")
+    0

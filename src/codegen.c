@@ -2501,7 +2501,9 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type) {
         }
         fprintf(out, "int64_t _cn%d = _sg%d_0.len < %d ? _sg%d_0.len : %d; ",
                 tid, tid, copy_prec, tid, copy_prec);
-        fprintf(out, "memcpy(%s, _sg%d_0.ptr, fc_to_size(_cn%d)); ", bk, tid, tid);
+        /* An empty slice may have a null pointer, which memcpy may not be
+         * passed even for no bytes (C11 7.24.1), so the copy is skipped. */
+        fprintf(out, "if (_cn%d > 0) memcpy(%s, _sg%d_0.ptr, fc_to_size(_cn%d)); ", tid, bk, tid, tid);
         fprintf(out, "%s[_cn%d] = '\\0'; (uint8_t*)%s; })", bk, tid, bk);
         return;
     }
@@ -3399,9 +3401,11 @@ static void emit_alloc(Expr *e, FILE *out) {
         fprintf(out, "({ fc_str _sc%d = ", tid);
         emit_expr(operand, out);
         fprintf(out, "; uint8_t *_ap%d = (uint8_t*)malloc(fc_to_size(_sc%d.len + 1)); ", tid, tid);
-        fprintf(out, "if (_ap%d) { memcpy(_ap%d, _sc%d.ptr, fc_to_size(_sc%d.len)); "
+        /* An empty slice may have a null pointer, which memcpy may not be
+         * passed even for no bytes (C11 7.24.1), so the copy is skipped. */
+        fprintf(out, "if (_ap%d) { if (_sc%d.len > 0) memcpy(_ap%d, _sc%d.ptr, fc_to_size(_sc%d.len)); "
                      "_ap%d[_sc%d.len] = '\\0'; } _ap%d; })",
-                tid, tid, tid, tid, tid, tid, tid);
+                tid, tid, tid, tid, tid, tid, tid, tid);
     } else if (e->alloc_expr.init_expr->kind == EXPR_INTERP_STRING) {
         /* alloc("interp %d{x}") or alloc(c"interp %d{x}") yields str?/cstr? */
         emit_interp_string(e->alloc_expr.init_expr, out, e->type);
@@ -3520,10 +3524,12 @@ static void emit_alloc(Expr *e, FILE *out) {
         fprintf(out, "*)malloc(fc_alloc_n(_as%d.len) * sizeof(", tid);
         emit_type(elem_type, out);
         fprintf(out, ")); ");
-        fprintf(out, "_ap%d ? (memcpy(_ap%d, _as%d.ptr, fc_to_size(_as%d.len) * sizeof(",
-            tid, tid, tid, tid);
+        /* An empty slice may have a null pointer, which memcpy may not be
+         * passed even for no bytes (C11 7.24.1), so the copy is skipped. */
+        fprintf(out, "_ap%d ? ((_as%d.len > 0 ? memcpy(_ap%d, _as%d.ptr, fc_to_size(_as%d.len) * sizeof(",
+            tid, tid, tid, tid, tid);
         emit_type(elem_type, out);
-        fprintf(out, ")), (");
+        fprintf(out, ")) : (void*)0), (");
         emit_type(e->type, out);
         fprintf(out, "){ .value = (");
         emit_type(st, out);
@@ -3815,8 +3821,11 @@ static void emit_struct_lit(Expr *e, FILE *out) {
                              "(long long)_fas%d.len); FC_ABORT(); } ",
                         fname, (long long)fixarr_size(field_type),
                         sid);
-                fprintf(out, "memcpy(_sl%d.%s, _fas%d.ptr, fc_to_size(_fas%d.len) * sizeof(",
-                        tid, c_safe_ident(g_intern, fname), sid, sid);
+                /* An empty slice may have a null pointer, which memcpy may
+                 * not be passed even for no bytes (C11 7.24.1), so the
+                 * copy is skipped. */
+                fprintf(out, "if (_fas%d.len > 0) memcpy(_sl%d.%s, _fas%d.ptr, fc_to_size(_fas%d.len) * sizeof(",
+                        sid, tid, c_safe_ident(g_intern, fname), sid, sid);
                 emit_type(field_type->fixed_array.elem, out);
                 fprintf(out, ")); ");
             } else {
@@ -4261,7 +4270,9 @@ static void emit_cast(Expr *e, FILE *out) {
         fprintf(out, "({ fc_str _sc%d = ", tid);
         emit_expr(e->cast.operand, out);
         fprintf(out, "; uint8_t *_cb%d = (uint8_t*)__builtin_alloca(fc_to_size(_sc%d.len + 1))", tid, tid);
-        fprintf(out, "; memcpy(_cb%d, _sc%d.ptr, fc_to_size(_sc%d.len))", tid, tid, tid);
+        /* An empty slice may have a null pointer, which memcpy may not be
+         * passed even for no bytes (C11 7.24.1), so the copy is skipped. */
+        fprintf(out, "; if (_sc%d.len > 0) memcpy(_cb%d, _sc%d.ptr, fc_to_size(_sc%d.len))", tid, tid, tid, tid);
         fprintf(out, "; _cb%d[_sc%d.len] = '\\0'; (uint8_t*)_cb%d; })", tid, tid, tid);
     /* cstr -> str: wrap pointer with strlen-computed length */
     } else if (e->cast.operand->type && is_cstr_type(e->cast.operand->type) &&
@@ -4582,8 +4593,10 @@ static void emit_assign(Expr *e, FILE *out) {
                 target->field.name,
                 (long long)fixarr_size(fat), tid);
         /* memcpy the data */
-        fprintf(out, "memcpy(_ao%d%s, _fas%d.ptr, fc_to_size(_fas%d.len) * sizeof(",
-                tid, fld, tid, tid);
+        /* An empty slice may have a null pointer, which memcpy may not be
+         * passed even for no bytes (C11 7.24.1), so the copy is skipped. */
+        fprintf(out, "if (_fas%d.len > 0) memcpy(_ao%d%s, _fas%d.ptr, fc_to_size(_fas%d.len) * sizeof(",
+                tid, tid, fld, tid, tid);
         emit_type(fat->fixed_array.elem, out);
         fprintf(out, ")); ");
         /* Zero-fill remainder */
