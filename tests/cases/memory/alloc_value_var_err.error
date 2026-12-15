@@ -1,1 +1,1 @@
-alloc's operand is a type or a literal, and 'p' is a value of type pt; to copy it to the heap write alloc_box(p)
+alloc's operand is a type or a literal, and 'p' is a value of type pt; to copy it to the heap write alloc_copy(p)

@@ -1,5 +1,5 @@
 // A pointer refers to one value or to many, so alloc_copy cannot tell what
-// to copy; alloc_box(*p) copies the one it points at.
+// to copy; alloc_copy(*p) copies the one it points at.
 let main = (args: str[]) ->
     let mut x = 5
     let p = &x

@@ -1,1 +1,1 @@
-cannot store stack-allocated const pt*? in heap memory
+alloc_copy of a value of type const pt*?: a pointer does not say how many values it points at; copy the one it points at with alloc_copy(*p) on the unwrapped pointer

@@ -8,7 +8,8 @@ let make_counter = (cell: i32*) ->
     alloc_copy(tick)!
 
 let main = (args: str[]) ->
-    let cell = alloc_box(10)!
+    let cell = alloc(i32)!
+    *cell = 10
     let c = make_counter(cell)
     assert(c() == 11)
     assert(c() == 12)

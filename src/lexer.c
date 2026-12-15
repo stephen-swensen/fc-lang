@@ -148,7 +148,6 @@ static const struct { const char *kw; int klen; TokenKind kind; } KEYWORDS[] = {
     KW("unchecked", TOK_UNCHECKED),
     KW("alloc", TOK_ALLOC),
     KW("alloca", TOK_ALLOCA),
-    KW("alloc_box", TOK_ALLOC_BOX),
     KW("alloc_copy", TOK_ALLOC_COPY),
     KW("free", TOK_FREE),
     KW("size_of", TOK_SIZE_OF),

@@ -18,29 +18,23 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "- `alloc(T, n)` → `T*?` — a raw buffer of `n` elements\n"
       "- `alloc(literal)` — a struct, tuple, union, slice or string literal, or a "
       "capturing lambda, built in place on the heap\n\n"
-      "A value that already exists is copied with `alloc_copy` (a slice, string or "
-      "closure) or `alloc_box` (any value). "
+      "A value that already exists is copied with `alloc_copy`, and a number is "
+      "`alloc(T)` and a store through the pointer. "
       "Unwrap with `!` once checked, and release with `free` (commonly `defer free(p)`). "
       "Lowers to C `calloc`/`malloc`." },
 
-    { "alloc_copy", "alloc_copy(s: T[]) -> T[]?",
-      "Copies what an existing **slice, string or closure** refers to into new heap "
-      "memory, keeping its type: `T[]?`, `str?`, or `F?` for a capturing closure. "
-      "Returns `none` when the allocation fails.\n\n"
-      "The copy is one level deep — the elements are copied, and an element that is "
-      "itself a reference still refers where it did — and its slots are writable even "
-      "when the source is read-only. The operand may be a subslice (`alloc_copy(s[a..b])`); "
-      "a closure must be a capturing lambda literal or an immutable `let` bound directly "
-      "to one.\n\n"
-      "Release with `free`. To copy any other value, use `alloc_box`." },
-
-    { "alloc_box", "alloc_box(v: T) -> T*?",
-      "Copies **any value** into a new heap object and returns a pointer to it, `none` "
-      "when the allocation fails.\n\n"
-      "The value keeps its type, and a box never looks through a reference: `alloc_box(s)` "
-      "of a slice holds the slice's pointer and length, not its elements (that is "
-      "`alloc_copy`), and `alloc_box(*p)` copies what `p` points at. Works the same for "
-      "every type, so generic code can box a `'a`.\n\n"
+    { "alloc_copy", "alloc_copy(v: T) -> T*?",
+      "Copies a value that **already exists** to the heap, giving what `alloc` gives "
+      "for a literal of its type, or `none` when the allocation fails:\n\n"
+      "- a slice or string keeps its type (`T[]?`, `str?`), its elements copied\n"
+      "- a closure keeps its type (`F?`), its context copied; it must be an immutable "
+      "`let` bound directly to a capturing lambda\n"
+      "- any other value is copied into a new heap object (`T*?`)\n\n"
+      "The operand is any value but a literal (`alloc` builds those in place): a name, "
+      "a field, a subslice (`alloc_copy(s[a..b])`), a call's result, `*p`. The copy is "
+      "one level deep, and a slice's copy is writable even when the source is "
+      "read-only. A pointer is an error (`alloc_copy(*p)` copies what it points at), "
+      "and so is a value of type `'a` (`alloc('a)` and a store).\n\n"
       "Release with `free`." },
 
     { "alloca", "alloca(T) -> T*",

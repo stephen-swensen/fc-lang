@@ -92,12 +92,6 @@ typedef enum {
                            as type_error() without a new diagnostic (the parser reported one). */
 } ExprKind;
 
-/* The allocation operators that share EXPR_ALLOC. ALLOC_BUILD is alloc and
- * alloca, which make a type or a literal in new storage; ALLOC_COPY
- * (alloc_copy) duplicates what an existing slice, string or closure refers to;
- * ALLOC_BOX (alloc_box) copies any value into a new heap object. */
-typedef enum { ALLOC_BUILD, ALLOC_COPY, ALLOC_BOX } AllocOp;
-
 typedef struct Expr Expr;
 typedef struct MatchArm MatchArm;
 typedef struct Pattern Pattern;
@@ -441,12 +435,15 @@ struct Expr {
             Expr *init_expr;      /* init expression for alloc(expr); NULL for type-only */
             bool alloc_raw;       /* true for alloc(T, N) -> T*?, false for alloc(T[N]) -> T[]? */
             bool is_stack;        /* true for alloca(...): dynamic stack, no option, no free */
-            AllocOp op;           /* which operator: alloc or alloca (build),
-                                     alloc_copy, alloc_box; set by the parser */
+            bool copy;            /* alloc_copy(v), which copies a value that
+                                     already exists, rather than alloc or alloca,
+                                     which build a type or a literal; set by the
+                                     parser */
             bool box;             /* set by pass2 when the value is stored into a
-                                     new heap object (T*?): alloc_box(v), and
-                                     alloc of a struct, tuple or union literal */
-            Expr *closure_src;    /* set by pass2 for alloc(f) where f is a local let bound
+                                     new heap object (T*?): alloc of a struct,
+                                     tuple or union literal, and alloc_copy of any
+                                     value but a slice, string or closure */
+            Expr *closure_src;    /* set by pass2 for alloc_copy(f) where f is a local let bound
                                      to a capturing lambda: the lambda whose context layout
                                      the heap copy uses (init_expr stays the EXPR_IDENT) */
         } alloc_expr;

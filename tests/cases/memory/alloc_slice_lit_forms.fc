@@ -1,6 +1,6 @@
-// alloc and alloca take every slice-literal form that makes storage, and a
-// view (`{ ptr, len }`), which makes none, has its elements copied by
-// alloc_copy. A zero-initialized literal's len may be a runtime value there
+// alloc and alloca take every slice-literal form that makes storage; a view
+// (`{ ptr, len }`) makes none, so its elements are copied by binding it and
+// copying the binding with alloc_copy. A zero-initialized literal's len may be a runtime value there
 // (and only there); an element list's len assertion must still be constant,
 // but a constant expression is enough.
 enum dir =
@@ -34,7 +34,8 @@ let main = (args: str[]) ->
     free(names)
 
     let src = u8[] { 1u8, 2u8, 3u8 }
-    let copy = alloc_copy(u8[] { ptr = src.ptr, len = 2 })!
+    let view = u8[] { ptr = src.ptr, len = 2 }
+    let copy = alloc_copy(view)!
     assert(copy.len == 2 && copy[1] == 2u8)
     free(copy)
 

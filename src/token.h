@@ -56,7 +56,6 @@ typedef enum {
     /* Built-in operators (reserved identifiers) */
     TOK_ALLOC,
     TOK_ALLOCA,
-    TOK_ALLOC_BOX,
     TOK_ALLOC_COPY,
     TOK_FREE,
     TOK_SIZE_OF,

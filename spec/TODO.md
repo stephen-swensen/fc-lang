@@ -118,10 +118,10 @@ Bit-precise register fields are bit-layout structs (spec §Bit-layout structs), 
 
 ---
 
-## `alloc`, `alloc_copy`, `alloc_box`: follow-ups
+## `alloc` and `alloc_copy`: follow-ups
 
-The split into a building `alloc` and the copying `alloc_copy` and `alloc_box` is built
-(2026-12-14); the design, census and precedents are archived in
+The split into a building `alloc` and a copying `alloc_copy` is built (2026-12-14); the
+design, census, precedents and the reasons it moved are archived in
 spec/hist/archived-todos.md. Open:
 
 - **`text.copy` and `slice.copy`.** Whether they stay as they are (aborting on failure,

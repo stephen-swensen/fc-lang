@@ -1,1 +1,1 @@
-alloc_copy copies what a slice, string or closure refers to, and this is a value of type 'a
+alloc_copy of a value of type 'a: a slice instance would copy its elements and any other would be stored in a new heap object, so generic code writes alloc('a) and stores the value through the pointer

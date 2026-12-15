@@ -1,5 +1,5 @@
-// The hint boxes the variable's value, so it reads the same for a tuple,
-// whose type alloc(T) could not spell.
+// The hint copies the variable's value to the heap, so it reads the same for
+// a tuple, whose type alloc(T) cannot spell.
 let make = () ->
     let mut t = { 1, 2 }
     alloc(() -> t[0] = 5)!

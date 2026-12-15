@@ -1,12 +1,12 @@
-// A boxed copy is heap memory, so it may be returned where the value it was
-// copied from could only be returned by value.
+// A heap copy of a struct is heap memory, so it may be returned where the
+// value it was copied from could only be returned by value.
 struct pt =
     x: i32
     y: i32
 
 let make = (n: i32) ->
     let s = pt { x = n, y = n + 1 }
-    alloc_box(s)!
+    alloc_copy(s)!
 
 let main = (args: str[]) ->
     let p = make(4)

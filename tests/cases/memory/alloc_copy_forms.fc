@@ -1,6 +1,7 @@
-// alloc_copy copies what an existing slice, string or closure refers to and
-// keeps the type: a read-only string's copy is writable, and the operand may
-// be any expression of slice type, a subslice included.
+// alloc_copy's operand is any value that already exists, however it is
+// written: a name, a subslice, a field, a call's result, an element, or what a
+// pointer points at. A slice or string keeps its type and its copy is
+// writable, even when the source is read-only.
 struct bag =
     items: i32[]
 
@@ -17,13 +18,14 @@ let main = (args: str[]) ->
     let tail = alloc_copy(xs[2..])!
     assert(mid.len == 2 && mid[0] == 2 && tail.len == 2 && tail[1] == 4)
 
-    let b = bag { items = xs }
+    let mut b = bag { items = xs }
     let field = alloc_copy(b.items)!
     let called = alloc_copy(tail_of(xs))!
-    let lit = alloc_copy("lit")!
-    let n = 42
-    let bounded = alloc_copy("n=%d{n}")!
-    assert(field.len == 4 && called[2] == 4 && lit.len == 3 && bounded.len == 4)
+    let words = (const str)[] { "ab", "cde" }
+    let elem = alloc_copy(words[1])!
+    let bp = &b
+    let through = alloc_copy(*bp)!
+    assert(field.len == 4 && called[2] == 4 && elem.len == 3 && through.items.len == 4)
 
     let k = 10
     let add = (x: i32) ->
@@ -32,6 +34,6 @@ let main = (args: str[]) ->
     let heap_add = alloc_copy(add)!
     assert(heap_add(1) == 12 && add(1) == 12)
 
-    free(a); free(mid); free(tail); free(field); free(called); free(lit)
-    free(bounded); free(heap_add)
+    free(a); free(mid); free(tail); free(field); free(called); free(elem)
+    free(through); free(heap_add)
     0

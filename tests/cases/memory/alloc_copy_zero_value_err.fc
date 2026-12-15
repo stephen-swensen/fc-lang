@@ -1,0 +1,5 @@
+// none(T) is the zero value of an option, and alloc(T?) is already zeroed
+// storage.
+let main = (args: str[]) ->
+    let h = alloc_copy(none(i32))!
+    0

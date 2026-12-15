@@ -1,1 +1,1 @@
-alloc's operand is a type or a literal, and this is a value of type i32; to copy it to the heap write alloc_box(...); for a buffer of n elements write alloc(T, n) or alloc(T[] { len = n })
+alloc's operand is a type or a composite literal, and this is a scalar literal of type i32; for a heap i32 write alloc(i32) and store the value through the pointer; for a buffer of n elements write alloc(T, n) or alloc(T[] { len = n })

@@ -1,15 +1,15 @@
-// A boxed copy is new storage, so it is writable even when its source is a
-// `let const` or is read through a const pointer.
+// A heap copy of a struct is new storage, so it is writable even when its
+// source is a `let const` or is read through a const pointer.
 struct pt =
     x: i32
     y: i32
 
 let const origin = pt { x = 1, y = 2 }
 
-let copy_of = (p: const pt*) -> alloc_box(*p)!
+let copy_of = (p: const pt*) -> alloc_copy(*p)!
 
 let main = (args: str[]) ->
-    let a = alloc_box(origin)!
+    let a = alloc_copy(origin)!
     a.x = 9
     let b = copy_of(&origin)
     b.y = 8

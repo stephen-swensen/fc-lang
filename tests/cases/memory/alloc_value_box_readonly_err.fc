@@ -1,11 +1,12 @@
-// Boxing copies the value, so a value read out of read-only storage that
-// holds a writable reference cannot be boxed, as it cannot be copied anywhere.
+// alloc_copy copies the value, so a value read out of read-only storage that
+// holds a writable reference cannot be copied to the heap, as it cannot be
+// copied anywhere.
 struct holder =
     data: i32[]
 
 let const table = holder { data = i32[] { 1, 2, 3 } }
 
 let main = (args: str[]) ->
-    let c = alloc_box(table)!
+    let c = alloc_copy(table)!
     free(c)
     0

@@ -1,1 +1,1 @@
-alloc's operand is a type or a literal, and this is a value of type f64; to copy it to the heap write alloc_box(...)
+alloc's operand is a type or a literal, and this is a value of type f64; to copy it to the heap write alloc_copy(...)

@@ -1,10 +1,11 @@
-// Boxing copies one level, so an option holding the address of a local
-// cannot be boxed: the heap copy would point into the frame.
+// An option of a pointer is a pointer that may be null, and a pointer does not
+// say how many values it points at, so alloc_copy has no copy of it to make:
+// alloc_copy(*p) on the unwrapped pointer copies the one it points at.
 struct pt =
     x: i32
 
 let main = (args: str[]) ->
     let s = pt { x = 1 }
     let op = some(&s)
-    let e = alloc_box(op)
+    let e = alloc_copy(op)
     0

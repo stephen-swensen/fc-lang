@@ -1,1 +1,1 @@
-alloc's operand is a type or a literal, and this is a value of type str; to copy it to the heap write alloc_copy(...)
+alloc's operand is a type or a literal, and a view literal makes no storage of its own; to copy the elements it refers to, bind it with let and write alloc_copy(name)

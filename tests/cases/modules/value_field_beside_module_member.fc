@@ -9,7 +9,7 @@ module pt =
     let make = (n: i32) -> pt { x = n }
 
 let main = (args: str[]) ->
-    let pt = alloc_box(pt.make(1))!
+    let pt = alloc_copy(pt.make(1))!
     assert(pt.x == 1)
     free(pt)
     0

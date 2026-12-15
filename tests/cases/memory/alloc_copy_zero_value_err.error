@@ -1,0 +1,1 @@
+alloc_copy copies a value that already exists, and this is the zero value of i32?; alloc(i32?) is already zeroed storage

@@ -964,17 +964,18 @@ let main = (args: str[]) ->
     let rb = alloc(u8, 64usize)!
     free(rb)
 
-    // alloc builds a type or a literal; a value that already exists is
-    // copied: alloc_copy copies what a slice or string refers to, and
-    // alloc_box copies any value into a new heap object (T*?)
+    // alloc builds a type or a literal; alloc_copy copies a value that
+    // already exists, giving what alloc gives for a literal of its type: a
+    // string's copy is a str, a struct's is reached through a pointer
     let word = "tour"
     let word_copy = alloc_copy(word)!   // str: writable heap bytes
     word_copy[0] = 84u8
-    let boxed = alloc_box(42)!          // i32*
-    *boxed = *boxed + 1
-    assert(word_copy[0] == 84u8 && word[0] == 116u8 && *boxed == 43)
+    let spot = point { x = 3, y = 4 }
+    let spot_copy = alloc_copy(spot)!   // point*
+    spot_copy.x = 30
+    assert(word_copy[0] == 84u8 && word[0] == 116u8 && spot_copy.x == 30 && spot.x == 3)
     free(word_copy)
-    free(boxed)
+    free(spot_copy)
 
     // defer — schedule cleanup to run at block scope exit (LIFO order)
     let dp = alloc(point { x = 7, y = 8 })!

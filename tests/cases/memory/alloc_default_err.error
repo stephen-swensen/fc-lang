@@ -1,1 +1,1 @@
-alloc's operand is a type or a literal, and this is a value of type pt; alloc(pt) is already zeroed storage
+alloc's operand is a type or a literal, and this is the zero value of pt; alloc(pt) is already zeroed storage

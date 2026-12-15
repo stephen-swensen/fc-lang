@@ -2007,18 +2007,16 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
     return alloc_of_operand(p, init, is_stack, loc);
 }
 
-/* alloc_copy(v) or alloc_box(v): the operand is a value, an ordinary
+/* alloc_copy(v): the operand is a value that already exists, an ordinary
  * expression, so a name in it is never read as a type. An interpolation or a
- * (cstr) cast is not given a home here: these copy an existing value, and
- * building one on the heap is alloc's. */
-static Expr *parse_alloc_value(Parser *p, SrcLoc loc) {
-    AllocOp op = current(p)->kind == TOK_ALLOC_COPY ? ALLOC_COPY : ALLOC_BOX;
+ * (cstr) cast is not given a home here: building one on the heap is alloc's. */
+static Expr *parse_alloc_copy(Parser *p, SrcLoc loc) {
     advance_p(p);
     expect(p, TOK_LPAREN);
     Expr *init = parse_bracketed_expr(p, PREC_NONE + 1);
     expect(p, TOK_RPAREN);
     Expr *e = alloc_expr(p, EXPR_ALLOC, loc);
-    e->alloc_expr.op = op;
+    e->alloc_expr.copy = true;
     e->alloc_expr.init_expr = init;
     return e;
 }
@@ -2946,8 +2944,7 @@ static Expr *parse_prefix(Parser *p) {
         return parse_alloc(p, loc);
 
     case TOK_ALLOC_COPY:
-    case TOK_ALLOC_BOX:
-        return parse_alloc_value(p, loc);
+        return parse_alloc_copy(p, loc);
 
     /* <'a, 'b>(params) -> body : generic function literal with explicit type vars */
     case TOK_LT: {

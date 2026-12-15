@@ -1,0 +1,5 @@
+// A scalar literal is not one of alloc's literals and not a value that already
+// exists, so a heap number is alloc(T) and a store through the pointer.
+let main = (args: str[]) ->
+    let h = alloc_copy(-42)!
+    0

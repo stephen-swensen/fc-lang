@@ -52,7 +52,6 @@ const char *token_kind_name(TokenKind kind) {
     case TOK_UNCHECKED:     return "'unchecked'";
     case TOK_ALLOC:         return "'alloc'";
     case TOK_ALLOCA:        return "'alloca'";
-    case TOK_ALLOC_BOX:     return "'alloc_box'";
     case TOK_ALLOC_COPY:    return "'alloc_copy'";
     case TOK_FREE:          return "'free'";
     case TOK_SIZE_OF:       return "'size_of'";

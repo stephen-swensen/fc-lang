@@ -1,9 +1,0 @@
-// alloc_box copies a slice's header, so a box of a stack slice points into
-// the frame; the message points at alloc_copy, which copies the elements.
-let keep = () ->
-    let xs = i32[] { 1, 2 }
-    alloc_box(xs)!
-
-let main = (args: str[]) ->
-    let h = keep()
-    0

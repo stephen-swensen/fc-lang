@@ -1,0 +1,35 @@
+// In generic code alloc_copy copies a 'a[] whatever 'a is, and copies a value
+// whose type only contains a type variable (an option, a generic struct) into
+// a new heap object. A value of type 'a itself is alloc('a) and a store.
+struct pt =
+    x: i32
+    y: i32
+
+struct gbox =
+    v: 'a
+    n: i32
+
+let boxed = (v: 'a) ->
+    let h = alloc('a)!
+    *h = v
+    h
+let copied = (s: const 'a[]) -> alloc_copy(s)!
+let opt_copy = (o: 'a?) -> alloc_copy(o)!
+let box_copy = (g: gbox<'a>) -> alloc_copy(g)!
+
+let main = (args: str[]) ->
+    let a = boxed(42)
+    let b = boxed(pt { x = 1, y = 2 })
+    let c = boxed("abc")
+    assert(*a == 42 && b.y == 2 && (*c).len == 3)
+    let e = copied(i32[] { 7, 8, 9 })
+    let f = copied((const str)[] { "x", "yz" })
+    assert(e.len == 3 && e[2] == 9 && f[1].len == 2)
+    let o = opt_copy(some(5))
+    let g = box_copy(gbox { v = 2.5, n = 3 })
+    assert(g.v == 2.5 && g.n == 3)
+    match *o with
+    | some(v) -> assert(v == 5)
+    | none -> assert(false)
+    free(a); free(b); free(c); free(e); free(f); free(o); free(g)
+    0

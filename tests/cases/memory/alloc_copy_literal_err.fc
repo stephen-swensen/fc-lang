@@ -1,0 +1,7 @@
+// A literal is not a value that exists until something makes it, so there is
+// nothing for alloc_copy to copy: alloc builds it in place, and that is its
+// one spelling.
+let main = (args: str[]) ->
+    let n = 3
+    let s = alloc_copy("n=%d{n}")!
+    0

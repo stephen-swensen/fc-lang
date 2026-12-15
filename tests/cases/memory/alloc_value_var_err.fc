@@ -1,5 +1,5 @@
 // alloc builds a type or a literal; a name holding a value is copied with
-// alloc_box, which the message names.
+// alloc_copy, which the message names.
 struct pt =
     x: i32
 

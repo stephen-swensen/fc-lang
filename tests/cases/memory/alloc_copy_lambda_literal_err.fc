@@ -1,0 +1,8 @@
+// A lambda literal under alloc_copy would build its context on the heap, which
+// is alloc's: alloc_copy takes only a let bound to a capturing lambda.
+let make = (k: i32) -> alloc_copy((x: i32) -> x + k)!
+
+let main = (args: str[]) ->
+    let f = make(1)
+    free(f)
+    0

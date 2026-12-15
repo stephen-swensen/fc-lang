@@ -1,1 +1,1 @@
-alloc_box copies a value, and this expression has type void
+alloc_copy copies a value, and this expression has type void

@@ -59,7 +59,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 ## Memory & runtime safety
 
-- **Manual memory** — three heap operators, each named for what it does: `alloc` builds a type (zeroed) or a literal in place, `alloc_copy` copies what a slice, string or closure refers to, and `alloc_box` copies any value into a new `T*?`; each returns an option, `free` releases; no GC, no borrow checker, no hidden allocation
+- **Manual memory** — two heap operators, picked by how the operand is written: `alloc` builds a type (zeroed) or a literal in place, and `alloc_copy` copies a value that already exists, giving what `alloc` gives for a literal of its type (a slice or string copies its elements, a struct is reached through `T*?`); each returns an option, `free` releases; no GC, no borrow checker, no hidden allocation
 - **Explicit stack allocation** — `alloca` and bounded forms like `c"%.Ns{s}"` make stack cost visible at the call site
 - **Escape analysis** — returning a stack pointer, freeing non-heap memory, storing a stack pointer into the heap, or keeping a loop body's stack storage (a closure context, slice literal, interpolated string, address of a body variable) past its iteration are compile errors
 - **Defined behavior by default** — bounds-checked slice access, divide-by-zero checks, float→int saturation, wrapping signed overflow, masked shift amounts, deterministic left-to-right evaluation

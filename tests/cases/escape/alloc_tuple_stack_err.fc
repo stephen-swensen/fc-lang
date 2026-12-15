@@ -2,6 +2,6 @@
 let main = (args: str[]) ->
     let mut local = 5
     let t = { &local, 1 }
-    let h = alloc_box(t)!
+    let h = alloc_copy(t)!
     free(h)
     0

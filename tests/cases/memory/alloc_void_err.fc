@@ -3,5 +3,5 @@ let noop = (x: i32) ->
     let _ = x
 
 let main = (args: str[]) ->
-    let p = alloc_box(noop(3))
+    let p = alloc_copy(noop(3))
     0

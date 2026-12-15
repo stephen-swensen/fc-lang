@@ -1,11 +1,11 @@
-// Boxing copies one level, so a struct variable holding the address of a local
-// cannot be boxed: the heap copy would point into the frame.
+// A heap copy is one level deep, so a struct variable holding the address of a
+// local cannot be copied to the heap: the copy would point into the frame.
 struct holder =
     p: i32*
 
 let main = (args: str[]) ->
     let mut local = 5
     let hd = holder { p = &local }
-    let h = alloc_box(hd)!
+    let h = alloc_copy(hd)!
     free(h)
     0

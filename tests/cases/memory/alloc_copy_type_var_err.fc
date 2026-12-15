@@ -1,6 +1,7 @@
-// A value of a type variable's type is not known to be a slice, string or
-// closure, so alloc_copy of one is an error even when an instance would be a
-// slice. alloc_box(x) boxes any value.
+// alloc_copy of a slice instance would copy its elements, and of any other
+// instance would store the value in a new heap object, so generic code can't
+// give alloc_copy(x) one meaning for a value of a type variable's type; it
+// writes alloc('a) and a store through the pointer.
 let copied = (x: 'a) -> alloc_copy(x)!
 
 let main = (args: str[]) ->

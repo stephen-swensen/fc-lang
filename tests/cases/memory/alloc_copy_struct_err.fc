@@ -1,9 +1,0 @@
-// alloc_copy copies what a slice, string or closure refers to; a struct
-// refers to nothing, and a copy of it in a new heap object is alloc_box.
-struct pt =
-    x: i32
-
-let main = (args: str[]) ->
-    let p = pt { x = 1 }
-    let h = alloc_copy(p)!
-    0

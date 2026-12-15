@@ -1,5 +1,6 @@
 // A float literal is a scalar, which does not spell its type, so it is not
-// one of alloc's literals, as an integer literal is not; alloc_box(1.5) boxes it.
+// one of alloc's literals, as an integer literal is not; a heap f64 is
+// alloc(f64) and a store through the pointer.
 let main = (args: str[]) ->
     let h = alloc(1.5)!
     0

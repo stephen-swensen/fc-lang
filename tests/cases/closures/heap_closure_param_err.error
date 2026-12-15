@@ -1,1 +1,1 @@
-alloc_copy of a function value requires a capturing lambda literal or an immutable let bound directly to one
+alloc_copy of a function value requires an immutable let bound directly to a capturing lambda

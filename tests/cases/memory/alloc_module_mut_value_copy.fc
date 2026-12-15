@@ -9,7 +9,7 @@ module k =
     let mut q = point { x = 5, y = 6 }
 
 let main = (args: str[]) ->
-    let hq = alloc_box(k.q)!
+    let hq = alloc_copy(k.q)!
     defer free(hq)
     assert(hq.x == 5 && hq.y == 6)
     k.q.y = 7

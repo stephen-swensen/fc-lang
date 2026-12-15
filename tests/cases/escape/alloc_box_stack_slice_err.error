@@ -1,1 +1,0 @@
-cannot store stack-allocated i32[] in heap memory: alloc_box copies the slice, not its elements, and alloc_copy copies the elements

@@ -1,0 +1,6 @@
+// A view literal is written in place, so it is bound before its elements are
+// copied.
+let main = (args: str[]) ->
+    let src = u8[] { 1u8, 2u8, 3u8 }
+    let h = alloc_copy(u8[] { ptr = src.ptr, len = 2 })!
+    0

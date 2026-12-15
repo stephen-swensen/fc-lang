@@ -8,13 +8,44 @@ later batch starts with a line giving its move date.
 
 Moved from TODO.md on 2026-12-14.
 
-## `alloc`: build on the heap, or copy to it — BUILT 2026-12-14
+## `alloc`: build on the heap, or copy to it — BUILT 2026-12-14, REVISED THE SAME DAY
 
-Status: agreed and built 2026-12-14. Three operations replace the seven cases `alloc(e)`
-had had since fc7b9f11: `alloc` builds, `alloc_copy` and `alloc_box` copy. Follow-ups
+Status: built 2026-12-14 as three operations (7e3d420d), then revised the same day to
+two: `alloc` builds, `alloc_copy` copies, and `alloc_box` is gone. Follow-ups
 (`text.copy` and `slice.copy`, the `%s` NUL bug) stay in TODO.md.
 
-**As built.** The plan below held, with these details settled in the build:
+**The revision.** The operator is picked by how the operand is written, and the result by
+its type, the same way for both operators:
+
+- `alloc` builds a type or a composite literal, as below.
+- `alloc_copy` copies a value that already exists (a name, a field, a subslice, an
+  element, a call's result, `*p`), never a literal, giving what `alloc` gives for a
+  literal of its type: a slice or string keeps its type with its elements copied, a
+  closure (a `let` bound to a capturing lambda) keeps its type with its context copied,
+  and any other value is copied into a new heap object, `T*?`.
+- No `alloc_box`: a scalar literal, a value of type `'a` and a heap slot for a pointer
+  or a slice header are `alloc(T)` and a store through the pointer, as in C, Zig and Go
+  before 1.26.
+- Two values have no copy, each for a reason about the value: a pointer (or an option of
+  one) does not say how many values it points at (`alloc_copy(*p)` copies the one), and
+  a value of type `'a` would be copied one way for a slice instance and another for any
+  other.
+
+Why the design moved three times in two days: it has two independent axes, how the
+operand is written (type, literal, existing value) and its type (a reference type keeps
+its type on the heap, any other value needs a `T*`), and each design so far had cut both
+axes with operator names. The by-type result was misdiagnosed as an overload to remove
+(the "problem" below); it is how `alloc` already treats literals (`alloc("lit")` is a
+`str?`, `alloc(point { ... })` a `point*?`). The real problems of fc7b9f11's `alloc(e)`
+were a single operator taking both types and values, and `alloc(256)` reading as
+`malloc(256)`, and separate names for building and copying fix both. The intermediate
+three-operator design (below) gave literals two spellings (`alloc_copy("lit")`,
+`alloc_box(point { ... })`) and called a lambda literal's in-place build a copy. With the
+operand's form picking the operator and its type picking the result, every operand has
+one spelling. Both backends dispatch as they did before 7e3d420d: every `alloc_copy`
+operand is one the old `alloc(e)` took, with the same meaning.
+
+**As built in 7e3d420d** (the three-operator version, superseded by the revision above):
 
 - `alloc_copy` takes any expression of its types, so a capturing lambda literal is
   accepted as well as a `let` bound to one (it copies the context `alloc` would build).

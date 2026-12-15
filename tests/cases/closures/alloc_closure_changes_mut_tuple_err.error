@@ -1,1 +1,1 @@
-put it on the heap (let t = alloc_box(t)!)
+put it on the heap (let t = alloc_copy(t)!)

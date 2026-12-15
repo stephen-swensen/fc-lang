@@ -1,4 +1,5 @@
-// A view literal makes no storage; its elements are copied with alloc_copy.
+// A view literal makes no storage of its own, so alloc does not build it;
+// the elements it refers to are copied by binding it and copying the binding.
 let main = (args: str[]) ->
     let src = u8[] { 1u8, 2u8, 3u8 }
     let h = alloc(u8[] { ptr = src.ptr, len = 2 })!

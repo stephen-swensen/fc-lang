@@ -1,0 +1,1 @@
+alloc_copy copies a value that already exists, and this is a scalar literal of type i32; for a heap i32 write alloc(i32) and store the value through the pointer
