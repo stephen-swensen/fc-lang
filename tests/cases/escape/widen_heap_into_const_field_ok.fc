@@ -5,7 +5,7 @@ struct holder =
 
 let main = (args: str[]) ->
     let h = alloc(holder)!
-    let c = alloc((cstr) "hi")!
+    let c = alloc(c"hi")!
     h.name = c
     free(c)
     free(h)

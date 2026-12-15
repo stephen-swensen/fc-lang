@@ -1,0 +1,1 @@
+alloca(c"%s{path}") (the dynamic stack) or alloc(c"%s{path}")! (the heap)

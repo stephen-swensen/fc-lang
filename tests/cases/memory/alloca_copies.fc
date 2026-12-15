@@ -1,6 +1,7 @@
-// The three operands alloca(expr) accepts are exactly the ones that build
-// fresh stack storage, so the result is writable *and* independent of what it
-// was built from — the property the operand restriction protects.
+// The operands alloca(expr) accepts, an interpolation (str or cstr) and a
+// slice literal, are exactly the ones that build fresh stack storage, so the
+// result is writable *and* independent of what it was built from — the
+// property the operand restriction protects.
 let main = (args: str[]) ->
     let s = "hello"
 
@@ -9,7 +10,7 @@ let main = (args: str[]) ->
     assert(interp[0i64] == 88u8)
     assert(s[0i64] == 104u8)           // the literal is untouched
 
-    let cs = alloca((cstr) s)
+    let cs = alloca(c"%s{s}")
     cs[0i64] = 88u8
     assert(cs[0i64] == 88u8)
     assert(s[0i64] == 104u8)

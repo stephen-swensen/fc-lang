@@ -172,9 +172,8 @@ static bool g_guards_suppressed = false;
 
 /* Lexical overflow context, toggled by EXPR_GUARD on the overflow axis
  * (checked/unchecked). When true, integer `+ - *`, signed `/` at INT_MIN/-1,
- * signed negation, lossy integer narrowing casts, and the truncating string
- * form (a `%.Ns` interpolation segment) abort instead of wrapping or
- * truncating. Default false (unchecked: wrap, the FC default).
+ * signed negation and lossy integer narrowing casts abort instead of
+ * wrapping. Default false (unchecked: wrap, the FC default).
  * Independent of g_guards_suppressed: the two axes are orthogonal. Saved and
  * restored around each marker's body; reset to false at function/lambda
  * boundaries so a marker never leaks across a call. */
@@ -1475,7 +1474,7 @@ static bool expr_may_abort(Expr *e) {
         if (g_overflow_checked && facts_overflow_governs(e, subst_resolve)) return true;
         if (e->kind == EXPR_CAST) {
             Type *from = subst_resolve(e->cast.operand->type), *to = subst_resolve(e->cast.target);
-            if ((is_str_type(from) && is_cstr_type(to)) || (is_cstr_type(from) && is_str_type(to)))
+            if (is_cstr_type(from) && is_str_type(to))
                 return true;
         }
         break;
@@ -2493,12 +2492,6 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type) {
         fprintf(out, " _sg%d_0 = ", tid);
         emit_expr(src, out);
         fprintf(out, "; ");
-        if (g_overflow_checked && facts_overflow_governs(e, subst_resolve)) {
-            fprintf(out, "if (_sg%d_0.len > (int64_t)%d) fc_trunc(", tid, copy_prec);
-            emit_loc_args(src->loc, out);
-            fprintf(out, ", \"%%.%ds segment\", (long long)_sg%d_0.len, %d); ",
-                    copy_prec, tid, copy_prec);
-        }
         fprintf(out, "int64_t _cn%d = _sg%d_0.len < %d ? _sg%d_0.len : %d; ",
                 tid, tid, copy_prec, tid, copy_prec);
         /* An empty slice may have a null pointer, which memcpy may not be
@@ -2525,39 +2518,9 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type) {
         k++;
     }
 
-    /* Under `checked`, a precision-bounded %s segment aborts instead of
-     * clipping, since the clip is data loss on the overflow axis
-     * (facts_overflow_governs).
-     * A str segment reads its fat-pointer length; a cstr segment probes the
-     * first prec+1 bytes for the NUL (a bounded scan, no full strlen on the
-     * hot path) and pays the strlen only in the aborting branch. */
-    if (g_overflow_checked && facts_overflow_governs(e, subst_resolve)) {
-        for (int i = 0, k = 0; i < seg_count; i++) {
-            if (segs[i].is_literal || segs[i].conversion == 'T') continue;
-            int prec = interp_seg_trunc_prec(&segs[i]);
-            if (prec >= 0) {
-                SrcLoc sl = segs[i].expr->loc;
-                Type *st = segs[i].expr->type;
-                if (st && is_str_type(st)) {
-                    fprintf(out, "if (_sg%d_%d.len > (int64_t)%d) fc_trunc(", tid, k, prec);
-                    emit_loc_args(sl, out);
-                    fprintf(out, ", \"%%.%ds segment\", (long long)_sg%d_%d.len, %d); ",
-                            prec, tid, k, prec);
-                } else {
-                    fprintf(out, "if (!memchr(_sg%d_%d, 0, %d)) fc_trunc(", tid, k, prec + 1);
-                    emit_loc_args(sl, out);
-                    fprintf(out, ", \"%%.%ds segment\", (long long)strlen((const char*)_sg%d_%d), %d); ",
-                            prec, tid, k, prec);
-                }
-            }
-            k++;
-        }
-    }
-
     /* Each string segment's byte count, _sn<tid>_<k>: a str's length or a
-     * cstr's strlen, capped at any written precision. A cstr with a precision
-     * is scanned for its NUL a byte at a time up to the precision, so it is
-     * read no further than printf would read it. */
+     * cstr's strlen (a cstr is NUL-terminated, as (str) cs also takes it),
+     * capped at any written precision. */
     for (int i = 0, k = 0; i < seg_count; i++) {
         if (segs[i].is_literal || segs[i].conversion == 'T') continue;
         Type *t = instance_type(segs[i].expr->type);
@@ -2572,9 +2535,9 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type) {
             else if (is_str_type(t))
                 fprintf(out, "int64_t _sn%d_%d = (int64_t)_sg%d_%d.len; ", tid, k, tid, k);
             else if (p >= 0)
-                fprintf(out, "int64_t _sn%d_%d = 0; while (_sn%d_%d < %" PRId64 " && _sg%d_%d[_sn%d_%d]) "
-                             "_sn%d_%d++; ",
-                        tid, k, tid, k, p, tid, k, tid, k, tid, k);
+                fprintf(out, "int64_t _sn%d_%d = (int64_t)strlen((const char*)_sg%d_%d); "
+                             "if (_sn%d_%d > (int64_t)%" PRId64 ") _sn%d_%d = %" PRId64 "; ",
+                        tid, k, tid, k, tid, k, p, tid, k, p);
             else
                 fprintf(out, "int64_t _sn%d_%d = (int64_t)strlen((const char*)_sg%d_%d); ",
                         tid, k, tid, k);
@@ -3391,21 +3354,6 @@ static void emit_alloc(Expr *e, FILE *out) {
         fprintf(out, "if (_ap%d) memcpy(_ap%d, (uint8_t*)\"", tid, tid);
         emit_str_lit_body(ie->cstring_lit.value, ie->cstring_lit.length, out);
         fprintf(out, "\", %d + 1); _ap%d; })", actual_len, tid);
-    } else if (e->alloc_expr.init_expr->kind == EXPR_CAST &&
-               is_cstr_type(e->alloc_expr.init_expr->type)) {
-        /* alloc((cstr) str) yields cstr?: a heap copy of str + NUL (null
-         * sentinel on malloc failure). The cast's own (alloca) codegen is
-         * bypassed: the copy goes straight into the heap buffer. */
-        int tid = g_temp_counter++;
-        Expr *operand = e->alloc_expr.init_expr->cast.operand;
-        fprintf(out, "({ fc_str _sc%d = ", tid);
-        emit_expr(operand, out);
-        fprintf(out, "; uint8_t *_ap%d = (uint8_t*)malloc(fc_to_size(_sc%d.len + 1)); ", tid, tid);
-        /* An empty slice may have a null pointer, which memcpy may not be
-         * passed even for no bytes (C11 7.24.1), so the copy is skipped. */
-        fprintf(out, "if (_ap%d) { if (_sc%d.len > 0) memcpy(_ap%d, _sc%d.ptr, fc_to_size(_sc%d.len)); "
-                     "_ap%d[_sc%d.len] = '\\0'; } _ap%d; })",
-                tid, tid, tid, tid, tid, tid, tid, tid);
     } else if (e->alloc_expr.init_expr->kind == EXPR_INTERP_STRING) {
         /* alloc("interp %d{x}") or alloc(c"interp %d{x}") yields str?/cstr? */
         emit_interp_string(e->alloc_expr.init_expr, out, e->type);
@@ -4257,26 +4205,12 @@ static void emit_unary_postfix(Expr *e, FILE *out) {
 }
 
 /* A cast: numeric conversions (range-checked in a checked context), pointer
- * and enum conversions, and the str/cstr conversions. */
+ * and enum conversions, and cstr to str. */
 static void emit_cast(Expr *e, FILE *out) {
     F2iInfo f2i_info;
-    /* str -> cstr: stack copy with null terminator */
-    if (e->cast.operand->type && is_str_type(e->cast.operand->type) &&
-        is_cstr_type(e->cast.target)) {
-        /* Only alloca((cstr) s) reaches here (pass2 rejects the cast
-         * anywhere else, and alloc((cstr) s) is emitted by emit_alloc). A
-         * dynamic-stack copy with a terminator. */
-        int tid = g_temp_counter++;
-        fprintf(out, "({ fc_str _sc%d = ", tid);
-        emit_expr(e->cast.operand, out);
-        fprintf(out, "; uint8_t *_cb%d = (uint8_t*)__builtin_alloca(fc_to_size(_sc%d.len + 1))", tid, tid);
-        /* An empty slice may have a null pointer, which memcpy may not be
-         * passed even for no bytes (C11 7.24.1), so the copy is skipped. */
-        fprintf(out, "; if (_sc%d.len > 0) memcpy(_cb%d, _sc%d.ptr, fc_to_size(_sc%d.len))", tid, tid, tid, tid);
-        fprintf(out, "; _cb%d[_sc%d.len] = '\\0'; (uint8_t*)_cb%d; })", tid, tid, tid);
     /* cstr -> str: wrap pointer with strlen-computed length */
-    } else if (e->cast.operand->type && is_cstr_type(e->cast.operand->type) &&
-               is_str_type(e->cast.target)) {
+    if (e->cast.operand->type && is_cstr_type(e->cast.operand->type) &&
+        is_str_type(e->cast.target)) {
         int tid = g_temp_counter++;
         bool src_const = e->cast.operand->type->is_const;
         fprintf(out, "({ %suint8_t *_cp%d = ", src_const ? "const " : "", tid);
@@ -5592,15 +5526,16 @@ static void emit_expr(Expr *e, FILE *out) {
             int tid = g_temp_counter++;
             fprintf(out, "fc_str _am%d = ", tid);
             emit_expr(e->assert_expr.message, out);
-            fprintf(out, "; fprintf(stderr, \"");
-            emit_loc_text(e->loc, out);
-            fprintf(out, ": assertion failed: ");
-            emit_c_escaped(e->assert_expr.expr_text, e->assert_expr.expr_text_len, out);
-            /* The message's len bytes, one at a time: C's %s would stop at a
-             * NUL byte inside it. */
-            fprintf(out, ": \"); for (int64_t _ai%d = 0; _ai%d < (int64_t)_am%d.len; _ai%d++) "
-                         "fprintf(stderr, \"%%c\", _am%d.ptr[_ai%d]); fprintf(stderr, \"\\n\"); ",
-                    tid, tid, tid, tid, tid, tid);
+            /* The shared fc_put_msg prints the head, then the message's len
+             * bytes: C's %s would stop at a NUL byte inside it. The head is a
+             * plain string, not a format. */
+            const char *file = e->loc.filename ? e->loc.filename : "<unknown>";
+            fprintf(out, "; fc_put_msg(\"");
+            for (const char *c = file; *c; c++) emit_c_byte((unsigned char)*c, false, out);
+            fprintf(out, ":%d: assertion failed: ", e->loc.line);
+            for (int i = 0; i < e->assert_expr.expr_text_len; i++)
+                emit_c_byte((unsigned char)e->assert_expr.expr_text[i], false, out);
+            fprintf(out, ": \", _am%d.ptr, (int64_t)_am%d.len); ", tid, tid);
         } else {
             fprintf(out, "fprintf(stderr, \"");
             emit_loc_text(e->loc, out);
@@ -7269,12 +7204,14 @@ static const struct { const char *name; const char *text; } STDIO_HELPERS[] = {
         "    fprintf(stderr, \"%s:%d: integer overflow in %s\\n\", file, line, what);\n"
         "    FC_ABORT();\n"
         "}\n" },
-    { "fc_trunc",
-        "__attribute__((cold, noreturn, unused))\n"
-        "static void fc_trunc(const char *file, int line, const char *what, long long len, long long max) {\n"
-        "    fprintf(stderr, \"%s:%d: string truncation in %s: len=%lld max=%lld\\n\",\n"
-        "            file, line, what, len, max);\n"
-        "    FC_ABORT();\n"
+    /* A failed assert's head (location and expression), then its message's
+     * len bytes, NULs included, and a newline. */
+    { "fc_put_msg",
+        "__attribute__((cold, unused))\n"
+        "static void fc_put_msg(const char *head, const uint8_t *p, int64_t n) {\n"
+        "    fprintf(stderr, \"%s\", head);\n"
+        "    for (int64_t i = 0; i < n; i++) fprintf(stderr, \"%c\", p[i]);\n"
+        "    fprintf(stderr, \"\\n\");\n"
         "}\n" },
 };
 

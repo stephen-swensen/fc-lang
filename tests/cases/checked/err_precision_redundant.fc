@@ -1,0 +1,6 @@
+// A %s precision clips under any overflow mode, so a `checked` over nothing
+// but a formatted string has nothing to govern.
+let main = (args: str[]) ->
+    let s = "hello"
+    let t = checked "%.3s{s}"
+    t.len

@@ -1,1 +1,1 @@
-redundant 'checked': no operation that can overflow or truncate
+redundant 'checked': no operation that can overflow

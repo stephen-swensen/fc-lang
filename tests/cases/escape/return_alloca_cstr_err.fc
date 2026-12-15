@@ -1,0 +1,10 @@
+// Error: alloca(c"%s{s}") is a dynamic-stack copy (reclaimed at function
+// return), so returning it, like any alloca result, is rejected by escape
+// analysis. (The heap home, alloc(c"%s{s}")!, is returnable; see
+// strings/cstr_heap_copy_returns.)
+let bad = (path: const str) ->
+    alloca(c"%s{path}")
+
+let main = (args: str[]) ->
+    let c = bad("hello")
+    0

@@ -1,0 +1,8 @@
+// Error: alloc((cstr) s) and alloca((cstr) s) are gone; the c"..." forms
+// build the same copy, and the cast's message names them.
+let main = (args: str[]) ->
+    let path = "a/b"
+    let h = alloc((cstr) path)!
+    let st = alloca((cstr) path)
+    free(h)
+    0

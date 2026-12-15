@@ -20,10 +20,10 @@ let main = (args: str[]) ->
 
     let a = c"%.8s{e}"
     assert(a[0] == 0u8)
-    let b = alloc((cstr) e)!
+    let b = alloc(c"%s{e}")!
     assert(b[0] == 0u8)
     free(b)
-    let c = alloca((cstr) e)
+    let c = alloca(c"%s{e}")
     assert(c[0] == 0u8)
     let d = alloc_copy(e)!
     assert(d.len == 0)

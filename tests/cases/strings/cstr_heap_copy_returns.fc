@@ -1,11 +1,11 @@
-// The heap home of a str→cstr conversion — alloc((cstr) s)! — is PROV_HEAP, so
+// The heap home of a str→cstr copy, alloc(c"%s{s}")!, is PROV_HEAP, so
 // (unlike the alloca and c"%.Ns{s}" stack homes) it may be returned from the
 // function that built it. The caller owns and frees it.
 module c from "string.h" =
     extern strlen: (const cstr) -> usize
 
 let dup_cstr = (path: const str) ->
-    alloc((cstr) path)!
+    alloc(c"%s{path}")!
 
 let main = (args: str[]) ->
     let h = dup_cstr("greetings")

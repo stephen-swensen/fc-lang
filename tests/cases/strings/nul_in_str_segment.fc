@@ -1,8 +1,7 @@
 // A %s segment of a str writes the string's len bytes, NUL bytes included:
 // the length is the only authority on where a str ends. Regression: each
 // segment went to C's %s, which stops at the first NUL, so "%s{s}" of
-// {a, 0, b} was the 1 byte "a" in every form below, and `checked` lost the
-// tail without aborting.
+// {a, 0, b} was the 1 byte "a" in every form below.
 let check = (got: const str, want: const str) ->
     assert(got.len == want.len)
     for i, b in want do
@@ -21,7 +20,6 @@ let main = (args: str[]) ->
     check("%.3s{s}", "a\0b")
     check("%.8s{s}", "a\0b")
     check("%.2s{s}", "a\0")
-    check(checked "%.3s{s}", "a\0b")
 
     // A field width counts bytes, NULs included.
     check(alloca("[%5s{s}]"), "[  a\0b]")

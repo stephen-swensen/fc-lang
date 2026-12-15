@@ -6862,7 +6862,7 @@ static Type *check_field(CheckCtx *ctx, Expr *e) {
 }
 
 /* alloca(...): a dynamic-stack buffer alloca(T, n) or alloca(T[] { len = n }), or a
- * stack copy of an interpolated string, slice literal or (cstr) cast. */
+ * stack copy of an interpolated string or slice literal. */
 static Type *check_alloca(CheckCtx *ctx, Expr *e) {
     /* alloca(...): dynamic stack. Same shapes as alloc, but the result is
      * the value directly (no option, no failure sentinel) and is tagged
@@ -6898,9 +6898,8 @@ static Type *check_alloca(CheckCtx *ctx, Expr *e) {
         e->prov = PROV_STACK;
         return e->type;
     }
-    /* alloca(expr): only an interpolated string, a slice literal or a
-     * licensed (cstr) cast makes sense as a runtime-sized stack
-     * temporary. */
+    /* alloca(expr): only an interpolated string or a slice literal makes
+     * sense as a runtime-sized stack temporary. */
     Expr *ie = e->alloc_expr.init_expr;
     Type *t = check_expr(ctx, ie);
     if (type_is_error(t)) { return poison(e); }
@@ -6910,20 +6909,19 @@ static Type *check_alloca(CheckCtx *ctx, Expr *e) {
             "promote it to the heap");
         return poison(e);
     }
-    /* Only these three build fresh stack storage, which is what makes
+    /* Only these two build fresh stack storage, which is what makes
      * the result writable. Codegen emits no copy for any other operand, so
      * accepting one would return an alias to the operand's own storage
      * with its const dropped (`alloca(s)` of a string literal would be a
      * writable str pointing into .rodata). */
-    if (ie->kind == EXPR_INTERP_STRING || ie->kind == EXPR_ARRAY_LIT ||
-        (ie->kind == EXPR_CAST && ie->cast.licensed)) {
+    if (ie->kind == EXPR_INTERP_STRING || ie->kind == EXPR_ARRAY_LIT) {
         e->type = fresh_copy_type(ctx->arena, t);
         e->prov = PROV_STACK;
         return e->type;
     }
     diag_error(e->loc,
-        "alloca(expr) requires an interpolated string, a slice literal "
-        "or a (cstr) cast; any other operand would be "
+        "alloca(expr) requires an interpolated string or a slice literal; "
+        "any other operand would be "
         "aliased rather than copied; use alloca(T, n) or "
         "alloca(T[] { len = n }) for an uninitialized buffer");
     return poison(e);
@@ -6962,7 +6960,7 @@ static void report_alloc_value(Expr *e, Expr *ie, Type *t) {
     } else if (is_cstr_type(t)) {
         diag_error(e->loc, "alloc's operand is a type or a literal, and this is "
             "a value of type %s; a cstr has no length to copy by, so build a "
-            "heap copy with alloc((cstr) (str) s)", tn);
+            "heap copy with alloc(c\"%%s{s}\")!", tn);
     } else if (is_pointer_value(t)) {
         diag_error(e->loc, "alloc's operand is a type or a literal, and this is "
             "a value of type %s; to copy what it points at, write alloc_copy(*p)%s",
@@ -6992,8 +6990,6 @@ static bool alloc_builds(Expr *ie) {
     case EXPR_STRING_LIT: case EXPR_CSTRING_LIT: case EXPR_INTERP_STRING:
     case EXPR_FUNC: case EXPR_SOME: case EXPR_OK: case EXPR_ERR:
         return true;
-    case EXPR_CAST:
-        return ie->cast.licensed && is_cstr_type(ie->type);
     case EXPR_CALL:
         /* A union constructor with a payload: u.v(x) */
         return ie->call.func->kind == EXPR_FIELD &&
@@ -7136,7 +7132,7 @@ static Type *check_alloc_copy(CheckCtx *ctx, Expr *e) {
     }
     if (is_cstr_type(t)) {
         diag_error(e->loc, "alloc_copy of a value of type %s: a cstr has no "
-            "length to copy by; build a heap copy with alloc((cstr) (str) s)", tn);
+            "length to copy by; build a heap copy with alloc(c\"%%s{s}\")!", tn);
         return poison(e);
     }
     if (is_pointer_value(t)) {
@@ -8835,29 +8831,28 @@ static Type *check_cast(CheckCtx *ctx, Expr *e) {
         diag_error(e->loc, "invalid cast from %s to %s", type_name(from), type_name(to));
         return poison(e);
     }
-    /* An unbounded str-to-cstr cast is rejected: its stack copy is
-     * runtime-sized and would grow the frame per loop iteration. It needs
-     * explicit storage, unless it is the direct operand of alloc(...) or
-     * alloca(...), which provides it (the `licensed` flag, set by the
-     * parser). */
-    if (str_to_cstr && !e->cast.licensed) {
+    /* A str-to-cstr cast is rejected: the conversion is a copy, which needs
+     * storage a cast cannot name. The c"..." interpolation builds it, in the
+     * home its wrapping gives it. */
+    if (str_to_cstr) {
         if (e->cast.operand->kind == EXPR_STRING_LIT)
             diag_error(e->loc,
                 "use a c\"...\" literal for a null-terminated string constant "
                 "instead of casting with (cstr)");
-        else
+        else {
+            const char *nm = e->cast.operand->kind == EXPR_IDENT
+                ? e->cast.operand->ident.name : "...";
             diag_error(e->loc,
-                "unbounded (cstr) cast of a runtime-length str; use c\"%%.Ns{...}\" "
-                "for a fixed stack buffer (truncating past N bytes), "
-                "alloc((cstr) ...)! for the heap, or alloca((cstr) ...) for dynamic stack");
+                "a (cstr) cast cannot copy a str, which needs storage; build the "
+                "copy with c\"%%.Ns{%s}\" (a stack buffer of at most N bytes), "
+                "alloca(c\"%%s{%s}\") (the dynamic stack) or alloc(c\"%%s{%s}\")! "
+                "(the heap)", nm, nm, nm);
+        }
         return poison(e);
     }
     e->type = to;
-    /* str-to-cstr creates a stack copy; cstr-to-str wraps the same bytes
-     * with a strlen */
-    if (str_to_cstr)
-        e->prov = prov_stack_at(ctx->scope->loop_level);   /* one buffer per site */
-    else if (cstr_to_str) {
+    /* cstr-to-str wraps the same bytes with a strlen */
+    if (cstr_to_str) {
         inherit_prov(e, e->cast.operand);   /* the same bytes */
         if (from->is_const && is_str_type(to)) {
             Type *ct = type_make_const(ctx->arena, to);
@@ -9508,9 +9503,9 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
             } else if (!governed_effect_walk(e->guard.body, &overflow_axis)) {
                 if (overflow_axis)
                     diag_error(e->loc,
-                        "redundant '%s': no operation that can overflow or truncate "
-                        "(+, -, *, signed /, signed negation, lossy narrowing cast, "
-                        "or %%s segment with a precision) to %s",
+                        "redundant '%s': no operation that can overflow "
+                        "(+, -, *, signed /, signed negation, or lossy narrowing cast) "
+                        "to %s",
                         e->guard.enable ? "checked" : "unchecked",
                         e->guard.enable ? "check" : "leave unchecked");
                 else
@@ -12735,10 +12730,9 @@ static bool is_const_expr(Expr *e) {
         }
         return is_const_expr(e->binary.left) && is_const_expr(e->binary.right);
     case EXPR_CAST:
-        /* str <-> cstr conversions copy at run time */
+        /* cstr-to-str measures its string at run time */
         if (e->cast.operand->type &&
-            ((is_str_type(e->cast.operand->type) && is_cstr_type(e->cast.target)) ||
-             (is_cstr_type(e->cast.operand->type) && is_str_type(e->cast.target))))
+            is_cstr_type(e->cast.operand->type) && is_str_type(e->cast.target))
             return false;
         return is_const_expr(e->cast.operand);
     case EXPR_FIELD:

@@ -1,7 +1,7 @@
-// The unbounded (cstr) str→cstr cast is illegal on its own, but alloc(...) and
-// alloca(...) give it a home: alloc((cstr) s)! copies to the heap (caller frees),
-// alloca((cstr) s) copies onto the dynamic stack (dies at function return). Both
-// are non-truncating — the buffer is sized to the source length + NUL.
+// A str→cstr copy is a c"..." interpolation, given a home: alloc(c"%s{s}")!
+// copies to the heap (caller frees), alloca(c"%s{s}") onto the dynamic stack
+// (dies at function return). Both are non-truncating: the buffer is sized to
+// the source length + NUL.
 module c from "string.h" =
     extern strlen: (const cstr) -> usize
 
@@ -9,23 +9,23 @@ let main = (args: str[]) ->
     let s = "hello world"
 
     // dynamic-stack home: full-length copy, NUL-terminated
-    let cs = alloca((cstr) s)
+    let cs = alloca(c"%s{s}")
     assert(c.strlen(cs) == 11usize)
     assert(((str) cs) == "hello world")
 
     // heap home: option result, unwrap then free
-    let hp = alloc((cstr) s)!
+    let hp = alloc(c"%s{s}")!
     assert(c.strlen(hp) == 11usize)
     assert(((str) hp) == "hello world")
     free(hp)
 
     // empty source → empty cstr (NUL only)
     let e = ""
-    let ce = alloca((cstr) e)
+    let ce = alloca(c"%s{e}")
     assert(c.strlen(ce) == 0usize)
 
-    // a const str (string literal) is a valid source for both homes
-    let chp = alloc((cstr) "abc")!
+    // a cstr literal is built on the heap directly
+    let chp = alloc(c"abc")!
     assert(c.strlen(chp) == 3usize)
     free(chp)
     0

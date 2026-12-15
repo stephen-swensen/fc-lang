@@ -1,0 +1,16 @@
+// A precision is a cap the spec writes, so a %s segment clips to it whatever
+// the overflow mode: wrapping arithmetic in `checked` leaves the formatting
+// inside it alone. (`checked` once aborted on a clipped %.Ns segment.)
+let main = (args: str[]) ->
+    let s = "hello"
+    let n = (i32) args.len
+    let r = checked
+        let total = n + 41
+        let label = "%.3s{s}=%d{total}"
+        let path = c"%.2s{s}"
+        let heap = alloc("[%.4s{s}]")!
+        let all_clip = label == "hel=42" && path[2] == 0u8 && heap == "[hell]"
+        free(heap)
+        all_clip
+    assert(r)
+    0

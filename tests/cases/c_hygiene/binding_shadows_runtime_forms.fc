@@ -54,6 +54,6 @@ let main = (args: str[]) ->
     assert(v == 16)
 
     let p = pt { x = 1, y = 2 }
-    let { x = fc_slice_index, y = fc_trunc } = p
-    assert(fc_slice_index + fc_trunc == 3)
+    let { x = fc_slice_index, y = fc_overflow } = p
+    assert(fc_slice_index + fc_overflow == 3)
     0

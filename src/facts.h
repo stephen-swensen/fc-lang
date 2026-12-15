@@ -54,12 +54,6 @@ bool interp_is_runtime_sized(const Expr *e);
  * the two apart. `resolve` as for interp_const_buffer_size. */
 int interp_bounded_copy_prec(const Expr *e, Type *(*resolve)(Type *));
 
-/* Explicit truncating precision of a `%s` format segment (>= 0), or -1 when the
- * segment is literal, not %s, or has no precision. A precision caps the
- * segment's bytes (printf semantics), so these segments are governed by the
- * overflow axis (`checked` aborts instead of clipping). */
-int interp_seg_trunc_prec(const InterpSegment *seg);
-
 /* A format segment's spec (interp_spec_scan); all zero, with precision -1,
  * for a literal segment. */
 void interp_seg_spec(const InterpSegment *seg, InterpSpec *out);

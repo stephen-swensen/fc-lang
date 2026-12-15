@@ -1995,15 +1995,13 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
     }
 
     /* alloc(expr) / alloca(expr): initialized alloc. An interpolated-string
-     * init is marked `wrapped` and a plain (cstr) cast init `licensed`. Both
-     * permit an otherwise illegal runtime-sized result, which the enclosing
-     * alloc/alloca gives a home (heap or dynamic stack). */
+     * init is marked `wrapped`, which permits an otherwise illegal
+     * runtime-sized result: the enclosing alloc/alloca gives it a home (heap
+     * or dynamic stack). */
     Expr *init = parse_bracketed_expr(p, PREC_NONE + 1);
     expect(p, TOK_RPAREN);
     if (init->kind == EXPR_INTERP_STRING)
         init->interp_string.wrapped = true;
-    else if (init->kind == EXPR_CAST)
-        init->cast.licensed = true;
     return alloc_of_operand(p, init, is_stack, loc);
 }
 
@@ -2138,12 +2136,12 @@ static Expr *parse_paren_prefix(Parser *p, SrcLoc loc) {
             }
             advance_p(p);
             Expr *operand = parse_expr(p, PREC_PREFIX);
+            /* Reported above; an error node, so the str-to-cstr cast error
+             * does not follow. */
+            if (fixed_size) return alloc_expr_error(p, loc);
             Expr *e = alloc_expr(p, EXPR_CAST, loc);
             e->cast.target = target;
             e->cast.operand = operand;
-            /* Reported above; read on as a homed (cstr) cast so the
-             * unbounded-cast error does not follow. */
-            e->cast.licensed = fixed_size != NULL;
             return e;
         }
         /* Not a cast: backtrack */

@@ -309,10 +309,6 @@ struct Expr {
         struct {
             Type *target;
             Expr *operand;
-            bool licensed;    /* true when this is the direct init of alloc(...)/alloca(...).
-                                 That allows an otherwise illegal (cstr) str-to-cstr
-                                 cast, since the wrapping alloc/alloca gives it a home (heap or
-                                 dynamic stack). */
             bool implicit;    /* true for a widening the checker inserted (wrap_widen),
                                  false for a cast the source spells. */
         } cast;

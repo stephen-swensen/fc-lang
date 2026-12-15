@@ -1,6 +1,6 @@
 // A c"%.Ns{s}" copy inside a loop must reuse one backing slot hoisted to
 // function entry, not extend the frame every iteration. 200_000 iterations
-// of alloca((cstr) s) would have grown the stack until return; the bounded
+// of alloca(c"%s{s}") would have grown the stack until return; the bounded
 // form keeps it constant. The accumulated value is exact.
 module c from "string.h" =
     extern strlen: (const cstr) -> usize

@@ -1,1 +1,1 @@
-a cstr has no length to copy by; build a heap copy with alloc((cstr) (str) s)
+alloc_copy of a value of type const cstr: a cstr has no length to copy by; build a heap copy with alloc(c"%s{s}")!

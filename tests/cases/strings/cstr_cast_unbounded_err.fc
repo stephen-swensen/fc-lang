@@ -1,5 +1,5 @@
-// Error: a bare (cstr) cast of a runtime-length str is unbounded; use
-// c"%.Ns{s}", alloc((cstr) s)!, or alloca((cstr) s).
+// Error: a (cstr) cast of a str would be a copy, which needs storage a cast
+// cannot name; the message names the c"..." forms that build it.
 let main = (args: str[]) ->
     let s = "hello"
     let cs = (cstr) s

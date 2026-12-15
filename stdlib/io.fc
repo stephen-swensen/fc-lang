@@ -120,7 +120,7 @@ module io =
     // returns: any*! — ok(FILE*) on success; err on failure (e.g.
     //   file.not_found, file.denied, or a raw platform code).
     let open = (path: const str, mode: const str) ->
-        match c.fopen(alloca((cstr) path), alloca((cstr) mode)) with
+        match c.fopen(alloca(c"%s{path}"), alloca(c"%s{mode}")) with
         | ok(f) -> ok(f)
         | err(e) -> err(any*, map_err(e))
 
@@ -211,14 +211,14 @@ module io =
     // path: const str — file path to delete.
     // returns: void! — ok on success (e.g. err(file.not_found) if absent).
     let remove = (path: const str) ->
-        map_void(c.remove(alloca((cstr) path)))
+        map_void(c.remove(alloca(c"%s{path}")))
 
     // Renames or moves a file.
     // old_path: const str — current file path.
     // new_path: const str — new file path.
     // returns: void! — ok on success.
     let rename = (old_path: const str, new_path: const str) ->
-        map_void(c.rename(alloca((cstr) old_path), alloca((cstr) new_path)))
+        map_void(c.rename(alloca(c"%s{old_path}"), alloca(c"%s{new_path}")))
 
     // Reads an entire file into a heap-allocated string.
     // path: const str — file path to read.
@@ -266,14 +266,14 @@ module io =
         extern _mkdir as win_mkdir: (const cstr) -> void! from errno(-1)
 
     let mkdir = (path: const str) ->
-        map_void(d.win_mkdir(alloca((cstr) path)))
+        map_void(d.win_mkdir(alloca(c"%s{path}")))
 #else
     // POSIX mkdir needs _POSIX_C_SOURCE under -std=c11 (see access above).
     private module st from "sys/stat.h" define "_POSIX_C_SOURCE" "200809L" =
         extern mkdir: (const cstr, i32) -> void! from errno(-1)
 
     let mkdir = (path: const str) ->
-        map_void(st.mkdir(alloca((cstr) path), 493))
+        map_void(st.mkdir(alloca(c"%s{path}"), 493))
 #end
 
     // Creates a directory, treating an already-existing one as success.
@@ -296,19 +296,19 @@ module io =
     // path: const str — file path to check.
     // returns: bool — true if the path exists.
     let exists = (path: const str) ->
-        u.access(alloca((cstr) path), 0) == 0
+        u.access(alloca(c"%s{path}"), 0) == 0
 
     // Checks whether the current process has read permission for path.
     // path: const str — file path to check.
     // returns: bool — true if the path exists and is readable.
     let can_read = (path: const str) ->
-        u.access(alloca((cstr) path), 4) == 0
+        u.access(alloca(c"%s{path}"), 4) == 0
 
     // Checks whether the current process has write permission for path.
     // path: const str — file path to check.
     // returns: bool — true if the path exists and is writable.
     let can_write = (path: const str) ->
-        u.access(alloca((cstr) path), 2) == 0
+        u.access(alloca(c"%s{path}"), 2) == 0
 
     // List the entries in a directory, excluding "." and "..".
     // path: const str — directory path to list.
@@ -421,7 +421,7 @@ module io =
         extern closedir: (any*) -> i32
 
     let list_dir = (path: const str) ->
-        match dir.opendir(alloca((cstr) path)) with
+        match dir.opendir(alloca(c"%s{path}")) with
         | err(e) -> err(str[], map_err(e))
         | ok(d) ->
             defer dir.closedir(d)

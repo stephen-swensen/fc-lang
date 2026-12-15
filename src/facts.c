@@ -130,14 +130,6 @@ void interp_seg_spec(const InterpSegment *seg, InterpSpec *out) {
     interp_spec_scan(seg->text, out);
 }
 
-/* pass2's checked-overflow test and codegen's truncation check both ask here. */
-int interp_seg_trunc_prec(const InterpSegment *seg) {
-    if (seg->is_literal || seg->conversion != 's') return -1;
-    InterpSpec spec;
-    interp_seg_spec(seg, &spec);
-    return (int)spec.precision;
-}
-
 /* True when an integer conversion renders its operand as unsigned. `%u %x %X %o`
  * always do: they print the operand's bit pattern, negatives included.
  * `%d`/`%i` print the operand's value, so they render unsigned when the
@@ -424,11 +416,6 @@ bool facts_overflow_governs(const Expr *e, Type *(*resolve)(Type *)) {
         return from && to && type_is_integer(from) && type_is_integer(to) &&
                !type_can_widen(from, to);
     }
-    case EXPR_INTERP_STRING:             /* a %.Ns segment clips past N */
-        for (int i = 0; i < e->interp_string.segment_count; i++)
-            if (interp_seg_trunc_prec(&e->interp_string.segments[i]) >= 0)
-                return true;
-        return false;
     default:
         return false;
     }

@@ -884,7 +884,7 @@ Width, precision, and flag modifiers are allowed: `%04d{x}`, `%8.2f{pi}`, `%20s{
 
 `%T` accepts no modifiers at all: it is replaced by the compile-time type name and never reaches the formatter.
 
-**A `%s` segment writes bytes.** A `str`'s length is the only authority on where it ends (§String literals and memory), so `%s` of a `str` writes all `len` of its bytes, NUL bytes included, where C's `%s` would stop at the first NUL. A precision caps the bytes written and a field width counts bytes: of the three bytes `a`, NUL, `b`, `%.2s` writes `a` and the NUL, and `%5s` writes two spaces and then all three. A `cstr` ends at its NUL by definition, and `%.Ns` of one reads at most `N` bytes looking for it.
+**A `%s` segment writes bytes.** A `str`'s length is the only authority on where it ends (§String literals and memory), so `%s` of a `str` writes all `len` of its bytes, NUL bytes included, where C's `%s` would stop at the first NUL. A precision caps the bytes written and a field width counts bytes: of the three bytes `a`, NUL, `b`, `%.2s` writes `a` and the NUL, and `%5s` writes two spaces and then all three. A `cstr` ends at its NUL by definition, so its length is found as `(str) cs` finds it, and a precision then caps the bytes written.
 
 A field width and a precision are each limited to **32767**. Both are passed to the platform's formatter as a C `int`, whose range is only guaranteed to 16 bits, so a larger number could not be represented on every target FC compiles to; the limit also bounds the buffer a single segment can demand.
 
@@ -898,7 +898,7 @@ FC has **no implicit unbounded stack allocation**: a string interpolation is onl
 
 A `%s`/cstr segment **without** a precision is *runtime-sized* — its buffer length is not known until execution. A bare interpolation containing one is a **compile error**, because evaluating it in a loop would extend the stack frame on every iteration. You must give it an explicit home, in increasing cost:
 
-- **Bound it** — add a precision (`%.64s{name}`). The precision is a compile-time cap on that segment; a longer string is truncated (standard printf semantics). The whole buffer becomes constant-size and loop-safe. Where clipping would be a bug rather than the intent, wrap the interpolation in `checked` — the segment then aborts instead of truncating when its source exceeds the precision (§Checked arithmetic).
+- **Bound it** — add a precision (`%.64s{name}`). The precision is a compile-time cap on that segment; a longer string is truncated (standard printf semantics). The whole buffer becomes constant-size and loop-safe. Where a clip would be a bug rather than the intent, check the length first (`assert(name.len <= 64)`) or choose one of the two homes below, which are sized to the string.
 - **Heap** — `alloc("...%s{name}")!` copies the result to the heap; the caller must `free` it. Loop-safe if freed per iteration.
 - **Dynamic stack** — `alloca("...%s{name}")` allocates the runtime-sized buffer on the stack. The result is reclaimed when the function returns and may not escape it. Because the memory is held until return, evaluating an `alloca` repeatedly *within the same function's* loop extends the frame each iteration — that cost is now explicit at the call site (see §Stack Allocation → `alloca`).
 
@@ -938,7 +938,7 @@ let name = "world"
 let msg = c"hello %.16s{name}"   // cstr — null-terminated, bounded stack buffer
 ```
 
-A `c"..."` result holds the bytes the same `"..."` would, then a NUL. A `str` segment holding a NUL byte therefore ends the string a C reader sees, as it does after `(cstr) s`, though the bytes after it are still written.
+A `c"..."` result holds the bytes the same `"..."` would, then a NUL. A `str` segment holding a NUL byte therefore ends the string a C reader sees, though the bytes after it are still written.
 
 A `c"..."` holding nothing but one `%.Ns` segment of a `str` is the **bounded str→cstr copy**: at most `N` bytes of the string, NUL-terminated, in a fixed `N+1`-byte stack buffer. With nothing to format, it is a plain memory copy rather than a call to the formatter (§Casting, *str to cstr*).
 
@@ -1002,20 +1002,20 @@ let r = (u8*) some_i32_ptr  // T* to U* — reinterpret pointer type
 
 Pointer-to-pointer casts include const changes: `(const i32*) ptr` freezes a pointer (safe), `(i32*) const_ptr` strips const (unsafe). For slices, `(const str) s` and `(str) const_s` work similarly. See §The const qualifier.
 
-**str to cstr** — converting a runtime-length `str` to a null-terminated `cstr` requires a copy, whose size depends on `str.len`. As with interpolation, FC does not allocate that copy implicitly, and the same three homes apply. No cast creates storage: the `(cstr)` cast *names the conversion*, and the home is named separately. A bare `(cstr) s` is a **compile error**: its copy is runtime-sized and would grow the frame per loop iteration. The two non-truncating homes wrap the cast in `alloc`/`alloca`, which give the otherwise-homeless cast a home. The bounded home is the one every string gets its bound from, a precision: the `c"..."` interpolation `c"%.Ns{s}"` (§String Interpolation):
+**str to cstr** — converting a runtime-length `str` to a null-terminated `cstr` requires a copy, whose size depends on `str.len`. A cast creates no storage, so the copy is a `c"..."` interpolation of the one string (§String Interpolation), and it has the homes every interpolation has: the bounded one a precision gives, and the two non-truncating ones `alloc` and `alloca` give. A `(cstr) s` cast is a **compile error** whose message names the three:
 
 ```fc
-// let cs = (cstr) s              // ERROR: unbounded str→cstr cast
+// let cs = (cstr) s              // ERROR: a cast cannot copy a str
 let a = c"%.255s{path}"           // bounded stack buffer (truncates past 255 bytes)
-let b = alloc((cstr) path)!       // heap: caller frees
-let c = alloca((cstr) path)       // dynamic stack: dies at function return
+let b = alloc(c"%s{path}")!       // heap: caller frees
+let c = alloca(c"%s{path}")       // dynamic stack: dies at function return
 ```
 
-`c"%.Ns{s}"` copies at most `N` bytes into a fixed `N+1`-byte stack buffer, hoisted to function entry so it is loop-safe, and always NUL-terminates; a longer string is **truncated**, by the precision rule. `N` is a precision, so at most 32767 (§String Interpolation); a string that needs more belongs in an `alloc`/`alloca` home. Pick `N` to fit the longest value you expect — too small silently clips the string passed to C. Where a clip would be a bug rather than the intent, wrap the copy in `checked` — `checked c"%.Ns{s}"` aborts when `s.len > N` instead of truncating (§Checked arithmetic). The bracketed form `(cstr[N]) s` is not a cast: `cstr[N]` is the fixed-array type, `N` `cstr` pointers (§Fixed-Size Inline Arrays), and a fixed array is never a cast target.
+`c"%.Ns{s}"` copies at most `N` bytes into a fixed `N+1`-byte stack buffer, hoisted to function entry so it is loop-safe, and always NUL-terminates; a longer string is **truncated**, by the precision rule. `N` is a precision, so at most 32767 (§String Interpolation); a string that needs more belongs in an `alloc`/`alloca` home. Pick `N` to fit the longest value you expect — too small silently clips the string passed to C. Where a clip would be a bug rather than the intent, check `s.len <= N` first, or use a home sized to the string. The bracketed form `(cstr[N]) s` is not a cast: `cstr[N]` is the fixed-array type, `N` `cstr` pointers (§Fixed-Size Inline Arrays), and a fixed array is never a cast target.
 
-`alloc((cstr) s)` / `alloca((cstr) s)` are non-truncating — the buffer is sized to the source length plus the NUL. They are a direct memory copy, as the equivalent single-segment interpolation `alloc(c"%s{s}")` / `alloca(c"%s{s}")` is, but they name the conversion; reserve `c"..."` for when you actually need formatting. The compiler's escape analysis tracks every str→cstr result by its home — the two stack homes (`c"%.Ns{s}"` and `alloca`) cannot be returned from a function, while the `alloc` heap home can (the caller then owns and frees it). `cstr` **literals** (written as `c"..."`) are static data and involve no copy — use them in place of `(cstr) "literal"`. The `.ptr` field of a `str` is also freely available without a cast, but does not guarantee null-termination.
+`alloc(c"%s{s}")` / `alloca(c"%s{s}")` are non-truncating — the buffer is sized to the source length plus the NUL, and a `%s` segment is a direct memory copy of its bytes. The compiler's escape analysis tracks every str→cstr result by its home — the two stack homes (`c"%.Ns{s}"` and `alloca`) cannot be returned from a function, while the `alloc` heap home can (the caller then owns and frees it). `cstr` **literals** (written as `c"..."`) are static data and involve no copy; `(cstr) "literal"` is a compile error that points to them. The `.ptr` field of a `str` is also freely available without a cast, but does not guarantee null-termination.
 
-> **Passing a runtime string to a C function** that takes the string only for the duration of the call (e.g. `fopen`, `getenv`): wrap it in `alloca((cstr) path)`. The buffer is non-truncating and is reclaimed when the *wrapping FC function* returns, so a caller looping over that function frees it each iteration — the standard-library interop layer is written this way.
+> **Passing a runtime string to a C function** that takes the string only for the duration of the call (e.g. `fopen`, `getenv`): pass `alloca(c"%s{path}")`. The buffer is non-truncating and is reclaimed when the *wrapping FC function* returns, so a caller looping over that function frees it each iteration — the standard-library interop layer is written this way.
 
 **cstr to str** — `(str)` constructs a `str` slice from a `cstr` by computing its length with `strlen` and **sharing** the original backing memory — no copy or allocation occurs. The result is valid only as long as the underlying C string stays live, and assumes it is null-terminated:
 
@@ -1087,9 +1087,9 @@ let acc = checked               // block form
     t + carry
 ```
 
-**`checked` governs the operations that can silently lose information:** `+`, `-`, `*` (signed *and* unsigned), signed `/` at `INT_MIN / -1`, signed negation `-x` at `INT_MIN`, **lossy integer narrowing casts** (`(i8) 300`, `(u8) -1`, `(i8) 200u8`, …), and **string truncation** by a `%s` interpolation segment carrying an explicit precision (below). Operations that cannot lose information are not governed — unsigned `/` and `%`, signed `%` (`min % -1 == 0` is representable), shifts (the amount is masked, §Shift semantics), bitwise ops, lossless widening casts, and the non-truncating string homes (`alloc((cstr) s)` / `alloca((cstr) s)` and an `alloc`/`alloca`-wrapped unbounded interpolation, whose buffers are sized to the source) — so a `checked` whose body contains only those is a redundant-marker error.
+**`checked` governs the operations that can silently lose information:** `+`, `-`, `*` (signed *and* unsigned), signed `/` at `INT_MIN / -1`, signed negation `-x` at `INT_MIN`, and **lossy integer narrowing casts** (`(i8) 300`, `(u8) -1`, `(i8) 200u8`, …). Operations that cannot lose information are not governed — unsigned `/` and `%`, signed `%` (`min % -1 == 0` is representable), shifts (the amount is masked, §Shift semantics), bitwise ops and lossless widening casts — so a `checked` whose body contains only those is a redundant-marker error.
 
-**String truncation.** `%.Ns` clips a too-long source by design (printf semantics, §String Interpolation) — the bound is spelled at the use site, so the silent clip is the *default* meaning, exactly as a narrowing cast's silent wrap is. `checked` turns that defined data loss into an abort (`file:line: string truncation in … : len=… max=…`): a `checked` interpolation aborts when any `%.Ns` segment's source is longer than its precision (per segment, for both `str` and `cstr` operands, in both `"…"` and `c"…"` forms, under any home including `alloc`/`alloca`). The bounded str→cstr copy is such an interpolation, so `checked c"%.Ns{s}"` aborts when `s.len > N`. `unchecked` restores the clip. Numeric precisions are not governed — an integer precision pads and a float precision rounds; neither discards data the way a string cap does.
+**A string precision is not governed.** `%.Ns` clips a longer string by design (§String Interpolation): the cap is written in the spec, and printf-family formatting treats it as a cap in every language that has it (C, Go, Rust, Python), with no mode that turns it into a failure. `checked` governs arithmetic, so a block wrapped in it to catch overflow leaves the formatting inside it alone, and a `checked` over nothing but an interpolation is redundant. Where a clip would be a bug, the code checks the length first or puts the string in a home sized to it.
 
 **Narrowing casts vs. `float→int`.** A lossy *integer* narrowing cast is on the overflow axis (it is defined truncation that may lose a value). A `float→int` conversion is **not** — it is C-undefined out of range and lives on the guard axis as saturation (above). The dividing line between the axes: the overflow axis governs operations that are *already defined* but may silently yield an out-of-range (or clipped) value; the guard axis governs operations that are *undefined in C* unless made safe. String truncation sits on the overflow axis by this rule — the clip is fully defined, merely lossy — while the fixed-array field assignment check (§Fixed arrays) is on neither axis: there is no defined clipped result for binary data, so it always aborts, under `unchecked` and `unguarded` alike.
 
@@ -3955,7 +3955,7 @@ UTF-8 is the conventional encoding for FC text, and the byte model is deliberate
 
 ### String literals and memory
 
-FC's `str` type makes no null-termination guarantee. A `str` is a fat pointer — a pointer and a length — and the length is the only authority on where the string ends. To pass a string to a C function that expects null termination, use a `(cstr)` cast or a `c"..."` literal.
+FC's `str` type makes no null-termination guarantee. A `str` is a fat pointer — a pointer and a length — and the length is the only authority on where the string ends. To pass a string to a C function that expects null termination, copy it with a `c"..."` interpolation (§str to cstr) or use a `c"..."` literal.
 
 String literal memory lives in static read-only storage — the compiler emits the bytes into the binary's read-only data section, and the `str` fat pointer is constructed with `.ptr` pointing to that static data. This has two consequences:
 
@@ -3998,14 +3998,14 @@ When the length is computed at runtime, it is checked at construction: a negativ
 
 ### C interop
 
-For C functions expecting a null-terminated string, use `(cstr)` to create a stack copy with a null terminator, or use `c"..."` literals for constant strings:
+For C functions expecting a null-terminated string, copy the string with a `c"..."` interpolation (§str to cstr), or use `c"..."` literals for constant strings:
 
 ```fc
-libc.puts((cstr) s)           // stack copy with null terminator
+libc.puts(alloca(c"%s{s}"))  // stack copy with null terminator
 libc.puts(c"hello")          // cstr literal — always null-terminated
 ```
 
-For both calls to type-check, `puts` must be declared with a `const cstr` parameter: `c"..."` literals are `const cstr`, which a plain `cstr` parameter rejects (a non-`const` `cstr` argument freezes to `const cstr` implicitly, so the cast form still works).
+For both calls to type-check, `puts` must be declared with a `const cstr` parameter: `c"..."` literals are `const cstr`, which a plain `cstr` parameter rejects (a non-`const` `cstr` argument freezes to `const cstr` implicitly, so the copy works too).
 
 For C functions that take a pointer and length (e.g. `fwrite`), pass `.ptr` and `.len` directly — no null termination needed.
 
@@ -4102,7 +4102,7 @@ p.data = msg   // copies 4 bytes, zeros remaining 252
 p.len = 4
 ```
 
-> **Why abort, when `%.Ns` clips?** The two answers follow one rule: *an operation that spells its bound at the use site clips to it; an operation that doesn't never silently loses data.* `%.64s` carries the cap in its spelling — writing it *is* writing "at most 64," and a clipped string is still a valid, honest value (trap the clip where it would be a bug with `checked`, §Checked arithmetic). Plain `=` spells no bound — the `N` lives far away in the struct declaration — and a clipped binary copy would be worse than lossy: with the tail zero-filled it is indistinguishable from a successful copy of a genuinely shorter source. So the length check here is not a `checked`-governed loss, and it is not one of the guards `unguarded` removes either: like the tag test of `x!`, it always runs, one comparison beside the copy it protects, and it aborts. To clip deliberately, spell the bound at the use site with a subslice: `p.data = msg[0..n]`.
+> **Why abort, when `%.Ns` clips?** The two answers follow one rule: *an operation that spells its bound at the use site clips to it; an operation that doesn't never silently loses data.* `%.64s` carries the cap in its spelling — writing it *is* writing "at most 64," and a clipped string is still a valid, honest value (where a clip would be a bug, check the length first). Plain `=` spells no bound — the `N` lives far away in the struct declaration — and a clipped binary copy would be worse than lossy: with the tail zero-filled it is indistinguishable from a successful copy of a genuinely shorter source. So the length check here is not a `checked`-governed loss, and it is not one of the guards `unguarded` removes either: like the tag test of `x!`, it always runs, one comparison beside the copy it protects, and it aborts. To clip deliberately, spell the bound at the use site with a subslice: `p.data = msg[0..n]`.
 
 ### Struct Literals
 
@@ -5686,7 +5686,7 @@ Five built-in compile-time operators handle memory and runtime checking operatio
 | `alloc(T[] { len = N })` | Heap-allocate a zero-initialized slice of `N` elements, returning `T[]?`. `N` may be a runtime value. |
 | `alloc(T[] { elems })` | Heap-allocate a slice initialized with provided elements (an optional `len = N` assertion first must be a compile-time constant). |
 | `alloc(T, N)` | Heap-allocate a raw buffer of `N` elements of type `T`, returning `T*?`. No length tracking — caller must manage size manually. |
-| `alloc(literal)` | Build a literal in new heap storage: a struct or tuple literal or a union constructor returns `T*?`; a string or `cstr` literal, an interpolation or a `(cstr)` conversion keeps its type (`str?`, `cstr?`); a capturing lambda returns `F?`, a heap closure that may outlive its creator (§Closures & Capture). Any other value is a compile error (§Heap Allocation). |
+| `alloc(literal)` | Build a literal in new heap storage: a struct or tuple literal or a union constructor returns `T*?`; a string or `cstr` literal or an interpolation keeps its type (`str?`, `cstr?`); a capturing lambda returns `F?`, a heap closure that may outlive its creator (§Closures & Capture). Any other value is a compile error (§Heap Allocation). |
 | `alloc_copy(v)` | Copy a value that already exists to the heap, giving what `alloc` gives for a literal of its type: a slice or string keeps its type with its elements copied (`T[]?`, `str?`); a closure bound by a `let` to a capturing lambda keeps its type with its context copied (`F?`); any other value is copied into a new heap object (`T*?`). The copy is one level deep. A pointer and a value of a type variable's type are compile errors (§Heap Allocation). |
 | `free(ptr)` | Free a heap-allocated pointer, slice, or heap closure. When passed a slice, compiler emits `free(slice.ptr)`; when passed a function value, `free(f.ctx)`. |
 | `default(T)` | Produce the default (zero-initialized) value of type `T` on the stack. |
@@ -5781,10 +5781,10 @@ The expression text is captured at compile time from the source code. The filena
 > // assert(x > 0)
 > ({ if (!(x > 0)) { fprintf(stderr, "file.fc:10: assertion failed: x > 0\n"); abort(); } })
 >
-> // assert(x > 0, "msg"): the message a byte at a time, since %s would stop at a NUL
-> ({ if (!(x > 0)) { fc_str _am0 = msg; fprintf(stderr, "file.fc:10: assertion failed: x > 0: ");
->     for (int64_t _ai0 = 0; _ai0 < (int64_t)_am0.len; _ai0++) fprintf(stderr, "%c", _am0.ptr[_ai0]);
->     fprintf(stderr, "\n"); abort(); } })
+> // assert(x > 0, "msg"): a shared runtime function prints the head, then the
+> // message's len bytes one at a time, since %s would stop at a NUL
+> ({ if (!(x > 0)) { fc_str _am0 = msg;
+>     fc_put_msg("file.fc:10: assertion failed: x > 0: ", _am0.ptr, (int64_t)_am0.len); abort(); } })
 > ```
 
 ---
@@ -5818,12 +5818,12 @@ let n = parse(arg)                   // runtime length
 let buf = alloca(u8, n)              // u8*  — raw runtime-sized buffer (unchecked)
 let sl  = alloca(u8[] { len = n })   // u8[] — zeroed, bounds-checked slice
 let msg = alloca("status: %s{name}") // str  — unbounded interpolation on the stack
-let cs  = alloca((cstr) path)        // cstr — runtime str→cstr copy on the stack
+let cs  = alloca(c"%s{path}")        // cstr — runtime str→cstr copy on the stack
 ```
 
-`alloca` exists so that runtime-sized stack allocation is always a deliberate, visible choice — the constructs that would otherwise allocate it implicitly (an unbounded `%s` interpolation, a bare `(cstr) str` cast) are instead compile errors that point here. Wrapping such a cast — `alloca((cstr) s)` — *is* that deliberate choice, licensing the otherwise-illegal bare cast by giving it a home. It is reached only through the keyword; there is no hidden `alloca` anywhere in emitted code.
+`alloca` exists so that runtime-sized stack allocation is always a deliberate, visible choice — the constructs that would otherwise allocate it implicitly (an unbounded `%s` interpolation, a `(cstr) str` cast) are instead compile errors that point here. Wrapping an interpolation — `alloca(c"%s{s}")` — *is* that deliberate choice, giving the runtime-sized result a home. It is reached only through the keyword; there is no hidden `alloca` anywhere in emitted code.
 
-**Cost** — `alloca` memory lives until the function returns, exactly like a normal local. Evaluating an `alloca` inside a loop *within the same function* therefore extends the frame on every iteration (the C `alloca` behavior); the size and the loop are both visible at the call site. For a hot loop, prefer a compile-time bound (`%.Ns`, including the bounded copy `c"%.Ns{s}"`) so the buffer is a single reused slot, or `alloc`/`free` per iteration. A runtime str→cstr copy passed straight to a C function — `c_fn(alloca((cstr) s))` — is loop-safe from the *caller's* side, since the wrapping FC function reclaims the buffer on return.
+**Cost** — `alloca` memory lives until the function returns, exactly like a normal local. Evaluating an `alloca` inside a loop *within the same function* therefore extends the frame on every iteration (the C `alloca` behavior); the size and the loop are both visible at the call site. For a hot loop, prefer a compile-time bound (`%.Ns`, including the bounded copy `c"%.Ns{s}"`) so the buffer is a single reused slot, or `alloc`/`free` per iteration. A runtime str→cstr copy passed straight to a C function — `c_fn(alloca(c"%s{s}"))` — is loop-safe from the *caller's* side, since the wrapping FC function reclaims the buffer on return.
 
 **Lifetime** — an `alloca` result is stack memory and is governed by the same escape analysis as any other stack binding: returning it or storing it in heap/static memory is a compile error.
 
@@ -5995,10 +5995,9 @@ The `alloc` forms in full:
 | `alloc(c"literal")` | `cstr?` | Heap copy of cstr literal |
 | `alloc("...%d{x}...")` | `str?` | Interpolated string written directly to heap |
 | `alloc(c"...%d{x}...")` | `cstr?` | Interpolated cstr written directly to heap |
-| `alloc((cstr) s)` | `cstr?` | `s`'s bytes and a NUL (§str to cstr) |
 | `alloc((x: i32) -> x + n)` | `F?` | Capturing lambda with its context on the heap (§Heap closures) |
 
-**`alloc` builds.** Its operand is a type, or a literal that spells what it builds: a struct or tuple literal, a union constructor (options and results included), a slice literal, a string or `cstr` literal or interpolation, a `(cstr)` conversion, or a capturing lambda. A literal is built in place, in the new storage, as C++'s `new T{...}` and Go's `&T{...}` build one. A name in the operand, bare or module-qualified, is read as a type, even where a value of the same name is in scope (§Types and values with one name). A value that already exists — a variable, a field, a call's result, `*p` — is a compile error whose message names `alloc_copy`. So is a scalar literal (a number, `true`, a character): `alloc(256)` reads like C's `malloc(256)` but would hold one `i32`, so a buffer is `alloc(T, n)` or `alloc(T[] { len = n })`, and a heap number is `alloc(i32)` and a store through the pointer. `default(T)` and `none(T)` are values as well; `alloc(T)` is already zeroed, and the zero option is `none`. A view literal (`T[] { ptr = p, len = n }`) makes no storage of its own, so it is not built either.
+**`alloc` builds.** Its operand is a type, or a literal that spells what it builds: a struct or tuple literal, a union constructor (options and results included), a slice literal, a string or `cstr` literal or interpolation, or a capturing lambda. A literal is built in place, in the new storage, as C++'s `new T{...}` and Go's `&T{...}` build one. A name in the operand, bare or module-qualified, is read as a type, even where a value of the same name is in scope (§Types and values with one name). A value that already exists — a variable, a field, a call's result, `*p` — is a compile error whose message names `alloc_copy`. So is a scalar literal (a number, `true`, a character): `alloc(256)` reads like C's `malloc(256)` but would hold one `i32`, so a buffer is `alloc(T, n)` or `alloc(T[] { len = n })`, and a heap number is `alloc(i32)` and a store through the pointer. `default(T)` and `none(T)` are values as well; `alloc(T)` is already zeroed, and the zero option is `none`. A view literal (`T[] { ptr = p, len = n }`) makes no storage of its own, so it is not built either.
 
 **`alloc_copy` copies.** Its operand is a value that already exists, however it is written — a name, a field, a subslice `s[a..b]`, an element, a call's result, `*p` — and the result is what `alloc` gives for a literal of its type:
 
@@ -6008,7 +6007,7 @@ The `alloc` forms in full:
 
 A literal is not an operand of `alloc_copy`: it does not exist until something makes it, and `alloc` builds it in place, so each literal has that one spelling. A view literal is bound with `let` first and the binding copied. Two values have no copy, each for a reason:
 
-- **A pointer, or an option of one**, does not say how many values it points at. `alloc_copy(*p)` copies the one it points at. A `cstr` is a `u8*` with no length to copy by, so a C string is copied with `alloc((cstr) (str) s)`.
+- **A pointer, or an option of one**, does not say how many values it points at. `alloc_copy(*p)` copies the one it points at. A `cstr` is a `u8*` with no length to copy by, so a C string is copied with `alloc(c"%s{s}")`, which finds its length at the NUL.
 - **A value whose type is a type variable** would be copied one way for a slice instance and another way for any other, so generic code writes `alloc('a)` and a store through the pointer. A type that only contains a type variable, such as `'a[]`, `'a?` or `gbox<'a>`, has one heap form and is copied as any other.
 
 `alloc(T[N])` is not a form: `T[N]` is the fixed-array type, and a slice is allocated from a slice literal. For runtime-sized allocation, the zero-initialized form's `len` may be any integer expression (`alloc(T[] { len = n })`); an element list's `len` assertion must still be a compile-time constant.
@@ -6808,7 +6807,7 @@ module pthreads from "pthread.h" =
 
 Higher-level FC types must be explicitly lowered at C call sites:
 
-- `str` — use `(cstr) s` to create a null-terminated stack copy, or `c"..."` for constant strings. The `cstr` is always non-const (fresh stack copy). If the extern expects `const char*`, declare the parameter as `const cstr`.
+- `str` — copy it with `alloca(c"%s{s}")` (or a bounded `c"%.Ns{s}"`, §str to cstr), or use `c"..."` for constant strings. The copy is a non-const `cstr` (fresh stack storage). If the extern expects `const char*`, declare the parameter as `const cstr`.
 - `const cstr` / `cstr` — pass directly. `const cstr` maps to `const char*` (read-only), `cstr` maps to `char*` (mutable). Use `c"..."` literals for constant strings (type is `const cstr`).
 - `T?` — unwrap with `x!` or `match` before passing
 - `T!` — has no C equivalent; `match` (or unwrap) and pass the payload or the code
@@ -6832,7 +6831,7 @@ module c from "stdlib.h" =
     extern strtol: (const cstr, cstr*, i32) -> i64
 
 let mut end = default(u8*)
-let val = c.strtol((cstr) s, &end, 10)   // const cstr → (const char*), &end → (char**)
+let val = c.strtol(alloca(c"%s{s}"), &end, 10)   // const cstr → (const char*), &end → (char**)
 ```
 
 The `any**` cast covers opaque handle APIs where a C function writes a handle through a `T**` out-parameter:
@@ -7020,13 +7019,13 @@ In C, `void*` is frequently used for patterns that FC handles at the language le
 
 ### Converting between str and cstr
 
-`str` to `cstr` — use `(cstr)` cast to create a null-terminated stack copy:
+`str` to `cstr` — copy the string with a `c"..."` interpolation (§str to cstr):
 
 ```fc
-let cs = (cstr) s    // stack copy with null terminator — safe for passing to C
+let cs = alloca(c"%s{s}")   // stack copy with null terminator — safe for passing to C
 ```
 
-The cast emits an `alloca`+`memcpy` to create a null-terminated copy on the stack. The copy is valid until the enclosing function returns.
+The copy lives on the dynamic stack until the enclosing function returns; `alloc(c"%s{s}")!` puts it on the heap, and `c"%.Ns{s}"` in a fixed buffer of at most `N` bytes.
 
 `cstr` to `str` — construct a slice from the raw pointer and length:
 

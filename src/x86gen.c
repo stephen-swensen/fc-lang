@@ -2169,7 +2169,7 @@ static bool call_free(Expr *e) {
         return call_free(e->guard.body);
     case EXPR_CAST: {
         Type *from = conc(e->cast.operand->type), *to = conc(e->cast.target);
-        if ((is_str_type(from) && is_cstr_type(to)) || (is_cstr_type(from) && is_str_type(to))) return false;
+        if (is_cstr_type(from) && is_str_type(to)) return false;
         return call_free(e->cast.operand);
     }
     case EXPR_BINARY:
@@ -3874,26 +3874,6 @@ static void gen_checked_narrow(Type *from, Type *to, SrcLoc loc) {
 static void gen_cast(Expr *e) {
     Expr *op = e->cast.operand;
     Type *from = conc(op->type), *to = conc(e->cast.target);
-    if (is_str_type(from) && is_cstr_type(to)) {
-        /* (cstr) under alloca: a dynamic stack copy. */
-        gen_expr(op);
-        int32_t sp = spill_push();
-        movq(R(RAX), fp(sp));
-        load_len_to(M(RAX, 8), RAX);
-        leaq(M(RAX, 16), R(RAX));
-        andq(IMM(-16), R(RAX));
-        subq(R(RAX), R(RSP));
-        movq(fp(sp), R(RAX));
-        movq(R(RSP), R(RDI));
-        movq(M(RAX, 0), R(RSI));
-        load_len_to(M(RAX, 8), RDX);
-        call_c("memcpy");
-        movq(fp(sp), R(RCX));
-        load_len_to(M(RCX, 8), RCX);
-        movb(IMM(0), MI(RAX, RCX, 1, 0));
-        spill_pop();
-        return;
-    }
     if (is_cstr_type(from) && is_str_type(to)) {
         gen_expr(op);
         int32_t t = slot_alloc(16, 8);
@@ -4444,28 +4424,6 @@ static void gen_alloc(Expr *e) {
         label(lnull);
         return;
     }
-    if (init->kind == EXPR_CAST && is_cstr_type(conc(init->type))) {
-        gen_expr(init->cast.operand);
-        int32_t s = slot_alloc(16, 8);
-        copy_mem(RBP, s, RAX, 0, 16);
-        load_len_to(fp(s + 8), RDI);
-        incq(R(RDI));
-        call_c("malloc");
-        int lnull = new_label();
-        testq(R(RAX), R(RAX));
-        jcc(CC_E, lnull);
-        int32_t p = slot_alloc(8, 8);
-        movq(R(RAX), fp(p));
-        movq(R(RAX), R(RDI));
-        movq(fp(s), R(RSI));
-        load_len_to(fp(s + 8), RDX);
-        call_c("memcpy");
-        load_len_to(fp(s + 8), RCX);
-        movb(IMM(0), MI(RAX, RCX, 1, 0));
-        movq(fp(p), R(RAX));
-        label(lnull);
-        return;
-    }
     if (init->kind == EXPR_INTERP_STRING) { gen_interp(init, conc(e->type)); return; }
     if (init->kind == EXPR_ARRAY_LIT) {
         Type *elem = conc(init->array_lit.elem_type);
@@ -4626,41 +4584,6 @@ static void gen_interp(Expr *e, Type *alloc_opt) {
         }
     }
 
-    if (g_overflow_checked && facts_overflow_governs(e, subst_resolve)) {
-        for (int i = 0; i < nseg; i++) {
-            if (segs[i].is_literal || segs[i].conversion == 'T') continue;
-            int prec = interp_seg_trunc_prec(&segs[i]);
-            if (prec < 0) continue;
-            char *rest = str_sprintf("string truncation in %%%%.%ds segment: len=%%lld max=%%lld\n", prec);
-            int m = msg_label(segs[i].expr->loc, rest);
-            free(rest);
-            if (is_str_type(stype[i])) {
-                int l = fail_begin();
-                movq(IMM(prec), R(RCX));
-                fail_end(m);
-                load_len_to(fp(sslot[i] + 8), RDX);
-                cmpq(IMM(prec), R(RDX));
-                jcc(CC_G, l);
-            } else {
-                int lok = new_label();
-                movq(fp(sslot[i]), R(RDI));
-                xorl(R(RSI), R(RSI));
-                movl(IMM(prec + 1), R(RDX));
-                call_c("memchr");
-                testq(R(RAX), R(RAX));
-                jcc(CC_NE, lok);
-                movq(fp(sslot[i]), R(RDI));
-                call_c("strlen");
-                int l = fail_begin();
-                movq(R(RAX), R(RDX));
-                movq(IMM(prec), R(RCX));
-                fail_end(m);
-                jmp(l);
-                label(lok);
-            }
-        }
-    }
-
     /* c"%.Ns{s}" alone is a plain bounded copy (interp_bounded_copy_prec):
      * min(len, N) bytes and a NUL into a fixed slot, by memcpy rather than
      * snprintf. */
@@ -4690,9 +4613,7 @@ static void gen_interp(Expr *e, Type *alloc_opt) {
     }
 
     /* Each string segment's byte count, as the emitted C computes it: a str's
-     * length or a cstr's strlen, capped at any written precision; a cstr with
-     * a precision is scanned for its NUL a byte at a time, up to the
-     * precision. */
+     * length or a cstr's strlen, capped at any written precision. */
     int32_t *snslot = xcalloc((size_t)(nseg ? nseg : 1), sizeof(int32_t));
     for (int i = 0; i < nseg; i++) {
         if (!interp_seg_is_string(&segs[i], stype[i])) continue;
@@ -4701,26 +4622,14 @@ static void gen_interp(Expr *e, Type *alloc_opt) {
         snslot[i] = slot_alloc(8, 8);
         if (is_str_type(stype[i])) {
             load_len_to(fp(sslot[i] + 8), RAX);
-            if (sp.precision >= 0) {
-                movq(IMM(sp.precision), R(RCX));
-                cmpq(R(RCX), R(RAX));
-                cmovq(CC_G, R(RCX), R(RAX));
-            }
-        } else if (sp.precision >= 0) {
-            int ltop = new_label(), ldone = new_label();
-            movq(fp(sslot[i]), R(RCX));
-            xorl(R(RAX), R(RAX));
-            label(ltop);
-            cmpq(IMM(sp.precision), R(RAX));
-            jcc(CC_GE, ldone);
-            cmpb(IMM(0), MI(RCX, RAX, 1, 0));
-            jcc(CC_E, ldone);
-            incq(R(RAX));
-            jmp(ltop);
-            label(ldone);
         } else {
             movq(fp(sslot[i]), R(RDI));
             call_c("strlen");
+        }
+        if (sp.precision >= 0) {
+            movq(IMM(sp.precision), R(RCX));
+            cmpq(R(RCX), R(RAX));
+            cmovq(CC_G, R(RCX), R(RAX));
         }
         movq(R(RAX), fp(snslot[i]));
     }
@@ -5815,49 +5724,29 @@ static void gen_return(Expr *v) {
  * The expression dispatcher
  * ================================================================ */
 
+#define PUT_MSG_SYM "fc_put_msg"
+static bool g_need_put_msg;
+
 static void gen_assert(Expr *e) {
     int lok = new_label();
     cond_jump(e->assert_expr.condition, true, lok);
     char *text = fmt_escape(e->assert_expr.expr_text ? e->assert_expr.expr_text : "",
                             e->assert_expr.expr_text ? e->assert_expr.expr_text_len : 0);
     if (e->assert_expr.message) {
+        /* The shared helper prints the head, a plain string, then the
+         * message's len bytes, as the emitted C does: C's %s would stop at a
+         * NUL byte inside it. */
         gen_expr(e->assert_expr.message);
-        int32_t mp = slot_alloc(8, 8), ml = slot_alloc(8, 8), mi = slot_alloc(8, 8);
-        movq(M(RAX, 0), R(RCX));
-        movq(R(RCX), fp(mp));
-        load_len_to(M(RAX, 8), RCX);
-        movq(R(RCX), fp(ml));
-        char *rest = str_sprintf("assertion failed: %s: ", text);
-        int m = msg_label(e->loc, rest);
-        free(rest);
-        movq(GOTREL(asm_sym("stderr")), R(RDI));
-        movq(M(RDI, 0), R(RDI));
-        leaq(RIPREL(m, 0), R(RSI));
-        xorl(R(RAX), R(RAX));
-        call_c("fprintf");
-        /* The message's len bytes, one at a time, as the emitted C prints
-         * them: C's %s would stop at a NUL byte inside it. */
-        int ltop = new_label(), ldone = new_label();
-        movq(IMM(0), fp(mi));
-        label(ltop);
-        movq(fp(mi), R(RCX));
-        cmpq(fp(ml), R(RCX));
-        jcc(CC_GE, ldone);
-        movq(fp(mp), R(RAX));
-        movzbl(MI(RAX, RCX, 1, 0), R(RDX));
-        movq(GOTREL(asm_sym("stderr")), R(RDI));
-        movq(M(RDI, 0), R(RDI));
-        leaq(RIPREL(cstr_label("%c"), 0), R(RSI));
-        xorl(R(RAX), R(RAX));
-        call_c("fprintf");
-        incq(fp(mi));
-        jmp(ltop);
-        label(ldone);
-        movq(GOTREL(asm_sym("stderr")), R(RDI));
-        movq(M(RDI, 0), R(RDI));
-        leaq(RIPREL(cstr_label("\n"), 0), R(RSI));
-        xorl(R(RAX), R(RAX));
-        call_c("fprintf");
+        load_len_to(M(RAX, 8), RDX);
+        movq(M(RAX, 0), R(RSI));
+        char *head = str_sprintf("%s:%d: assertion failed: %.*s: ",
+            e->loc.filename ? e->loc.filename : "<unknown>", e->loc.line,
+            e->assert_expr.expr_text ? e->assert_expr.expr_text_len : 0,
+            e->assert_expr.expr_text ? e->assert_expr.expr_text : "");
+        leaq(RIPREL(cstr_label(head), 0), R(RDI));
+        free(head);
+        g_need_put_msg = true;
+        call_sym(PUT_MSG_SYM);
         call_abort();
     } else {
         char *rest = str_sprintf("assertion failed: %s\n", text);
@@ -6325,17 +6214,13 @@ static bool frame_escapes(Expr *e) {
         break;
     case EXPR_ARRAY_LIT: case EXPR_INTERP_STRING:
         return true;
-    case EXPR_CAST:
-        if (e->cast.operand->type && is_str_type(e->cast.operand->type) && is_cstr_type(e->cast.target))
-            return true;
-        break;
     case EXPR_ALLOC: {
         if (e->alloc_expr.is_stack) return true;
         if (frame_escapes(e->alloc_expr.size_expr)) return true;
         Expr *init = e->alloc_expr.init_expr;
         if (!init) return false;
         if (init->kind == EXPR_ARRAY_LIT || init->kind == EXPR_INTERP_STRING ||
-            init->kind == EXPR_CAST || init->kind == EXPR_FUNC)
+            init->kind == EXPR_FUNC)
             return init->kind == EXPR_FUNC ? false : expr_any_child(init, fe_pred, NULL);
         return frame_escapes(init);
     }
@@ -6566,7 +6451,7 @@ static int ra_calls(Expr *e) {
         return 2;
     case EXPR_CAST: {
         Type *from = conc(e->cast.operand->type), *to = conc(e->cast.target);
-        return (is_str_type(from) && is_cstr_type(to)) || (is_cstr_type(from) && is_str_type(to));
+        return is_cstr_type(from) && is_str_type(to);
     }
     case EXPR_BINARY:
         return (e->binary.op == TOK_EQEQ || e->binary.op == TOK_BANGEQ) && needs_eq_func(e->binary.left->type);
@@ -7007,6 +6892,44 @@ static void emit_backtrace_helper(void) {
     incq(fp(i));
     jmp(ltop);
     end_function(BACKTRACE_SYM, false);
+}
+
+/* fc_put_msg(head, p, n): a failed assert's head, then its message's n bytes
+ * (NULs included) and a newline to stderr, as the emitted C's helper of that
+ * name. */
+static void emit_put_msg_helper(void) {
+    begin_function();
+    int32_t p = slot_alloc(8, 8), n = slot_alloc(8, 8), i = slot_alloc(8, 8);
+    movq(R(RSI), fp(p));
+    movq(R(RDX), fp(n));
+    movq(R(RDI), R(RDX));
+    movq(GOTREL(asm_sym("stderr")), R(RDI));
+    movq(M(RDI, 0), R(RDI));
+    leaq(RIPREL(cstr_label("%s"), 0), R(RSI));
+    xorl(R(RAX), R(RAX));
+    call_plt("fprintf");
+    movq(IMM(0), fp(i));
+    int ltop = new_label(), ldone = new_label();
+    label(ltop);
+    movq(fp(i), R(RCX));
+    cmpq(fp(n), R(RCX));
+    jcc(CC_GE, ldone);
+    movq(fp(p), R(RAX));
+    movzbl(MI(RAX, RCX, 1, 0), R(RDX));
+    movq(GOTREL(asm_sym("stderr")), R(RDI));
+    movq(M(RDI, 0), R(RDI));
+    leaq(RIPREL(cstr_label("%c"), 0), R(RSI));
+    xorl(R(RAX), R(RAX));
+    call_plt("fprintf");
+    incq(fp(i));
+    jmp(ltop);
+    label(ldone);
+    movq(GOTREL(asm_sym("stderr")), R(RDI));
+    movq(M(RDI, 0), R(RDI));
+    leaq(RIPREL(cstr_label("\n"), 0), R(RSI));
+    xorl(R(RAX), R(RAX));
+    call_plt("fprintf");
+    end_function(PUT_MSG_SYM, false);
 }
 
 static bool body_escapes(Expr **body, int n) {
@@ -9111,6 +9034,7 @@ static void emit_program(Program *prog, Obj *obj, MonoTable *mono,
         while (done_eq < g_eq_n) emit_eq_helper(&g_eqs[done_eq++]);
     }
 
+    if (g_need_put_msg) emit_put_msg_helper();
     if (g_backtraces) emit_backtrace_helper();
     if (g_debug) dbg_gdb_script("fc_printers", GDB_PRINTERS);
 
@@ -9139,6 +9063,7 @@ done:
     g_errnames_label = 0;
     free(g_spills); g_spills = NULL; g_spill_cap = 0;
     free(g_eqs); g_eqs = NULL; g_eq_n = g_eq_cap = 0;
+    g_need_put_msg = false;
     free(g_tramps); g_tramps = NULL; g_tramp_n = g_tramp_cap = 0;
     free(g_cwraps); g_cwraps = NULL; g_cwrap_n = g_cwrap_cap = 0;
     free(g_runtime_globals); g_runtime_globals = NULL; g_rg_n = g_rg_cap = 0;

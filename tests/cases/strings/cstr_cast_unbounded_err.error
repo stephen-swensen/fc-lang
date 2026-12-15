@@ -1,1 +1,1 @@
-unbounded (cstr) cast
+a (cstr) cast cannot copy a str, which needs storage; build the copy with c"%.Ns{s}" (a stack buffer of at most N bytes), alloca(c"%s{s}") (the dynamic stack) or alloc(c"%s{s}")! (the heap)

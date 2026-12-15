@@ -86,7 +86,7 @@ module text =
         if s.len > max_parse_len then err(i32, parse.too_long)
         else if strict_reject(s) then err(i32, parse.invalid)
         else
-            let cs = alloca((cstr) s)
+            let cs = alloca(c"%s{s}")
             let mut endptr = default(cstr)
             let ep = er.loc()
             *ep = 0
@@ -105,7 +105,7 @@ module text =
         if s.len > max_parse_len then err(i64, parse.too_long)
         else if strict_reject(s) then err(i64, parse.invalid)
         else
-            let cs = alloca((cstr) s)
+            let cs = alloca(c"%s{s}")
             let mut endptr = default(cstr)
             let ep = er.loc()
             *ep = 0
@@ -126,7 +126,7 @@ module text =
         if s.len > max_parse_len then err(f32, parse.too_long)
         else if strict_reject(s) then err(f32, parse.invalid)
         else
-            let cs = alloca((cstr) s)
+            let cs = alloca(c"%s{s}")
             let mut endptr = default(cstr)
             let ep = er.loc()
             *ep = 0
@@ -148,7 +148,7 @@ module text =
         if s.len > max_parse_len then err(f64, parse.too_long)
         else if strict_reject(s) then err(f64, parse.invalid)
         else
-            let cs = alloca((cstr) s)
+            let cs = alloca(c"%s{s}")
             let mut endptr = default(cstr)
             let ep = er.loc()
             *ep = 0
