@@ -1,0 +1,37 @@
+// alloc_copy copies what an existing slice, string or closure refers to and
+// keeps the type: a read-only string's copy is writable, and the operand may
+// be any expression of slice type, a subslice included.
+struct bag =
+    items: i32[]
+
+let tail_of = (xs: i32[]) -> xs[1..]
+
+let main = (args: str[]) ->
+    let name = "hello"
+    let a = alloc_copy(name)!
+    a[0] = 72u8
+    assert(a[0] == 72u8 && name[0] == 104u8 && a.len == 5)
+
+    let xs = i32[] { 1, 2, 3, 4 }
+    let mid = alloc_copy(xs[1..3])!
+    let tail = alloc_copy(xs[2..])!
+    assert(mid.len == 2 && mid[0] == 2 && tail.len == 2 && tail[1] == 4)
+
+    let b = bag { items = xs }
+    let field = alloc_copy(b.items)!
+    let called = alloc_copy(tail_of(xs))!
+    let lit = alloc_copy("lit")!
+    let n = 42
+    let bounded = alloc_copy("n=%d{n}")!
+    assert(field.len == 4 && called[2] == 4 && lit.len == 3 && bounded.len == 4)
+
+    let k = 10
+    let add = (x: i32) ->
+        let y = x * 2
+        y + k
+    let heap_add = alloc_copy(add)!
+    assert(heap_add(1) == 12 && add(1) == 12)
+
+    free(a); free(mid); free(tail); free(field); free(called); free(lit)
+    free(bounded); free(heap_add)
+    0

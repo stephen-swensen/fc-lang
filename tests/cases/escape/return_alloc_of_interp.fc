@@ -1,7 +1,7 @@
-// alloc(interp_string) promotes stack to heap — safe to return
+// alloc_copy of a stack interpolation promotes it to the heap — safe to return
 let make_str = (n: i32) ->
     let s = "%d{n}"
-    alloc(s)!
+    alloc_copy(s)!
 
 let main = (args: str[]) ->
     let s = make_str(7)

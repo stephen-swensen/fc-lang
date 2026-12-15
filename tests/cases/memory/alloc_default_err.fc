@@ -1,0 +1,7 @@
+// default(T) is a value, and alloc(T) already gives zeroed storage.
+struct pt =
+    x: i32
+
+let main = (args: str[]) ->
+    let h = alloc(default(pt))!
+    0

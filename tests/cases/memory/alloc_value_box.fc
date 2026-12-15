@@ -1,7 +1,8 @@
-// alloc(e) copies a value onto the heap, decided by the value's type, not by
-// how the operand is written: a variable, a call, a dereference, a tuple, a
-// float, a bool, an enum, an option, a union variable and a struct that holds
-// a heap slice are each boxed as a T*?.
+// alloc_box(v) copies any value into a new heap object, a T*?, however the
+// operand is written and whatever its type: a variable, a call, a
+// dereference, a tuple, a float, a bool, an enum, an option, a union
+// variable, a struct that holds a heap slice, an integer, a pointer, a slice
+// (its header, not its elements) and a function value are each boxed.
 struct pt =
     x: i32
     y: i32
@@ -21,20 +22,20 @@ let make = (n: i32) -> pt { x = n, y = n * 2 }
 
 let main = (args: str[]) ->
     let s = pt { x = 1, y = 2 }
-    let a = alloc(s)!
-    let b = alloc(make(5))!
+    let a = alloc_box(s)!
+    let b = alloc_box(make(5))!
     let pp = &s
-    let c = alloc(*pp)!
+    let c = alloc_box(*pp)!
     let t = { 3, 4 }
-    let d = alloc(t)!
-    let f = alloc(2.5)!
-    let g = alloc(true)!
-    let h = alloc(dir.south)!
-    let o = alloc(some(7))!
+    let d = alloc_box(t)!
+    let f = alloc_box(2.5)!
+    let g = alloc_box(true)!
+    let h = alloc_box(dir.south)!
+    let o = alloc_box(some(7))!
     let u = shape.square(9)
-    let k = alloc(u)!
+    let k = alloc_box(u)!
     let hd = holder { data = alloc(i32[] { 1, 2, 3 })! }
-    let m = alloc(hd)!
+    let m = alloc_box(hd)!
     a.x = 10
     assert(a.x == 10 && a.y == 2 && s.x == 1)
     assert(b.y == 10 && c.x == 1)
@@ -49,4 +50,15 @@ let main = (args: str[]) ->
     assert(m.data[2] == 3)
     free(a); free(b); free(c); free(d); free(f); free(g); free(h); free(o); free(k)
     free(hd.data); free(m)
+
+    // What boxing gained: an integer, a pointer, a slice header, a function
+    let n = alloc_box(41)!
+    *n = *n + 1
+    let heap_pt = alloc(pt { x = 7, y = 8 })!
+    let slot = alloc_box(heap_pt)!
+    let words = "abc"
+    let header = alloc_box(words)!
+    let fn_box = alloc_box(make)!
+    assert(*n == 42 && (*slot).x == 7 && (*header).len == 3 && (*fn_box)(2).y == 4)
+    free(n); free(slot); free(heap_pt); free(header); free(fn_box)
     0

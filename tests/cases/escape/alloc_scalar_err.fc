@@ -1,3 +1,5 @@
+// alloc(42) reads like C's malloc(42), so a scalar literal is not one of
+// alloc's operands; the message points at the buffer forms.
 let main = (args: str[]) ->
     alloc(42)
     0

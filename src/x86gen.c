@@ -4407,7 +4407,29 @@ static void gen_alloc(Expr *e) {
         call_c("calloc");
         return;
     }
-    if (init->kind == EXPR_STRING_LIT) {
+    /* alloc_box(v), and alloc of a struct, tuple or union literal: the
+     * value stored into a new heap object. */
+    if (e->alloc_expr.box) {
+        Type *it = conc(init->type);
+        int64_t sz = ty_size(it);
+        movq(IMM((sz > 0 ? sz : 1)), R(RDI));
+        call_c("malloc");
+        int32_t p = slot_alloc(8, 8);
+        movq(R(RAX), fp(p));
+        int lnull = new_label();
+        testq(R(RAX), R(RAX));
+        jcc(CC_E, lnull);
+        gen_expr(init);
+        movq(fp(p), R(RDX));
+        store_val(it, RDX, 0);
+        label(lnull);
+        movq(fp(p), R(RAX));
+        return;
+    }
+    /* The literal builders are alloc's; alloc_copy of a literal copies it
+     * as it copies any value. */
+    bool build = e->alloc_expr.op == ALLOC_BUILD;
+    if (build && init->kind == EXPR_STRING_LIT) {
         int n;
         unsigned char *b = decode_lit(init->string_lit.value, init->string_lit.length, &n);
         int sl = str_label(b, n);
@@ -4427,7 +4449,7 @@ static void gen_alloc(Expr *e) {
         some_slice_or_none(conc(e->type), ls);
         return;
     }
-    if (init->kind == EXPR_CSTRING_LIT) {
+    if (build && init->kind == EXPR_CSTRING_LIT) {
         int n;
         unsigned char *b = decode_lit(init->cstring_lit.value, init->cstring_lit.length, &n);
         int sl = str_label(b, n);
@@ -4444,7 +4466,7 @@ static void gen_alloc(Expr *e) {
         label(lnull);
         return;
     }
-    if (init->kind == EXPR_CAST && is_cstr_type(conc(init->type))) {
+    if (build && init->kind == EXPR_CAST && is_cstr_type(conc(init->type))) {
         gen_expr(init->cast.operand);
         int32_t s = slot_alloc(16, 8);
         copy_mem(RBP, s, RAX, 0, 16);
@@ -4466,8 +4488,8 @@ static void gen_alloc(Expr *e) {
         label(lnull);
         return;
     }
-    if (init->kind == EXPR_INTERP_STRING) { gen_interp(init, conc(e->type)); return; }
-    if (init->kind == EXPR_ARRAY_LIT) {
+    if (build && init->kind == EXPR_INTERP_STRING) { gen_interp(init, conc(e->type)); return; }
+    if (build && init->kind == EXPR_ARRAY_LIT) {
         Type *elem = conc(init->array_lit.elem_type);
         int64_t es = ty_size(elem);
         int64_t N = init->array_lit.size_expr->int_lit.value;
@@ -4538,22 +4560,6 @@ static void gen_alloc(Expr *e) {
         return;
     }
     Type *it = conc(init->type);
-    if (e->alloc_expr.box) {
-        int64_t sz = ty_size(it);
-        movq(IMM((sz > 0 ? sz : 1)), R(RDI));
-        call_c("malloc");
-        int32_t p = slot_alloc(8, 8);
-        movq(R(RAX), fp(p));
-        int lnull = new_label();
-        testq(R(RAX), R(RAX));
-        jcc(CC_E, lnull);
-        gen_expr(init);
-        movq(fp(p), R(RDX));
-        store_val(it, RDX, 0);
-        label(lnull);
-        movq(fp(p), R(RAX));
-        return;
-    }
     if (it->kind == TYPE_SLICE) {
         int64_t es = ty_size(it->slice.elem);
         gen_expr(init);
@@ -6206,8 +6212,9 @@ static bool frame_escapes(Expr *e) {
         if (frame_escapes(e->alloc_expr.size_expr)) return true;
         Expr *init = e->alloc_expr.init_expr;
         if (!init) return false;
-        if (init->kind == EXPR_ARRAY_LIT || init->kind == EXPR_INTERP_STRING ||
-            init->kind == EXPR_CAST || init->kind == EXPR_FUNC)
+        if (e->alloc_expr.op == ALLOC_BUILD &&
+            (init->kind == EXPR_ARRAY_LIT || init->kind == EXPR_INTERP_STRING ||
+             init->kind == EXPR_CAST || init->kind == EXPR_FUNC))
             return init->kind == EXPR_FUNC ? false : expr_any_child(init, fe_pred, NULL);
         return frame_escapes(init);
     }

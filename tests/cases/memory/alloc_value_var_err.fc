@@ -1,0 +1,9 @@
+// alloc builds a type or a literal; a name holding a value is copied with
+// alloc_box, which the message names.
+struct pt =
+    x: i32
+
+let main = (args: str[]) ->
+    let p = pt { x = 1 }
+    let h = alloc(p)!
+    0

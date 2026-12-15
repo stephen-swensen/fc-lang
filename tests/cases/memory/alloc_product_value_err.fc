@@ -1,0 +1,8 @@
+// `x * y` with no type form after it is a product, not the pointer type `x*`,
+// and a product is a value, which alloc does not take; alloc_box(x * y) boxes
+// it.
+let main = (args: str[]) ->
+    let x = 2.5
+    let y = 4.0
+    let e = alloc(x * y)!
+    0

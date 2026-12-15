@@ -1,1 +1,1 @@
-alloc of an integer value would box one i32, not allocate that many bytes
+alloc's operand is a type or a literal, and this is a value of type i32; to copy it to the heap write alloc_box(...); for a buffer of n elements write alloc(T, n) or alloc(T[] { len = n })

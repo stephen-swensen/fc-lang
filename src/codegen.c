@@ -632,11 +632,13 @@ static void collect_hoisted_bindings(Expr *e) {
     case EXPR_ALLOC:
         /* alloc(T[] {...}) and alloc("...%d") build their init straight into the
          * heap buffer, so the init node itself gets no stack slot; its children
-         * may still need theirs. */
+         * may still need theirs. alloc_copy and alloc_box copy a value, which
+         * is made where it would be made anywhere else. */
         collect_hoisted_bindings(e->alloc_expr.size_expr);
         if (e->alloc_expr.init_expr) {
             Expr *init = e->alloc_expr.init_expr;
-            if (init->kind == EXPR_ARRAY_LIT || init->kind == EXPR_INTERP_STRING)
+            if (e->alloc_expr.op == ALLOC_BUILD &&
+                (init->kind == EXPR_ARRAY_LIT || init->kind == EXPR_INTERP_STRING))
                 expr_for_each_child(init, collect_hoisted_child, NULL);
             else
                 collect_hoisted_bindings(init);
@@ -3325,7 +3327,26 @@ static void emit_alloc(Expr *e, FILE *out) {
         fprintf(out, "*)calloc(1, sizeof(");
         emit_type(e->alloc_expr.alloc_type, out);
         fprintf(out, "))");
-    } else if (e->alloc_expr.init_expr->kind == EXPR_STRING_LIT) {
+    } else if (e->alloc_expr.box) {
+        /* alloc_box(v), and alloc of a struct, tuple or union literal, yield
+         * T*? (malloc, then the value stored through the pointer, null
+         * sentinel). The value is evaluated only when the allocation
+         * succeeds, which lets a literal build in place. Braces around the
+         * if body so multi-line literals don't trigger clang's
+         * -Wmisleading-indentation. */
+        int tid = g_temp_counter++;
+        Type *val_type = e->type->option.inner->pointer.pointee;
+        fprintf(out, "({ ");
+        emit_type(val_type, out);
+        fprintf(out, "* _ap%d = (", tid);
+        emit_type(val_type, out);
+        fprintf(out, "*)malloc(sizeof(");
+        emit_type(val_type, out);
+        fprintf(out, ")); if (_ap%d) { *_ap%d = ", tid, tid);
+        emit_expr(e->alloc_expr.init_expr, out);
+        fprintf(out, "; } _ap%d; })", tid);
+    } else if (e->alloc_expr.op == ALLOC_BUILD &&
+               e->alloc_expr.init_expr->kind == EXPR_STRING_LIT) {
         /* alloc("literal") yields str? (direct to heap) */
         int tid = g_temp_counter++;
         Expr *ie = e->alloc_expr.init_expr;
@@ -3340,7 +3361,8 @@ static void emit_alloc(Expr *e, FILE *out) {
             tid, actual_len);
         emit_type(e->type, out);
         fprintf(out, "){ .has_value = false }; })");
-    } else if (e->alloc_expr.init_expr->kind == EXPR_CSTRING_LIT) {
+    } else if (e->alloc_expr.op == ALLOC_BUILD &&
+               e->alloc_expr.init_expr->kind == EXPR_CSTRING_LIT) {
         /* alloc(c"literal") yields cstr? (direct to heap, null sentinel) */
         int tid = g_temp_counter++;
         Expr *ie = e->alloc_expr.init_expr;
@@ -3349,7 +3371,8 @@ static void emit_alloc(Expr *e, FILE *out) {
         fprintf(out, "if (_ap%d) memcpy(_ap%d, (uint8_t*)\"", tid, tid);
         emit_str_lit_body(ie->cstring_lit.value, ie->cstring_lit.length, out);
         fprintf(out, "\", %d + 1); _ap%d; })", actual_len, tid);
-    } else if (e->alloc_expr.init_expr->kind == EXPR_CAST &&
+    } else if (e->alloc_expr.op == ALLOC_BUILD &&
+               e->alloc_expr.init_expr->kind == EXPR_CAST &&
                is_cstr_type(e->alloc_expr.init_expr->type)) {
         /* alloc((cstr) str) yields cstr?: a heap copy of str + NUL (null
          * sentinel on malloc failure). The cast's own (alloca) codegen is
@@ -3362,10 +3385,12 @@ static void emit_alloc(Expr *e, FILE *out) {
         fprintf(out, "if (_ap%d) { memcpy(_ap%d, _sc%d.ptr, fc_to_size(_sc%d.len)); "
                      "_ap%d[_sc%d.len] = '\\0'; } _ap%d; })",
                 tid, tid, tid, tid, tid, tid, tid);
-    } else if (e->alloc_expr.init_expr->kind == EXPR_INTERP_STRING) {
+    } else if (e->alloc_expr.op == ALLOC_BUILD &&
+               e->alloc_expr.init_expr->kind == EXPR_INTERP_STRING) {
         /* alloc("interp %d{x}") or alloc(c"interp %d{x}") yields str?/cstr? */
         emit_interp_string(e->alloc_expr.init_expr, out, e->type);
-    } else if (e->alloc_expr.init_expr->kind == EXPR_ARRAY_LIT) {
+    } else if (e->alloc_expr.op == ALLOC_BUILD &&
+               e->alloc_expr.init_expr->kind == EXPR_ARRAY_LIT) {
         /* alloc(T[] { elems }) yields T[]? (direct to heap) */
         int tid = g_temp_counter++;
         Expr *ie = e->alloc_expr.init_expr;
@@ -3445,24 +3470,6 @@ static void emit_alloc(Expr *e, FILE *out) {
         }
         emit_type(e->type, out);
         fprintf(out, "){ .has_value = false }; })");
-    } else if (e->alloc_expr.box) {
-        /* alloc(value) of any value but a slice, string or closure yields
-         * T*? (malloc, then the value stored through the pointer, null
-         * sentinel). The value is evaluated only when the allocation
-         * succeeds, which lets a literal build in place. Braces around the
-         * if body so multi-line literals don't trigger clang's
-         * -Wmisleading-indentation. */
-        int tid = g_temp_counter++;
-        Type *val_type = e->type->option.inner->pointer.pointee;
-        fprintf(out, "({ ");
-        emit_type(val_type, out);
-        fprintf(out, "* _ap%d = (", tid);
-        emit_type(val_type, out);
-        fprintf(out, "*)malloc(sizeof(");
-        emit_type(val_type, out);
-        fprintf(out, ")); if (_ap%d) { *_ap%d = ", tid, tid);
-        emit_expr(e->alloc_expr.init_expr, out);
-        fprintf(out, "; } _ap%d; })", tid);
     } else if (e->alloc_expr.init_expr->type &&
                e->alloc_expr.init_expr->type->kind == TYPE_SLICE) {
         /* alloc(slice_expr) yields T[]? (deep-copy slice data to heap) */

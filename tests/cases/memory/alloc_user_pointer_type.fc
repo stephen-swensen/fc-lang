@@ -1,6 +1,6 @@
 // alloc(T) takes a pointer to a user type as it takes one to a built-in type:
-// `node*`, `node*?`, `m.leaf*` and `node**` are types, while `x * y` with no
-// type form after it is still a product.
+// `node*`, `node*?`, `m.leaf*` and `node**` are types. (`x * y` with no type
+// form after it is a product: alloc_product_value_err.)
 struct node =
     v: i32
 
@@ -13,11 +13,7 @@ let main = (args: str[]) ->
     let b = alloc(node*?)!
     let c = alloc(m.leaf*)!
     let d = alloc(node**)!
-    let x = 2.5
-    let y = 4.0
-    let e = alloc(x * y)!
-    let f = alloc(x * (y))!
     let g = alloc(node*, 2)!
-    assert(*a == default(node*) && *e == 10.0 && *f == 10.0)
-    free(a); free(b); free(c); free(d); free(e); free(f); free(g)
+    assert(*a == default(node*))
+    free(a); free(b); free(c); free(d); free(g)
     0

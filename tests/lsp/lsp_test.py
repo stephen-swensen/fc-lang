@@ -1125,7 +1125,9 @@ BUILTIN_LINES = [
     "    let b = atomic_fetch_sub(&counter, 1)",        # 22
     "    let c = atomic_exchange(&counter, 0)",         # 23
     "    let e = atomic_compare_exchange(&counter, 0, 1)", # 24
-    "    return x + a + b + c + e",                     # 25
+    "    let bx = alloc_box(cur)",                      # 25
+    "    let cp = alloc_copy(\"abc\")",                 # 26
+    "    return x + a + b + c + e",                     # 27
 ]
 BUILTINS = "\n".join(BUILTIN_LINES) + "\n"
 biuri = "file://" + os.path.join(bid, "doc.fc")
@@ -1151,6 +1153,8 @@ probes = [
     (37, 22, "atomic_fetch_sub",     "subtracts `v` from `*p`"),
     (38, 23, "atomic_exchange",      "snapshot-and-reset"),
     (39, 24, "atomic_compare_exchange", "exchange happened exactly when"),
+    (40, 25, "alloc_box",            "Copies **any value**"),
+    (41, 26, "alloc_copy",           "**slice, string or closure**"),
 ]
 bm = [
     req(1, "initialize", {"capabilities": {}}),

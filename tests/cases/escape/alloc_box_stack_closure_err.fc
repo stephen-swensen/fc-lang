@@ -1,0 +1,9 @@
+// alloc_box copies a function value, so a box of a capturing closure would
+// leave its context in the frame; alloc_copy copies the context.
+let keep = () ->
+    let k = 1
+    alloc_box((x: i32) -> x + k)!
+
+let main = (args: str[]) ->
+    let h = keep()
+    0

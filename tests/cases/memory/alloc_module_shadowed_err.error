@@ -1,1 +1,0 @@
-alloc(m.s) is ambiguous: 'm' names both a value and the module holding type 'm.s' here; rename the value

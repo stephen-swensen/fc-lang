@@ -6,10 +6,10 @@ struct pt =
 
 let const origin = pt { x = 1, y = 2 }
 
-let copy_of = (p: const pt*) -> alloc(*p)!
+let copy_of = (p: const pt*) -> alloc_box(*p)!
 
 let main = (args: str[]) ->
-    let a = alloc(origin)!
+    let a = alloc_box(origin)!
     a.x = 9
     let b = copy_of(&origin)
     b.y = 8

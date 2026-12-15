@@ -1,1 +1,1 @@
-alloc of a pointer value is not a form: copy what it points at with alloc(*p)
+alloc_copy copies what a slice, string or closure refers to, and this is a value of type i32*; to copy what it points at into a new heap object, write alloc_box(*p)

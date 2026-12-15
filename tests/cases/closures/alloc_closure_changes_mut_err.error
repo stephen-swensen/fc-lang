@@ -1,1 +1,1 @@
-cannot heap-allocate a closure that changes 'n', a 'let mut' of the enclosing function: the closure sees the variable itself, which lives in that function's frame; to keep state the closure changes, put it on the heap (let n = alloc(i32)!) and change it through the pointer
+cannot heap-allocate a closure that changes 'n', a 'let mut' of the enclosing function: the closure sees the variable itself, which lives in that function's frame; to keep state the closure changes, put it on the heap (let n = alloc_box(n)!) and change it through the pointer

@@ -1,4 +1,5 @@
+// A cstr has no length, so there is nothing for alloc_copy to copy by.
 let main = (args: str[]) ->
     let s = c"hello"
-    alloc(s)
+    alloc_copy(s)
     0

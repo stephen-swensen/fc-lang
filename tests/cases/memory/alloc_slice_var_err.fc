@@ -1,0 +1,5 @@
+// A string held in a name is copied with alloc_copy, which the message names.
+let main = (args: str[]) ->
+    let s = "abc"
+    let h = alloc(s)!
+    0

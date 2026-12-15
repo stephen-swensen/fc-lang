@@ -6,7 +6,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 - **Offside rule** — indentation defines blocks; spaces only, tabs are an error. Brackets suppress layout; `;` sequences expressions inline
 - **Comments** — `//` line, `/* */` block (nestable)
-- **String interpolation** — `"sum=%d{x + y}"` with `%d`/`%x`/`%f`/`%s` over arbitrary expressions; stack-allocated by default, `alloc(s)!` promotes to the heap. Only `%spec{` begins a segment, and text of its shape whose spec FC lacks (`%ld{n}`, `%b{n}`) is an error; every other `%` is literal text, and `\%` writes a `%` that would begin one
+- **String interpolation** — `"sum=%d{x + y}"` with `%d`/`%x`/`%f`/`%s` over arbitrary expressions; stack-allocated by default, `alloc("...")!` builds one on the heap and `alloc_copy(s)!` copies one there. Only `%spec{` begins a segment, and text of its shape whose spec FC lacks (`%ld{n}`, `%b{n}`) is an error; every other `%` is literal text, and `\%` writes a `%` that would begin one
 - **Naming** — lowercase `snake_case` throughout; no sigils on ordinary names
 
 ## Types
@@ -23,7 +23,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 - **Pointers** — `T*`, `const T*`, address-of, pointer arithmetic, `any*` (opaque `void*`)
 - **Function types** — `(i32) -> i32`; functions and closures are first-class values
 - **Type-associated modules** — a module may share a type's name and act as its namespace of operations, declared beside the type or imported, at any level; a name in both halves (a member named like a variant) is an error where the pair forms
-- **Types and values with one name** — a value may be named after its type (`(sector: sector*)`); a type position reads the type, a value position the value, and the two positions that take either (`.` and `alloc`'s operand) report a clash instead of guessing
+- **Types and values with one name** — a value may be named after its type (`(sector: sector*)`); a type position (a name in `alloc`'s operand among them) reads the type, a value position the value, and the one position that takes either (the object of `.`) reports a clash instead of guessing
 - **Static type properties** — `i32.min`, `u8.bits`, `f64.epsilon`/`nan`/`inf`, `size_of`, `align_of`, `bit_cast`, `default`
 
 ## Bindings & inference
@@ -47,7 +47,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 - **Return types are always inferred** — `->` introduces the body, never a return type
 - **No overloading** — a name resolves to exactly one function
-- **Closures see the variables around them** — a `let` or `let const` is read-only inside as outside (copied into the context), a `let mut` is shared by reference; `alloc` promotes a capturing closure to the heap so it can outlive its creator
+- **Closures see the variables around them** — a `let` or `let const` is read-only inside as outside (copied into the context), a `let mut` is shared by reference; `alloc` builds a capturing closure on the heap, and `alloc_copy` copies one there, so it can outlive its creator
 
 ## Generics
 
@@ -59,7 +59,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 ## Memory & runtime safety
 
-- **Manual memory** — `alloc(T)` makes zeroed storage and `alloc(e)` a heap copy of any value, decided by its type (a slice or string copies its elements, any other value is boxed as `T*?`); `alloc` returns an option, `free` releases; no GC, no borrow checker, no hidden allocation
+- **Manual memory** — three heap operators, each named for what it does: `alloc` builds a type (zeroed) or a literal in place, `alloc_copy` copies what a slice, string or closure refers to, and `alloc_box` copies any value into a new `T*?`; each returns an option, `free` releases; no GC, no borrow checker, no hidden allocation
 - **Explicit stack allocation** — `alloca` and bounded forms like `c"%.Ns{s}"` make stack cost visible at the call site
 - **Escape analysis** — returning a stack pointer, freeing non-heap memory, storing a stack pointer into the heap, or keeping a loop body's stack storage (a closure context, slice literal, interpolated string, address of a body variable) past its iteration are compile errors
 - **Defined behavior by default** — bounds-checked slice access, divide-by-zero checks, float→int saturation, wrapping signed overflow, masked shift amounts, deterministic left-to-right evaluation

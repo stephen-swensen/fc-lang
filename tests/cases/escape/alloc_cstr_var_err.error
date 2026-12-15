@@ -1,1 +1,1 @@
-alloc of a pointer value is not a form: copy what it points at with alloc(*p), or a C string with alloc((cstr) (str) s)
+a cstr has no length to copy by; build a heap copy with alloc((cstr) (str) s)

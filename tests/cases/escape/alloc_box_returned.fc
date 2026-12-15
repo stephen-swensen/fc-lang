@@ -6,7 +6,7 @@ struct pt =
 
 let make = (n: i32) ->
     let s = pt { x = n, y = n + 1 }
-    alloc(s)!
+    alloc_box(s)!
 
 let main = (args: str[]) ->
     let p = make(4)

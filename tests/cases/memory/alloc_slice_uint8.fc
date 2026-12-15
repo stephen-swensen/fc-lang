@@ -4,7 +4,7 @@ let main = (args: str[]) ->
     buf.ptr[1] = 66u8
     buf.ptr[2] = 67u8
 
-    let copy = alloc(buf)!
+    let copy = alloc_copy(buf)!
     buf.ptr[0] = 0u8
 
     let result = (i32) copy[0] + (i32) copy[1] + (i32) copy[2]

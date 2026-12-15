@@ -1,0 +1,9 @@
+// A value of a type variable's type is not known to be a slice, string or
+// closure, so alloc_copy of one is an error even when an instance would be a
+// slice. alloc_box(x) boxes any value.
+let copied = (x: 'a) -> alloc_copy(x)!
+
+let main = (args: str[]) ->
+    let p = copied(i32[] { 1, 2 })
+    free(p)
+    0

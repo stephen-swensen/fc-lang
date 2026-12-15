@@ -1,0 +1,24 @@
+// alloc builds a composite literal in new heap storage: a tuple literal, a
+// union variant with or without a payload, and an option constructor give a
+// T*?, as a struct literal does.
+union shape =
+    | circle(f64)
+    | empty
+
+let main = (args: str[]) ->
+    let t = alloc({ 3, 4 })!
+    let c = alloc(shape.circle(1.5))!
+    let e = alloc(shape.empty)!
+    let o = alloc(some(7))!
+    assert((*t)[0] == 3 && (*t)[1] == 4)
+    match *c with
+    | circle(r) -> assert(r == 1.5)
+    | empty -> assert(false)
+    match *e with
+    | circle(r) -> assert(false)
+    | empty -> assert(true)
+    match *o with
+    | some(v) -> assert(v == 7)
+    | none -> assert(false)
+    free(t); free(c); free(e); free(o)
+    0

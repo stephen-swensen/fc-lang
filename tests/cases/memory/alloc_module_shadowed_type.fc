@@ -1,0 +1,12 @@
+// A local binding that shares a module's name does not hide the module in
+// alloc's operand, which is a type position: alloc(m.s) is the module's type.
+module m =
+    struct s =
+        x: i32
+
+let main = (args: str[]) ->
+    let m = 5
+    let a = alloc(m.s)!
+    defer free(a)
+    assert(a.x == 0 && m == 5)
+    0

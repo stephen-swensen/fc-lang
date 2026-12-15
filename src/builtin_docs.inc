@@ -16,9 +16,32 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "- `alloc(T)` → `T*?` — one zeroed `T`\n"
       "- `alloc(T[] { len = n })` → `T[]?` — a slice of `n` zeroed elements\n"
       "- `alloc(T, n)` → `T*?` — a raw buffer of `n` elements\n"
-      "- `alloc(expr)` → `T?` — a heap copy of a struct/union/string value\n\n"
+      "- `alloc(literal)` — a struct, tuple, union, slice or string literal, or a "
+      "capturing lambda, built in place on the heap\n\n"
+      "A value that already exists is copied with `alloc_copy` (a slice, string or "
+      "closure) or `alloc_box` (any value). "
       "Unwrap with `!` once checked, and release with `free` (commonly `defer free(p)`). "
       "Lowers to C `calloc`/`malloc`." },
+
+    { "alloc_copy", "alloc_copy(s: T[]) -> T[]?",
+      "Copies what an existing **slice, string or closure** refers to into new heap "
+      "memory, keeping its type: `T[]?`, `str?`, or `F?` for a capturing closure. "
+      "Returns `none` when the allocation fails.\n\n"
+      "The copy is one level deep — the elements are copied, and an element that is "
+      "itself a reference still refers where it did — and its slots are writable even "
+      "when the source is read-only. The operand may be a subslice (`alloc_copy(s[a..b])`); "
+      "a closure must be a capturing lambda literal or an immutable `let` bound directly "
+      "to one.\n\n"
+      "Release with `free`. To copy any other value, use `alloc_box`." },
+
+    { "alloc_box", "alloc_box(v: T) -> T*?",
+      "Copies **any value** into a new heap object and returns a pointer to it, `none` "
+      "when the allocation fails.\n\n"
+      "The value keeps its type, and a box never looks through a reference: `alloc_box(s)` "
+      "of a slice holds the slice's pointer and length, not its elements (that is "
+      "`alloc_copy`), and `alloc_box(*p)` copies what `p` points at. Works the same for "
+      "every type, so generic code can box a `'a`.\n\n"
+      "Release with `free`." },
 
     { "alloca", "alloca(T) -> T*",
       "Allocates `T` on the **dynamic stack** (`__builtin_alloca`), zero-initialized. "

@@ -1,1 +1,1 @@
-alloc of an option of a pointer is not a form: unwrap it, and copy what it points at with alloc(*p)
+cannot store stack-allocated const pt*? in heap memory

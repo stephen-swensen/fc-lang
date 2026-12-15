@@ -1,7 +1,7 @@
-// alloc(stack_slice) deep-copies to heap — safe to return
+// alloc_copy(stack_slice) copies the elements to the heap — safe to return
 let make_slice = () ->
     let arr = i32[] { 10, 20, 30 }
-    alloc(arr)!
+    alloc_copy(arr)!
 
 let main = (args: str[]) ->
     let s = make_slice()

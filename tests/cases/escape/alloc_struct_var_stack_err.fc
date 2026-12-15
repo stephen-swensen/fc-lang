@@ -6,6 +6,6 @@ struct holder =
 let main = (args: str[]) ->
     let mut local = 5
     let hd = holder { p = &local }
-    let h = alloc(hd)!
+    let h = alloc_box(hd)!
     free(h)
     0

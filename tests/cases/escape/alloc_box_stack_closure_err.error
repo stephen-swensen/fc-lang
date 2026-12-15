@@ -1,0 +1,1 @@
+cannot store a closure whose context is on the stack in heap memory: alloc_box copies the function value, not its context, and alloc_copy copies the context

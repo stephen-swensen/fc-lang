@@ -6,6 +6,201 @@ later batch starts with a line giving its move date.
 
 ---
 
+Moved from TODO.md on 2026-12-14.
+
+## `alloc`: build on the heap, or copy to it — BUILT 2026-12-14
+
+Status: agreed and built 2026-12-14. Three operations replace the seven cases `alloc(e)`
+had had since fc7b9f11: `alloc` builds, `alloc_copy` and `alloc_box` copy. Follow-ups
+(`text.copy` and `slice.copy`, the `%s` NUL bug) stay in TODO.md.
+
+**As built.** The plan below held, with these details settled in the build:
+
+- `alloc_copy` takes any expression of its types, so a capturing lambda literal is
+  accepted as well as a `let` bound to one (it copies the context `alloc` would build).
+- A name in `alloc`'s operand, bare or module-qualified, is read as a type even beside a
+  value of that name, so `alloc(pt)` with a local `pt` and `alloc(m.t)` with a local `m`
+  give zeroed storage (they were errors); tests `memory/alloc_name_reads_type` and
+  `alloc_module_shadowed_type`.
+- `alloc`'s value error names the operator that copies the value (`alloc_copy` for a
+  slice, string or function value, `alloc_box` otherwise); `alloc(default(T))` says
+  `alloc(T)` is already zeroed; a `cstr` value points at `alloc((cstr) (str) s)`.
+- `alloc_box` of a stack slice or a stack closure explains that the box holds the fat
+  pointer and that `alloc_copy` copies what it refers to.
+- The `let mut` heap-closure hint became `let n = alloc_box(n)!`, which spells any type.
+- Emitted C and native objects for the 13 demos, wolf-fc and doom-fc are byte-identical
+  before and after.
+
+**The problem.** `alloc` takes a type (`alloc(T)`: zeroed storage) or a value (`alloc(e)`:
+a heap copy), and "decided by the value's type" (spec §Heap Allocation) is seven cases: a
+slice or string copies its elements, a closure copies its context, an integer, a pointer
+(or an option of one), a value of a type variable's type and a void expression are each an
+error, and anything else is boxed as `T*?`. So `alloc(1.5)` boxes and `alloc(1)` is an
+error, and `alloc`'s operand is one of the two positions where a name that is both a type
+and a value is an error (§Types and values with one name). The cases come from two
+overloads: a type or a value in the operand, and box or copy-what-it-refers-to chosen by
+the value's type, which is where the type-variable error (a generic value could be either)
+and the pointer error (a pointer could be copied at either level) come from. The integer
+error guards against reading `alloc(256)` as `malloc(256)`.
+
+**The mental model.** Two things happen under the one word today, and the emitted C
+already tells them apart:
+
+- Building: a type or a literal is made directly in new heap memory. `alloc(point { ... })`
+  calls `malloc` and writes the literal into it (its fields are evaluated only once the
+  allocation succeeds), a lambda's captures are filled straight into a heap context, and
+  an interpolation or a slice literal is written straight into a heap buffer. Nothing is
+  copied.
+- Copying: a value that already exists is duplicated. `alloc(s)` copies a slice's
+  elements, `alloc(p)` a struct, `alloc(f)` a closure's context.
+
+The plan gives each its own name:
+
+- `alloc(X)` makes X on the heap. X is a type: `alloc(T)` zeroed (`T*?`), `alloc(T, n)` a
+  raw buffer (`T*?`), `alloc(T[] { len = n })` `n` zeroed elements (`T[]?`). Or X is a
+  composite literal, built in place: a struct or tuple literal or a union constructor,
+  options and results included (`T*?`), a slice literal (`T[]?`), a string or cstr
+  literal, an interpolation or a `(cstr)` conversion (`str?`, `cstr?`), or a capturing
+  lambda (`F?`). The result is the handle that refers to what was made. A bare name in the
+  operand is a type, as in `size_of` and `default`. Scalar literals (numbers, bools,
+  chars, enum values) are not composite literals: they do not spell their type, and
+  `alloc(256)` would read as `malloc(256)`. Go draws the same line: `&point{1, 2}`
+  allocates, and `&5` is not a form.
+- `alloc_copy(v)` duplicates what an existing slice, string or closure refers to, one
+  level deep, and keeps its type (`T[]?`, `str?`, `F?`). The operand is any expression of
+  slice or string type (a variable, a field, a call's result, a subslice), or a `let`
+  bound directly to a capturing lambda: a function value carries no context size, so only
+  a binding whose lambda is in view can be copied. Any other operand is a type error that
+  points to `alloc_box`. A closure that captures nothing is an error, as today.
+- `alloc_box(v)` copies any value into a new heap object, `T*?`, with no exceptions. An
+  integer gives `i32*?`, a pointer `T**?`, a slice a heap slice header `T[]*?` (a box
+  never looks through a reference; that is `alloc_copy`), a value of type `'a` an `'a*?`.
+  A literal is a value too, so `alloc_box(point { ... })` gives what `alloc` gives.
+
+All three return an option and are released with `free`. The escape checks are unchanged:
+a copy or a box is one level deep, so one whose contents point into the frame is an error.
+`alloca` is unchanged: it has no type-only form and no box, and its value forms (an
+interpolation, a slice literal, a `(cstr)` conversion) build.
+
+```fc
+let w = alloc(world)!                    // zeroed storage of a type: world*
+let buf = alloc(u8[] { len = n })!       // n zeroed elements: u8[]
+let p = alloc(point { x = 1, y = 2 })!   // built in place: point*
+let path = alloc("%s{dir}/config")!      // written straight to the heap: str
+let add = alloc((x: i32) -> x + k)!      // captures filled in on the heap: a heap closure
+
+let name = alloc_copy(arg)!              // a string the caller keeps: str
+let kept = alloc_copy(words[0..n])!      // a subslice's elements, escape-checked
+let h = alloc_copy(hash)!                // a let-bound closure's context
+
+let cell = alloc_box(10)!                // i32*: a heap counter a closure can share
+let snap = alloc_box(*w)!                // a snapshot of an existing value
+let slot = alloc_box(p)!                 // point**: a heap slot holding a pointer
+```
+
+**What it buys.**
+
+- The integer, pointer, type-variable and void rules go. `alloc` never takes an arbitrary
+  value, `alloc_box` takes every value the same way, and `alloc_copy`'s operand has one
+  type requirement. `alloc(1.5)` and `alloc(1)` are both errors; `alloc_box(1.5)` and
+  `alloc_box(1)` both box.
+- The `alloc` bullet in §Types and values with one name goes, leaving `.` as the only
+  position where a type and a value can meet: `alloc` reads a name as a type, and
+  `alloc_copy` and `alloc_box` read it as a value.
+- `alloc_copy`'s operand is an ordinary expression, so `alloc_copy(xs[1..3])` parses.
+  Today `alloc(xs[1..3])` is misread as a type ("alloc(T[N]) is not a form").
+- Every form `alloc` has today survives under one of the three names, and boxing gains
+  integers, pointers, slice headers and generic values.
+- Copies stay built in, so the escape analysis sees them. A library copy hides them:
+  `data.slice.copy(words[0..n])` compiles where `alloc(words[0..n])` is an error, because
+  the analysis does not look into a call.
+
+**What it costs.**
+
+- Real code: none of the 404 `alloc` sites in the stdlib, the demos, wolf-fc and doom-fc
+  changes (census below); every one of them builds.
+- Two reserved words, `alloc_box` and `alloc_copy`, which no FC code uses as a name. The
+  lists `make check-keywords` compares must learn them (src/lexer.c, src/token.c, the
+  spec's reserved-word lists and highlight.js grammar, the VS Code and Vim grammars,
+  src/builtin_docs.inc), and so must tutorials-fc's `BUILTIN` set. `box` and `copy` were
+  ruled out: doom-fc has a `module box`, the stdlib has four `copy` functions, and a bare
+  `copy(s)` does not say it allocates.
+- Compiler: the parser gains two operators, and `alloc` reads its operand as a type or a
+  composite literal; pass2 splits `check_alloc_value` into the two copy checks; both
+  backends already emit every form (the box path and the slice and closure copies) and
+  only dispatch differently.
+- Tests: about 50 sites move to the new names (22 boxed values to `alloc_box`, 21 slice
+  copies and 6 let-bound closures to `alloc_copy`), and the integer, pointer,
+  type-variable, void and ambiguous-name error tests are rewritten (most come from
+  fc7b9f11). New tests cover `alloc_box` of an integer, a pointer, a slice and an `'a`,
+  `alloc_copy`'s type error, and `alloc_copy` of a subslice.
+- Spec: §Heap Allocation and its forms table, the built-in operator table, §Heap closures
+  (`alloc(f)` becomes `alloc_copy(f)`), §Types and values with one name, and the examples
+  that use `alloc(s)!`, `alloc(arr)!`, `alloc(row)!` or `alloc(h)` (§String Interpolation,
+  §let and let mut, §Stack frames and lifetime, §Escape analysis). Also `spec/examples.fc`
+  (its `alloc(f)` comment) and FEATURES.md's manual-memory, string-interpolation,
+  one-name and closures lines.
+- To decide while building: whether `text.copy` and `slice.copy` stay as they are
+  (aborting on failure) or become wrappers over `alloc_copy(s)!`.
+
+**Census (2026-12-13, at 9bbebc85).** A scratch build of pass2 that logged the form of
+every `alloc` operand it checked, run over the stdlib, the demos, wolf-fc and doom-fc,
+found 404 heap `alloc` sites:
+
+| Form                                   | stdlib | demos | wolf-fc | doom-fc | total |
+|----------------------------------------|-------:|------:|--------:|--------:|------:|
+| `alloc(T[] { len = n })`, runtime `n`  |     29 |    35 |      62 |      77 |   203 |
+| `alloc(T[] { len = 4 })`, literal len  |      3 |    35 |      15 |      18 |    71 |
+| `alloc("...%s{x}...")`                 |      0 |     7 |      15 |      28 |    50 |
+| `alloc(T { fields })`                  |     11 |     4 |      16 |       0 |    31 |
+| `alloc(T, n)`                          |      0 |    15 |       0 |      10 |    25 |
+| `alloc(T[] { a, b })`                  |      0 |     7 |       0 |       4 |    11 |
+| `alloc(T)`                             |      1 |     7 |       1 |       2 |    11 |
+| `alloc("literal")`                     |      0 |     0 |       2 |       0 |     2 |
+| a copy of an existing value            |      0 |     0 |       0 |       0 |     0 |
+
+None copies an existing value. Code that needs a heap copy of a string it holds writes
+`alloc("%s{s}")` (about 15 sites) rather than `alloc(s)`; `alloc_copy(s)` is the direct
+form, and it does not stop at a NUL byte (see the bug below).
+
+**Precedents.** Building and copying are separate operations everywhere:
+
+- Building: C++'s `new T` and `new T{...}`, Go's `&T{...}` from a composite literal (and
+  `&5` is not a form).
+- Copying what a slice refers to: C's `strdup`, Zig's `dupe`, Rust's `to_vec` and
+  `to_owned`, Odin's `clone`, Go's `slices.Clone`.
+- Boxing an existing value: Rust's `Box::new(v)`, C++'s `new T(v)`, Odin's `new_clone(v)`,
+  Go's `new(v)` (since Go 1.26); C and Zig allocate, then store.
+- Closures: Clang blocks are the closest model, a block literal on the stack and
+  `Block_copy(b)` to the heap for any block variable, since a block carries its size.
+  Rust's `Box::new(f)` and C++'s `new auto(f)` take a closure variable; F#, OCaml, Go and
+  Swift move an escaping closure to the heap themselves.
+
+**Weighed and set aside.**
+
+- Values only, with zeroed storage written `alloc(default(T))`: removes only the dual
+  position and keeps the six by-type cases, and `default(i32)`, `default(T*)` and
+  `default('a)` hit the integer, pointer and type-variable errors.
+- `alloc` for types only, with `alloc_box` and `alloc_copy` taking every value including
+  literals: as few rules, but it calls a build a box or a copy (`alloc_box(point { ... })`,
+  `alloc_copy("%s{x}")`), describing a copy the emitted C never makes, and it renames 94 of
+  the 404 real sites.
+- `alloc` for a type or a literal, with no copy operations: existing slices and strings
+  copied by `slice.copy` and `text.copy`, which hide the copy from the escape analysis,
+  and the let-bound closure form dropped. That form exists because an indented block
+  cannot appear inside parentheses, so a closure with a multi-statement body can only be
+  promoted through a binding, and because a lambda written inside `alloc(...)` has no name
+  to recurse through. Real code never writes a multi-line lambda inside a call; it names
+  the function and passes the name.
+
+**Related bug, not fixed.** A `%s` segment stops at the first NUL byte of a `str`: with
+`s` holding `a`, NUL, `b`, `alloc("%s{s}")` has length 1 and `alloc(s)` length 3, under
+both backends. The emitted C formats with `snprintf` and `%.*s`, and the spec says nothing
+about it. It affects every `%s` of a `str`, including the roughly 15 `alloc("%s{s}")`
+string copies in wolf-fc, doom-fc and the demos.
+
+---
+
 Moved from TODO.md on 2026-09-29.
 
 ## Slice length representation `--len-repr` — IMPLEMENTED 2026-08-22; follow-ups open

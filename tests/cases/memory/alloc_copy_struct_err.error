@@ -1,0 +1,1 @@
+alloc_copy copies what a slice, string or closure refers to, and this is a value of type pt; to copy the value itself into a new heap object, write alloc_box(...)

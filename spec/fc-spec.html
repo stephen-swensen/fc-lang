@@ -695,7 +695,7 @@ The following are **reserved words** and may not be used as identifiers:
 
 The following are **reserved identifiers** — built-in compile-time operators that may not be shadowed by user-defined bindings:
 
-`alloc`, `alloca`, `free`, `size_of`, `align_of`, `bit_cast`, `enum_of`, `default`, `assert`, `static_assert`, `error_name`, `atomic_load_acquire`, `atomic_store_release`, `atomic_fetch_add`, `atomic_fetch_sub`, `atomic_exchange`, `atomic_compare_exchange`, `volatile_load`, `volatile_store`, `asm`
+`alloc`, `alloc_box`, `alloc_copy`, `alloca`, `free`, `size_of`, `align_of`, `bit_cast`, `enum_of`, `default`, `assert`, `static_assert`, `error_name`, `atomic_load_acquire`, `atomic_store_release`, `atomic_fetch_add`, `atomic_fetch_sub`, `atomic_exchange`, `atomic_compare_exchange`, `volatile_load`, `volatile_store`, `asm`
 
 The following are **built-in globals** — predefined identifiers typed `any*` that refer to the standard C streams:
 
@@ -890,7 +890,7 @@ A bare `%f` is allowed and defaults like C `printf` (six fractional digits); wid
 
 #### Allocation
 
-Interpolated strings are stack-allocated. The compiler computes a buffer size guaranteed to be sufficient. Integer, char, pointer, and float formats are bounded at compile time by the type's maximum formatted width — for floats, the largest magnitude the type can hold. A field width is only ever a *floor* on a segment's contribution, never a cap, so widening a field can only enlarge the buffer. A precision on an integer conversion is a minimum digit count and counts the same way — `%.20d{5}` writes twenty digits from an `i32` whose magnitude alone needs eleven, and the buffer covers it. The result `str`'s `.len` reflects the actual bytes written, which may be less than the buffer size. The compiler's escape analysis tracks interpolated strings as stack-allocated — returning one from a function or freeing one is a compile error. Use `alloc(s)!` to deep-copy to the heap if the string must outlive the function.
+Interpolated strings are stack-allocated. The compiler computes a buffer size guaranteed to be sufficient. Integer, char, pointer, and float formats are bounded at compile time by the type's maximum formatted width — for floats, the largest magnitude the type can hold. A field width is only ever a *floor* on a segment's contribution, never a cap, so widening a field can only enlarge the buffer. A precision on an integer conversion is a minimum digit count and counts the same way — `%.20d{5}` writes twenty digits from an `i32` whose magnitude alone needs eleven, and the buffer covers it. The result `str`'s `.len` reflects the actual bytes written, which may be less than the buffer size. The compiler's escape analysis tracks interpolated strings as stack-allocated — returning one from a function or freeing one is a compile error. Copy it to the heap with `alloc_copy(s)!` if the string must outlive the function, or build it there in the first place with `alloc("...")!` (§Heap Allocation).
 
 FC has **no implicit unbounded stack allocation**: a string interpolation is only allowed as a bare expression when its buffer size is a compile-time constant — i.e., every segment is bounded (numeric/char/pointer/`%T`, or a `%s` carrying an explicit precision). Such a buffer is a fixed array hoisted to the top of the enclosing function: a single slot reused on every iteration, so building the string in a loop uses bounded stack and supports static stack analysis.
 
@@ -1409,14 +1409,14 @@ let w = first(words)                 // const str: the literal stays read-only
 let n = count_where(words, (s: const str) -> s.len > 1)   // callbacks take const str
 ```
 
-`alloc` always returns non-const, even when the input is const — it creates a fresh mutable heap copy:
+`alloc_copy` returns writable storage, even when its source is read-only — the copy is fresh heap memory:
 
 ```fc
-let s = "hello"           // const str
-let copy = alloc(s)!      // str (non-const — new heap memory)
+let s = "hello"              // const str
+let copy = alloc_copy(s)!    // str (non-const — new heap memory)
 ```
 
-The copy is one level deep, so each element is what the source hands out: a reference read from a read-only slice stays read-only (§Deep const). `alloc` of a `const str[]` is a `(const str)[]` — its slots are writable, but the strings they hold are the source's read-only ones.
+The copy is one level deep, so each element is what the source hands out: a reference read from a read-only slice stays read-only (§Deep const). `alloc_copy` of a `const str[]` is a `(const str)[]` — its slots are writable, but the strings they hold are the source's read-only ones. `alloc_box` copies the value itself and keeps its type, so `alloc_box(s)` is a `(const str)*?`: a box holding the read-only view, not a copy of the bytes.
 
 ### Statements vs. expressions
 
@@ -2428,14 +2428,14 @@ for i in 0..readings.len do
 
 #### Closures in `for` bodies
 
-A closure made in a loop body may use the loop's variables and the body's own, and sees the values of the iteration that made it. Like everything a loop body makes on the stack, its context is made in storage the next iteration reuses, so the closure is valid until its iteration ends: it can be called and passed within the iteration, or leave the loop as a `break` value, but keeping it past the iteration is a compile error (§Stack frames and lifetime). To keep one closure per iteration, copy each to the heap:
+A closure made in a loop body may use the loop's variables and the body's own, and sees the values of the iteration that made it. Like everything a loop body makes on the stack, its context is made in storage the next iteration reuses, so the closure is valid until its iteration ends: it can be called and passed within the iteration, or leave the loop as a `break` value, but keeping it past the iteration is a compile error (§Stack frames and lifetime). To keep one closure per iteration, build each on the heap:
 
 ```fc
 let mut fs = (() -> i32)[] { len = 3 }
 for i in 0..3 do
     let k = (i32) i * 10
     fs[i] = () -> k                // compile error: the context is reused next iteration
-    fs[i] = alloc(() -> k)!        // ok: each heap copy has its own context
+    fs[i] = alloc(() -> k)!        // ok: each heap closure has its own context
 ```
 
 ### Inline bodies
@@ -2748,7 +2748,7 @@ let f = () ->
 
 A pointer to a local binding is valid for the entire function call. It must not escape the function — storing it in a heap-allocated struct, returning it, or passing it to something that outlives the call will result in a dangling pointer. Use heap allocation for data that must outlive a function call.
 
-**A loop body's storage lasts one iteration.** What a loop body makes on the stack — a variable declared in the body whose address is taken, the elements of a slice literal, an interpolated string or bounded C-string copy, a capturing closure's context — is made in storage that every iteration reuses, as C reuses a block's storage. A pointer, slice or closure made from it is valid until the iteration that made it ends: it can be used and passed within the iteration, stored in variables declared in the same loop body (at any depth), and leave the loop as a `break` value, but storing it in a variable declared outside the loop body is a compile error, since the next iteration would overwrite what it refers to. Copy it to the heap with `alloc` to keep it.
+**A loop body's storage lasts one iteration.** What a loop body makes on the stack — a variable declared in the body whose address is taken, the elements of a slice literal, an interpolated string or bounded C-string copy, a capturing closure's context — is made in storage that every iteration reuses, as C reuses a block's storage. A pointer, slice or closure made from it is valid until the iteration that made it ends: it can be used and passed within the iteration, stored in variables declared in the same loop body (at any depth), and leave the loop as a `break` value, but storing it in a variable declared outside the loop body is a compile error, since the next iteration would overwrite what it refers to. Copy it to the heap with `alloc_copy` to keep it.
 
 ```fc
 let mut rows = (i32[])[] { len = 3 }
@@ -2756,7 +2756,7 @@ for i in 0..3 do
     let row = i32[] { (i32) i, (i32) i * 2 }
     total = total + sum(row)       // ok: used within the iteration
     rows[i] = row                  // compile error: cannot keep i32[] past the loop iteration that made it
-    rows[i] = alloc(row)!          // ok: a heap copy
+    rows[i] = alloc_copy(row)!     // ok: a heap copy
 ```
 
 The compiler performs **escape analysis** on pointer and slice expressions, tracking whether they refer to stack, heap, or static memory. Returning a stack-derived pointer from a function, freeing a stack pointer, storing a stack pointer in heap or static memory (including through an assignment such as `h.field = &x`), and keeping a loop body's storage past its iteration are all compile errors. See §Stack Allocation for details.
@@ -2807,11 +2807,11 @@ bump()
 // buf[0] is now 3
 ```
 
-**Lifetime.** A closure that uses a local variable can be called, and passed to functions, while the function that made it is running; it cannot be returned, or stored where it would outlive that call, and a closure made in a loop body lasts only for its iteration (§Stack frames and lifetime). `alloc` copies a closure's context to the heap so the closure can outlive its creator (§Heap closures). A `let mut` lives in its function's frame, so a closure that uses one cannot be promoted: to keep a heap closure over the variable's current value, bind it with `let` first (`let n_now = n`) and use that, and to keep state the closure changes, put the state on the heap (`let n = alloc(i32)!`) and change it through the pointer the closure captures.
+**Lifetime.** A closure that uses a local variable can be called, and passed to functions, while the function that made it is running; it cannot be returned, or stored where it would outlive that call, and a closure made in a loop body lasts only for its iteration (§Stack frames and lifetime). `alloc` builds a closure's context on the heap, and `alloc_copy` copies one there, so the closure can outlive its creator (§Heap closures). A `let mut` lives in its function's frame, so a closure that uses one cannot be promoted: to keep a heap closure over the variable's current value, bind it with `let` first (`let n_now = n`) and use that, and to keep state the closure changes, put the state on the heap (`let n = alloc_box(n)!`) and change it through the pointer the closure captures.
 
 **Top-level bindings are not captures.** When a lambda references a top-level `let` or `let mut` binding, it accesses the global directly — no copy is made and no capture occurs. This means the function sees mutations to the global, and the function is *not* a closure for C interop purposes (it can be passed to `extern` function pointer parameters). Only references that cross a local lambda boundary produce captures.
 
-**A self-recursive call is not a capture.** When a `let`-bound lambda calls itself by name, that name is treated as a local of the function's own body, not a captured value, so self-recursion adds nothing to the closure's context. A self-recursive lambda that captures *other* local bindings is still a capturing closure subject to the usual lifetime rules (it cannot be returned or stored beyond its creator's frame unless promoted with `alloc` — see §Heap closures; recursive calls thread the promoted context). If a *nested* lambda refers to an enclosing self-recursive function, that reference is an ordinary capture of the enclosing function's value.
+**A self-recursive call is not a capture.** When a `let`-bound lambda calls itself by name, that name is treated as a local of the function's own body, not a captured value, so self-recursion adds nothing to the closure's context. A self-recursive lambda that captures *other* local bindings is still a capturing closure subject to the usual lifetime rules (it cannot be returned or stored beyond its creator's frame unless promoted with `alloc_copy` — see §Heap closures; recursive calls thread the promoted context). If a *nested* lambda refers to an enclosing self-recursive function, that reference is an ordinary capture of the enclosing function's value.
 
 A function that changes a caller's variable without being a closure — a top-level function, or a callback handed to C, which must capture nothing — takes the variable's address as a parameter:
 
@@ -2869,13 +2869,13 @@ modify(&x)
 > - Keeping a capturing closure made in a loop body past its iteration: **compile error** — the context is rebuilt in the same storage by the next iteration.
 > - Non-capturing closures have no lifetime restriction — the null context pointer is always valid.
 >
-> The safe rule: a capturing closure must not outlive the function that created it. To let one escape, promote it with `alloc` (below), or heap-allocate the captured state explicitly and capture the pointer — a `let` binding holding a pointer has no lifetime restriction on the closure itself, only the usual programmer responsibility to keep the pointed-to memory live.
+> The safe rule: a capturing closure must not outlive the function that created it. To let one escape, build it on the heap with `alloc` or copy it there with `alloc_copy` (below), or heap-allocate the captured state explicitly and capture the pointer — a `let` binding holding a pointer has no lifetime restriction on the closure itself, only the usual programmer responsibility to keep the pointed-to memory live.
 
 ### Heap closures
 
-`alloc` of a capturing lambda copies its context to the heap, exactly as `alloc` of a stack string copies its bytes. The result is `F?` where `F` is the lambda's function type — an option like every other heap allocation, `none` on failure. The promoted closure has heap provenance, so every escape restriction lifts: it can be returned, stored in heap structs, and captured by other lambdas. The caller owns the context and releases it with `free(f)`:
+`alloc` of a capturing lambda builds its context on the heap instead of the stack, and `alloc_copy(f)` copies the context of a capturing closure `f` there, as `alloc_copy` of a stack string copies its bytes. The result is `F?` where `F` is the lambda's function type — an option like every other heap allocation, `none` on failure. The promoted closure has heap provenance, so every escape restriction lifts: it can be returned, stored in heap structs, and captured by other lambdas. The caller owns the context and releases it with `free(f)`:
 
-The copy is one level deep, so what it captures must itself outlive the frame: promoting a closure that captures stack data — a stack slice, the address of a local, or another capturing closure — is a compile error, the same judgment `alloc(struct { f = ... })` already takes. So is promoting one that uses a `let mut`: the closure uses the variable itself, which stays in the frame. Capture heap or static values (or a pointer to heap-allocated state) instead, or bind a `let mut`'s current value with `let` and use that.
+The context holds what the closure captured, one level deep, so what it captures must itself outlive the frame: promoting a closure that captures stack data — a stack slice, the address of a local, or another capturing closure — is a compile error, the same judgment `alloc(struct { f = ... })` already takes. So is promoting one that uses a `let mut`: the closure uses the variable itself, which stays in the frame. Capture heap or static values (or a pointer to heap-allocated state) instead, or bind a `let mut`'s current value with `let` and use that.
 
 ```fc
 let make_adder = (n: i32) ->
@@ -2886,21 +2886,21 @@ let y = add5(3)                  // 8 — call sites are unchanged
 free(add5)                       // frees the context block
 ```
 
-The operand must be a **capturing lambda literal**, or an **immutable `let` bound directly to one** (the form to reach for when the closure body spans multiple statements, since an indented block cannot appear inside parentheses):
+`alloc` takes a **capturing lambda literal**. `alloc_copy` takes one too, or an **immutable `let` bound directly to one** — the form to reach for when the closure body spans multiple statements, since an indented block cannot appear inside parentheses, and when the closure calls itself by name:
 
 ```fc
 let make_scaler = (base: i32, step: i32) ->
     let f = (x: i32) ->
         let scaled = x * step
         scaled + base
-    alloc(f)!                    // promote through the binding
+    alloc_copy(f)!               // promote through the binding
 ```
 
-No other operand qualifies: a fat pointer carries no context size, so an arbitrary function value — a parameter, a `let mut`, a conditional — has an unknowable context layout at the alloc site, and `alloc` of it is a compile error. (This is the same constraint that makes Rust's `Box::new` take the concrete closure.) `alloc` of a *non-capturing* lambda is also a compile error — it has no context and no lifetime restriction, so there is nothing to promote. `alloca(lambda)` is rejected for the opposite reason: a capturing closure's context is already stack-allocated.
+No other operand qualifies: a fat pointer carries no context size, so an arbitrary function value — a parameter, a `let mut`, a conditional — has an unknowable context layout at the copy site, and `alloc_copy` of it is a compile error. (This is the same constraint that makes Rust's `Box::new` take the concrete closure.) A *non-capturing* lambda is also a compile error under either operator — it has no context and no lifetime restriction, so there is nothing to promote. `alloca(lambda)` is rejected for the opposite reason: a capturing closure's context is already stack-allocated. `alloc_box(f)` boxes the function value itself, an `F*?` holding the two-word fat pointer, and leaves the context where it is, so boxing a closure whose context is on the stack is a compile error.
 
 Semantics of the promoted closure:
 
-- **Capture rules are unchanged.** The context holds copies of the `let` bindings the closure uses, taken when the closure is created; `alloc` changes *where that context lives*, not what capture means. For mutable state the heap closure shares with others, heap-allocate the state and capture the pointer — the closure holding that pointer can escape with it.
+- **Capture rules are unchanged.** The context holds copies of the `let` bindings the closure uses, taken when the closure is created; `alloc` and `alloc_copy` change *where that context lives*, not what capture means. For mutable state the heap closure shares with others, heap-allocate the state and capture the pointer — the closure holding that pointer can escape with it.
 - **Copies share the context.** The value is still the same two-word fat pointer; copying it copies `{ fn_ptr, ctx }`, so all copies alias one heap block. Free it exactly once, through any copy. Function equality (`==`) compares `fn_ptr` and `ctx`, so copies compare equal and separately-promoted closures do not.
 - **`free(f)` frees only the context.** Heap data the captures point at is a separate allocation with its own owner. Freeing a function value whose context is null (a non-capturing function) is a runtime no-op; freeing a *stack* closure is a compile error.
 - **The extern boundary is unchanged.** A heap closure still cannot cross to a C function pointer parameter — that limit is the C ABI's missing context channel, not lifetime.
@@ -5267,12 +5267,9 @@ At each level, members take priority over imports. A child's import shadows a pa
 
 ### Types and values with one name
 
-A local binding or a parameter may share its name with a struct, union, enum or module, and naming a value after its type is common: `(sector: sector*)`, `let player = alloc(player)!`. Within one scope — a module, or the top level of a namespace — a name declares one thing, so a value and a type declared side by side under one name is a redefinition; the one pair allowed is a type and its companion module (§Type-associated modules). Where a value and a type of one name are both in scope, they never meet where the grammar expects one or the other. A type position — an annotation, a cast, a struct literal's head, `size_of`, `default`, a type argument — reads the type; a value position reads the value.
+A local binding or a parameter may share its name with a struct, union, enum or module, and naming a value after its type is common: `(sector: sector*)`, `let player = alloc(player)!`. Within one scope — a module, or the top level of a namespace — a name declares one thing, so a value and a type declared side by side under one name is a redefinition; the one pair allowed is a type and its companion module (§Type-associated modules). Where a value and a type of one name are both in scope, they never meet where the grammar expects one or the other. A type position — an annotation, a cast, a struct literal's head, `size_of`, `default`, a name in `alloc`'s operand, a type argument — reads the type; a value position reads the value. So `alloc(pt)` is zeroed storage for type `pt` even with a value `pt` in scope, and `alloc(m.t)` is type `t` of module `m` even beside a local `m` (§Heap Allocation).
 
-Two positions take either a type or a value, and there the rule is explicit:
-
-- **The object of `.`** A value in scope is read first, so it hides a type or module of the same name. With `let pt = pt.make(3)` in scope, `pt.x` reads the value's field. Naming a member the value lacks but the hidden union, enum or module has, such as `pt.make(4)`, is a compile error that names the hiding; rename the value to reach the module.
-- **The operand of `alloc`.** `alloc(pt)` gives zeroed storage when `pt` is a type and a copy when it is a value (§Heap Allocation), so a name that is both is a compile error. So is `alloc(m.t)` when `m` is a local and also the module that holds type `t`.
+One position takes either a type or a value, and there the rule is explicit: **the object of `.`** A value in scope is read first, so it hides a type or module of the same name. With `let pt = pt.make(3)` in scope, `pt.x` reads the value's field. Naming a member the value lacks but the hidden union, enum or module has, such as `pt.make(4)`, is a compile error that names the hiding; rename the value to reach the module.
 
 ```fc
 struct pt =
@@ -5287,11 +5284,11 @@ let main = (args: str[]) ->
     let n = size_of(pt)        // the type: 8
     let x = pt.x               // the value's field
     let q = pt.make(4)         // compile error: 'pt' here is a value, which hides module 'pt'
-    let p = alloc(pt)          // compile error: 'pt' names both a type and a value here
+    let p = alloc(pt)          // the type: zeroed storage
 ```
 
 > **Design rationale: names by position**
-> OCaml, F#, Rust and Haskell keep types and values apart and tell them by position, as FC does. Zig forbids a local from sharing a name with any declaration, a rule that rests on its capitalized type names; FC names types in `snake_case` like everything else, where the natural name for a value is often its type's. C lets a variable hide a typedef in its scope, where `sizeof(T)` then measures the variable without a word. FC keeps the natural name and makes the two places where a reading could be silently wrong into errors.
+> OCaml, F#, Rust and Haskell keep types and values apart and tell them by position, as FC does. Zig forbids a local from sharing a name with any declaration, a rule that rests on its capitalized type names; FC names types in `snake_case` like everything else, where the natural name for a value is often its type's. C lets a variable hide a typedef in its scope, where `sizeof(T)` then measures the variable without a word. FC keeps the natural name and makes the one place where a reading could be silently wrong into an error.
 
 ### Direct module access
 
@@ -5685,8 +5682,9 @@ Five built-in compile-time operators handle memory and runtime checking operatio
 | `alloc(T[] { len = N })` | Heap-allocate a zero-initialized slice of `N` elements, returning `T[]?`. `N` may be a runtime value. |
 | `alloc(T[] { elems })` | Heap-allocate a slice initialized with provided elements (an optional `len = N` assertion first must be a compile-time constant). |
 | `alloc(T, N)` | Heap-allocate a raw buffer of `N` elements of type `T`, returning `T*?`. No length tracking — caller must manage size manually. |
-| `alloc(expr)` | Heap-allocate a copy of the value of `expr`, decided by its type: a slice or string keeps its type, with its elements copied; any other value is boxed, returning `T*?`. An integer, a pointer and a value of a type variable's type are compile errors (§Heap Allocation). |
-| `alloc(lambda)` | Heap closure: copy a capturing lambda's context to the heap, returning `F?` where `F` is the lambda's function type. The result may outlive its creator; `free(f)` releases the context. Accepts a capturing lambda literal or an immutable `let` bound directly to one. See §Closures & Capture. |
+| `alloc(literal)` | Build a literal in new heap storage: a struct or tuple literal or a union constructor returns `T*?`; a string or `cstr` literal, an interpolation or a `(cstr)` conversion keeps its type (`str?`, `cstr?`); a capturing lambda returns `F?`, a heap closure that may outlive its creator (§Closures & Capture). Any other value is a compile error (§Heap Allocation). |
+| `alloc_copy(v)` | Copy what an existing slice, string or closure refers to into new heap storage, keeping its type: `T[]?`, `str?`, or `F?` for a capturing lambda literal or an immutable `let` bound directly to one. The copy is one level deep. |
+| `alloc_box(v)` | Copy any value into a new heap object, returning `T*?`. The value keeps its type, and a slice or closure is boxed as its fat pointer, not what it refers to. |
 | `free(ptr)` | Free a heap-allocated pointer, slice, or heap closure. When passed a slice, compiler emits `free(slice.ptr)`; when passed a function value, `free(f.ctx)`. |
 | `default(T)` | Produce the default (zero-initialized) value of type `T` on the stack. |
 | `size_of(T)` | Return the size in bytes of type `T` as an `i64`. |
@@ -5864,7 +5862,7 @@ h.data = &x                        // compile error: cannot store stack-allocate
 
 The destination is judged by its **root** storage: a local stack binding is exempt (it shares the frame), while a heap or static root is rejected. A write *through* a pointer of unknown provenance (a function parameter, an extern result) is not rejected — see the intraprocedural limitation below.
 
-The same judgment covers every way `alloc` performs that store implicitly, since a heap promotion copies exactly one level and whatever it copies keeps pointing where it always did: a union payload (`alloc(carrier.held(&x))`), a boxed value's members (`alloc(h)` where `h` holds `&x`), the elements of a container (`alloc(i32*[] { &x })`), and a promoted closure's captured values (`alloc(() -> buf[0])` where `buf` is a stack slice — including a captured closure, whose own context is stack memory).
+The same judgment covers every way `alloc`, `alloc_copy` and `alloc_box` perform that store implicitly, since a heap promotion copies exactly one level and whatever it copies keeps pointing where it always did: a union payload (`alloc(carrier.held(&x))`), a boxed value's members (`alloc_box(h)` where `h` holds `&x`), the elements of a container (`alloc(i32*[] { &x })`, or `alloc_copy(ptrs)` where `ptrs` holds `&x`), and a promoted closure's captured values (`alloc(() -> buf[0])` where `buf` is a stack slice — including a captured closure, whose own context is stack memory).
 
 ##### Containers and their contents
 
@@ -5881,7 +5879,7 @@ ptrs[0]                             // compile error: this element is stack memo
 &bufs[0]                            // stack — taking an element's address reads the backing
 ```
 
-Element provenance rides through subslices, struct and tuple fields, `alloc`'s deep copy, and the element binding of a `for` loop. It is merged monotonically like every other tag, so a container that has held a stack value at any point holds one for every read of it — seeding a container with stack data and later overwriting it with heap data leaves the container tainted.
+Element provenance rides through subslices, struct and tuple fields, `alloc_copy`'s copy, and the element binding of a `for` loop. It is merged monotonically like every other tag, so a container that has held a stack value at any point holds one for every read of it — seeding a container with stack data and later overwriting it with heap data leaves the container tainted.
 
 An **address** takes the provenance of the storage it names. `&x` of a whole binding is stack for a local and static for a global or module member. A content address — `&p.field`, `&s[i]`, `&t[0]`, `&(*p).a.b` — points into whatever storage its path is rooted in, judged the same way as a store's destination: through a pointer it is the pointee's provenance, through a slice the provenance of the buffer the slice views, and through a struct or tuple held by value the provenance of that value's own storage. So `&p.x` for a pointer parameter `p` has unknown provenance and may be returned, exactly as `p` may; `&h.x` for a heap `h` is heap; `&g.x` for a global `g` is static; and `&local.x`, `&t[1]` of a local tuple, or `&v.x` of a struct parameter passed by value (a copy in the callee's frame) is stack, and is rejected wherever a stack address is. An inline array field's view (`s.data`) follows the same rule. A content address is an interior pointer: freeing one is undefined behavior, as it is for a sub-slice.
 
@@ -5938,12 +5936,12 @@ let leak = () ->
 
 The same limitation applies to indirect calls (function pointers, callbacks, closures) and to non-pointer escape sinks reached through a callee. When in doubt, promote stack data to the heap before handing it across a call boundary.
 
-`alloc(stack_data)` produces heap provenance — the deep-copy promotes stack data to the heap, which is the intended escape hatch:
+`alloc_copy(stack_data)` produces heap provenance — the copy promotes stack data to the heap, which is the intended escape hatch:
 
 ```fc
 let make_slice = () ->
     let arr = i32[] { 10, 20, 30 }
-    alloc(arr)!                     // OK — deep copy to heap, safe to return
+    alloc_copy(arr)!                // OK — heap copy, safe to return
 ```
 
 ---
@@ -5955,17 +5953,21 @@ let n = alloc(node)              // returns node*? — may fail
 let n = alloc(node)!             // unwrap — crash on failure
 let buf = alloc(node[] { len = 128 }) // heap-allocated slice of 128 nodes, returns node[]?
 let raw = alloc(u8, 256)      // raw buffer of 256 bytes, returns u8*?
+let copy = alloc_copy(name)!     // a heap copy of a string's bytes
+let boxed = alloc_box(count)!    // a heap object holding a copy of a value
 free(ptr)                        // free a heap-allocated pointer
 free(buf)                        // free a heap-allocated slice — compiler emits free(buf.ptr)
 ```
 
 `alloc(T)` transpiles to `calloc(1, sizeof(T))`. `alloc(T[] { len = N })` transpiles to `calloc(N, sizeof(T))` and wraps the result in a slice with `len = N`. `alloc(T, N)` transpiles to `calloc(N, sizeof(T))` and returns the raw pointer without wrapping it in a slice — the caller is responsible for tracking the buffer size. Memory is always zero-initialized. `free` on a slice transpiles to `free(slice.ptr)`.
 
-**A zero-size request is not a failure.** `alloc(T, 0)`, `alloc(T[] { })`, and a heap copy of an empty slice all succeed and yield a `some` — a unique, freeable pointer whose FC-level length is `0`, so nothing may be read through it. C leaves a zero-size `malloc`/`calloc` implementation-defined (it may return null, which would be indistinguishable from exhaustion), so FC requests one unit in that case rather than letting the same program abort on one libc and succeed on another. The cost is a single comparison beside the allocator call, and it folds away entirely when the count is a compile-time constant.
+**A zero-size request is not a failure.** `alloc(T, 0)`, `alloc(T[] { })`, and `alloc_copy` of an empty slice all succeed and yield a `some` — a unique, freeable pointer whose FC-level length is `0`, so nothing may be read through it. C leaves a zero-size `malloc`/`calloc` implementation-defined (it may return null, which would be indistinguishable from exhaustion), so FC requests one unit in that case rather than letting the same program abort on one libc and succeed on another. The cost is a single comparison beside the allocator call, and it folds away entirely when the count is a compile-time constant.
 
 **Why `alloc` is an option, not a result.** Allocation failure is one bit — the allocator returned null — with no discriminable reason to branch on (C11 does not even guarantee `errno` is set on failure). That is exactly `T?`'s contract under the signature-legibility rule (§Result Types): `v?` says absence, one bit; `handle!` says failure has a *reason*. Typing `alloc` as `T!` would promise a reason and deliver a lone constant — at strictly higher cost, since `T*?` is the zero-overhead null-sentinel representation while `T*!` is a two-field struct, paid on `alloc(...)!`, the most common idiom in the language. Every serious precedent agrees the failure carries no menu: Rust's `AllocError` is a zero-field unit struct, Zig's is the single-member `error{OutOfMemory}`, kernel C returns NULL and the *caller* synthesizes `-ENOMEM`. One consequence is deliberate: a function returning a result cannot write `alloc(...)?` — option propagation into a result-returning function is a compile error, because converting `none` into some invented error code is exactly the hidden conversion FC refuses (§Propagation). The site that decides what an allocation failure *means* spells it — `match alloc(...) with | some(p) -> ... | none -> err(T, code)` — or unwraps with `!` to abort.
 
 ### alloc forms summary
+
+Three operators put data on the heap, and each name says what it does with its operand: `alloc` **builds** — a type, or a literal it writes in place; `alloc_copy` **copies what a slice, string or closure refers to**; `alloc_box` **copies a value** into a new heap object. All three return an option, `none` when the allocation fails, and their results are released with `free`.
 
 | Form | Returns | Behavior |
 |------|---------|----------|
@@ -5973,40 +5975,40 @@ free(buf)                        // free a heap-allocated slice — compiler emi
 | `alloc(T[] { len = N })` | `T[]?` | Zero-initialized array of `N` elements; `N` may be runtime |
 | `alloc(T[] { elems })` | `T[]?` | Heap array initialized with provided elements; a `len = N` assertion must be a compile-time constant |
 | `alloc(T, N)` | `T*?` | Raw buffer of `N` elements, zero-initialized (no length tracking) |
+| `alloc(point { x = 1 })`, `alloc({ a, b })` | `T*?` | Struct or tuple literal built on the heap |
+| `alloc(shape.circle(r))`, `alloc(some(v))` | `T*?` | Union variant, option or result built on the heap |
 | `alloc("literal")` | `str?` | Heap copy of string literal |
 | `alloc(c"literal")` | `cstr?` | Heap copy of cstr literal |
 | `alloc("...%d{x}...")` | `str?` | Interpolated string written directly to heap |
 | `alloc(c"...%d{x}...")` | `cstr?` | Interpolated cstr written directly to heap |
-| `alloc(slice_expr)` | `T[]?` | **Deep-copy** — allocates `len * size_of(elem)` and copies data |
-| `alloc(value)` | `T*?` | **Box** — any other value copied into a new heap object: a struct, union, tuple, float, `bool`, enum or option |
+| `alloc((cstr) s)` | `cstr?` | `s`'s bytes and a NUL (§str to cstr) |
+| `alloc((x: i32) -> x + n)` | `F?` | Capturing lambda with its context on the heap (§Heap closures) |
+| `alloc_copy(s)` | `T[]?`, `str?` | Copy of a slice's or string's elements, one level deep |
+| `alloc_copy(f)` | `F?` | Copy of a capturing closure's context (§Heap closures) |
+| `alloc_box(v)` | `T*?` | **Box** — any value copied into a new heap object |
 
-`alloc(T)` makes new storage; `alloc(expr)` puts a copy of a value on the heap, and the value's *type* decides the copy, however the operand is written — a literal, a variable, a field, a call's result or `*p`:
+**`alloc` builds.** Its operand is a type, or a literal that spells what it builds: a struct or tuple literal, a union constructor (options and results included), a slice literal, a string or `cstr` literal or interpolation, a `(cstr)` conversion, or a capturing lambda. A literal is built in place, in the new storage, as C++'s `new T{...}` and Go's `&T{...}` build one. A name in the operand, bare or module-qualified, is read as a type, even where a value of the same name is in scope (§Types and values with one name). A value that already exists — a variable, a field, a call's result, `*p` — is a compile error whose message names the operator that copies it. So is a scalar literal (a number, `true`, a character, an enum value): `alloc(256)` reads like C's `malloc(256)` but would hold one `i32`, so a buffer is `alloc(T, n)` or `alloc(T[] { len = n })`, and a boxed number is `alloc_box(256)`. `default(T)` and `none(T)` are values as well; `alloc(T)` is already zeroed, and the zero option is `none`.
 
-- **A slice or string** keeps its type, and its elements are copied one level deep (`T[]?`, `str?`). A `cstr` literal, interpolation or `(cstr)` cast is copied with its bytes and NUL (`cstr?`).
-- **A capturing closure** keeps its type, and its context is copied (§Closures & Capture).
-- **Any other value** is copied into a new heap object of its type, returned as `T*?`: `alloc(p)` for a struct variable `p` is a `point*?` holding a copy of `p`.
+**`alloc_copy` copies what a reference refers to.** Its operand is any expression of slice or string type — a variable, a field, a call's result, a subslice `s[a..b]` — or a capturing closure, a lambda literal or an immutable `let` bound directly to one (§Heap closures). The copy keeps the operand's type and is one level deep: the elements are copied, and an element that is itself a reference still refers where it did. The copy's slots are writable even when the source is read-only (§Deep const). A `cstr` has no length to copy by, so a C string is copied with `alloc((cstr) (str) s)`. Any other operand is a compile error.
 
-Four operands are compile errors, each for its own reason:
+**`alloc_box` copies a value.** Its operand is any value, and the result is a `T*?` to a new heap object holding a copy of it, whatever the type: a struct, a union, a number, a pointer, a slice, a function value, or in generic code a value of a type variable's type, every instance the same way. The value keeps its type, so a boxed `const str` holds the read-only view, and a box never looks through a reference: `alloc_box(s)` for a slice `s` is a `T[]*?` holding the slice's pointer and length, not its elements, and `alloc_box(*p)` copies what `p` points at. An expression with no value (`void`) is a compile error.
 
-- **An integer.** `alloc(256)` reads like C's `malloc(256)` but would hold one `i32`, and the `i32*` it returns can be indexed past it unchecked. A buffer is `alloc(T, n)` or `alloc(T[] { len = n })`; a boxed integer is `alloc(i32)` and a store through the pointer.
-- **A pointer, or an option of one.** `alloc(p)` could mean a copy of the pointer or of what it points at; `alloc(*p)` says the second. A `cstr` is a `u8*`, with no length to copy by, so a C string held in a variable is copied with `alloc((cstr) (str) s)`.
-- **A value whose type is a type variable.** In generic code the copy would depend on the instance (a slice instance copies its elements, a struct instance is boxed), so generic code writes `alloc('a)` and a store through the pointer.
-- **A function value other than a capturing lambda literal or a `let` bound directly to one**, since a function value does not carry its context's size (§Closures & Capture).
+`alloc(T[N])` is not a form: `T[N]` is the fixed-array type, and a slice is allocated from a slice literal. For runtime-sized allocation, the zero-initialized form's `len` may be any integer expression (`alloc(T[] { len = n })`); an element list's `len` assertion must still be a compile-time constant.
 
-A bare name in the operand is read as a type or as a value by what it names, and a name that is both is a compile error (§Types and values with one name). `alloc(T[N])` is not a form: `T[N]` is the fixed-array type, and a slice is allocated from a slice literal. For runtime-sized allocation, the zero-initialized form's `len` may be any integer expression (`alloc(T[] { len = n })`); an element list's `len` assertion must still be a compile-time constant.
+> **Design rationale: build, or copy**
+> C++ and Go build a value in new storage with `new T{...}` and `&T{...}`, and copy existing data with separate operations: C's `strdup`, Zig's `dupe`, Rust's `to_vec` and Go's `slices.Clone` copy what a slice or string refers to; Rust's `Box::new(v)`, Odin's `new_clone(v)` and Go's `new(v)` copy a value into a new heap object; Clang's `Block_copy` moves a block's context to the heap. FC keeps the three apart, so an operand's type never decides which operation runs: in generic code `alloc_box(x)` boxes every instance the same way, and a slice is never boxed where its elements were meant to be copied, or copied where it was meant to be boxed.
 
-> **Design rationale: one rule, by type**
-> Rust's `Box::new(v)`, C++'s `new T(v)` and Odin's `new_clone(v)` box any value in one call; Zig and C allocate and then assign. Copying a slice is a separate operation in each (`dupe`, `to_vec`, `slice.clone`), and FC folds it into `alloc` because a slice and a string are values that refer to their elements, and the useful copy of one copies what it refers to. The exceptions are the operands where a copy would mislead: an integer that reads as a size, a pointer whose copy could mean either level, and a type variable whose copy would change with the instance.
-
-The slice deep-copy form is the idiomatic way to promote a stack slice or string to heap-owned memory:
+The copy forms are the idiomatic way to promote a stack slice or string to heap-owned memory:
 
 ```fc
-let s = "hello %d{n}"       // stack-allocated (alloca) — unsafe to return
-let owned = alloc(s)!        // heap copy — safe to return, caller must free
+let s = "hello %d{n}"          // stack-allocated — unsafe to return
+let owned = alloc_copy(s)!     // heap copy — safe to return, caller must free
+let built = alloc("hello %d{n}")!   // or build it on the heap to begin with
 
 let mut buf = i32[] { len = 3 }
 buf.ptr[0] = 10
-let heap_buf = alloc(buf)!   // deep-copies the 3 int32s to heap
+let heap_buf = alloc_copy(buf)!     // copies the 3 int32s to heap
+let tail = alloc_copy(buf[1..])!    // a subslice copies the same way
 ```
 
 #### alloc with string and cstr literals
@@ -6018,9 +6020,9 @@ let s = alloc("hello")!         // str? — heap copy of literal
 let c = alloc(c"hello")!        // cstr? — heap copy with null terminator
 ```
 
-#### Direct-to-heap optimization
+#### Built in place
 
-When `alloc` wraps a literal expression — string literals, cstr literals, interpolated strings, struct literals, union variants, or slice literals — the compiler writes directly to heap memory. No intermediate stack allocation occurs. For interpolated strings, this means `snprintf` writes directly into the `malloc`'d buffer (no `calloc`, since `snprintf` overwrites every byte). This is an implementation optimization; the semantics are identical to allocating on the stack and then copying.
+`alloc` writes a literal directly into the heap memory it allocates — a string, cstr or interpolated string, a struct or tuple literal, a union constructor, or a slice literal. No intermediate stack allocation occurs. For interpolated strings, this means `snprintf` writes directly into the `malloc`'d buffer (no `calloc`, since `snprintf` overwrites every byte), and so an interpolation with an unbounded `%s` segment is allowed under `alloc` (§String Interpolation). `alloc_copy` copies data that already exists: `alloc_copy("...")` of an interpolation builds the string first, so its buffer must be bounded as it is anywhere else.
 
 #### Raw buffer allocation
 
@@ -6036,7 +6038,7 @@ let buf = alloc(u8, 256)!    // u8*? — raw buffer, no length tracking
 
 ### Initialized alloc
 
-`alloc` also accepts a value expression instead of a bare type name. The type is inferred from the expression, memory is allocated, then the value is written in. This combines allocation and initialization into a single expression.
+`alloc` also builds a literal in place of a bare type name. The type is the literal's, memory is allocated, then the literal is written in. This combines allocation and initialization into a single expression.
 
 **Struct literal** — partial construction allowed, unspecified fields remain zero:
 
@@ -6045,11 +6047,18 @@ let p = alloc(point3d { x = 2, y = 3, z = 4 })!
 let p = alloc(point3d { x = 2, z = 4 })!        // y defaults to 0
 ```
 
-**Union variant:**
+**Tuple literal:**
+
+```fc
+let t = alloc({ 3, 4 })!                        // {i32, i32}*?
+```
+
+**Union variant, option or result:**
 
 ```fc
 let s = alloc(shape.circle(3.14))!
 let r = alloc(parse_outcome.success(42))!
+let o = alloc(some(7))!                         // i32?*?
 ```
 
 **Slice literal** — same rules as stack slice initialization, except that a zero-initialized slice's `len` may be a runtime value:
@@ -6060,18 +6069,18 @@ let buf = alloc(i32[] { len = 4 })!      // heap slice, all zeros
 let buf = alloc(i32[] { len = n })!      // heap slice, n zeros
 ```
 
-**Any other value** — a variable, a field, a call's result, or what a pointer points at:
+**A value that already exists** — a variable, a field, a call's result, or what a pointer points at — is copied with `alloc_box`:
 
 ```fc
-let p = alloc(origin)!             // a copy of a struct variable: point3d*?
-let q = alloc(make_point(3))!      // a call's result
-let r = alloc(*src)!               // what src points at
+let p = alloc_box(origin)!         // a copy of a struct variable: point3d*?
+let q = alloc_box(make_point(3))!  // a call's result
+let r = alloc_box(*src)!           // what src points at
 ```
 
-In all cases the return type follows from the value's type — `T*?` for a boxed value; `T[]?` for slices (deep-copied).
+The return type follows from the literal's type — `T*?` for a struct, tuple or union literal, as for `alloc_box`; `T[]?` for a slice literal.
 
 > **Transpilation**
-> `alloc(point3d { x = 2, z = 4 })` transpiles to `malloc(sizeof(point3d))` followed by a compound literal assignment `*_p = (point3d) { .x = 2, .z = 4 }`. `alloc(i32[] { 1, 2, 3, 4 })` transpiles to `malloc(4 * sizeof(i32_t))` followed by element assignments. (`malloc` rather than `calloc`, since the initializer overwrites every byte; the bare-type form `alloc(T)`, the raw-buffer form `alloc(T, N)`, and the zero-initialized slice-literal form `alloc(i32[] { len = 4 })` use `calloc` instead.) All are conditional on the allocation succeeding: a boxed value is evaluated only once its heap object exists, so a literal is built in place, as C++'s `new T(...)` builds it; a slice or string is evaluated first, since its length sizes the allocation.
+> `alloc(point3d { x = 2, z = 4 })` transpiles to `malloc(sizeof(point3d))` followed by a compound literal assignment `*_p = (point3d) { .x = 2, .z = 4 }`. `alloc(i32[] { 1, 2, 3, 4 })` transpiles to `malloc(4 * sizeof(i32_t))` followed by element assignments. (`malloc` rather than `calloc`, since the initializer overwrites every byte; the bare-type form `alloc(T)`, the raw-buffer form `alloc(T, N)`, and the zero-initialized slice-literal form `alloc(i32[] { len = 4 })` use `calloc` instead.) All are conditional on the allocation succeeding: a struct, tuple or union literal, and `alloc_box`'s operand, is evaluated only once its heap object exists, so a literal is built in place, as C++'s `new T(...)` builds it; a slice or string that `alloc_copy` copies is evaluated first, since its length sizes the allocation.
 
 ### Initialization after alloc
 
@@ -7311,7 +7320,7 @@ hljs.registerLanguage('fc', function(hljs) {
       },
       {
         className: 'keyword',
-        begin: '\\b(let|mut|const|struct|union|enum|error|module|namespace|import|from|as|extern|private|define|match|with|when|if|then|else|for|in|loop|do|break|continue|return|defer|ignore|guarded|unguarded|checked|unchecked|default|some|ok|err|alloc|alloca|free|size_of|align_of|assert|static_assert|error_name|enum_of|bit_cast|atomic_load_acquire|atomic_store_release|atomic_fetch_add|atomic_fetch_sub|atomic_exchange|atomic_compare_exchange|volatile_load|volatile_store|asm)\\b'
+        begin: '\\b(let|mut|const|struct|union|enum|error|module|namespace|import|from|as|extern|private|define|match|with|when|if|then|else|for|in|loop|do|break|continue|return|defer|ignore|guarded|unguarded|checked|unchecked|default|some|ok|err|alloc|alloc_box|alloc_copy|alloca|free|size_of|align_of|assert|static_assert|error_name|enum_of|bit_cast|atomic_load_acquire|atomic_store_release|atomic_fetch_add|atomic_fetch_sub|atomic_exchange|atomic_compare_exchange|volatile_load|volatile_store|asm)\\b'
       },
       { className: 'literal', begin: '\\b(true|false|none|void)\\b' }
     ]

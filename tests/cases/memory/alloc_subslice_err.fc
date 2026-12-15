@@ -1,0 +1,6 @@
+// alloc does not copy existing storage, and `xs[` begins a type in its
+// operand; the message points at alloc_copy, which copies a subslice.
+let main = (args: str[]) ->
+    let xs = i32[] { 1, 2, 3 }
+    let h = alloc(xs[1..3])!
+    0

@@ -155,8 +155,8 @@ module point =
 let apply = (x: 'a, f: ('a) -> 'b) -> f(x)
 
 // Note: a capturing closure's context lives on its creator's stack frame, so
-// it cannot be returned or stored beyond that frame — unless promoted with
-// alloc(lambda), which copies the context to the heap (caller frees it).
+// it cannot be returned or stored beyond that frame — unless built on the heap
+// with alloc(lambda) (caller frees it).
 let make_adder = (n: i32) ->
     alloc((x: i32) -> x + n)!    // heap closure: returnable, caller frees
 
@@ -591,9 +591,10 @@ let main = (args: str[]) ->
     let inc = (n: i32) -> n + 1
     assert(apply(41, inc) == 42)
 
-    // Heap closures: alloc(lambda) copies the context to the heap so the
-    // closure outlives its creator (see make_adder above). alloc(f) works
-    // too when f is an immutable let bound directly to a capturing lambda.
+    // Heap closures: alloc(lambda) builds the context on the heap so the
+    // closure outlives its creator (see make_adder above). alloc_copy(f)
+    // copies it there when f is an immutable let bound directly to a
+    // capturing lambda.
     // A heap closure can't use a let mut: the variable stays in the frame.
     let add5 = make_adder(5)
     assert(add5(3) == 8)
@@ -962,6 +963,18 @@ let main = (args: str[]) ->
     // Raw buffer (pointer, not slice)
     let rb = alloc(u8, 64usize)!
     free(rb)
+
+    // alloc builds a type or a literal; a value that already exists is
+    // copied: alloc_copy copies what a slice or string refers to, and
+    // alloc_box copies any value into a new heap object (T*?)
+    let word = "tour"
+    let word_copy = alloc_copy(word)!   // str: writable heap bytes
+    word_copy[0] = 84u8
+    let boxed = alloc_box(42)!          // i32*
+    *boxed = *boxed + 1
+    assert(word_copy[0] == 84u8 && word[0] == 116u8 && *boxed == 43)
+    free(word_copy)
+    free(boxed)
 
     // defer — schedule cleanup to run at block scope exit (LIFO order)
     let dp = alloc(point { x = 7, y = 8 })!

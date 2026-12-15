@@ -1,0 +1,1 @@
+alloc's operand is a type or a literal, and 's' is a value of type const str; to copy it to the heap write alloc_copy(s)

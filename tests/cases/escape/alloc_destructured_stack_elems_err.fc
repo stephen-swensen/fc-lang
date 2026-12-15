@@ -5,7 +5,7 @@ let bad = () ->
     let ptrs = i32*[] { &x }
     let t = { ptrs, 1 }
     let { s, n } = t
-    alloc(s)!
+    alloc_copy(s)!
 
 let main = (args: str[]) ->
     let _r = bad()

@@ -1,9 +1,0 @@
-// In generic code the copy alloc makes would depend on the instance (a slice
-// copies its elements, a struct is boxed), so alloc of a type-variable value
-// is not a form. alloc('a) and a store say which is meant.
-let boxed = (x: 'a) -> alloc(x)!
-
-let main = (args: str[]) ->
-    let p = boxed(3)
-    free(p)
-    0

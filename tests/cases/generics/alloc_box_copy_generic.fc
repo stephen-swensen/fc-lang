@@ -1,0 +1,20 @@
+// alloc_box boxes a value of a type variable's type the same way for every
+// instance, and alloc_copy copies a 'a[] whatever 'a is.
+struct pt =
+    x: i32
+    y: i32
+
+let boxed = (v: 'a) -> alloc_box(v)!
+let copied = (s: const 'a[]) -> alloc_copy(s)!
+
+let main = (args: str[]) ->
+    let a = boxed(42)
+    let b = boxed(pt { x = 1, y = 2 })
+    let c = boxed("abc")
+    let d = boxed(i32[] { 1, 2 }[0..1].len)
+    assert(*a == 42 && b.y == 2 && (*c).len == 3 && *d == 1)
+    let e = copied(i32[] { 7, 8, 9 })
+    let f = copied((const str)[] { "x", "yz" })
+    assert(e.len == 3 && e[2] == 9 && f[1].len == 2)
+    free(a); free(b); free(c); free(d); free(e); free(f)
+    0

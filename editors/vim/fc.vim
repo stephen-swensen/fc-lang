@@ -14,7 +14,7 @@ syn keyword fcKeyword break continue return defer ignore define
 syn keyword fcKeyword guarded unguarded checked unchecked
 
 " Built-in operators (reserved identifiers)
-syn keyword fcBuiltin alloc free size_of align_of default assert some ok err
+syn keyword fcBuiltin alloc alloc_box alloc_copy free size_of align_of default assert some ok err
 syn keyword fcBuiltin error_name enum_of bit_cast alloca static_assert
 syn keyword fcBuiltin atomic_load_acquire atomic_store_release atomic_fetch_add atomic_fetch_sub
 syn keyword fcBuiltin atomic_exchange atomic_compare_exchange

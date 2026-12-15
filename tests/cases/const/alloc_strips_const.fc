@@ -1,8 +1,8 @@
-// alloc of const data produces non-const result (fresh heap copy)
+// alloc_copy of const data produces a non-const result (a fresh heap copy)
 
 let main = (args: str[]) ->
     let s = "hello"          // const str
-    let copy = alloc(s)!     // str (non-const — fresh heap copy)
+    let copy = alloc_copy(s)! // str (non-const — fresh heap copy)
     copy[0] = 72u8            // write through non-const: OK
     let len = (i32) copy.len
     free(copy)

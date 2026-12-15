@@ -5731,19 +5731,12 @@ static bool reject_stack_captures(Expr *alloc_e, Expr *lam) {
             for (int b = 0; b < lam->func.body_count && !changes; b++)
                 changes = changes_capture(lam->func.body[b], (void *)c->name);
             if (changes) {
-                /* Name the type when alloc(T) can spell it as written: a
-                 * plain name, not a tuple, slice, pointer or generic type. */
-                const char *tn = c->type->kind == TYPE_POINTER
-                    ? type_name(c->type->pointer.pointee) : "T";
-                for (const char *q = tn; *q; q++)
-                    if (!((*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9') ||
-                          *q == '_')) { tn = "T"; break; }
                 diag_error(alloc_e->loc,
                     "cannot heap-allocate a closure that changes '%s', a 'let mut' of "
                     "the enclosing function: the closure sees the variable itself, which "
                     "lives in that function's frame; to keep state the closure changes, "
-                    "put it on the heap (let %s = alloc(%s)!) and change it through the "
-                    "pointer", c->name, c->name, tn);
+                    "put it on the heap (let %s = alloc_box(%s)!) and change it through "
+                    "the pointer", c->name, c->name, c->name);
             } else
                 diag_error(alloc_e->loc,
                     "cannot heap-allocate a closure that uses '%s', a 'let mut' of the "
@@ -6908,128 +6901,120 @@ static Type *check_alloca(CheckCtx *ctx, Expr *e) {
     return poison(e);
 }
 
-/* Does `name` name a struct, union or enum where the current code stands? */
-static bool name_is_type(CheckCtx *ctx, const char *name) {
-    return resolve_symbol_kind(ctx, name, DECL_STRUCT) ||
-           resolve_symbol_kind(ctx, name, DECL_UNION) ||
-           resolve_symbol_kind(ctx, name, DECL_ENUM);
+/* Report an alloc operand that is a value rather than a type or a literal,
+ * pointing at the operator that copies it. */
+static void report_alloc_value(Expr *e, Expr *ie, Type *t) {
+    if (t->kind == TYPE_VOID || t->kind == TYPE_NEVER) {
+        diag_error(e->loc, "alloc's operand is a type or a literal, and this "
+            "expression has type %s", type_name(t));
+        return;
+    }
+    if (ie->kind == EXPR_DEFAULT) {
+        diag_error(e->loc, "alloc's operand is a type or a literal, and this is "
+            "a value of type %s; alloc(%s) is already zeroed storage",
+            type_name(t), type_name(t));
+        return;
+    }
+    if (is_cstr_type(t)) {
+        diag_error(e->loc, "alloc's operand is a type or a literal, and this is "
+            "a value of type %s; a cstr has no length to copy by, so build a "
+            "heap copy with alloc((cstr) (str) s)", type_name(t));
+        return;
+    }
+    const char *op = (t->kind == TYPE_SLICE || t->kind == TYPE_FUNC)
+        ? "alloc_copy" : "alloc_box";
+    const char *buf = type_is_integer(t)
+        ? "; for a buffer of n elements write alloc(T, n) or alloc(T[] { len = n })"
+        : "";
+    if (ie->kind == EXPR_IDENT)
+        diag_error(e->loc, "alloc's operand is a type or a literal, and '%s' is "
+            "a value of type %s; to copy it to the heap write %s(%s)%s",
+            ie->ident.name, type_name(t), op, ie->ident.name, buf);
+    else
+        diag_error(e->loc, "alloc's operand is a type or a literal, and this is "
+            "a value of type %s; to copy it to the heap write %s(...)%s",
+            type_name(t), op, buf);
 }
 
-/* alloc(expr): a heap copy of a value, or alloc(name) where the name turns
- * out to be a type. Sets e->type, or poisons it after reporting. */
-static Type *check_alloc_value(CheckCtx *ctx, Expr *e) {
-    /* alloc(name): the operand slot takes a type or a value, so a bare
-     * name is read as whichever it names. A name that is both (a local
-     * `let pt = pt { ... }` beside struct pt) is an error rather than a
-     * choice: one reading gives zeroed memory, the other a copy of the
-     * value, and a silent pick of the wrong one is not visible at the
-     * site. */
-    if (e->alloc_expr.init_expr->kind == EXPR_IDENT) {
-        const char *name = e->alloc_expr.init_expr->ident.name;
-        bool is_value = scope_lookup_capture(ctx->scope, name,
-            NULL, NULL, NULL, NULL, NULL, NULL) != NULL ||
-            resolve_symbol_kind(ctx, name, DECL_LET) != NULL;
-        if (is_value && name_is_type(ctx, name)) {
-            diag_error(e->loc, "alloc(%s) is ambiguous: '%s' names both a "
-                "type and a value here; rename the value", name, name);
-            return poison(e);
-        }
-        if (!is_value) {
-            /* Not a variable: try it as a type name */
-            Type *stub = arena_alloc(ctx->arena, sizeof(Type));
-            memset(stub, 0, sizeof(Type));
-            stub->kind = TYPE_STUB;
-            stub->stub.name = name;
-            Type *ty = resolve_type(ctx, stub);
-            if (ty != stub) {
-                /* A type: treat as alloc(T) */
-                e->alloc_expr.alloc_type = ty;
-                e->alloc_expr.init_expr = NULL;
-                e->type = type_option(ctx->arena, type_pointer(ctx->arena, ty));
-                e->prov = PROV_HEAP;
-                return e->type;
-            }
-            /* Neither variable nor type: check_expr below reports the
-             * undeclared identifier */
-        }
+/* Whether alloc may build `ie` in new heap storage: a composite literal,
+ * which spells or implies its type and is written straight into the
+ * allocation. A scalar literal does not qualify (it does not spell its type,
+ * and alloc(256) would read as malloc(256)), nor does `none(T)`, whose zeroed
+ * storage is alloc(T?). */
+static bool alloc_builds(Expr *ie) {
+    switch (ie->kind) {
+    case EXPR_STRUCT_LIT: case EXPR_TUPLE_LIT: case EXPR_ARRAY_LIT:
+    case EXPR_STRING_LIT: case EXPR_CSTRING_LIT: case EXPR_INTERP_STRING:
+    case EXPR_FUNC: case EXPR_SOME: case EXPR_OK: case EXPR_ERR:
+        return true;
+    case EXPR_CAST:
+        return ie->cast.licensed && is_cstr_type(ie->type);
+    case EXPR_CALL:
+        /* A union constructor with a payload: u.v(x) */
+        return ie->call.func->kind == EXPR_FIELD &&
+               ie->call.func->field.is_variant_constructor &&
+               ie->type && ie->type->kind == TYPE_UNION;
+    case EXPR_FIELD:
+        /* A payload-less union variant: u.v */
+        return ie->field.is_variant_constructor &&
+               ie->type && ie->type->kind == TYPE_UNION;
+    default:
+        return false;
     }
-    /* alloc(expr): the copy alloc makes is decided by the value's type */
-    Type *t = check_operand(ctx, e->alloc_expr.init_expr);
-    if (type_is_error(t)) { return poison(e); }
+}
 
-    Expr *ie = e->alloc_expr.init_expr;
-
-    /* alloc(lambda): F?, a heap closure. The context struct is copied to
-     * the heap at the alloc site, so the closure may outlive its creator
-     * (returnable, storable in heap structs). free(f) releases the context.
-     * The context layout is known statically only at the lambda literal (a
-     * function value's fat pointer carries no context size), so only a
-     * literal, or a let bound directly to one (below), can be promoted. */
-    if (ie->kind == EXPR_FUNC) {
-        if (ie->func.capture_count == 0) {
-            diag_error(e->loc, "closure captures nothing; a non-capturing "
-                "function has no lifetime restriction and needs no heap "
-                "allocation");
-            return poison(e);
-        }
-        if (reject_stack_captures(e, ie)) { return poison(e); }
-        ie->func.heap_alloc = true;
-        e->type = type_option(ctx->arena, t);
-        e->prov = PROV_HEAP;
-        return e->type;
-    }
-    if (t->kind == TYPE_FUNC) {
-        /* alloc(f): f must be an immutable local let bound directly to a
-         * lambda literal, so the context layout is known through the
-         * binding. Captures are immutable copies, so copying f's context at
-         * the alloc site reproduces it. Anything else (parameter, mutable
-         * binding, conditional init) has an unknown layout, since a fat
-         * pointer carries no context size. */
-        Expr *lam = ie->kind == EXPR_IDENT
-            ? scope_lookup_lambda_init(ctx->scope, ie->ident.name) : NULL;
-        if (lam && lam->func.capture_count == 0) {
-            diag_error(e->loc, "closure captures nothing; a non-capturing "
-                "function has no lifetime restriction and needs no heap "
-                "allocation");
-            return poison(e);
-        }
-        if (lam) {
-            if (reject_stack_captures(e, lam)) { return poison(e); }
-            e->alloc_expr.closure_src = lam;
-            e->type = type_option(ctx->arena, t);
-            e->prov = PROV_HEAP;
-            return e->type;
-        }
-        diag_error(e->loc, "alloc of a function value requires a capturing "
-            "lambda literal or an immutable let bound directly to one; "
-            "any other function value's context layout is unknown here");
+/* A heap closure from a lambda whose context layout is in view: the lambda
+ * literal, or the let bound directly to one. The context is copied to the
+ * heap, so the closure may outlive its creator (returnable, storable in heap
+ * structs), and free(f) releases it. A function value's fat pointer carries
+ * no context size, so no other function value can be copied. */
+static Type *alloc_closure(CheckCtx *ctx, Expr *e, Expr *ie, Type *t) {
+    const char *op = e->alloc_expr.op == ALLOC_COPY ? "alloc_copy" : "alloc";
+    Expr *lam = ie->kind == EXPR_FUNC ? ie
+        : ie->kind == EXPR_IDENT ? scope_lookup_lambda_init(ctx->scope, ie->ident.name)
+        : NULL;
+    if (!lam) {
+        diag_error(e->loc, "%s of a function value requires a capturing lambda "
+            "literal or an immutable let bound directly to one; any other "
+            "function value's context layout is unknown here", op);
         return poison(e);
     }
+    if (lam->func.capture_count == 0) {
+        diag_error(e->loc, "closure captures nothing; a non-capturing function "
+            "has no lifetime restriction and needs no heap allocation");
+        return poison(e);
+    }
+    if (reject_stack_captures(e, lam)) { return poison(e); }
+    if (lam == ie) ie->func.heap_alloc = true;
+    else e->alloc_expr.closure_src = lam;
+    e->type = type_option(ctx->arena, t);
+    e->prov = PROV_HEAP;
+    return e->type;
+}
 
-    /* alloc(c"literal"): cstr? */
-    if (ie->kind == EXPR_CSTRING_LIT) {
-        Type *rt = type_pointer(ctx->arena, type_uint8());
-        e->type = type_option(ctx->arena, rt);
-        e->prov = PROV_HEAP;
-        return e->type;
+/* The elements of a slice or string copied to the heap: T[]?, str?. The copy
+ * is one level deep: the elements are copied as they are, so stack-derived
+ * element values would be stored in heap memory, the store a heap struct's
+ * fields are judged by. The copy is new storage, so it is writable. */
+static Type *alloc_slice_copy(CheckCtx *ctx, Expr *e, Expr *ie, Type *t) {
+    if (prov_is_stack(ie->elem_prov) && type_has_provenance(t->slice.elem)) {
+        diag_error(ie->loc,
+            "cannot heap-copy a slice of stack-allocated %s; the copy "
+            "duplicates the elements, not what they point to",
+            type_name(t->slice.elem));
     }
-    /* alloc(c"interp %d{x}"): cstr? */
-    if (ie->kind == EXPR_INTERP_STRING && ie->interp_string.is_cstr) {
-        Type *rt = type_pointer(ctx->arena, type_uint8());
-        e->type = type_option(ctx->arena, rt);
-        e->prov = PROV_HEAP;
-        return e->type;
-    }
-    /* alloc((cstr) str): cstr?, a heap copy of a str-to-cstr conversion
-     * (the heap form of a (cstr) cast). */
-    if (ie->kind == EXPR_CAST && is_cstr_type(t)) {
-        Type *rt = type_pointer(ctx->arena, type_uint8());
-        e->type = type_option(ctx->arena, rt);
-        e->prov = PROV_HEAP;
-        return e->type;
-    }
+    e->type = type_option(ctx->arena, fresh_copy_type(ctx->arena, t));
+    e->prov = PROV_HEAP;
+    e->elem_prov = ie->elem_prov;
+    return e->type;
+}
 
-    /* Escape analysis: check for stack pointers in heap-allocated struct */
+/* A value stored into a new heap object: T*?. The copy is one level deep, so
+ * whatever the value holds must outlive the frame. A struct literal is judged
+ * field by field and a union constructor by its payload, where the location is
+ * exact. The value keeps its type: boxing a read-only view gives a writable
+ * slot that holds a read-only view. */
+static Type *alloc_box_value(CheckCtx *ctx, Expr *e, Expr *ie, Type *t) {
     if (ie->kind == EXPR_STRUCT_LIT) {
         for (int i = 0; i < ie->struct_lit.field_count; i++) {
             FieldInit *fi = &ie->struct_lit.fields[i];
@@ -7041,127 +7026,141 @@ static Type *check_alloc_value(CheckCtx *ctx, Expr *e) {
                     "cannot store stack-allocated %s in heap-allocated struct",
                     type_name(carrier));
         }
-    }
-
-    /* The union counterpart: a union constructor tags itself PROV_STACK
-     * when its payload is stack-derived, and a union variable carries
-     * what it was built from. */
-    if (t->kind == TYPE_UNION && prov_is_stack(ie->prov)) {
+    } else if (t->kind == TYPE_UNION && prov_is_stack(ie->prov)) {
+        /* A union constructor tags itself PROV_STACK when its payload is
+         * stack-derived, and a union variable carries what it was built
+         * from. */
         Expr *payload = (ie->kind == EXPR_CALL && ie->call.arg_count > 0)
             ? ie->call.args[0] : ie;
         diag_error(payload->loc,
             "cannot store stack-allocated %s in heap-allocated union",
             type_name(payload->type));
+    } else if (prov_is_stack(ie->prov) && type_has_provenance(t)) {
+        if (e->alloc_expr.op == ALLOC_BOX && t->kind == TYPE_SLICE)
+            diag_error(ie->loc, "cannot store stack-allocated %s in heap memory: "
+                "alloc_box copies the slice, not its elements, and "
+                "alloc_copy copies the elements", type_name(t));
+        else if (e->alloc_expr.op == ALLOC_BOX && t->kind == TYPE_FUNC)
+            diag_error(ie->loc, "cannot store a closure whose context is on the "
+                "stack in heap memory: alloc_box copies the function value, not "
+                "its context, and alloc_copy copies the context");
+        else
+            diag_error(ie->loc, "cannot store stack-allocated %s in heap memory",
+                       type_name(t));
     }
-
-    if (t->kind == TYPE_SLICE) {
-        /* alloc(slice_expr): T[]?, a copy on the heap. Also handles
-         * alloc("str_lit"), alloc("interp %d{x}"), alloc(slice_var).
-         * The copy is one level deep: the elements are copied as they
-         * are, so stack-derived element values would be stored in heap
-         * memory, the same store the struct-literal check above rejects. */
-        if (prov_is_stack(ie->elem_prov) &&
-            type_has_provenance(t->slice.elem)) {
-            diag_error(ie->loc,
-                "cannot heap-copy a slice of stack-allocated %s; the copy "
-                "duplicates the elements, not what they point to",
-                type_name(t->slice.elem));
-        }
-        e->type = type_option(ctx->arena, fresh_copy_type(ctx->arena, t));
-    } else {
-        /* Every other value is boxed: copied into a new heap object of its
-         * type, T*?. Four operands are not, each for a stated reason. */
-        Type *opt_inner = t->kind == TYPE_OPTION ? t->option.inner : NULL;
-        if (t->kind == TYPE_VOID || t->kind == TYPE_NEVER) {
-            diag_error(e->loc, "alloc(expr) copies a value, and this "
-                "expression has type %s", type_name(t));
-            return poison(e);
-        }
-        if (t->kind == TYPE_TYPE_VAR) {
-            /* The copy depends on the type: a slice instance would copy
-             * its elements, a struct instance would be boxed. */
-            diag_error(e->loc, "alloc of a value of type %s: the copy alloc "
-                "makes depends on the type (a slice copies its elements, any "
-                "other value is boxed), so it is not a form in generic code; "
-                "write alloc(%s) and store the value through the pointer",
-                type_name(t), type_name(t));
-            return poison(e);
-        }
-        if (type_is_integer(t)) {
-            /* alloc(256) reads as C's malloc(256) but would hold one
-             * integer, and the T* it returns indexes past it unchecked. */
-            diag_error(e->loc, "alloc of an integer value would box one %s, "
-                "not allocate that many bytes; for a buffer write "
-                "alloc(T, n) or alloc(T[] { len = n }), and for a boxed "
-                "%s write alloc(%s) and store through the pointer",
-                type_name(t), type_name(t), type_name(t));
-            return poison(e);
-        }
-        if (t->kind == TYPE_POINTER || t->kind == TYPE_ANY_PTR ||
-            (opt_inner && (opt_inner->kind == TYPE_POINTER ||
-                           opt_inner->kind == TYPE_ANY_PTR))) {
-            /* alloc(p) could mean a copy of the pointer or of what it
-             * points at; alloc(*p) says the second. A cstr is a u8*, with
-             * no length to copy by. */
-            diag_error(e->loc, "alloc of %s is not a form: %s what it "
-                "points at with alloc(*p)%s",
-                opt_inner ? "an option of a pointer" : "a pointer value",
-                opt_inner ? "unwrap it, and copy" : "copy",
-                is_cstr_type(t) ? ", or a C string with alloc((cstr) (str) s)"
-                                : "");
-            return poison(e);
-        }
-        /* The copy is one level deep, so whatever the value holds must
-         * outlive the frame. A struct literal and a union constructor were
-         * judged above by field and payload, where the location is exact. */
-        if (ie->kind != EXPR_STRUCT_LIT && t->kind != TYPE_UNION &&
-            prov_is_stack(ie->prov) && type_has_provenance(t))
-            diag_error(ie->loc, "cannot store stack-allocated %s in "
-                "heap memory", type_name(t));
-        e->alloc_expr.box = true;
-        e->type = type_option(ctx->arena,
-            type_pointer(ctx->arena, fresh_copy_type(ctx->arena, t)));
-    }
+    e->alloc_expr.box = true;
+    e->type = type_option(ctx->arena, type_pointer(ctx->arena, t));
     e->prov = PROV_HEAP;
-    /* The promotion copies one level: whatever the source held is held by
-     * the heap copy, with the same provenance. */
+    /* The box holds what the value held, with the same provenance. */
     e->elem_prov = ie->elem_prov;
     return e->type;
 }
 
-/* alloc(...) and alloca(...): a zero-initialized T, a slice T[] { ... },
- * or a heap or dynamic-stack copy of a value. */
+/* alloc_copy(v): what an existing slice, string or closure refers to,
+ * copied to the heap, keeping its type. */
+static Type *check_alloc_copy(CheckCtx *ctx, Expr *e) {
+    Expr *ie = e->alloc_expr.init_expr;
+    Type *t = check_operand(ctx, ie);
+    if (type_is_error(t)) { return poison(e); }
+    if (t->kind == TYPE_FUNC) return alloc_closure(ctx, e, ie, t);
+    if (t->kind == TYPE_SLICE) return alloc_slice_copy(ctx, e, ie, t);
+    const char *hint = "to copy the value itself into a new heap object, "
+                       "write alloc_box(...)";
+    if (is_cstr_type(t))
+        hint = "a cstr has no length to copy by; build a heap copy with "
+               "alloc((cstr) (str) s)";
+    else if (t->kind == TYPE_POINTER || t->kind == TYPE_ANY_PTR)
+        hint = "to copy what it points at into a new heap object, write "
+               "alloc_box(*p)";
+    diag_error(e->loc, "alloc_copy copies what a slice, string or closure "
+        "refers to, and this is a value of type %s; %s", type_name(t), hint);
+    return poison(e);
+}
+
+/* alloc_box(v): any value copied into a new heap object, T*?. */
+static Type *check_alloc_box(CheckCtx *ctx, Expr *e) {
+    Expr *ie = e->alloc_expr.init_expr;
+    Type *t = check_operand(ctx, ie);
+    if (type_is_error(t)) { return poison(e); }
+    if (t->kind == TYPE_VOID || t->kind == TYPE_NEVER) {
+        diag_error(e->loc, "alloc_box copies a value, and this expression has "
+            "type %s", type_name(t));
+        return poison(e);
+    }
+    return alloc_box_value(ctx, e, ie, t);
+}
+
+/* alloc(X) where X was not written as a type: a name, which alloc reads as a
+ * type (as size_of and default do), or a composite literal to build in the
+ * new storage. Sets e->type, or poisons it after reporting. */
+static Type *check_alloc_build(CheckCtx *ctx, Expr *e) {
+    Expr *ie = e->alloc_expr.init_expr;
+    if (ie->kind == EXPR_IDENT) {
+        const char *name = ie->ident.name;
+        Symbol *as_type = resolve_symbol_kind(ctx, name, DECL_STRUCT);
+        if (!as_type) as_type = resolve_symbol_kind(ctx, name, DECL_UNION);
+        if (!as_type) as_type = resolve_symbol_kind(ctx, name, DECL_ENUM);
+        bool is_value = scope_lookup_capture(ctx->scope, name,
+            NULL, NULL, NULL, NULL, NULL, NULL) != NULL ||
+            resolve_symbol_kind(ctx, name, DECL_LET) != NULL;
+        if (!as_type && is_value) {
+            Type *t = check_operand(ctx, ie);
+            if (!type_is_error(t)) report_alloc_value(e, ie, t);
+            return poison(e);
+        }
+        Type *stub = arena_alloc(ctx->arena, sizeof(Type));
+        stub->kind = TYPE_STUB;
+        stub->stub.name = name;
+        SrcLoc saved = ctx->type_loc;
+        ctx->type_loc = ie->loc;
+        Type *ty = resolve_type(ctx, stub);
+        ctx->type_loc = saved;
+        if (type_is_error(ty) || ty == stub) { return poison(e); }
+        e->alloc_expr.alloc_type = ty;
+        e->alloc_expr.init_expr = NULL;
+        e->type = type_option(ctx->arena, type_pointer(ctx->arena, ty));
+        e->prov = PROV_HEAP;
+        return e->type;
+    }
+    Type *t = check_operand(ctx, ie);
+    if (type_is_error(t)) { return poison(e); }
+    if (!alloc_builds(ie)) {
+        report_alloc_value(e, ie, t);
+        return poison(e);
+    }
+    if (ie->kind == EXPR_FUNC) return alloc_closure(ctx, e, ie, t);
+    /* A cstr literal, interpolation or (cstr) conversion: cstr?, its bytes
+     * and NUL written to new, writable heap storage. */
+    if (is_cstr_type(t)) {
+        e->type = type_option(ctx->arena, type_pointer(ctx->arena, type_uint8()));
+        e->prov = PROV_HEAP;
+        return e->type;
+    }
+    if (t->kind == TYPE_SLICE) return alloc_slice_copy(ctx, e, ie, t);
+    return alloc_box_value(ctx, e, ie, t);
+}
+
+/* alloc(...), alloca(...), alloc_copy(...) and alloc_box(...). */
 static Type *check_alloc(CheckCtx *ctx, Expr *e) {
+    if (e->alloc_expr.op == ALLOC_COPY) return check_alloc_copy(ctx, e);
+    if (e->alloc_expr.op == ALLOC_BOX) return check_alloc_box(ctx, e);
     /* A module-qualified name in the operand slot (alloc(shapes.point) vs
      * alloc(cfg.origin)) is a type or a value depending on what the name
      * denotes, which only name resolution can answer. The parser hands
      * every `)`-terminated dotted operand here as an expression; settle it
      * once, before the stack/heap split, so both operators share the
-     * judgment. resolve_dotted_name reports nothing, so a value name stays
-     * an expression and flows to the alloc(expr)/alloca(expr) paths. */
+     * judgment. The operand is a type position, so a local that shares the
+     * module's name does not hide the module here. resolve_dotted_name
+     * reports nothing, so a value name stays an expression, which is
+     * reported below as a value. */
     if (!e->alloc_expr.alloc_type && e->alloc_expr.init_expr &&
         e->alloc_expr.init_expr->kind == EXPR_FIELD) {
-        /* A local binding that shares the module's name makes the operand
-         * read as both a type and a value, which is an error, as it is for
-         * a bare name (check_alloc_value). */
-        Expr *base = e->alloc_expr.init_expr;
-        while (base->kind == EXPR_FIELD) base = base->field.object;
-        bool shadowed = base->kind == EXPR_IDENT &&
-            scope_lookup_capture(ctx->scope, base->ident.name,
-                                 NULL, NULL, NULL, NULL, NULL, NULL) != NULL;
         const char *dotted = expr_dotted_name(ctx, e->alloc_expr.init_expr);
         Symbol *sym = dotted ? resolve_dotted_name(ctx, dotted) : NULL;
         bool names_type = sym && (sym->kind == DECL_STRUCT ||
             sym->kind == DECL_UNION || sym->kind == DECL_ENUM);
-        if (names_type && shadowed) {
-            diag_error(e->loc, "alloc(%s) is ambiguous: '%s' names both a "
-                "value and the module holding type '%s' here; rename the "
-                "value", dotted, base->ident.name, dotted);
-            return poison(e);
-        }
         if (names_type) {
             Type *stub = arena_alloc(ctx->arena, sizeof(Type));
-            memset(stub, 0, sizeof(Type));
             stub->kind = TYPE_STUB;
             stub->stub.name = intern_cstr(ctx->intern, dotted);
             Type *ty = resolve_type(ctx, stub);
@@ -7188,7 +7187,7 @@ static Type *check_alloc(CheckCtx *ctx, Expr *e) {
             e->type = type_option(ctx->arena, type_pointer(ctx->arena, ty));
             e->prov = PROV_HEAP;
         } else if (e->alloc_expr.size_expr) {
-            /* alloc(T[N]): T[]? */
+            /* alloc(T[] { len = n }): T[]? */
             Type *st = check_operand(ctx, e->alloc_expr.size_expr);
             if (type_is_error(st)) { return poison(e); }
             if (!type_is_integer(st)) {
@@ -7202,10 +7201,9 @@ static Type *check_alloc(CheckCtx *ctx, Expr *e) {
             e->type = type_option(ctx->arena, type_pointer(ctx->arena, ty));
             e->prov = PROV_HEAP;
         }
-    } else {
-        check_alloc_value(ctx, e);
+        return e->type;
     }
-    return e->type;
+    return check_alloc_build(ctx, e);
 }
 
 /* Check each `?` in a function body against the function's return type

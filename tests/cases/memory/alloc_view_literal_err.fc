@@ -1,0 +1,5 @@
+// A view literal makes no storage; its elements are copied with alloc_copy.
+let main = (args: str[]) ->
+    let src = u8[] { 1u8, 2u8, 3u8 }
+    let h = alloc(u8[] { ptr = src.ptr, len = 2 })!
+    0

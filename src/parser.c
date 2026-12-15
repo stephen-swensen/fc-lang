@@ -1882,8 +1882,8 @@ static Expr *alloc_of_operand(Parser *p, Expr *init, bool is_stack, SrcLoc loc) 
     return e;
 }
 
-/* alloc(...) or alloca(...): a type, a type with a count, a slice literal,
- * or an expression to copy. */
+/* alloc(...) or alloca(...): a type, a type with a count, or a literal to
+ * build in the new storage. */
 static Expr *parse_alloc(Parser *p, SrcLoc loc) {
     bool is_stack = (current(p)->kind == TOK_ALLOCA);
     advance_p(p);
@@ -1894,8 +1894,8 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
      * into a runtime-sized allocation). Otherwise built-in types, void,
      * error, const and type variables can only begin a type. An unknown
      * identifier followed by ',' is a type (alloc(T, n)); a bare one followed
-     * by ')' is parsed as an expression, and pass2 tells type names from
-     * variables. An unknown identifier followed by '<', '.' or '*' (a generic,
+     * by ')' is parsed as an expression, which pass2 reads as a type name
+     * (alloc never copies a value a name holds). An unknown identifier followed by '<', '.' or '*' (a generic,
      * a module path or a pointer type, or else a comparison, a field or a
      * product) gets a tentative type parse that backtracks when no ')', '['
      * or ',' follows the type. */
@@ -1961,7 +1961,8 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
             if (!at_slice_lit_brackets(p, 0)) {
                 diag_error(loc_from_token(current(p)),
                            "alloc(T[N]) is not a form; allocate a slice with "
-                           "alloc(T[] { len = n })");
+                           "alloc(T[] { len = n }), and copy an existing one "
+                           "with alloc_copy(s[a..b])");
                 while (!check(p, TOK_RPAREN) && !at_end_p(p) && !check(p, TOK_NEWLINE))
                     advance_p(p);
                 expect(p, TOK_RPAREN);
@@ -2004,6 +2005,22 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
     else if (init->kind == EXPR_CAST)
         init->cast.licensed = true;
     return alloc_of_operand(p, init, is_stack, loc);
+}
+
+/* alloc_copy(v) or alloc_box(v): the operand is a value, an ordinary
+ * expression, so a name in it is never read as a type. An interpolation or a
+ * (cstr) cast is not given a home here: these copy an existing value, and
+ * building one on the heap is alloc's. */
+static Expr *parse_alloc_value(Parser *p, SrcLoc loc) {
+    AllocOp op = current(p)->kind == TOK_ALLOC_COPY ? ALLOC_COPY : ALLOC_BOX;
+    advance_p(p);
+    expect(p, TOK_LPAREN);
+    Expr *init = parse_bracketed_expr(p, PREC_NONE + 1);
+    expect(p, TOK_RPAREN);
+    Expr *e = alloc_expr(p, EXPR_ALLOC, loc);
+    e->alloc_expr.op = op;
+    e->alloc_expr.init_expr = init;
+    return e;
 }
 
 /* Whether a cast target, parsed from parentheses that begin with a name
@@ -2927,6 +2944,10 @@ static Expr *parse_prefix(Parser *p) {
     case TOK_ALLOC:
     case TOK_ALLOCA:
         return parse_alloc(p, loc);
+
+    case TOK_ALLOC_COPY:
+    case TOK_ALLOC_BOX:
+        return parse_alloc_value(p, loc);
 
     /* <'a, 'b>(params) -> body : generic function literal with explicit type vars */
     case TOK_LT: {

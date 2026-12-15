@@ -1,5 +1,5 @@
 let promote = (f: (i32) -> i32) ->
-    alloc(f)!
+    alloc_copy(f)!
 
 let main = (args: str[]) ->
     let n = 5

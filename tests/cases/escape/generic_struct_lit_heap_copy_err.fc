@@ -9,7 +9,7 @@ let leak = () ->
     let ptrs = i32*[] { &x }
     let b = gbox { v = ptrs, n = 1 }
     let w = b.v
-    alloc(w)!
+    alloc_copy(w)!
 
 let main = (args: str[]) ->
     let _p = leak()

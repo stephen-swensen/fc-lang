@@ -1,6 +1,6 @@
 let main = (args: str[]) ->
     let s = "hello"
-    let copy = alloc(s)!
+    let copy = alloc_copy(s)!
     let v = (i32) copy.len
     free(copy)
     assert(v == 5)

@@ -28,7 +28,7 @@ let main = (args: str[]) ->
 
     // heap copy of an empty slice
     let src = i32[] { }
-    let c = alloc(src)!
+    let c = alloc_copy(src)!
     assert(c.len == 0)
     free(c)
 

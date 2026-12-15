@@ -6,7 +6,7 @@ let bad = () ->
     let nested = (i32*[])[] { ptrs }
     let mut out = alloc(i32*[] { len = 1 })!
     for s in nested do
-        out = alloc(s)!
+        out = alloc_copy(s)!
     out
 
 let main = (args: str[]) ->

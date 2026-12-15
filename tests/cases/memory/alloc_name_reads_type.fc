@@ -1,0 +1,15 @@
+// alloc's operand is a type position, as size_of's is: a local named after its
+// struct type does not hide the type, and alloc(pt) is zeroed storage. A heap
+// copy of the value is alloc_box(pt).
+struct pt =
+    x: i32
+    y: i32
+
+let main = (args: str[]) ->
+    let pt = pt { x = 3, y = 4 }
+    let p = alloc(pt)!
+    let q = alloc_box(pt)!
+    assert(p.x == 0 && p.y == 0 && q.x == 3 && q.y == 4)
+    free(p)
+    free(q)
+    0

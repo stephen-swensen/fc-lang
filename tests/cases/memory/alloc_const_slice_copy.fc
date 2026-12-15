@@ -8,7 +8,7 @@ let main = (args: str[]) ->
     assert(copy[0] == 'j')
 
     let ro = (const str[]) (const str)[] { "a", "b" }
-    let h = alloc(ro)!
+    let h = alloc_copy(ro)!
     defer free(h)
     h[1] = "zz"
     assert(h[1].len == 2 && h[0][0] == 'a')
