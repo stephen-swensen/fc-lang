@@ -71,4 +71,26 @@ let main = (args: str[]) ->
         assert(hash_dict.get(c, 0) == 0)
         assert(hash_dict.get(c, 39) == 273)
         hash_dict.destroy(c)
+
+    // copy: the same entries in buckets of its own, so either side changes
+    // without the other seeing it. The source has a tombstone (5 removed),
+    // which the copy keeps, and later puts and removes probe past it.
+    let src = hash_dict.make<i32>(hash_int, eq_int)
+    for i in 0..10 do
+        hash_dict.put(src, i, i * 10)
+    let _ = hash_dict.remove(src, 5)
+    let dup = hash_dict.copy(src)
+    assert(hash_dict.len(dup) == 9 && !hash_dict.has(dup, 5))
+    assert(hash_dict.get(dup, 9) == 90)
+    hash_dict.put(dup, 3, 333)
+    hash_dict.put(dup, 50, 500)
+    let _ = hash_dict.remove(dup, 0)
+    assert(hash_dict.get(src, 3) == 30 && !hash_dict.has(src, 50) && hash_dict.has(src, 0))
+    assert(hash_dict.get(dup, 3) == 333 && hash_dict.get(dup, 50) == 500 && !hash_dict.has(dup, 0))
+    for i in 100..140 do
+        hash_dict.put(dup, i, i)
+    assert(hash_dict.len(dup) == 49 && hash_dict.len(src) == 9)
+    hash_dict.destroy(src)
+    assert(hash_dict.get(dup, 9) == 90)
+    hash_dict.destroy(dup)
     0

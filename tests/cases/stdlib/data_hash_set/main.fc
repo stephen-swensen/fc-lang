@@ -73,4 +73,23 @@ let main = (args: str[]) ->
         assert(hash_set.has(c, 117))
         assert(!hash_set.has(c, 1))
         hash_set.destroy(c)
+
+    // copy: the same elements in buckets of its own, so either side changes
+    // without the other seeing it, a tombstone (5 removed) included.
+    let src = hash_set.make(hash_int, eq_int)
+    for i in 0..10 do
+        hash_set.add(src, i)
+    let _ = hash_set.remove(src, 5)
+    let dup = hash_set.copy(src)
+    assert(hash_set.len(dup) == 9 && !hash_set.has(dup, 5) && hash_set.has(dup, 9))
+    hash_set.add(dup, 50)
+    let _ = hash_set.remove(dup, 0)
+    assert(!hash_set.has(src, 50) && hash_set.has(src, 0))
+    assert(hash_set.has(dup, 50) && !hash_set.has(dup, 0))
+    for i in 100..140 do
+        hash_set.add(dup, i)
+    assert(hash_set.len(dup) == 49 && hash_set.len(src) == 9)
+    hash_set.destroy(src)
+    assert(hash_set.has(dup, 9))
+    hash_set.destroy(dup)
     0

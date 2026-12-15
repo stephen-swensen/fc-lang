@@ -122,12 +122,11 @@ Bit-precise register fields are bit-layout structs (spec §Bit-layout structs), 
 
 The split into a building `alloc` and a copying `alloc_copy` is built (2026-12-14); the
 design, census, precedents and the reasons it moved are archived in
-spec/hist/archived-todos.md. Open:
+spec/hist/archived-todos.md. `text.copy` and `slice.copy` were removed the same day: they
+duplicated `alloc_copy(s)!` and hid the copy from the escape analysis (a slice of stack
+pointers copied through `slice.copy` compiled and dangled), and nothing called them; the
+containers kept `copy`, and `hash_dict` and `hash_set` gained one. Open:
 
-- **`text.copy` and `slice.copy`.** Whether they stay as they are (aborting on failure,
-  and out of the escape analysis' sight: `data.slice.copy(words[0..n])` compiles where
-  `alloc_copy(words[0..n])` is an error, because the analysis does not look into a call),
-  become wrappers over `alloc_copy(s)!`, or go.
 - **A `%s` segment stops at the first NUL byte of a `str`.** With `s` holding `a`, NUL,
   `b`, `alloc("%s{s}")` has length 1 and `alloc_copy(s)` length 3, under both backends.
   The emitted C formats with `snprintf` and `%.*s`, and the spec says nothing about it.

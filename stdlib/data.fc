@@ -426,13 +426,6 @@ module data =
                 lo = lo + 1
                 hi = hi - 1
 
-        // Returns a heap-allocated copy. Caller must free.
-        let copy = (s: const 'a[]) ->
-            let result = alloc('a[] { len = s.len })!
-            for i, e in s do
-                result[i] = e
-            result
-
         // Removes elements not matching predicate, in place.
         // Compacts matching elements to the front and returns a subslice of the result.
         // Elements past the returned subslice length are stale.
@@ -930,6 +923,12 @@ module data =
             free(d.buckets)
             free(d)
 
+        // Returns a copy with its own buckets and the same hash and eq. Keys and
+        // values are copied as they are, so heap data they point to is shared.
+        // Caller must destroy.
+        let copy = (d: hash_dict<'a, 'b>*) ->
+            alloc(hash_dict { buckets = alloc_copy(d.buckets)!, len = d.len, hash = d.hash, eq = d.eq })!
+
         private let rehash = (d: hash_dict<'a, 'b>*) ->
             let old = d.buckets
             let old_cap = old.len
@@ -1126,6 +1125,12 @@ module data =
         let destroy = (s: hash_set<'a>*) ->
             free(s.buckets)
             free(s)
+
+        // Returns a copy with its own buckets and the same hash and eq. Elements
+        // are copied as they are, so heap data they point to is shared. Caller
+        // must destroy.
+        let copy = (s: hash_set<'a>*) ->
+            alloc(hash_set { buckets = alloc_copy(s.buckets)!, len = s.len, hash = s.hash, eq = s.eq })!
 
         private let rehash = (s: hash_set<'a>*) ->
             let old = s.buckets

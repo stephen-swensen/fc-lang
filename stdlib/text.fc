@@ -158,16 +158,6 @@ module text =
                 err(f64, parse.overflow)
             else ok(val)
 
-    // Returns a heap-allocated copy of a string. Caller must free.
-    let copy = (s: const str) ->
-        let buf = alloc(u8[] { len = s.len })!
-        let mut i = 0i64
-        loop
-            if i >= s.len then break
-            buf[i] = s[i]
-            i = i + 1i64
-        buf
-
     // True if haystack contains needle as a substring.
     let contains = (haystack: const str, needle: const str) ->
         if needle.len == 0i64 then true

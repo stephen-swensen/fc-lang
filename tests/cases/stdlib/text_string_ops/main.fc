@@ -1,11 +1,6 @@
 import text from std::
 
 let main = (args: str[]) ->
-    // copy
-    let c = text.copy("hello")
-    assert(c == "hello")
-    free(c)
-
     // contains
     assert(text.contains("hello world", "world") == true)
     assert(text.contains("hello world", "xyz") == false)
