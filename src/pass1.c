@@ -396,6 +396,39 @@ static void check_builtin_type_name_decls(Decl **decls, int count) {
     }
 }
 
+/* A struct's fields and a union's variants are named once each: `x.name` and
+ * a pattern's `| name` find one member, the first with the name, so a second
+ * could never be reached. (An enum's variants and an error group's codes have
+ * the same rule, checked where their values are.) Runs before name mangling, so
+ * messages show the source name. */
+static void check_member_names_in_decls(Decl **decls, int count) {
+    for (int i = 0; i < count; i++) {
+        Decl *d = decls[i];
+        if (d->kind == DECL_STRUCT) {
+            StructField *f = d->struc.fields;
+            for (int j = 1; j < d->struc.field_count; j++)
+                for (int k = 0; k < j; k++)
+                    if (f[j].name == f[k].name) {
+                        diag_error(f[j].loc, "duplicate field name '%s' in %s '%s'",
+                            f[j].name, d->struc.is_c_union ? "union" : "struct",
+                            d->struc.name);
+                        break;
+                    }
+        } else if (d->kind == DECL_UNION) {
+            UnionVariant *v = d->unio.variants;
+            for (int j = 1; j < d->unio.variant_count; j++)
+                for (int k = 0; k < j; k++)
+                    if (v[j].name == v[k].name) {
+                        diag_error(v[j].loc, "duplicate variant name '%s' in union '%s'",
+                            v[j].name, d->unio.name);
+                        break;
+                    }
+        } else if (d->kind == DECL_MODULE) {
+            check_member_names_in_decls(d->module.decls, d->module.decl_count);
+        }
+    }
+}
+
 /* Mark function `d` generic, and its symbol `sym`, which a `let _` lacks. */
 static void detect_generic_func(Arena *arena, Decl *d, Symbol *sym) {
     if (!decl_is_function(d)) return;
@@ -2463,11 +2496,12 @@ void pass1_collect(Program *prog, SymbolTable *symtab, InternTable *intern,
                    FileImportScopes *file_scopes, bool require_main) {
     check_imports_first(prog);
 
-    /* Both read declaration names as written, so they run before mangling:
-     * recursive type definitions that grow without end, and types or modules
-     * named after a built-in type. */
+    /* These read declaration names as written, so they run before mangling:
+     * recursive type definitions that grow without end, types or modules
+     * named after a built-in type, and members that share a name. */
     check_recursion_in_decls(prog->decls, prog->decl_count);
     check_builtin_type_name_decls(prog->decls, prog->decl_count);
+    check_member_names_in_decls(prog->decls, prog->decl_count);
 
     register_modules(prog, symtab, intern);
     register_top_level_decls(prog, symtab, intern, require_main);

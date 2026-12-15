@@ -1,0 +1,9 @@
+let f = (n: i32) ->
+    match n with
+    | 0 -> return 0
+    | _ ->
+        let m = n * 2
+        return m
+    void()
+
+let main = (args: str[]) -> f(0)

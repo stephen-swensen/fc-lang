@@ -1,0 +1,20 @@
+// What completes on some path, or is only known to loop, may be followed by
+// more statements.
+let half = (n: i32) ->
+    if n < 0 then return 0
+    if n == 1 then return 1 else void()
+    match n with
+    | 2 -> return 1
+    | _ -> void()
+    n / 2
+
+let count = (limit: i32) ->
+    let mut n = 0
+    loop
+        n = n + 1
+        if n == limit then return n
+    -1
+
+let main = (args: str[]) ->
+    assert(half(-4) == 0 && half(1) == 1 && half(2) == 1 && half(9) == 4)
+    count(3) - 3

@@ -1,0 +1,6 @@
+// A function named without parentheses is not called.
+let flush = () -> void()
+
+let main = (args: str[]) ->
+    flush
+    0

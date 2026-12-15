@@ -1091,7 +1091,7 @@ let acc = checked               // block form
 
 **A string precision is not governed.** `%.Ns` clips a longer string by design (§String Interpolation): the cap is written in the spec, and printf-family formatting treats it as a cap in every language that has it (C, Go, Rust, Python), with no mode that turns it into a failure. `checked` governs arithmetic, so a block wrapped in it to catch overflow leaves the formatting inside it alone, and a `checked` over nothing but an interpolation is redundant. Where a clip would be a bug, the code checks the length first or puts the string in a home sized to it.
 
-**Narrowing casts vs. `float→int`.** A lossy *integer* narrowing cast is on the overflow axis (it is defined truncation that may lose a value). A `float→int` conversion is **not** — it is C-undefined out of range and lives on the guard axis as saturation (above). The dividing line between the axes: the overflow axis governs operations that are *already defined* but may silently yield an out-of-range (or clipped) value; the guard axis governs operations that are *undefined in C* unless made safe. String truncation sits on the overflow axis by this rule — the clip is fully defined, merely lossy — while the fixed-array field assignment check (§Fixed arrays) is on neither axis: there is no defined clipped result for binary data, so it always aborts, under `unchecked` and `unguarded` alike.
+**Narrowing casts vs. `float→int`.** A lossy *integer* narrowing cast is on the overflow axis (it is defined truncation that may lose a value). A `float→int` conversion is **not** — it is C-undefined out of range and lives on the guard axis as saturation (above). The dividing line between the axes: the overflow axis governs operations that are *already defined* but may silently yield an out-of-range value; the guard axis governs operations that are *undefined in C* unless made safe. Two checks of length are on neither axis: a string precision clips under either marker, as above, and the fixed-array field assignment check (§Fixed arrays) always aborts, under `unchecked` and `unguarded` alike, since there is no defined clipped result for binary data.
 
 **Orthogonal to guards, freely combined.** `checked`/`unchecked` and `guarded`/`unguarded` are independent axes — a marker on one never constrains the other. `checked unguarded (xs[i] + xs[j])` traps arithmetic overflow while trusting the indices. The lexical-scope, strict-nesting, function-boundary-reset, and redundancy rules are identical to `unguarded`. The four combinations:
 
@@ -2056,6 +2056,56 @@ Unlike `return`, `void()` does not transfer control — it is an inert value. Th
 
 `void` alone (without the trailing parentheses) is still only valid in type position. `void()` compiles to the C expression `((void)0)` and optimizes to nothing at `-O1` and above.
 
+### Statements with no effect
+
+A statement that computes a value and does nothing else is a compile error. Its value is dropped, so removing the statement would change nothing, and it is usually a slip for one that acts:
+
+```fc
+count == 0             // ERROR: '==' compares; '=' assigns
+flush                  // ERROR: names the function; flush() calls it
+if ready then
+    start()
+    state == running   // ERROR: nothing uses the block's value
+defer cleanup          // ERROR: deferred, it still does nothing
+```
+
+The rule holds wherever a value is dropped: the non-tail statements of any block, the tail of a `loop` or `for` body, the then-branch of an else-less `if`, and a deferred expression. It is the same rule that rejects `x = x` (§let and let mut).
+
+**What counts as an effect** is a call, an assignment, an allocation or a `free`, an atomic or volatile access, an `asm`, or a transfer of control (`return`, `break`, `continue`, `x?`), anywhere in the statement. A call's value may therefore be dropped, because the call has done its work, and so may the value of anything built around one:
+
+```fc
+io.write(line, out)    // ok: the byte count is dropped, the write is not
+ready && launch()      // ok: calls launch when ready
+match key with
+| up   -> step(1)
+| down -> step(-1)
+| _    -> 0            // ok: step acts, and the arms must agree on a type
+```
+
+A check the compiler adds to an operation, such as an index's bounds check, is not an effect, so `xs[i]` alone is an error. An unwrap is a check the source writes, so `x!` is allowed as a whole statement, where it asserts that `x` holds a value. `ignore e` and `let _ = e` drop any value on purpose (§Results cannot be silently ignored).
+
+> Precedent: Go rejects an expression statement that is not a call or a receive, and Zig any dropped value that is not `void`, calls included. C compilers (`-Wunused-value`, in `-Wall`), Rust and F# warn. FC has no warning severity (§Diagnostics), so a statement that cannot do anything is an error.
+
+### Unreachable code
+
+A statement after one that never completes cannot run, and is a compile error, as an unreachable match arm is (§Unreachable arms). `return`, `break` and `continue` never complete, and neither does an `if` or `match` whose every branch ends in one of them:
+
+```fc
+let sign = (n: i32) ->
+    if n < 0 then return -1 else return 1
+    0                          // ERROR: unreachable code
+
+for x in xs do
+    if x < 0 then
+        continue
+        skipped = skipped + 1  // ERROR: unreachable code
+    total = total + x
+```
+
+Only these forms are judged. A `loop` with no `break`, and a call to a function that never returns, such as C's `exit`, are taken to complete, so a statement after one is accepted. Directives are applied first (§Conditional Compilation), so a `return` inside an `#if` makes the code after `#end` unreachable wherever that branch is chosen; the code for the other case belongs in an `#else`.
+
+> Precedent: Java and Zig reject unreachable statements; Rust and C# warn.
+
 ---
 
 ## If Expressions
@@ -2571,7 +2621,7 @@ defer free(p)
 | Loops | Each iteration gets a fresh defer queue — defers are not cumulative |
 | `return` | Unwinds all defers from innermost scope outward to function scope |
 | `break`/`continue` | Unwinds defers from innermost scope to loop boundary |
-| Return value | Discarded — any type is allowed; the expression runs for its side effects |
+| Return value | Discarded — any type is allowed; the expression runs for its side effects, so one that has none is a compile error (§Statements with no effect) |
 | Restriction | The deferred expression must not contain `return`, `break`, or `continue` |
 
 ### LIFO order
@@ -2663,7 +2713,7 @@ let hypotenuse = (a: f64, b: f64) ->
 
 ### Parameters are let bindings
 
-Function parameters are let bindings — read-only within the function body, fields and elements included (§What a `let` freezes). A parameter holds a copy of the argument, so a write to it would change nothing the caller sees; what a pointer or slice parameter refers to is the caller's memory, written as the reference's type allows (`(xs: i32[]) -> xs[0] = 1` changes the caller's element). Like any `let`, a parameter is addressable read-only: `&p` yields a `const T*` (useful for passing to a `const`-pointer C function without a spurious mutable copy). If you need a mutable local copy of a parameter, shadow it with a mutable let binding:
+Function parameters are let bindings — read-only within the function body, fields and elements included (§What a `let` freezes). A parameter holds a copy of the argument, so a write to it would change nothing the caller sees; what a pointer or slice parameter refers to is the caller's memory, written as the reference's type allows (`(xs: i32[]) -> xs[0] = 1` changes the caller's element). Like any `let`, a parameter is addressable read-only: `&p` yields a `const T*` (useful for passing to a `const`-pointer C function without a spurious mutable copy). Parameters are declared together, so one cannot shadow another: two with one name are a compile error, except `_`, which binds nothing (§`_` binds nothing). If you need a mutable local copy of a parameter, shadow it with a mutable let binding:
 
 ```fc
 let factorial = (n: i32) ->
@@ -2965,6 +3015,8 @@ struct node =
     next: node*?       // self-referential via pointer
 ```
 
+Each field has its own name: two fields of one name in a struct are a compile error, whatever their types. The same holds for a packed, bit-layout or extern struct and for an extern union.
+
 Mutually recursive struct definitions are allowed — two structs may reference each other via pointer fields. Since all top-level declarations are collected in the first compiler pass, declaration order does not matter:
 
 ```fc
@@ -3130,7 +3182,7 @@ union shape =
 
 - Each variant carries zero or one type
 - Multiple values require a named struct
-- Variant names are scoped to their union type
+- Variant names are scoped to their union type, and each is declared once: a second variant of the same name is a compile error
 
 ### Construction
 
@@ -3657,7 +3709,7 @@ The dropping positions are the non-tail statements of any block, the tail of a `
 
 Because `ignore` yields `void`, it does double duty: a value-returning call in **tail** position — say the last of several `io.write` calls in a `match` arm — is voided by prefixing `ignore`, so the block needs no trailing `void()`. `ignore` is a strictly unary value operator, not a block-scoped mode like `unguarded`/`checked`: it voids exactly the one expression it prefixes and never reaches inside a block to silence the checks on the statements there (each dropped failure is still acknowledged individually — the whole point of the rule). Ignoring an operand that already produces no value (`ignore void()`) is itself an error, mirroring the requirement that `!` and guard markers must mean something wherever they appear.
 
-Only results are guarded. A plain value in statement position — a byte count from `write`, an ignored return — stays legal, C-style: values are data you may not need, results are the error channel. (Precedent: Zig makes discarding an error union a hard error with `_ =` as the escape; Rust warns via `#[must_use]`. FC has no warning severity, and this is important enough to fail the build.)
+Of the values a call returns, only results are guarded. A plain value — a byte count from `write`, an ignored return — stays legal to drop, C-style: values are data you may not need, results are the error channel. (A statement that makes no call and has no other effect is an error whatever its type, §Statements with no effect.) (Precedent: Zig makes discarding an error union a hard error with `_ =` as the escape; Rust warns via `#[must_use]`. FC has no warning severity, and this is important enough to fail the build.)
 
 ### Named error codes: `error` declarations
 

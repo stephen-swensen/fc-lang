@@ -1,0 +1,6 @@
+let main = (args: str[]) ->
+    let mut n = 0
+    for i in 0..3 do
+        continue
+        n = n + 1
+    n

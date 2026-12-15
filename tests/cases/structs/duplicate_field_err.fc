@@ -1,0 +1,8 @@
+// A struct names each field once. Both fields used to reach the C struct,
+// which the C compiler rejected, while the native backend used the first.
+struct p =
+    x: i32
+    y: i32
+    x: i64
+
+let main = (args: str[]) -> 0

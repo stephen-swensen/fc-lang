@@ -1,0 +1,1 @@
+no_effect_loop_tail_err.fc:7:11: error: statement has no effect: its value is computed and dropped; use the value, or remove the statement

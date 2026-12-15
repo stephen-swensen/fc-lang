@@ -267,8 +267,8 @@ generic behavior in `generics/`.
    finder, the whole-tree predicates in pass2 (such as
    `expr_may_yield_stack`), the self-recursion flow (`sr_flow`: whether
    control can complete through the kind, or leave the function from inside
-   it), codegen's evaluation-order predicates
-   (`expr_has_side_effects`, `expr_structurally_equal`), and for a type kind
+   it), the side-effect test in `facts.c` (`expr_has_side_effects`), codegen's
+   `expr_structurally_equal`, and for a type kind
    printing, equality, substitution and mangling in `types.c` and `emit_type`
    / `emit_type_ident` / `type_ident_eq` in codegen, which must agree on what
    distinguishes two types. Handle each one; a kind that cannot reach a

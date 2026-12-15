@@ -1,0 +1,1 @@
+unreachable_after_if_err.fc:4:9: error: unreachable code: the statement before this never completes

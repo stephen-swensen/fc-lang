@@ -1,0 +1,10 @@
+// One mistake, one error: the dead tail gives the function no type, so it
+// does not also disagree with the `return`, and nothing after the first dead
+// statement is reported for being dead or for doing nothing.
+let f = (n: i32) ->
+    return n
+    n
+    n == 1
+    "text"
+
+let main = (args: str[]) -> f(0)

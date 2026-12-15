@@ -1,0 +1,7 @@
+// A union names each variant once, whatever the payloads.
+union u =
+    | a(i32)
+    | b
+    | a(bool)
+
+let main = (args: str[]) -> 0

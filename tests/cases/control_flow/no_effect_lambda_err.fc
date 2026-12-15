@@ -1,0 +1,5 @@
+// Making a function value does not run its body.
+let main = (args: str[]) ->
+    let mut n = 0
+    () -> n = 1
+    n

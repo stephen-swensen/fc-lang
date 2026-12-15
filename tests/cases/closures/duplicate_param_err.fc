@@ -1,0 +1,7 @@
+// A lambda's parameters follow the same rule; one may still shadow a variable
+// around it, as `n` does here.
+let main = (args: str[]) ->
+    let n = 1
+    let first = (n: i32, _: i32, _: i32) -> n
+    let bad = (n: i32, n: i32) -> n
+    first(0, 1, 2) + bad(0, 1) + n

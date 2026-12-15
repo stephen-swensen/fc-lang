@@ -1,0 +1,7 @@
+// A match does what its parts do: here, none of them acts.
+let main = (args: str[]) ->
+    let n = 2
+    match n with
+    | 1 -> n + 1
+    | _ -> n
+    0

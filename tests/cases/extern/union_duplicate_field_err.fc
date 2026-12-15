@@ -1,0 +1,7 @@
+// An extern union's fields are named once each, as a struct's are.
+module c from "stdlib.h" =
+    extern union both =
+        a: i32
+        a: f32
+
+let main = (args: str[]) -> 0

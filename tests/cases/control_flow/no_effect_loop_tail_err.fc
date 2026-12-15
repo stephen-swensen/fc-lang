@@ -1,0 +1,8 @@
+// A loop's value comes from `break`, so its body's last value is dropped.
+let main = (args: str[]) ->
+    let mut n = 0
+    loop
+        n = n + 1
+        if n > 3 then break
+        n * 2
+    0

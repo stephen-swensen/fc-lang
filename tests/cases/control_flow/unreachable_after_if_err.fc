@@ -1,0 +1,6 @@
+// An `if` whose every branch leaves does not complete.
+let sign = (n: i32) ->
+    if n < 0 then return -1 else return 1
+    sign(n)
+
+let main = (args: str[]) -> sign(1) - 1

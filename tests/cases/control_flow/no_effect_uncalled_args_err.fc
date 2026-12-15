@@ -1,0 +1,7 @@
+// The same through a module, for a function that takes arguments.
+module out =
+    let put = (n: i32) -> void()
+
+let main = (args: str[]) ->
+    out.put
+    0

@@ -1,0 +1,59 @@
+// A dropped value is legal when anything in the statement acts: a call, also
+// inside an operator, a field read, a cast or an aggregate; a call on the right
+// of `&&` or in one arm of a match, whose other arms only agree with its type;
+// an unwrap standing alone, which asserts; `ignore` and `let _` over any value.
+struct box =
+    v: i32
+
+let mut calls = 0
+
+let hit = (n: i32) ->
+    calls = calls + 1
+    n
+
+let yes = () ->
+    calls = calls + 1
+    true
+
+let make = (n: i32) ->
+    calls = calls + 1
+    box { v = n }
+
+let twice = (a: 'a, f: ('a) -> 'a) ->
+    f(a)
+    f(a)
+
+let main = (args: str[]) ->
+    let xs = i32[] { 1, 2 }
+    hit(1)
+    hit(1) + 2
+    -hit(1)
+    (i64) hit(1)
+    make(1).v
+    { hit(1), xs[0] }
+    assert(calls == 6)
+
+    xs[0] == 1 && yes()
+    xs[0] == 2 && yes()
+    assert(calls == 7)
+
+    match xs[1] with
+    | 2 -> hit(5)
+    | _ -> 0
+    if xs[1] == 2 then hit(6) else 0
+    if xs[1] == 2 then hit(7)
+    for i in 0..2 do hit(8)
+    assert(calls == 12)
+
+    some(xs[0])!
+    let o = some(3)
+    o!
+    ignore xs[0] == 5
+    let _ = xs[1]
+    twice(1, hit)
+    assert(calls == 14)
+
+    let deferred = () ->
+        defer hit(9)
+        0
+    deferred() + calls - 15

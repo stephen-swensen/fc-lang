@@ -2068,8 +2068,9 @@ static bool expr_is_type_ref(Expr *e) {
     return false;
 }
 
-/* Walk into trailing blocks / guard wrappers so an ignore diagnostic lands on
- * the expression that actually produced the value, not the enclosing block. */
+/* Walk into trailing blocks / guard wrappers so a diagnostic about a dropped
+ * value lands on the expression that actually produced it, not the enclosing
+ * block. */
 static Expr *ignore_site(Expr *stmt) {
     for (;;) {
         if (stmt->kind == EXPR_BLOCK && stmt->block.count > 0) {
@@ -2086,9 +2087,9 @@ static Expr *ignore_site(Expr *stmt) {
 /* A result in statement position is a silently dropped failure, the one
  * outcome the carrier exists to prevent, so it is an error. `ignore expr` and
  * `let _ = expr` are the explicit ignores. `defer` is exempt: its value
- * expression is not checked through check_block, so it never reaches this
- * check. Only results are guarded: a plain value (e.g. a byte count) in
- * statement position stays legal, C-style. */
+ * expression is not checked through check_dropped_value, so it never reaches
+ * this check. Only results are guarded: a plain value (e.g. a byte count) that
+ * a call returns stays legal to drop, C-style. */
 static void check_result_ignore(Expr *stmt, Type *t) {
     if (!t || t->kind != TYPE_RESULT) return;
     Expr *site = ignore_site(stmt);
@@ -2097,16 +2098,69 @@ static void check_result_ignore(Expr *stmt, Type *t) {
         "explicitly with 'ignore ...' (or 'let _ = ...')", type_name(t));
 }
 
+/* Whether running `e` does anything beyond making its value. An `if`, `match`
+ * or block does what its parts do; expr_has_side_effects counts each as an
+ * effect without looking. */
+static bool statement_acts(Expr *e, void *ctx) {
+    if (e->kind == EXPR_IF || e->kind == EXPR_MATCH || e->kind == EXPR_BLOCK)
+        return expr_any_child(e, statement_acts, ctx);
+    return expr_has_side_effects(e);
+}
+
+/* A dropped value whose expression does nothing else is a statement with no
+ * effect, as `x = x` is, and an error for the same reason: `x == 5` meant as
+ * `x = 5`, `flush` meant as `flush()`. Only what cannot act is rejected: a call
+ * anywhere in the expression makes the statement legal, and so does an unwrap
+ * written as the statement itself, which asserts. */
+static void check_statement_acts(Expr *stmt, Type *t) {
+    if (!t || t->kind == TYPE_VOID || t->kind == TYPE_RESULT ||
+        t->kind == TYPE_UNRESOLVED || type_is_never(t) || type_is_error(t))
+        return;
+    Expr *site = ignore_site(stmt);
+    if (site->kind == EXPR_UNARY_POSTFIX || statement_acts(site, NULL)) return;
+    if (t->kind == TYPE_FUNC &&
+        (site->kind == EXPR_IDENT || site->kind == EXPR_FIELD ||
+         site->kind == EXPR_DEREF_FIELD)) {
+        const char *name = site->kind == EXPR_IDENT ? site->ident.name : site->field.name;
+        diag_error(site->loc, "statement has no effect: '%s' is named but not called; "
+            "write '%s(%s)' to call it", name, name, t->func.param_count ? "..." : "");
+    } else if (site->kind == EXPR_BINARY && site->binary.op == TOK_EQEQ) {
+        diag_error(site->loc, "statement has no effect: '==' compares, and the result "
+            "is dropped; write '=' to assign");
+    } else {
+        diag_error(site->loc, "statement has no effect: its value is computed and "
+            "dropped; use the value, or remove the statement");
+    }
+}
+
+/* The checks on a value of type `t` that nothing uses. */
+static void check_dropped_value(Expr *stmt, Type *t) {
+    check_result_ignore(stmt, t);
+    check_statement_acts(stmt, t);
+}
+
 /* tail_used: whether the last statement's value flows onward (function return
  * value, block value). Loop/for bodies pass false: their tails are discarded
- * every iteration (a loop's value comes only from `break v`). */
+ * every iteration (a loop's value comes only from `break v`).
+ *
+ * A statement after one that never completes (a `return`, `break` or
+ * `continue`, or an `if` or `match` whose every branch ends in one) cannot run,
+ * so it is an error, reported once for the block. The block then never
+ * completes either, whatever its last statement's type. */
 static Type *check_block(CheckCtx *ctx, Expr **stmts, int count, bool tail_used) {
-    if (count == 0) return type_void();
     Type *last = type_void();
+    bool diverged = false;
     for (int i = 0; i < count; i++) {
-        last = check_expr(ctx, stmts[i]);
-        if (i < count - 1 || !tail_used)
-            check_result_ignore(stmts[i], last);
+        if (!diverged && type_is_never(last)) {
+            diverged = true;
+            diag_error(stmts[i]->loc, "unreachable code: the statement before this "
+                "never completes");
+        }
+        Type *t = check_expr(ctx, stmts[i]);
+        if (!diverged) {
+            last = t;
+            if (i < count - 1 || !tail_used) check_dropped_value(stmts[i], t);
+        }
     }
     return last;
 }
@@ -7532,6 +7586,15 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
         if (!e->func.params[i].codegen_name)
             e->func.params[i].codegen_name =
                 local_c_name(ctx->arena, e->func.params[i].name);
+        /* The parameters share one scope, so a second of one name would hide the
+         * first from the whole body. */
+        for (int j = 0; j < i; j++)
+            if (e->func.params[j].name == e->func.params[i].name &&
+                !is_wildcard_name(e->func.params[i].name)) {
+                diag_error(e->func.params[i].loc, "duplicate parameter name '%s'",
+                    e->func.params[i].name);
+                break;
+            }
         /* Flagged as a parameter so the LSP hovers it as name: type with no
          * doc-comment scan (a param has no doc of its own; the line above
          * it holds the function decl or an earlier param). Other
@@ -9452,9 +9515,8 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
                                           e->if_expr.else_body->elem_prov);
             }
         } else {
-            /* No else: void. The then-branch's value is discarded, so a result
-               there would be a silently dropped failure. */
-            check_result_ignore(e->if_expr.then_body, tt);
+            /* No else: void, and the then-branch's value is dropped. */
+            check_dropped_value(e->if_expr.then_body, tt);
             e->type = type_void();
         }
         return e->type;
@@ -10259,7 +10321,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         return check_asm(ctx, e);
 
     case EXPR_DEFER: {
-        check_operand(ctx, e->defer_expr.value);
+        check_statement_acts(e->defer_expr.value, check_operand(ctx, e->defer_expr.value));
         if (expr_contains_control_flow(e->defer_expr.value)) {
             diag_error(e->loc, "deferred expression must not contain return, break, "
                 "continue, or '?' propagation");

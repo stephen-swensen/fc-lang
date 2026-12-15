@@ -2,9 +2,12 @@
 // return void.  Useful when the preceding expression happens to be
 // non-void (e.g. an SDL call returning i32) and you want to drop it.
 
-let side_effect = (counter: i32*) ->
+let bump = (counter: i32*) ->
     *counter = *counter + 1
-    42                    // non-void tail
+    42
+
+let side_effect = (counter: i32*) ->
+    bump(counter)         // an i32 nobody needs
     void()                // explicit void result
 
 let main = (args: str[]) ->

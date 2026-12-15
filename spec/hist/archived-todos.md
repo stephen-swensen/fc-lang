@@ -6,6 +6,77 @@ later batch starts with a line giving its move date.
 
 ---
 
+Moved from TODO.md on 2026-12-15.
+
+## Discarded pure value as a no-op error — BUILT 2026-12-15
+
+Status: built as "a statement with no effect is an error" (spec §Statements with no
+effect), in a smaller form than planned below; `check_statement_acts` in `pass2.c`.
+
+- **The effect test already existed.** Codegen's `expr_has_side_effects`, which orders
+  operands, moved to `facts.c`, and both passes use it. The plan's purity predicate kept
+  every expression that may abort legal, so `xs[i] == 1`, meant as `xs[i] = 1`, would have
+  passed; as built, a check the compiler adds is no effect, and only an unwrap written as
+  the whole statement is kept, as an assertion.
+- **No propagation into arms.** An `if` or `match` is judged whole: an effect in any part
+  makes it legal. So `| _ -> 0` beside a call arm, there because arms must agree on a type,
+  stays legal, and the hand-written `factorial` below is caught by the arms disagreeing
+  (`i32 vs void`) when its other arm ends in an assignment, or at the use.
+- **The escape** is `ignore e` or `let _ = e`, for any value.
+
+It covers deferred expressions too (`defer cleanup` for `defer cleanup()`). It flagged
+nothing in the stdlib, the demos, wolf-fc, doom-fc or euler-fc (about 75,000 lines, under
+the linux, windows and macos flags), and three tests written to drop a bare literal. The
+wider rule, rejecting a dropped call value as Zig does, was measured and left: wolf-fc's
+build has 147 such calls, most of them harmless.
+
+Built with it: a statement after a `return`, `break` or `continue` is an error
+(§Unreachable code), and so is a second field, union variant or parameter of one name.
+
+The plan as it stood in TODO.md:
+
+A `loop` arm meant to exit with a value but written without `break` — `| 0 -> product` in
+a hand-written `factorial` — silently discards the value. A loop's value comes only from
+`break v` (the `EXPR_LOOP` case in `pass2.c`), so the loop types as `void` and the
+function infers `-> void`. The compiler catches it only at the *use* site (`cannot bind
+void expression to 'f'`). At the definition it is silent, because a breakless `loop` is
+the intended spelling of an infinite loop (see the self-recursion check, `sr_flow` in
+`pass2.c`) and a void-returning function is legal. A "did you forget `break`?" heuristic
+is not wanted: that is warning-shaped, and FC has exactly one diagnostic severity
+(`docs/ARCHITECTURE.md` → Invariants → Errors).
+
+There is, however, a *sound* error consistent with FC's existing precedent: **self-assignment
+`x = x` is an error because it is provably a no-op** (`pass2.c`, "self-assignment of 'x' has no
+effect"). A **discarded, statically-effect-free value** is the same category — `| 0 -> product`
+computes a value and throws it away. Today discards are legal C-style for any non-result type
+(only `T!` results are guarded, by `check_result_ignore` in `pass2.c`); the proposal narrows
+that to reject discards that are *provably pure*, so the mistake fails the build while
+side-effecting discards (a byte count, a call) stay legal.
+
+Not a one-liner — three things to settle before it's sound:
+
+- **Purity predicate.** Sound only over statically-effect-free expressions: literals,
+  identifiers, field access, casts, `&x`, wrapping arithmetic/comparison. Everything that can
+  abort or mutate is *not* pure and must stay legal discarded — `x!` (unwrap abort), `arr[i]`
+  (bounds abort), `checked …`/guards (overflow abort), assignment, and any call.
+- **Per-arm, with discard propagation.** The whole `match` in the factorial is *not* pure — its
+  `| _ ->` arm mutates `n` via `defer` — so a whole-expression purity check wouldn't fire. The
+  check must propagate "this position is discarded" into match/if arm tails and flag the pure
+  arm (`| 0 -> product`) individually. That plumbing is the bulk of the work.
+- **Diagnostic + the intentional-no-op escape.** An arm that deliberately does nothing is
+  written `void()` (the one no-op spelling — *not* bare `()`); the message should name it:
+  "value computed but discarded; use `void()` for an intentional no-op arm, or
+  `break`/return it." Mirror the self-assignment wording. Decide whether `ignore expr` (today
+  the explicit ignore for results) also silences it.
+
+Blast radius is a new error class over shared pass2 code — validate across the full suite +
+stdlib + the sibling euler-fc before trusting the false-positive rate. Rare mistake, fiddly
+win: backlog, not blocking. (The `never`/bottom-type alternative — typing a breakless loop
+`never` à la Rust `!` / Zig `noreturn` — is a much larger type-system change and, absent
+unreachable-code detection, would make this *more* silent, not less; not pursued.)
+
+---
+
 Moved from TODO.md on 2026-12-14.
 
 ## `alloc`: build on the heap, or copy to it — BUILT 2026-12-14, REVISED THE SAME DAY

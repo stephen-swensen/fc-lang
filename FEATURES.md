@@ -40,6 +40,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 - **`if`, `match`, and `loop` are expressions** — `loop` yields a value via `break value`
 - **`for`** in three forms — `for i in 0..n`, `for x in slice`, `for i, x in slice`
 - **Exhaustive pattern matching** — wildcards, nested patterns, or-patterns, `when` guards, struct destructuring
+- **Dead statements are errors** — a statement that only computes a value (`x == 5` for `x = 5`, `flush` for `flush()`) and a statement after a `return`, `break` or `continue`; a call's value may be dropped, and `ignore e` drops any other
 - **`defer`** — block-scoped, LIFO, correctly unwound by `return`/`break`/`continue`
 - **Early return** — `return`, `break`, and `continue` are void-typed expressions usable in expression position
 

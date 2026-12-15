@@ -1,0 +1,6 @@
+let f = (n: i32) ->
+    return n
+    let m = n + 1
+    m
+
+let main = (args: str[]) -> f(0)

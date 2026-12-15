@@ -1,0 +1,6 @@
+// Two bit ranges may not share a field name, even where they do not overlap.
+struct reg of u8 =
+    on: bool at 0
+    on: bool at 1
+
+let main = (args: str[]) -> 0

@@ -1,0 +1,8 @@
+// The last value of an else-less `if`'s block is dropped, though the
+// statements before it act.
+let main = (args: str[]) ->
+    let mut n = 0
+    if args.len > 0 then
+        n = n + 1
+        n
+    n - 1

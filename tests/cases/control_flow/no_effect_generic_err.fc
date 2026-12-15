@@ -1,0 +1,6 @@
+// Judged on the generic body, for a value of type 'a too.
+let pick = (a: 'a, b: 'a) ->
+    a
+    b
+
+let main = (args: str[]) -> pick(1, 0)

@@ -449,3 +449,48 @@ const Expr *fn_static_target(const Expr *e) {
         return NULL;
     }
 }
+
+/* ---- Effects ---- */
+
+static bool has_effects_child(Expr *child, void *ctx) {
+    (void)ctx;
+    return expr_has_side_effects(child);
+}
+
+bool expr_has_side_effects(Expr *e) {
+    if (!e) return false;
+    switch (e->kind) {
+    /* Nothing evaluated: leaves, and a lambda value, whose body runs only
+     * when it is called. */
+    case EXPR_INT_LIT: case EXPR_FLOAT_LIT: case EXPR_BOOL_LIT:
+    case EXPR_CHAR_LIT: case EXPR_STRING_LIT: case EXPR_CSTRING_LIT:
+    case EXPR_VOID_LIT: case EXPR_IDENT: case EXPR_SIZE_OF:
+    case EXPR_ALIGN_OF: case EXPR_TYPE_VAR_REF: case EXPR_DEFAULT:
+    case EXPR_FUNC:
+        return false;
+    case EXPR_CALL: case EXPR_ASSIGN: case EXPR_ALLOC: case EXPR_FREE:
+    case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE: case EXPR_ATOMIC_RMW: case EXPR_ASM:
+    case EXPR_ERR:   /* may abort via the zero-code guard */
+        return true;
+    /* Control flow and statements may contain anything. */
+    case EXPR_IF: case EXPR_MATCH: case EXPR_LOOP: case EXPR_FOR:
+    case EXPR_BREAK: case EXPR_CONTINUE: case EXPR_RETURN: case EXPR_BLOCK:
+    case EXPR_LET: case EXPR_LET_DESTRUCT: case EXPR_ASSERT:
+    case EXPR_STATIC_ASSERT: case EXPR_DEFER: case EXPR_IGNORE: case EXPR_ERROR:
+        return true;
+    case EXPR_UNARY_POSTFIX:
+        /* x? may return early from the enclosing function; treat it as an
+         * effect so argument-evaluation sequencing stays left-to-right. */
+        if (e->unary_postfix.op == TOK_QUESTION) return true;
+        return expr_any_child(e, has_effects_child, NULL);
+    /* Operations with no effect of their own: an effect in an operand. */
+    case EXPR_BINARY: case EXPR_UNARY_PREFIX: case EXPR_FIELD:
+    case EXPR_DEREF_FIELD: case EXPR_INDEX: case EXPR_SLICE: case EXPR_CAST:
+    case EXPR_BIT_CAST: case EXPR_ENUM_OF: case EXPR_GUARD: case EXPR_SOME:
+    case EXPR_OK: case EXPR_ERROR_NAME: case EXPR_INTERP_STRING:
+    case EXPR_STRUCT_LIT: case EXPR_TUPLE_LIT: case EXPR_ARRAY_LIT:
+    case EXPR_SLICE_LIT:
+        return expr_any_child(e, has_effects_child, NULL);
+    }
+    return true;
+}

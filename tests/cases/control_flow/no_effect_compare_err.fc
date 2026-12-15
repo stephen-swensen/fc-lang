@@ -1,0 +1,6 @@
+// `==` written for `=`: the comparison's value is dropped. The index may
+// fail its bounds check, which is not an effect of the statement.
+let main = (args: str[]) ->
+    let xs = i32[] { 1, 2 }
+    xs[0] == 5
+    xs[0]

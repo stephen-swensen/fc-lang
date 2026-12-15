@@ -1,0 +1,1 @@
+no_effect_generic_err.fc:3:5: error: statement has no effect: its value is computed and dropped; use the value, or remove the statement

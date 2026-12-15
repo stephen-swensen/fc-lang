@@ -1,0 +1,1 @@
+duplicate_field_err.fc:6:5: error: duplicate field name 'x' in struct 'p'

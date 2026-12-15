@@ -1,0 +1,6 @@
+// Deferred, a function that is only named still is not called.
+let cleanup = () -> void()
+
+let main = (args: str[]) ->
+    defer cleanup
+    0

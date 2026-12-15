@@ -11,10 +11,10 @@
  * divide/modulo zero check, slice indexing and subslice bounds, and the range
  * check of a value stored into a bit field.
  * `checked` switches on the data-loss traps: integer `+ - *`, signed `/` (at
- * MIN / -1), signed negation, a lossy integer narrowing cast, and the
- * truncating string form (a `%.Ns` interpolation segment). pass2 rejects a marker whose body has none of the operations it
- * governs as redundant; codegen gates exactly these on the marker, so the two
- * cannot disagree.
+ * MIN / -1), signed negation, and a lossy integer narrowing cast. pass2
+ * rejects a marker whose body has none of the operations it governs as
+ * redundant; codegen gates exactly these on the marker, so the two cannot
+ * disagree.
  *
  * `resolve` gives a node's type in the current context: NULL in pass2, where
  * a generic body's type variable counts as governed when some instantiation
@@ -108,3 +108,11 @@ InterpSegBudget interp_seg_budget(InterpSegment *seg, Type *t);
  * %s would stop at a NUL byte inside it. */
 bool interp_seg_is_string(const InterpSegment *seg, Type *t);
 bool interp_const_buffer_size(Expr *e, Type *(*resolve)(Type *), int64_t *out_size);
+
+/* Conservative "may produce an observable side effect" test: a call,
+ * assignment, allocation, free, or atomic op anywhere in the tree.  Pure reads,
+ * literals, and lambda values return false; control flow and statements count
+ * as effects (they may contain anything).  A check that may fail (a bound, an
+ * unwrap) is not one.  pass2 rejects a statement with no effect by it, and
+ * codegen sequences operands by it. */
+bool expr_has_side_effects(Expr *e);

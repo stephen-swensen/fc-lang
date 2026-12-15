@@ -1,0 +1,8 @@
+let main = (args: str[]) ->
+    let mut n = 0
+    loop
+        if n > 2 then
+            break
+            n = 0
+        n = n + 1
+    0

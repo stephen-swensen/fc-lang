@@ -1,0 +1,1 @@
+duplicate_variant_err.fc:5:7: error: duplicate variant name 'a' in union 'u'

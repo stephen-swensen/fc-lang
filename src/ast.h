@@ -317,8 +317,7 @@ struct Expr {
            - guard axis (guarded/unguarded): the value-precondition runtime guards
              (float-to-int saturation, integer divide/modulo zero check, slice bounds).
            - overflow axis (checked/unchecked): integer-overflow detection on
-             `+ - *`, signed `/` at INT_MIN/-1, and lossy integer narrowing casts,
-             plus string truncation by a `%.Ns` precision.
+             `+ - *`, signed `/` at INT_MIN/-1, and lossy integer narrowing casts.
            is_overflow_axis selects which axis; enable is the polarity within it
            (guard axis: true=guarded; overflow axis: true=checked). */
         struct { Expr *body; bool is_overflow_axis; bool enable; } guard;

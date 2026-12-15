@@ -1,0 +1,5 @@
+// Parameters are declared together, so a second of one name would hide the
+// first from the whole body.
+let f = (a: i32, b: i32, a: i32) -> a + b
+
+let main = (args: str[]) -> 0
