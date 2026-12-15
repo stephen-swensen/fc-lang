@@ -258,13 +258,18 @@ InterpSegBudget interp_seg_budget(InterpSegment *seg, Type *t) {
         return (InterpSegBudget){ false, (int64_t)strlen(type_name(t)) };
     InterpSpec sp;
     interp_seg_spec(seg, &sp);
-    if (seg->conversion == 's' && t && (is_str_type(t) || is_cstr_type(t))) {
+    if (interp_seg_is_string(seg, t)) {
         /* Precision is a hard maximum; width is a minimum field. */
         if (sp.precision >= 0)
             return (InterpSegBudget){ false, sp.precision > sp.width ? sp.precision : sp.width };
         return (InterpSegBudget){ true, sp.width };
     }
     return (InterpSegBudget){ false, interp_numeric_bound(t, &sp) };
+}
+
+bool interp_seg_is_string(const InterpSegment *seg, Type *t) {
+    return !seg->is_literal && seg->conversion == 's' && t &&
+           (is_str_type(t) || is_cstr_type(t));
 }
 
 /* If the interpolation's byte budget is a compile-time constant (no segment

@@ -1,0 +1,22 @@
+// A c"..." result holds the same bytes as the str form, then a NUL, so a
+// str with a NUL inside reads short through the cstr, as it does after
+// (cstr) s; the segments after it are still written. A cstr segment ends at
+// its own NUL, and a precision reads no further than the precision.
+module c from "string.h" =
+    extern strlen: (const cstr) -> usize
+
+let main = (args: str[]) ->
+    let mut raw = u8[] { 97u8, 0u8, 98u8 }
+    let s = (str) raw
+    let cs = alloca(c"%s{s}x")
+    assert(c.strlen(cs) == 1usize)
+    let p = (const u8*) cs
+    assert(p[1] == 0u8 && p[2] == 98u8 && p[3] == 120u8 && p[4] == 0u8)
+    let a = alloc(c"%s{s}")!
+    assert(c.strlen(a) == 1usize)
+    free(a)
+
+    let w = c"word"
+    let r = alloca("%s{w}|%.2s{w}|%.9s{w}|%6s{w}|%-6s{w}|%.0s{w}|")
+    assert(r == "word|wo|word|  word|word  ||")
+    0

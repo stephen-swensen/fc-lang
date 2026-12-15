@@ -1,0 +1,41 @@
+// A %s segment of a str writes the string's len bytes, NUL bytes included:
+// the length is the only authority on where a str ends. Regression: each
+// segment went to C's %s, which stops at the first NUL, so "%s{s}" of
+// {a, 0, b} was the 1 byte "a" in every form below, and `checked` lost the
+// tail without aborting.
+let check = (got: const str, want: const str) ->
+    assert(got.len == want.len)
+    for i, b in want do
+        assert(got[i] == b)
+
+let main = (args: str[]) ->
+    let mut raw = u8[] { 97u8, 0u8, 98u8 }
+    let s = (str) raw
+    let n = 7
+
+    // Every home: dynamic stack, heap, a precision's fixed buffer.
+    check(alloca("%s{s}"), "a\0b")
+    let h = alloc("%s{s}")!
+    check(h, "a\0b")
+    free(h)
+    check("%.3s{s}", "a\0b")
+    check("%.8s{s}", "a\0b")
+    check("%.2s{s}", "a\0")
+    check(checked "%.3s{s}", "a\0b")
+
+    // A field width counts bytes, NULs included.
+    check(alloca("[%5s{s}]"), "[  a\0b]")
+    check(alloca("[%-5s{s}]"), "[a\0b  ]")
+    check(alloca("[%2s{s}]"), "[a\0b]")
+    check("[%6.2s{s}]", "[    a\0]")
+
+    // Text, numbers, %T and literal NULs on either side keep their places.
+    check(alloca("<%s{s}|%d{n}|%s{s}>"), "<a\0b|7|a\0b>")
+    check(alloca("%d{n}%s{s}%x{255}"), "7a\0bff")
+    check(alloca("%T{n}\0%s{s}\0"), "i32\0a\0b\0")
+    check(alloca("%s{s}%s{s}"), "a\0ba\0b")
+
+    // An empty str copies nothing, whatever its pointer.
+    let e = default(str)
+    check(alloca("[%s{e}%3s{e}]"), "[   ]")
+    0

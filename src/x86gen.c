@@ -4595,7 +4595,7 @@ static void gen_free(Expr *e) {
 }
 
 /* ================================================================
- * String interpolation (snprintf, as the emitted C does)
+ * String interpolation (memcpy and snprintf, as the emitted C does)
  * ================================================================ */
 
 static void fmt_put_byte(Buf *b, unsigned char c) {
@@ -4689,6 +4689,42 @@ static void gen_interp(Expr *e, Type *alloc_opt) {
         return;
     }
 
+    /* Each string segment's byte count, as the emitted C computes it: a str's
+     * length or a cstr's strlen, capped at any written precision; a cstr with
+     * a precision is scanned for its NUL a byte at a time, up to the
+     * precision. */
+    int32_t *snslot = xcalloc((size_t)(nseg ? nseg : 1), sizeof(int32_t));
+    for (int i = 0; i < nseg; i++) {
+        if (!interp_seg_is_string(&segs[i], stype[i])) continue;
+        InterpSpec sp;
+        interp_seg_spec(&segs[i], &sp);
+        snslot[i] = slot_alloc(8, 8);
+        if (is_str_type(stype[i])) {
+            load_len_to(fp(sslot[i] + 8), RAX);
+            if (sp.precision >= 0) {
+                movq(IMM(sp.precision), R(RCX));
+                cmpq(R(RCX), R(RAX));
+                cmovq(CC_G, R(RCX), R(RAX));
+            }
+        } else if (sp.precision >= 0) {
+            int ltop = new_label(), ldone = new_label();
+            movq(fp(sslot[i]), R(RCX));
+            xorl(R(RAX), R(RAX));
+            label(ltop);
+            cmpq(IMM(sp.precision), R(RAX));
+            jcc(CC_GE, ldone);
+            cmpb(IMM(0), MI(RCX, RAX, 1, 0));
+            jcc(CC_E, ldone);
+            incq(R(RAX));
+            jmp(ltop);
+            label(ldone);
+        } else {
+            movq(fp(sslot[i]), R(RDI));
+            call_c("strlen");
+        }
+        movq(R(RAX), fp(snslot[i]));
+    }
+
     /* The byte budget. */
     int32_t flen = slot_alloc(8, 8);
     int64_t konst = 0;
@@ -4698,8 +4734,7 @@ static void gen_interp(Expr *e, Type *alloc_opt) {
         Type *t = seg->is_literal ? NULL : instance_type(seg->expr->type);
         InterpSegBudget b = interp_seg_budget(seg, t);
         if (!b.runtime) { konst += b.bytes; continue; }
-        if (is_str_type(stype[i])) load_len_to(fp(sslot[i] + 8), RAX);
-        else { movq(fp(sslot[i]), R(RDI)); call_c("strlen"); }
+        movq(fp(snslot[i]), R(RAX));
         if (b.bytes > 0) {
             movq(IMM(b.bytes), R(RCX));
             cmpq(R(RCX), R(RAX));
@@ -4734,134 +4769,197 @@ static void gen_interp(Expr *e, Type *alloc_opt) {
     }
     movq(R(RAX), fp(buf));
 
-    /* The format string and arguments. */
-    Buf fmt = { 0 };
-    CallArg *args = xcalloc((size_t)(3 + 2 * nseg + 64), sizeof(CallArg));
-    int na = 0, acap = 3 + 2 * nseg + 64;
-    args[na].type = type_any_ptr(); args[na++].slot = buf;
-    int32_t size_slot = slot_alloc(8, 8);
-    movq(fp(flen), R(RAX));
-    incq(R(RAX));
-    movq(R(RAX), fp(size_slot));
-    args[na].type = type_int64(); args[na++].slot = size_slot;
-    int32_t fmt_slot = slot_alloc(8, 8);
-    args[na].type = type_any_ptr(); args[na++].slot = fmt_slot;
-    for (int i = 0; i < nseg; i++) {
-        InterpSegment *seg = &segs[i];
-        if (seg->is_literal) {
-            int n;
-            unsigned char *bytes = decode_lit(seg->text, seg->text_length, &n);
-            for (int j = 0; j < n; j++) {
-                if (bytes[j] == 0) {
-                    buf_puts(&fmt, "%c");
-                    if (na >= acap) { acap *= 2; args = xrealloc(args, sizeof(CallArg) * (size_t)acap); }
-                    args[na].type = type_int32(); args[na].zero = true; args[na].slot = 0; na++;
-                } else fmt_put_byte(&fmt, bytes[j]);
-            }
-            free(bytes);
-            continue;
-        }
-        if (seg->conversion == 'T') {
-            const char *tn = type_name(instance_type(seg->expr->type));
-            for (const char *p = tn; *p; p++) fmt_put_byte(&fmt, (unsigned char)*p);
-            continue;
-        }
-        if (na + 2 >= acap) { acap *= 2; args = xrealloc(args, sizeof(CallArg) * (size_t)acap); }
-        Type *t = stype[i];
-        char conv = seg->conversion;
-        if (conv == 's' && is_str_type(t)) {
-            InterpSpec sp;
-            interp_seg_spec(seg, &sp);
-            buf_printf(&fmt, "%%%.*s.*s", sp.prec_at, seg->text);
-            int32_t ls = slot_alloc(8, 8);
-            load_len_to(fp(sslot[i] + 8), RAX);
-            if (sp.precision >= 0) {
-                movq(IMM(sp.precision), R(RCX));
-                cmpq(R(RCX), R(RAX));
-                cmovq(CC_G, R(RCX), R(RAX));
-            }
-            movq(R(RAX), fp(ls));
-            args[na].type = type_int32(); args[na++].slot = ls;
-            int32_t ps = slot_alloc(8, 8);
-            movq(fp(sslot[i]), R(RAX));
-            movq(R(RAX), fp(ps));
-            args[na].type = type_any_ptr(); args[na++].slot = ps;
-            continue;
-        }
-        bool int_number = type_is_integer(t) &&
-            (conv == 'd' || conv == 'i' || conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o');
-        if (int_number) {
-            buf_put(&fmt, "%", 1);
-            buf_put(&fmt, seg->text, (size_t)seg->text_length - 1);
-            char cc = seg->text[seg->text_length - 1];
-            if ((cc == 'd' || cc == 'i') && interp_conv_is_unsigned(cc, t)) cc = 'u';
-            buf_printf(&fmt, "ll%c", cc);
-        } else {
-            buf_put(&fmt, "%", 1);
-            buf_put(&fmt, seg->text, (size_t)seg->text_length);
-        }
-        int32_t as = slot_alloc(8, 8);
-        if (val_kind(t) == VK_FLOAT) {
-            movq(fp(sslot[i]), X(0));
-            if (is_f32(t)) cvtss2sd(X(0), X(0));
-            movq(X(0), fp(as));
-            args[na].type = type_float64(); args[na++].slot = as;
-            continue;
-        }
-        movq(fp(sslot[i]), R(RAX));
-        if (type_is_integer(t) && interp_conv_is_unsigned(conv, t) && int_signed(t)) {
-            int w = int_width(t);
-            if (w == 1) movzbl(R(RAX), R(RAX));
-            else if (w == 2) movzwl(R(RAX), R(RAX));
-            else if (w == 4) movl(R(RAX), R(RAX));
-        }
-        movq(R(RAX), fp(as));
-        args[na].type = type_int64(); args[na++].slot = as;
-    }
-    int fl = str_label((const unsigned char *)(fmt.p ? fmt.p : ""), (int)fmt.len);
-    buf_free(&fmt);
-    leaq(RIPREL(fl, 0), R(RAX));
-    movq(R(RAX), fp(fmt_slot));
-
-    int32_t fw = slot_alloc(8, 8);
+    /* Fill the buffer piece by piece, at offset `fo`, as the emitted C does: a
+     * string segment is copied (NULs included) and padded to any field width;
+     * the segments between two string segments are one snprintf when they
+     * hold a conversion, else a copy of their literal text and %T names. Each
+     * piece writes at most its share of the budget. */
+    int32_t fo = slot_alloc(8, 8);
+    movq(IMM(0), fp(fo));
     int lskip = new_label();
     if (heap) {
-        movq(IMM(0), fp(fw));
         cmpq(IMM(0), fp(buf));
         jcc(CC_E, lskip);
     }
-    CallSpec cs = { 0 };
-    cs.sym = "snprintf";
-    cs.plt = true;
-    cs.variadic = true;
-    cs.ret = type_int32();
-    emit_call(&cs, args, na);
-    movq(R(RAX), fp(fw));
+    for (int i = 0; i < nseg; ) {
+        if (interp_seg_is_string(&segs[i], stype[i])) {
+            InterpSpec sp;
+            interp_seg_spec(&segs[i], &sp);
+            for (int pass = 0; pass < 2; pass++) {
+                if (pass == 1) {
+                    movq(fp(buf), R(RDI));
+                    movq(fp(fo), R(RCX));
+                    addq(R(RCX), R(RDI));
+                    movq(fp(sslot[i]), R(RSI));
+                    movq(fp(snslot[i]), R(RDX));
+                    call_c("memcpy");
+                    movq(fp(snslot[i]), R(RAX));
+                    addq(R(RAX), fp(fo));
+                }
+                if (sp.width > 0 && sp.minus == (pass == 1)) {
+                    int lnopad = new_label();
+                    int32_t pad = slot_alloc(8, 8);
+                    movq(IMM(sp.width), R(RDX));
+                    movq(fp(snslot[i]), R(RCX));
+                    subq(R(RCX), R(RDX));
+                    jcc(CC_LE, lnopad);
+                    movq(R(RDX), fp(pad));
+                    movq(fp(buf), R(RDI));
+                    movq(fp(fo), R(RCX));
+                    addq(R(RCX), R(RDI));
+                    movl(IMM(' '), R(RSI));
+                    call_c("memset");
+                    movq(fp(pad), R(RAX));
+                    addq(R(RAX), fp(fo));
+                    label(lnopad);
+                }
+            }
+            i++;
+            continue;
+        }
+        int j = i;
+        bool formats = false;
+        int64_t share = 0;
+        for (; j < nseg; j++) {
+            Type *tj = segs[j].is_literal ? NULL : instance_type(segs[j].expr->type);
+            if (interp_seg_is_string(&segs[j], tj)) break;
+            if (!segs[j].is_literal && segs[j].conversion != 'T') formats = true;
+            share += interp_seg_budget(&segs[j], tj).bytes;
+        }
+        if (share == 0) { i = j; continue; }
+        if (!formats) {
+            Buf text = { 0 };
+            for (int m = i; m < j; m++) {
+                if (segs[m].is_literal) {
+                    int n;
+                    unsigned char *bytes = decode_lit(segs[m].text, segs[m].text_length, &n);
+                    buf_put(&text, (const char *)bytes, (size_t)n);
+                    free(bytes);
+                } else {
+                    const char *tn = type_name(instance_type(segs[m].expr->type));
+                    buf_put(&text, tn, strlen(tn));
+                }
+            }
+            int tl = str_label((const unsigned char *)(text.p ? text.p : ""), (int)text.len);
+            buf_free(&text);
+            movq(fp(buf), R(RDI));
+            movq(fp(fo), R(RCX));
+            addq(R(RCX), R(RDI));
+            leaq(RIPREL(tl, 0), R(RSI));
+            movq(IMM(share), R(RDX));
+            call_c("memcpy");
+            addq(IMM(share), fp(fo));
+            i = j;
+            continue;
+        }
+
+        /* One snprintf: the format string and its arguments. */
+        Buf fmt = { 0 };
+        int acap = 3 + 2 * (j - i) + 64;
+        CallArg *args = xcalloc((size_t)acap, sizeof(CallArg));
+        int na = 0;
+        int32_t at_slot = slot_alloc(8, 8);
+        movq(fp(buf), R(RAX));
+        movq(fp(fo), R(RCX));
+        addq(R(RCX), R(RAX));
+        movq(R(RAX), fp(at_slot));
+        args[na].type = type_any_ptr(); args[na++].slot = at_slot;
+        int32_t size_slot = slot_alloc(8, 8);
+        movq(IMM(share + 1), fp(size_slot));
+        args[na].type = type_int64(); args[na++].slot = size_slot;
+        int32_t fmt_slot = slot_alloc(8, 8);
+        args[na].type = type_any_ptr(); args[na++].slot = fmt_slot;
+        for (int m = i; m < j; m++) {
+            InterpSegment *seg = &segs[m];
+            if (seg->is_literal) {
+                int n;
+                unsigned char *bytes = decode_lit(seg->text, seg->text_length, &n);
+                for (int b = 0; b < n; b++) {
+                    if (bytes[b] == 0) {
+                        buf_puts(&fmt, "%c");
+                        if (na >= acap) { acap *= 2; args = xrealloc(args, sizeof(CallArg) * (size_t)acap); }
+                        args[na].type = type_int32(); args[na].zero = true; args[na].slot = 0; na++;
+                    } else fmt_put_byte(&fmt, bytes[b]);
+                }
+                free(bytes);
+                continue;
+            }
+            if (seg->conversion == 'T') {
+                const char *tn = type_name(instance_type(seg->expr->type));
+                for (const char *p = tn; *p; p++) fmt_put_byte(&fmt, (unsigned char)*p);
+                continue;
+            }
+            if (na + 2 >= acap) { acap *= 2; args = xrealloc(args, sizeof(CallArg) * (size_t)acap); }
+            Type *t = stype[m];
+            char conv = seg->conversion;
+            bool int_number = type_is_integer(t) &&
+                (conv == 'd' || conv == 'i' || conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o');
+            if (int_number) {
+                buf_put(&fmt, "%", 1);
+                buf_put(&fmt, seg->text, (size_t)seg->text_length - 1);
+                char cc = seg->text[seg->text_length - 1];
+                if ((cc == 'd' || cc == 'i') && interp_conv_is_unsigned(cc, t)) cc = 'u';
+                buf_printf(&fmt, "ll%c", cc);
+            } else {
+                buf_put(&fmt, "%", 1);
+                buf_put(&fmt, seg->text, (size_t)seg->text_length);
+            }
+            int32_t as = slot_alloc(8, 8);
+            if (val_kind(t) == VK_FLOAT) {
+                movq(fp(sslot[m]), X(0));
+                if (is_f32(t)) cvtss2sd(X(0), X(0));
+                movq(X(0), fp(as));
+                args[na].type = type_float64(); args[na++].slot = as;
+                continue;
+            }
+            movq(fp(sslot[m]), R(RAX));
+            if (type_is_integer(t) && interp_conv_is_unsigned(conv, t) && int_signed(t)) {
+                int w = int_width(t);
+                if (w == 1) movzbl(R(RAX), R(RAX));
+                else if (w == 2) movzwl(R(RAX), R(RAX));
+                else if (w == 4) movl(R(RAX), R(RAX));
+            }
+            movq(R(RAX), fp(as));
+            args[na].type = type_int64(); args[na++].slot = as;
+        }
+        int fl = str_label((const unsigned char *)(fmt.p ? fmt.p : ""), (int)fmt.len);
+        buf_free(&fmt);
+        leaq(RIPREL(fl, 0), R(RAX));
+        movq(R(RAX), fp(fmt_slot));
+        CallSpec cs = { 0 };
+        cs.sym = "snprintf";
+        cs.plt = true;
+        cs.variadic = true;
+        cs.ret = type_int32();
+        emit_call(&cs, args, na);
+        free(args);
+        /* A piece advances by what it wrote, at most its share. */
+        movslq(R(RAX), R(RAX));
+        xorl(R(RCX), R(RCX));
+        testq(R(RAX), R(RAX));
+        cmovq(CC_S, R(RCX), R(RAX));
+        movq(IMM(share), R(RCX));
+        cmpq(R(RCX), R(RAX));
+        cmovq(CC_G, R(RCX), R(RAX));
+        addq(R(RAX), fp(fo));
+        i = j;
+    }
+    movq(fp(buf), R(RAX));
+    movq(fp(fo), R(RCX));
+    movb(IMM(0), MI(RAX, RCX, 1, 0));
     label(lskip);
-    free(args);
     free(sslot);
     free(stype);
+    free(snslot);
 
     if (is_cstr) { movq(fp(buf), R(RAX)); return; }
-    /* len = (fw >= 0 && fw <= flen) ? fw : flen */
-    movq(fp(fw), R(RAX));
-    movq(fp(flen), R(RCX));
-    int lk = new_label(), luse = new_label();
-    testq(R(RAX), R(RAX));
-    jcc(CC_S, luse);
-    cmpq(R(RCX), R(RAX));
-    jcc(CC_LE, lk);
-    label(luse);
-    movq(R(RCX), R(RAX));
-    label(lk);
     if (heap) {
-        int32_t ls = slot_alloc(8, 8);
-        movq(R(RAX), fp(ls));
         movq(fp(buf), R(RAX));
-        some_slice_or_none(alloc_opt, ls);
+        some_slice_or_none(alloc_opt, fo);
         return;
     }
     int32_t t = slot_alloc(16, 8);
+    movq(fp(fo), R(RAX));
     movq(R(RAX), fp(t + 8));
     movq(fp(buf), R(RAX));
     movq(R(RAX), fp(t));
@@ -5724,14 +5822,40 @@ static void gen_assert(Expr *e) {
                             e->assert_expr.expr_text ? e->assert_expr.expr_text_len : 0);
     if (e->assert_expr.message) {
         gen_expr(e->assert_expr.message);
-        char *rest = str_sprintf("assertion failed: %s: %%.*s\n", text);
+        int32_t mp = slot_alloc(8, 8), ml = slot_alloc(8, 8), mi = slot_alloc(8, 8);
+        movq(M(RAX, 0), R(RCX));
+        movq(R(RCX), fp(mp));
+        load_len_to(M(RAX, 8), RCX);
+        movq(R(RCX), fp(ml));
+        char *rest = str_sprintf("assertion failed: %s: ", text);
         int m = msg_label(e->loc, rest);
         free(rest);
-        load_len_to(M(RAX, 8), RDX);
-        movq(M(RAX, 0), R(RCX));
         movq(GOTREL(asm_sym("stderr")), R(RDI));
         movq(M(RDI, 0), R(RDI));
         leaq(RIPREL(m, 0), R(RSI));
+        xorl(R(RAX), R(RAX));
+        call_c("fprintf");
+        /* The message's len bytes, one at a time, as the emitted C prints
+         * them: C's %s would stop at a NUL byte inside it. */
+        int ltop = new_label(), ldone = new_label();
+        movq(IMM(0), fp(mi));
+        label(ltop);
+        movq(fp(mi), R(RCX));
+        cmpq(fp(ml), R(RCX));
+        jcc(CC_GE, ldone);
+        movq(fp(mp), R(RAX));
+        movzbl(MI(RAX, RCX, 1, 0), R(RDX));
+        movq(GOTREL(asm_sym("stderr")), R(RDI));
+        movq(M(RDI, 0), R(RDI));
+        leaq(RIPREL(cstr_label("%c"), 0), R(RSI));
+        xorl(R(RAX), R(RAX));
+        call_c("fprintf");
+        incq(fp(mi));
+        jmp(ltop);
+        label(ldone);
+        movq(GOTREL(asm_sym("stderr")), R(RDI));
+        movq(M(RDI, 0), R(RDI));
+        leaq(RIPREL(cstr_label("\n"), 0), R(RSI));
         xorl(R(RAX), R(RAX));
         call_c("fprintf");
         call_abort();

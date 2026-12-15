@@ -2552,16 +2552,47 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type) {
         }
     }
 
+    /* Each string segment's byte count, _sn<tid>_<k>: a str's length or a
+     * cstr's strlen, capped at any written precision. A cstr with a precision
+     * is scanned for its NUL a byte at a time up to the precision, so it is
+     * read no further than printf would read it. */
+    for (int i = 0, k = 0; i < seg_count; i++) {
+        if (segs[i].is_literal || segs[i].conversion == 'T') continue;
+        Type *t = instance_type(segs[i].expr->type);
+        if (interp_seg_is_string(&segs[i], t)) {
+            InterpSpec sp;
+            interp_seg_spec(&segs[i], &sp);
+            int64_t p = sp.precision;
+            if (is_str_type(t) && p >= 0)
+                fprintf(out, "int64_t _sn%d_%d = (int64_t)_sg%d_%d.len < (int64_t)%" PRId64
+                             " ? (int64_t)_sg%d_%d.len : (int64_t)%" PRId64 "; ",
+                        tid, k, tid, k, p, tid, k, p);
+            else if (is_str_type(t))
+                fprintf(out, "int64_t _sn%d_%d = (int64_t)_sg%d_%d.len; ", tid, k, tid, k);
+            else if (p >= 0)
+                fprintf(out, "int64_t _sn%d_%d = 0; while (_sn%d_%d < %" PRId64 " && _sg%d_%d[_sn%d_%d]) "
+                             "_sn%d_%d++; ",
+                        tid, k, tid, k, p, tid, k, tid, k, tid, k);
+            else
+                fprintf(out, "int64_t _sn%d_%d = (int64_t)strlen((const char*)_sg%d_%d); ",
+                        tid, k, tid, k);
+        }
+        k++;
+    }
+
     /* Compute the buffer size expression. The buffer must be large enough: a
      * printf field width is a minimum, never a maximum, so it can only widen a
      * bound. String precision is the one true maximum. */
     /* The sum of the segments' shares (interp_seg_budget, which the hoisted
      * constant size also sums); a runtime share is the string's length, at
-     * least its field width. */
-    fprintf(out, "int64_t _flen%d = ", tid);
+     * least its field width. A buffer hoisted to function entry has its
+     * size already, so the sum is only needed for a narrow len's cap. */
+    bool need_flen = use_heap || !e->interp_string.codegen_backing_name ||
+                     (g_len_repr < 64 && !is_cstr);
+    if (need_flen) fprintf(out, "int64_t _flen%d = ", tid);
     bool first_term = true;
     int k = 0;
-    for (int i = 0; i < seg_count; i++) {
+    for (int i = 0; need_flen && i < seg_count; i++) {
         InterpSegment *seg = &segs[i];
         Type *t = seg->is_literal ? NULL : instance_type(seg->expr->type);
         InterpSegBudget b = interp_seg_budget(seg, t);
@@ -2570,24 +2601,15 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type) {
         first_term = false;
         if (!b.runtime) {
             fprintf(out, "%" PRId64, b.bytes);
-        } else if (is_str_type(t)) {
-            if (b.bytes > 0)
-                fprintf(out, "(%" PRId64 " > _sg%d_%d.len ? %" PRId64 " : _sg%d_%d.len)",
-                    b.bytes, tid, k, b.bytes, tid, k);
-            else
-                fprintf(out, "_sg%d_%d.len", tid, k);
+        } else if (b.bytes > 0) {
+            fprintf(out, "(%" PRId64 " > _sn%d_%d ? %" PRId64 " : _sn%d_%d)",
+                b.bytes, tid, k, b.bytes, tid, k);
         } else {
-            if (b.bytes > 0)
-                fprintf(out, "((int64_t)%" PRId64 " > (int64_t)strlen((const char*)_sg%d_%d)"
-                             " ? (int64_t)%" PRId64 " : (int64_t)strlen((const char*)_sg%d_%d))",
-                    b.bytes, tid, k, b.bytes, tid, k);
-            else
-                fprintf(out, "(int64_t)strlen((const char*)_sg%d_%d)", tid, k);
+            fprintf(out, "_sn%d_%d", tid, k);
         }
         if (!seg->is_literal && seg->conversion != 'T') k++;
     }
-    if (first_term) fprintf(out, "0");
-    fprintf(out, "; ");
+    if (need_flen) fprintf(out, "%s; ", first_term ? "0" : "");
 
     /* Allocate the buffer.  A constant-size buffer points at the fixed array
      * hoisted to function entry (codegen_backing_name), whose slot is reused on
@@ -2610,61 +2632,105 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type) {
     else
         fprintf(out, "uint8_t *_fbuf%d = (uint8_t*)__builtin_alloca(fc_to_size(_flen%d + 1)); ", tid, tid);
 
-    /* Build snprintf call */
-    if (use_heap)
-        fprintf(out, "int _fw%d = _fbuf%d ? snprintf((char*)_fbuf%d, fc_to_size(_flen%d + 1), \"",
-            tid, tid, tid, tid);
-    else
-        fprintf(out, "int _fw%d = snprintf((char*)_fbuf%d, fc_to_size(_flen%d + 1), \"",
-            tid, tid, tid);
-
-    /* Emit format string */
-    for (int i = 0; i < seg_count; i++) {
-        if (segs[i].is_literal) {
-            /* The segment's decoded bytes ride the format string itself,
-             * except a NUL byte, which would terminate the format and drop
-             * every later segment (and trip -Werror=format-contains-nul).  A
-             * NUL is written as a `%c` whose argument is 0, which snprintf
-             * copies into the buffer like any other byte and counts in its
-             * return. */
-            int n = interp_literal_len(&segs[i]);
-            unsigned char *bytes = xmalloc(n > 0 ? (size_t)n : 1);
-            decode_str_lit(segs[i].text, segs[i].text_length, bytes);
-            for (int j = 0; j < n; j++) {
-                if (bytes[j] == 0) fputs("%c", out);
-                else emit_c_byte(bytes[j], true, out);
+    /* Fill the buffer piece by piece, at offset _fo<tid>. A string segment is
+     * copied, its len bytes (NULs included) padded with spaces to any field
+     * width. The segments between two string segments are one piece: one
+     * snprintf when they hold a conversion, else a memcpy of their literal
+     * text and %T names. Every piece writes at most its share of the budget,
+     * so the pieces fit the buffer by construction. */
+    fprintf(out, "int64_t _fo%d = 0; ", tid);
+    if (use_heap) fprintf(out, "if (_fbuf%d) { ", tid);
+    k = 0;
+    for (int i = 0; i < seg_count; ) {
+        Type *t = segs[i].is_literal ? NULL : instance_type(segs[i].expr->type);
+        if (interp_seg_is_string(&segs[i], t)) {
+            InterpSpec sp;
+            interp_seg_spec(&segs[i], &sp);
+            char ptr[48];
+            snprintf(ptr, sizeof ptr, is_str_type(t) ? "_sg%d_%d.ptr" : "_sg%d_%d", tid, k);
+            for (int pass = 0; pass < 2; pass++) {
+                if (pass == 1)
+                    /* An empty str may have a null pointer, which memcpy may
+                     * not be passed even for no bytes. */
+                    fprintf(out, "if (_sn%d_%d > 0) memcpy(_fbuf%d + _fo%d, %s, fc_to_size(_sn%d_%d)); "
+                                 "_fo%d += _sn%d_%d; ",
+                            tid, k, tid, tid, ptr, tid, k, tid, tid, k);
+                if (sp.width > 0 && sp.minus == (pass == 1))
+                    fprintf(out, "if (_sn%d_%d < %d) { memset(_fbuf%d + _fo%d, ' ', fc_to_size(%d - _sn%d_%d)); "
+                                 "_fo%d += %d - _sn%d_%d; } ",
+                            tid, k, (int)sp.width, tid, tid, (int)sp.width, tid, k, tid, (int)sp.width, tid, k);
             }
-            free(bytes);
-        } else if (segs[i].conversion == 'T') {
-            fputs(type_name(instance_type(segs[i].expr->type)), out);
-        } else {
-            bool is_str_arg2 = (segs[i].conversion == 's' &&
-                               segs[i].expr->type && is_str_type(segs[i].expr->type));
-            if (is_str_arg2) {
-                /* The spec's flags and width, then `.*s`: a str passes its
-                 * length (capped at any written precision) as the precision. */
-                InterpSpec sp;
-                interp_seg_spec(&segs[i], &sp);
-                fprintf(out, "%%%.*s.*s", sp.prec_at, segs[i].text);
+            i++;
+            k++;
+            continue;
+        }
+        int j = i;
+        bool formats = false;
+        int64_t share = 0;
+        for (; j < seg_count; j++) {
+            Type *tj = segs[j].is_literal ? NULL : instance_type(segs[j].expr->type);
+            if (interp_seg_is_string(&segs[j], tj)) break;
+            if (!segs[j].is_literal && segs[j].conversion != 'T') formats = true;
+            share += interp_seg_budget(&segs[j], tj).bytes;
+        }
+        if (share == 0) { i = j; continue; }
+        if (!formats) {
+            fprintf(out, "memcpy(_fbuf%d + _fo%d, \"", tid, tid);
+            for (int m = i; m < j; m++) {
+                if (segs[m].is_literal) {
+                    int n = interp_literal_len(&segs[m]);
+                    unsigned char *bytes = xmalloc(n > 0 ? (size_t)n : 1);
+                    decode_str_lit(segs[m].text, segs[m].text_length, bytes);
+                    for (int b = 0; b < n; b++) emit_c_byte(bytes[b], false, out);
+                    free(bytes);
+                } else {
+                    for (const char *c = type_name(instance_type(segs[m].expr->type)); *c; c++)
+                        emit_c_byte((unsigned char)*c, false, out);
+                }
+            }
+            fprintf(out, "\", %" PRId64 "); _fo%d += %" PRId64 "; ", share, tid, share);
+            i = j;
+            continue;
+        }
+        fprintf(out, "{ int _fw%d = snprintf((char*)_fbuf%d + _fo%d, fc_to_size(%" PRId64 "), \"",
+                tid, tid, tid, share + 1);
+        for (int m = i; m < j; m++) {
+            if (segs[m].is_literal) {
+                /* The segment's decoded bytes ride the format string itself,
+                 * except a NUL byte, which would terminate the format and drop
+                 * every later segment (and trip -Werror=format-contains-nul).
+                 * A NUL is written as a `%c` whose argument is 0, which
+                 * snprintf copies into the buffer like any other byte and
+                 * counts in its return. */
+                int n = interp_literal_len(&segs[m]);
+                unsigned char *bytes = xmalloc(n > 0 ? (size_t)n : 1);
+                decode_str_lit(segs[m].text, segs[m].text_length, bytes);
+                for (int b = 0; b < n; b++) {
+                    if (bytes[b] == 0) fputs("%c", out);
+                    else emit_c_byte(bytes[b], true, out);
+                }
+                free(bytes);
+            } else if (segs[m].conversion == 'T') {
+                fputs(type_name(instance_type(segs[m].expr->type)), out);
             } else {
-                Type *t = segs[i].expr->type;
-                char conv = segs[i].conversion;
+                Type *tm = segs[m].expr->type;
+                char conv = segs[m].conversion;
                 /* Every integer-number conversion is passed as (unsigned) long
                  * long (see the argument pass), so it always takes the `ll`
                  * length modifier, independent of the target's `int` width.
                  * %c (char/uint8) is passed as int and keeps no modifier. */
-                bool int_number = t && type_is_integer(t) &&
+                bool int_number = tm && type_is_integer(tm) &&
                     (conv == 'd' || conv == 'i' || conv == 'u' ||
                      conv == 'x' || conv == 'X' || conv == 'o');
-                const char *sp = segs[i].text;
-                int splen = segs[i].text_length;
+                const char *sp = segs[m].text;
+                int splen = segs[m].text_length;
                 fprintf(out, "%%");
                 if (int_number) {
-                    for (int j = 0; j < splen - 1; j++) fputc(sp[j], out);
+                    for (int c = 0; c < splen - 1; c++) fputc(sp[c], out);
                     /* `%d`/`%i` on an unsigned operand emits as `%llu` (see
                      * interp_conv_is_unsigned); the argument is cast to match. */
                     char cc = sp[splen - 1];
-                    if ((cc == 'd' || cc == 'i') && interp_conv_is_unsigned(cc, t))
+                    if ((cc == 'd' || cc == 'i') && interp_conv_is_unsigned(cc, tm))
                         cc = 'u';
                     fprintf(out, "ll%c", cc);
                 } else {
@@ -2672,46 +2738,26 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type) {
                 }
             }
         }
-    }
-    fprintf(out, "\"");
-
-    /* Emit arguments.  Each reads its pre-evaluated temp (_sg<tid>_<k>), so
-     * each expression is evaluated once and in source order. */
-    int ak = 0;
-    for (int i = 0; i < seg_count; i++) {
-        if (segs[i].is_literal) {
-            /* One `0` per NUL byte the format writes with `%c` (see above). */
-            int n = interp_literal_len(&segs[i]);
-            unsigned char *bytes = xmalloc(n > 0 ? (size_t)n : 1);
-            decode_str_lit(segs[i].text, segs[i].text_length, bytes);
-            for (int j = 0; j < n; j++)
-                if (bytes[j] == 0) fprintf(out, ", 0");
-            free(bytes);
-            continue;
-        }
-        if (segs[i].conversion == 'T') continue;
-        fprintf(out, ", ");
-        char conv = segs[i].conversion;
-        Type *t = segs[i].expr->type;
-        bool is_str_arg2 = (conv == 's' && t && is_str_type(t));
-        if (is_str_arg2) {
-            InterpSpec sp;
-            interp_seg_spec(&segs[i], &sp);
-            int64_t prec_p = sp.precision;
-            if (prec_p >= 0) {
-                /* Compare in int64 to avoid truncating before the min; the
-                 * fc_to_int branch is only taken when len < prec_p, so the
-                 * narrowing assert is trivially satisfied. */
-                fprintf(out, "(_sg%d_%d.len < (int64_t)%" PRId64 " ? fc_to_int(_sg%d_%d.len)"
-                             " : %" PRId64 "), _sg%d_%d.ptr",
-                    tid, ak, prec_p, tid, ak, prec_p, tid, ak);
-            } else {
-                fprintf(out, "fc_to_int(_sg%d_%d.len), _sg%d_%d.ptr",
-                    tid, ak, tid, ak);
+        fprintf(out, "\"");
+        /* The arguments. Each reads its pre-evaluated temp (_sg<tid>_<k>), so
+         * each expression is evaluated once and in source order. */
+        for (int m = i; m < j; m++) {
+            if (segs[m].is_literal) {
+                /* One `0` per NUL byte the format writes with `%c` (see above). */
+                int n = interp_literal_len(&segs[m]);
+                unsigned char *bytes = xmalloc(n > 0 ? (size_t)n : 1);
+                decode_str_lit(segs[m].text, segs[m].text_length, bytes);
+                for (int b = 0; b < n; b++)
+                    if (bytes[b] == 0) fprintf(out, ", 0");
+                free(bytes);
+                continue;
             }
-        } else {
-            if (t && type_is_integer(t)) {
-                if (interp_conv_is_unsigned(conv, t)) {
+            if (segs[m].conversion == 'T') continue;
+            fprintf(out, ", ");
+            char conv = segs[m].conversion;
+            Type *tm = segs[m].expr->type;
+            if (tm && type_is_integer(tm)) {
+                if (interp_conv_is_unsigned(conv, tm)) {
                     /* Unsigned conversions print the operand's bit pattern.
                      * First reinterpret it at its own width via the unsigned
                      * counterpart: casting a signed narrow operand straight to
@@ -2721,7 +2767,7 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type) {
                      * `ll` length modifier is correct on every target: a plain
                      * (unsigned int) is only 16 bits where C's `int` is, which
                      * would truncate a u32 value. */
-                    fprintf(out, "(unsigned long long)(%s)", unsigned_counterpart(t));
+                    fprintf(out, "(unsigned long long)(%s)", unsigned_counterpart(tm));
                 } else if (conv == 'c') {
                     /* %c (uint8 operand) takes an int argument, no modifier. */
                     fprintf(out, "(int)");
@@ -2731,44 +2777,38 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type) {
                      * target, where int32_t is `long`, not `int`. */
                     fprintf(out, "(long long)");
                 }
-            } else if (t && t->kind == TYPE_FLOAT32) {
+            } else if (tm && tm->kind == TYPE_FLOAT32) {
                 fprintf(out, "(double)");
-            } else if (t && is_cstr_type(t)) {
-                if (conv == 'p')
-                    fprintf(out, "(void*)");
-                else
-                    fprintf(out, "(const char*)");
-            } else if (t && (t->kind == TYPE_POINTER || t->kind == TYPE_ANY_PTR)) {
+            } else if (tm && (tm->kind == TYPE_POINTER || tm->kind == TYPE_ANY_PTR ||
+                              is_cstr_type(tm))) {
                 fprintf(out, "(void*)");
             }
-            fprintf(out, "_sg%d_%d", tid, ak);
+            fprintf(out, "_sg%d_%d", tid, k);
+            k++;
         }
-        ak++;
+        /* A piece advances by what it wrote, at most its share. */
+        fprintf(out, "); _fo%d += _fw%d < 0 ? 0 : _fw%d > %" PRId64 " ? %" PRId64 " : _fw%d; } ",
+                tid, tid, tid, share, share, tid);
+        i = j;
     }
-    fprintf(out, ")");
-    if (use_heap) fprintf(out, " : 0");  /* close the _fbuf ? snprintf(...) : 0 ternary */
-    fprintf(out, "; ");
-    if (is_cstr) fprintf(out, "(void)_fw%d; ", tid);  /* suppress -Wunused-variable for cstr paths */
+    fprintf(out, "_fbuf%d[_fo%d] = 0; ", tid, tid);
+    if (use_heap) fprintf(out, "} ");
 
     /* Construct result */
-    if (use_heap && is_cstr) {
-        /* cstr? = bare pointer (null sentinel) */
+    if (is_cstr) {
+        /* cstr, and cstr? under alloc: a bare pointer (null sentinel) */
         fprintf(out, "_fbuf%d; })", tid);
     } else if (use_heap) {
         /* str? = fc_option_fc_str */
         fprintf(out, "_fbuf%d ? (", tid);
         emit_type(alloc_opt_type, out);
-        fprintf(out, "){ .value = (fc_str){ .ptr = _fbuf%d, .len = _fw%d >= 0 && _fw%d <= _flen%d ? _fw%d : _flen%d }, .has_value = true } : (",
-            tid, tid, tid, tid, tid, tid);
+        fprintf(out, "){ .value = (fc_str){ .ptr = _fbuf%d, .len = _fo%d }, .has_value = true } : (",
+            tid, tid);
         emit_type(alloc_opt_type, out);
         fprintf(out, "){ .has_value = false }; })");
-    } else if (is_cstr) {
-        /* standalone cstr = bare pointer */
-        fprintf(out, "_fbuf%d; })", tid);
     } else {
         /* standalone str = fc_str */
-        fprintf(out, "(fc_str){ .ptr = _fbuf%d, .len = _fw%d >= 0 && _fw%d <= _flen%d ? _fw%d : _flen%d }; })",
-            tid, tid, tid, tid, tid, tid);
+        fprintf(out, "(fc_str){ .ptr = _fbuf%d, .len = _fo%d }; })", tid, tid);
     }
 }
 
@@ -5543,7 +5583,11 @@ static void emit_expr(Expr *e, FILE *out) {
             emit_loc_text(e->loc, out);
             fprintf(out, ": assertion failed: ");
             emit_c_escaped(e->assert_expr.expr_text, e->assert_expr.expr_text_len, out);
-            fprintf(out, ": %%.*s\\n\", fc_to_int(_am%d.len), (const char*)_am%d.ptr); ", tid, tid);
+            /* The message's len bytes, one at a time: C's %s would stop at a
+             * NUL byte inside it. */
+            fprintf(out, ": \"); for (int64_t _ai%d = 0; _ai%d < (int64_t)_am%d.len; _ai%d++) "
+                         "fprintf(stderr, \"%%c\", _am%d.ptr[_ai%d]); fprintf(stderr, \"\\n\"); ",
+                    tid, tid, tid, tid, tid, tid);
         } else {
             fprintf(out, "fprintf(stderr, \"");
             emit_loc_text(e->loc, out);

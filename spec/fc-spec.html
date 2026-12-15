@@ -884,6 +884,8 @@ Width, precision, and flag modifiers are allowed: `%04d{x}`, `%8.2f{pi}`, `%20s{
 
 `%T` accepts no modifiers at all: it is replaced by the compile-time type name and never reaches the formatter.
 
+**A `%s` segment writes bytes.** A `str`'s length is the only authority on where it ends (§String literals and memory), so `%s` of a `str` writes all `len` of its bytes, NUL bytes included, where C's `%s` would stop at the first NUL. A precision caps the bytes written and a field width counts bytes: of the three bytes `a`, NUL, `b`, `%.2s` writes `a` and the NUL, and `%5s` writes two spaces and then all three. A `cstr` ends at its NUL by definition, and `%.Ns` of one reads at most `N` bytes looking for it.
+
 A field width and a precision are each limited to **32767**. Both are passed to the platform's formatter as a C `int`, whose range is only guaranteed to 16 bits, so a larger number could not be represented on every target FC compiles to; the limit also bounds the buffer a single segment can demand.
 
 A bare `%f` is allowed and defaults like C `printf` (six fractional digits); width and precision are optional (`%f{x}`, `%.2f{x}`, `%8.2f{x}`). Any width given is a *minimum* field width, exactly as in C `printf` — it never caps the output. A `%f` value wider than its field is **not** truncated: the compiler sizes the buffer from the type's largest possible magnitude (and any explicit precision), so `%8.2f{1e9}` correctly renders all 13 characters of `1000000000.00`. (Earlier drafts required an explicit width on `%f`; that requirement was removed once the buffer was sized from the type rather than the width, leaving it with no purpose.)
@@ -935,6 +937,8 @@ The `c"..."` prefix produces a **null-terminated cstr** instead of a `str` slice
 let name = "world"
 let msg = c"hello %.16s{name}"   // cstr — null-terminated, bounded stack buffer
 ```
+
+A `c"..."` result holds the bytes the same `"..."` would, then a NUL. A `str` segment holding a NUL byte therefore ends the string a C reader sees, as it does after `(cstr) s`, though the bytes after it are still written.
 
 A `c"..."` holding nothing but one `%.Ns` segment of a `str` is the **bounded str→cstr copy**: at most `N` bytes of the string, NUL-terminated, in a fixed `N+1`-byte stack buffer. With nothing to format, it is a plain memory copy rather than a call to the formatter (§Casting, *str to cstr*).
 
@@ -1009,7 +1013,7 @@ let c = alloca((cstr) path)       // dynamic stack: dies at function return
 
 `c"%.Ns{s}"` copies at most `N` bytes into a fixed `N+1`-byte stack buffer, hoisted to function entry so it is loop-safe, and always NUL-terminates; a longer string is **truncated**, by the precision rule. `N` is a precision, so at most 32767 (§String Interpolation); a string that needs more belongs in an `alloc`/`alloca` home. Pick `N` to fit the longest value you expect — too small silently clips the string passed to C. Where a clip would be a bug rather than the intent, wrap the copy in `checked` — `checked c"%.Ns{s}"` aborts when `s.len > N` instead of truncating (§Checked arithmetic). The bracketed form `(cstr[N]) s` is not a cast: `cstr[N]` is the fixed-array type, `N` `cstr` pointers (§Fixed-Size Inline Arrays), and a fixed array is never a cast target.
 
-`alloc((cstr) s)` / `alloca((cstr) s)` are non-truncating — the buffer is sized to the source length plus the NUL. They are a direct memory copy (no `snprintf`), so prefer them to the equivalent single-segment interpolation `alloc(c"%s{s}")` / `alloca(c"%s{s}")` for a plain conversion; reserve `c"..."` for when you actually need formatting. The compiler's escape analysis tracks every str→cstr result by its home — the two stack homes (`c"%.Ns{s}"` and `alloca`) cannot be returned from a function, while the `alloc` heap home can (the caller then owns and frees it). `cstr` **literals** (written as `c"..."`) are static data and involve no copy — use them in place of `(cstr) "literal"`. The `.ptr` field of a `str` is also freely available without a cast, but does not guarantee null-termination.
+`alloc((cstr) s)` / `alloca((cstr) s)` are non-truncating — the buffer is sized to the source length plus the NUL. They are a direct memory copy, as the equivalent single-segment interpolation `alloc(c"%s{s}")` / `alloca(c"%s{s}")` is, but they name the conversion; reserve `c"..."` for when you actually need formatting. The compiler's escape analysis tracks every str→cstr result by its home — the two stack homes (`c"%.Ns{s}"` and `alloca`) cannot be returned from a function, while the `alloc` heap home can (the caller then owns and frees it). `cstr` **literals** (written as `c"..."`) are static data and involve no copy — use them in place of `(cstr) "literal"`. The `.ptr` field of a `str` is also freely available without a cast, but does not guarantee null-termination.
 
 > **Passing a runtime string to a C function** that takes the string only for the duration of the call (e.g. `fopen`, `getenv`): wrap it in `alloca((cstr) path)`. The buffer is non-truncating and is reclaimed when the *wrapping FC function* returns, so a caller looping over that function frees it each iteration — the standard-library interop layer is written this way.
 
@@ -5749,7 +5753,7 @@ Default values by type category:
 
 **`assert(condition)`** — evaluates `condition` (which must be a `bool` expression) at runtime. If the condition is true, execution continues normally. If the condition is false, `assert` prints a diagnostic message to stderr and terminates the program by calling `abort()`.
 
-**`assert(condition, message)`** — same as the single-argument form, but additionally includes `message` (which must be a `str` expression) in the diagnostic output.
+**`assert(condition, message)`** — same as the single-argument form, but additionally includes `message` (which must be a `str` expression) in the diagnostic output: all `len` of its bytes, NUL bytes included.
 
 ```fc
 assert(x > 0)
@@ -5777,8 +5781,10 @@ The expression text is captured at compile time from the source code. The filena
 > // assert(x > 0)
 > ({ if (!(x > 0)) { fprintf(stderr, "file.fc:10: assertion failed: x > 0\n"); abort(); } })
 >
-> // assert(x > 0, "msg")
-> ({ if (!(x > 0)) { fc_str _am0 = msg; fprintf(stderr, "file.fc:10: assertion failed: x > 0: %.*s\n", (int) _am0.len, (const char*) _am0.ptr); abort(); } })
+> // assert(x > 0, "msg"): the message a byte at a time, since %s would stop at a NUL
+> ({ if (!(x > 0)) { fc_str _am0 = msg; fprintf(stderr, "file.fc:10: assertion failed: x > 0: ");
+>     for (int64_t _ai0 = 0; _ai0 < (int64_t)_am0.len; _ai0++) fprintf(stderr, "%c", _am0.ptr[_ai0]);
+>     fprintf(stderr, "\n"); abort(); } })
 > ```
 
 ---
@@ -6034,7 +6040,7 @@ let c = alloc(c"hello")!        // cstr? — heap copy with null terminator
 
 #### Built in place
 
-`alloc` writes a literal directly into the heap memory it allocates — a string, cstr or interpolated string, a struct or tuple literal, a union constructor, or a slice literal. No intermediate stack allocation occurs. For interpolated strings, this means `snprintf` writes directly into the `malloc`'d buffer (no `calloc`, since `snprintf` overwrites every byte), and so an interpolation with an unbounded `%s` segment is allowed under `alloc` (§String Interpolation). `alloc_copy` copies a value that already exists, so a literal is never its operand.
+`alloc` writes a literal directly into the heap memory it allocates — a string, cstr or interpolated string, a struct or tuple literal, a union constructor, or a slice literal. No intermediate stack allocation occurs. For interpolated strings, this means the string is built directly in the `malloc`'d buffer (no `calloc`, since building it writes every byte), and so an interpolation with an unbounded `%s` segment is allowed under `alloc` (§String Interpolation). `alloc_copy` copies a value that already exists, so a literal is never its operand.
 
 #### Raw buffer allocation
 

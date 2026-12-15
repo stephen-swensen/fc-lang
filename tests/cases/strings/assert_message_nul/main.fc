@@ -1,0 +1,7 @@
+// A failed assert prints its message's len bytes, NULs included. Regression:
+// the message went to C's %s, which stopped at the NUL and dropped the rest.
+let main = (args: str[]) ->
+    let msg = "a\0b:after_the_nul"
+    let n = args.len
+    assert(n == 0, msg)
+    1   // not reached

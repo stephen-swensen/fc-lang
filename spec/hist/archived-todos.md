@@ -11,8 +11,17 @@ Moved from TODO.md on 2026-12-14.
 ## `alloc`: build on the heap, or copy to it — BUILT 2026-12-14, REVISED THE SAME DAY
 
 Status: built 2026-12-14 as three operations (7e3d420d), then revised the same day to
-two: `alloc` builds, `alloc_copy` copies, and `alloc_box` is gone. Follow-ups
-(`text.copy` and `slice.copy`, the `%s` NUL bug) stay in TODO.md.
+two: `alloc` builds, `alloc_copy` copies, and `alloc_box` is gone. Both follow-ups closed
+the same day. `text.copy` and `slice.copy` were removed (f40f3589): they duplicated
+`alloc_copy(s)!`, hid the copy from the escape analysis (a slice of stack pointers copied
+through `slice.copy` compiled and dangled) and had no callers; the containers kept `copy`,
+and `hash_dict` and `hash_set` gained one. A `%s` segment of a `str` stopped at the first
+NUL byte, since each went to C's `%s` (`alloc("%s{s}")` of `a`, NUL, `b` had length 1,
+`alloc_copy(s)` 3, and `checked "%.3s{s}"` lost two bytes without aborting); both backends
+now copy every string segment with `memcpy` and call `snprintf` only for the conversions
+between them, which also made them faster (`"%s{a}/%s{b}"` from about 53 ns to 4 ns at
+-O2, 54 ns to 12 ns native; `"%s{a}: %d{n} hp"` from 64 ns to 45-50 ns), and `assert`
+prints its message's every byte.
 
 **The revision.** The operator is picked by how the operand is written, and the result by
 its type, the same way for both operators:

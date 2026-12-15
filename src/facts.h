@@ -107,4 +107,10 @@ typedef struct {
 } InterpSegBudget;
 
 InterpSegBudget interp_seg_budget(InterpSegment *seg, Type *t);
+
+/* True for a %s segment whose operand (of type `t`, as the caller sees it) is
+ * a str or cstr. Both backends copy such a segment's bytes rather than hand it
+ * to snprintf: a str's length is the only authority on where it ends, and C's
+ * %s would stop at a NUL byte inside it. */
+bool interp_seg_is_string(const InterpSegment *seg, Type *t);
 bool interp_const_buffer_size(Expr *e, Type *(*resolve)(Type *), int64_t *out_size);
