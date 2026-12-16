@@ -7913,16 +7913,17 @@ static Type *check_address_of(CheckCtx *ctx, Expr *e, Type *ot) {
             "cannot take address of inline array field; use .ptr for the underlying pointer");
         return poison(e);
     }
-    /* A slice's .len is stored at the --len-repr width (fc_len_t in
-     * the emitted C) while its FC type is i64, so a pointer to it
-     * cannot be given an honest FC type. Copy the value instead. */
+    /* A slice's .ptr and .len change only together, by assigning the slice: a
+     * pointer to one would be a way to change it alone. (A .len has no honest
+     * pointer type either: it is stored at the --len-repr width.) The only
+     * fields a slice has are these two. */
     if ((operand->kind == EXPR_FIELD || operand->kind == EXPR_DEREF_FIELD) &&
-        operand->field.name && strcmp(operand->field.name, "len") == 0) {
+        operand->field.name) {
         Type *aot = operand->field.object->type;
         if (aot && aot->kind == TYPE_POINTER) aot = aot->pointer.pointee;
         if (aot && aot->kind == TYPE_SLICE) {
-            diag_error(e->loc,
-                "cannot take address of slice .len; bind it to a local first");
+            diag_error(e->loc, "cannot take address of slice .%s; bind it to a local first",
+                operand->field.name);
             return poison(e);
         }
     }

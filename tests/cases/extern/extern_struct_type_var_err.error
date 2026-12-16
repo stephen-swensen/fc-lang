@@ -1,0 +1,1 @@
+extern struct field 'tm_sec' cannot use the type variable 'a: C has no generics

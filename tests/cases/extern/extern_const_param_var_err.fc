@@ -1,0 +1,7 @@
+struct buf =
+    bytes: u8['n]
+
+module c from "string.h" =
+    extern strlen: (const buf<'n>*) -> usize
+
+let main = (args: str[]) -> 0

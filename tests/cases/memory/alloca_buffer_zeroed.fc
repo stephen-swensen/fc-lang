@@ -1,0 +1,50 @@
+// alloca(T, n) zeroes its buffer, whatever the stack held before: each element
+// is its type's default, so an option in one is none.
+struct item =
+    n: i32
+    next: i32*?
+
+let dirty = (n: i32) ->
+    let b = alloca(u8[] { len = n })
+    for i in 0..n do b[i] = 170u8
+    (i32) b[n - 1]
+
+let byte_sum = (n: i32) ->
+    let b = alloca(u8, n)
+    let mut sum = 0
+    for i in 0..n do sum = sum + (i32) b[i]
+    sum
+
+let empty_items = (n: i32) ->
+    let p = alloca(item, n)
+    let mut empty = 0
+    for i in 0..n do
+        match p[i].next with
+        | some(q) -> empty = empty - *q
+        | none -> empty = empty + 1 + p[i].n
+    empty
+
+let generic_default = (like: 'a, n: i32) ->
+    let p = alloca('a, n)
+    p[n - 1] == default('a) && p[0] == default('a)
+
+// each evaluation is a new buffer, zeroed again
+let in_loop = (n: i32) ->
+    let mut sum = 0
+    for i in 0..4 do
+        let p = alloca(i32, n)
+        sum = sum + p[0] + p[n - 1]
+        for j in 0..n do p[j] = 9
+    sum
+
+let main = (args: str[]) ->
+    assert(dirty(512) == 170)
+    assert(byte_sum(300) == 0)
+    assert(dirty(512) == 170)
+    assert(empty_items(8) == 8)
+    assert(dirty(512) == 170)
+    assert(generic_default(1.5, 20))
+    assert(dirty(512) == 170)
+    assert(in_loop(10) == 0)
+    assert(byte_sum(0) == 0)
+    0

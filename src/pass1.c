@@ -1279,6 +1279,25 @@ static bool callback_is_plain(const Type *ft) {
     return !type_has_func(ft->func.return_type);
 }
 
+/* C has no generics: report a type variable in `*t`, the type of an extern or
+ * of an extern struct's field, and poison it. `what` and `name` say which. */
+static bool reject_extern_type_var(Type **t, SrcLoc loc, const char *what, const char *name) {
+    const char **vars = NULL;
+    uint8_t *kinds = NULL;
+    int count = 0, cap = 0;
+    const char *conflict = NULL;
+    type_collect_vars_kinds(*t, &vars, &kinds, &count, &cap, &conflict);
+    if (count > 0) {
+        diag_error(loc, "extern %s '%s' cannot use the type variable %s: C has no "
+                   "generics; write the type C has there, or any* for a void*",
+                   what, name, vars[0]);
+        *t = type_error();
+    }
+    free(vars);
+    free(kinds);
+    return count > 0;
+}
+
 /* C sees a function only as a plain function pointer, which FC supplies from a
  * static function and only as a callback parameter: `(A) -> R`, or
  * `((A) -> R)?` for one that may be NULL, whose own parameters and result
@@ -1309,16 +1328,22 @@ static void validate_extern_fn_types(Decl *d, const char *src_name) {
                    "value; declare the result as any*", src_name);
 }
 
-/* Report a function-typed field of the extern struct or union `d`: C holds a
- * plain function pointer there, which FC stores as any* (filled with &f). */
+/* Report a field of the extern struct or union `d` that C cannot have: one
+ * with a type variable, or a function type, since C holds a plain function
+ * pointer there, which FC stores as any* (filled with &f). Runs before `d` is
+ * registered, where a type variable would make it generic. */
 static void validate_extern_struct_fields(Decl *d) {
-    for (int i = 0; i < d->struc.field_count; i++)
-        if (type_has_func(d->struc.fields[i].type))
-            diag_error(d->struc.fields[i].loc, "extern %s field '%s' cannot have a "
+    for (int i = 0; i < d->struc.field_count; i++) {
+        StructField *f = &d->struc.fields[i];
+        if (reject_extern_type_var(&f->type, f->loc,
+                d->struc.is_c_union ? "union field" : "struct field", f->name))
+            continue;
+        if (type_has_func(f->type))
+            diag_error(f->loc, "extern %s field '%s' cannot have a "
                        "function type: C holds a plain function pointer there; "
                        "declare it as any* and store &f",
-                       d->struc.is_c_union ? "union" : "struct",
-                       d->struc.fields[i].name);
+                       d->struc.is_c_union ? "union" : "struct", f->name);
+    }
 }
 
 static void validate_extern_protocol(Decl *d, const char *src_name) {
@@ -1574,15 +1599,18 @@ static void register_module_members(Decl *d, const char *mangle_prefix,
                     src_name, mod_name);
                 break;
             }
+            if (child->kind == DECL_STRUCT && child->struc.is_extern)
+                validate_extern_struct_fields(child);
             register_type_decl(members, intern, child, mangle_prefix,
                                make_qualified(intern, display_prefix, src_name),
                                NULL, child->is_private);
-            if (child->kind == DECL_STRUCT && child->struc.is_extern)
-                validate_extern_struct_fields(child);
             break;
         }
         case DECL_EXTERN: {
             const char *src_name = child->ext.alias ? child->ext.alias : child->ext.name;
+            bool is_fn = child->ext.type && child->ext.type->kind == TYPE_FUNC;
+            bool generic = reject_extern_type_var(&child->ext.type, child->loc,
+                                                  is_fn ? "function" : "constant", src_name);
             Symbol *msym = NULL;
             if (symtab_lookup(members, src_name)) {
                 diag_error(child->loc, "redefinition of '%s' in module '%s'",
@@ -1592,6 +1620,7 @@ static void register_module_members(Decl *d, const char *mangle_prefix,
                 msym->type = child->ext.type;
                 msym->is_private = child->is_private;
             }
+            if (generic) break;
             /* Validate types for extern constants (non-function externs).
              * Function-type externs are extern function declarations.
              * Constants may only have scalar or pointer types, which map

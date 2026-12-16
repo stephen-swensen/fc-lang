@@ -1,0 +1,27 @@
+// Only a slice's own .ptr and .len have no address: an element reached through
+// .ptr has one, and so do a struct's fields that happen to have those names.
+struct parts =
+    ptr: i32*
+    len: i64
+
+let fill = (out: i32**, value: i32*) ->
+    *out = value
+
+let main = (args: str[]) ->
+    let mut xs = i32[] { 1, 2 }
+    let second = &xs.ptr[1]
+    *second = 9
+    assert(xs[1] == 9)
+
+    let mut p = parts { ptr = xs.ptr, len = 1i64 }
+    let len = &p.len
+    *len = 2i64
+    fill(&p.ptr, second)
+    assert(p.len == 2i64 && *p.ptr == 9)
+
+    // a C out-parameter: through a local, then a slice built from the parts
+    let mut raw = xs.ptr
+    fill(&raw, second)
+    let tail = i32[] { ptr = raw, len = 1 }
+    assert(tail[0] == 9)
+    0

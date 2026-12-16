@@ -4088,6 +4088,20 @@ static void dyn_alloca_rax(void) {
     movq(R(RSP), R(RAX));
 }
 
+/* As dyn_alloca_rax, with the memory zeroed. */
+static void dyn_alloca_zeroed_rax(void) {
+    int32_t bytes = slot_alloc(8, 8);
+    int32_t mem = slot_alloc(8, 8);
+    movq(R(RAX), fp(bytes));
+    dyn_alloca_rax();
+    movq(R(RAX), fp(mem));
+    movq(R(RAX), R(RDI));
+    movq(fp(bytes), R(RCX));
+    xorl(R(RAX), R(RAX));
+    rep_stosb();
+    movq(fp(mem), R(RAX));
+}
+
 /* T[] {...}: a slice over a frame slot (fixed size), or over fresh stack
  * memory each evaluation (`dynamic`, the alloca form). */
 static void gen_array_lit(Expr *e, bool dynamic) {
@@ -4355,21 +4369,15 @@ static void gen_alloc(Expr *e) {
         if (at && e->alloc_expr.size_expr && e->alloc_expr.alloc_raw) {
             gen_alloc_count(e);
             alloca_size_rax(ty_size(at), e->loc);
-            dyn_alloca_rax();
+            dyn_alloca_zeroed_rax();
         } else if (at && e->alloc_expr.size_expr) {
             gen_alloc_count(e);
             len_cap(e->loc);
             int32_t t = slot_alloc(16, 8);
             movq(R(RAX), fp(t + 8));
             alloca_size_rax(ty_size(at), e->loc);
-            int32_t bytes = slot_alloc(8, 8);
-            movq(R(RAX), fp(bytes));
-            dyn_alloca_rax();
+            dyn_alloca_zeroed_rax();
             movq(R(RAX), fp(t));
-            movq(R(RAX), R(RDI));
-            movq(fp(bytes), R(RCX));
-            xorl(R(RAX), R(RAX));
-            rep_stosb();
             leaq(fp(t), R(RAX));
         } else if (init && init->kind == EXPR_INTERP_STRING) {
             gen_interp(init, NULL);

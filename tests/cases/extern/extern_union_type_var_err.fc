@@ -1,0 +1,5 @@
+module c from "signal.h" =
+    extern union sigval =
+        sival_int: i32['n]
+
+let main = (args: str[]) -> 0

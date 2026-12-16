@@ -3206,16 +3206,17 @@ static void emit_alloc(Expr *e, FILE *out) {
         /* alloca(...): dynamic stack, no option wrapper, no failure sentinel.
          * Reclaimed when the enclosing function returns. */
         if (e->alloc_expr.alloc_type && e->alloc_expr.size_expr && e->alloc_expr.alloc_raw) {
-            /* alloca(T, N) yields T* (raw buffer) */
-            fprintf(out, "(");
-            emit_type(e->alloc_expr.alloc_type, out);
-            fprintf(out, "*)__builtin_alloca(fc_alloca_size(");
+            /* alloca(T, N) yields T* (zero-initialized raw buffer) */
+            int tid = g_temp_counter++;
+            fprintf(out, "({ size_t _asb%d = fc_alloca_size(", tid);
             emit_loc_args(e->loc, out);
             fprintf(out, ", ");
             emit_alloc_count(e, risk, out);
             fprintf(out, ", sizeof(");
             emit_type(e->alloc_expr.alloc_type, out);
-            fprintf(out, ")))");
+            fprintf(out, ")); (");
+            emit_type(e->alloc_expr.alloc_type, out);
+            fprintf(out, "*)memset(__builtin_alloca(_asb%d), 0, _asb%d); })", tid, tid);
         } else if (e->alloc_expr.alloc_type && e->alloc_expr.size_expr) {
             /* alloca(T[] { len = n }) yields T[] (zero-initialized runtime-sized slice) */
             int tid = g_temp_counter++;

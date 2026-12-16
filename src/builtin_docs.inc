@@ -43,7 +43,7 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "Unlike `alloc` it cannot fail, returns the value directly (no option), and is "
       "reclaimed automatically when the enclosing function returns — never `free` it.\n\n"
       "Forms:\n"
-      "- `alloca(T, n)` → `T*` — a raw buffer of `n` elements, not zeroed\n"
+      "- `alloca(T, n)` → `T*` — a raw buffer of `n` zeroed elements\n"
       "- `alloca(T[] { len = n })` → `T[]` — a slice of `n` zeroed elements; a literal that "
       "lists its elements works too\n"
       "- `alloca(\"%s{s}\")` → `str`, `alloca(c\"%s{s}\")` → `cstr` — an interpolated string\n\n"

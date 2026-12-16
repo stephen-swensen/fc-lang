@@ -1,0 +1,8 @@
+struct holder =
+    xs: i32[]
+
+let slot = (h: holder*) ->
+    let p = &h.xs.ptr
+    0
+
+let main = (args: str[]) -> 0

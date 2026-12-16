@@ -1,4 +1,4 @@
-// alloca(T, n) -> T* (raw, unchecked) and alloca(T[] { len = n }) -> T[] (zeroed,
+// alloca(T, n) -> T* (zeroed, unchecked) and alloca(T[] { len = n }) -> T[] (zeroed,
 // bounds-checked slice), both runtime-sized on the stack with no free.
 let main = (args: str[]) ->
     let n = 8

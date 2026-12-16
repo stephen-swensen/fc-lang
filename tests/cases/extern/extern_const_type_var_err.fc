@@ -1,0 +1,4 @@
+module c from "limits.h" =
+    extern INT_MAX: 'a
+
+let main = (args: str[]) -> 0

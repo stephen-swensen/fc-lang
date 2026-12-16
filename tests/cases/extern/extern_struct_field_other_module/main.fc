@@ -1,0 +1,15 @@
+// An extern struct's field may be an extern struct of another module.
+module a from "helper.h" =
+    extern struct inner =
+        v: i32
+
+module b from "helper.h" =
+    extern struct outer =
+        a: i32
+        inn: a.inner
+    extern outer_sum: (const outer*) -> i32
+
+let main = (args: str[]) ->
+    let o = b.outer { a = 2, inn = a.inner { v = 5 } }
+    assert(b.outer_sum(&o) == 7)
+    0

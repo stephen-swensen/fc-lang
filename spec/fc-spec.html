@@ -4002,7 +4002,7 @@ s[..j]      // sub-slice from start up to but not including j
 s[i..]      // sub-slice from i to end
 ```
 
-Both `.ptr` and `.len` are **read-only** — assigning to either field is a compile error. Independent mutation of these fields would break the slice invariant (that `.ptr` points to at least `.len` valid elements). To reshape a slice, use sub-slicing (`s[i..j]`) or construct a new slice from raw parts using struct literal syntax (see §Slice construction from raw pointer).
+Both `.ptr` and `.len` are **read-only** — assigning to either field is a compile error. Independent mutation of these fields would break the slice invariant (that `.ptr` points to at least `.len` valid elements). For the same reason neither has an address to take: `&s.ptr` and `&s.len` are compile errors, and a C function that stores a pointer through a `T**` is given the address of a local, from which a slice is then built. To reshape a slice, use sub-slicing (`s[i..j]`) or construct a new slice from raw parts using struct literal syntax (see §Slice construction from raw pointer).
 
 `s.len` is always `i64`. This is a deliberate design choice with two motivations. First, a platform-native length type would leak the target architecture into the type system, making struct layouts, arithmetic, and stored lengths all implicitly platform-dependent — reintroducing one of the footguns FC is designed to eliminate. Second, a signed length means `i32` — the default integer type — widens to `i64` naturally, so common patterns like `0..slice.len`, `i < slice.len`, and `slice.len - 1` all work without explicit casts. An unsigned `u64` length would not widen from `i32` (since negative values would change meaning), forcing casts at nearly every slice boundary. A signed length also avoids the well-known C bug class where `a.len - b.len` underflows to a huge positive number — signed subtraction produces a negative result, which is almost always what the programmer intended.
 
@@ -4020,7 +4020,7 @@ The payoff is on small targets. At `--len-repr 16` a slice is pointer + 2 bytes 
 
 The cost of the *default* `i64` representation on 32-bit and smaller targets is real but acceptable where a narrow representation isn't chosen. To remove the per-access **bounds check** in a tight inner loop while keeping the slice, wrap the hot region in an `unguarded` block (§Unguarded blocks). To additionally escape `i64` **index** arithmetic — iterating with a native-width counter — drop to raw pointer arithmetic or a raw allocation (`alloc(T, n)` yields a `T*`), which FC supports as an explicit escape hatch. The compiler may use narrower types internally in generated C where provably safe — for example, element-iteration counters in `for` transpilation run at the stored length width — but this is an implementation detail that does not affect FC semantics. (Range-form counters like `for i in 0..s.len` bind a user-visible `i64`; the compiler has the same as-if latitude to narrow the emitted counter when every use provably fits.)
 
-Because `.len` is stored narrower than its `i64` type under a narrow representation, taking its address is a compile error (`&s.len` — bind the value to a local instead); `.ptr`'s address is fine. `size_of` a slice type reflects the chosen representation, as it already does pointer width.
+`size_of` a slice type reflects the chosen representation, as it already does pointer width.
 
 Where the generated C must narrow an `i64` length or size to a platform-width type (`size_t` for `malloc`/`memcpy`/etc., `int` for `printf` widths), the emitter routes the cast through `fc_to_size` / `fc_to_int` helpers rather than a plain C cast. The helpers assert that the value fits in the target type before narrowing. On 64-bit hosts the assert is trivially true and compiles to a no-op; on 32-bit and smaller hosts it catches the case where user-derived length math exceeds `SIZE_MAX` or `INT_MAX` before silent truncation corrupts memory. Under `-DNDEBUG` the assertions are elided and the helpers reduce to plain casts. The construction-site capacity guards above are different: they are semantics-bearing (like bounds checks) and are never elided.
 
@@ -5945,12 +5945,12 @@ Stack slices are backed by a compiler-generated C array. The slice binding is th
 
 #### Dynamic stack (`alloca`)
 
-When a stack temporary's size is only known at runtime, the `alloca` operator allocates it on the current frame explicitly. It is the stack counterpart of `alloc` for what a plain local cannot hold, a size known only at run time: it takes a raw buffer (`alloca(T, n)`), a slice literal, or an interpolated string. It yields the value **directly** (no option, no failure sentinel) and there is **no `free`** — the memory is reclaimed automatically when the enclosing function returns. Any other operand is a compile error: a `let` already puts a single value, such as a struct, on the stack.
+When a stack temporary's size is only known at runtime, the `alloca` operator allocates it on the current frame explicitly. It is the stack counterpart of `alloc` for what a plain local cannot hold, a size known only at run time: it takes a raw buffer (`alloca(T, n)`, zeroed as `alloc(T, n)` is), a slice literal, or an interpolated string. It yields the value **directly** (no option, no failure sentinel) and there is **no `free`** — the memory is reclaimed automatically when the enclosing function returns. Any other operand is a compile error: a `let` already puts a single value, such as a struct, on the stack.
 
 ```fc
 let n = parse(arg)                   // runtime length
 
-let buf = alloca(u8, n)              // u8*  — raw runtime-sized buffer (unchecked)
+let buf = alloca(u8, n)              // u8*  — zeroed raw buffer (unchecked)
 let sl  = alloca(u8[] { len = n })   // u8[] — zeroed, bounds-checked slice
 let msg = alloca("status: %s{name}") // str  — unbounded interpolation on the stack
 let cs  = alloca(c"%s{path}")        // cstr — runtime str→cstr copy on the stack
@@ -6572,7 +6572,7 @@ module c_string from "string.h" =
 > **Note on the examples above**
 > Each `from` module corresponds to one C header — the compiler emits `#include <header>` for each. `free` is declared as `c_free` because `free` is a reserved identifier in FC — see §Reserved identifiers and `extern as`. `any*` is used where C uses `void*` — see §any* — opaque pointers. The `usize` parameters for `malloc`, `memcpy`, and `strlen` map directly to C's `size_t` — the generated C uses `size_t` at the call boundary, matching the real C prototypes exactly on every target. Using `i64` here also works (the C compiler narrows it via the real header prototypes) but `usize` is more precise and avoids unnecessary 64-bit arithmetic on smaller targets.
 
-An `extern`'s signature names types as a function's parameters do: a type of its own module or an enclosing one by its bare name, an imported one by the name it was imported under, and any other by its path. Two headers that share a struct therefore need one declaration of it. An unknown name is a compile error at the `extern`.
+An `extern`'s signature names types as a function's parameters do: a type of its own module or an enclosing one by its bare name, an imported one by the name it was imported under, and any other by its path. Two headers that share a struct therefore need one declaration of it. An unknown name is a compile error at the `extern`, and so is a type variable, since C has no generics.
 
 ```fc
 module ctime from "time.h" =
@@ -6703,7 +6703,7 @@ match ts with                                        // pattern matching
 - Extern structs cannot be generic (no type parameters).
 - All fields must be declared with FC types that are assignment-compatible with the actual C field types.
 - The compiler always emits `struct C_name` in the generated C. This works for both `struct timespec` (no typedef) and `typedef struct SDL_Rect { ... } SDL_Rect;` (where the struct tag matches the typedef name).
-- Fields may reference other extern struct or extern union types declared in the same `from` module.
+- Fields may reference other extern struct or extern union types, those of other modules included.
 - Anonymous inner structs are not supported — use `any*` for those types. Bit fields are supported; see §Packed extern structs below.
 
 #### Packed extern structs
@@ -6834,7 +6834,7 @@ let eq = v == default(int_or_float)            // byte-level equality (memcmp)
 - Extern unions can only appear inside a `module ... from "header"` block.
 - Extern unions cannot be generic (no type parameters).
 - All fields must be declared with FC types that are assignment-compatible with the actual C field types.
-- Fields may reference other extern struct or extern union types declared in the same `from` module. This enables mapping complex C unions like `SDL_Event` where each variant is itself a C struct.
+- Fields may reference other extern struct or extern union types, those of other modules included. This enables mapping complex C unions like `SDL_Event` where each variant is itself a C struct.
 - Partial field declarations are supported — you only need to declare the fields you intend to access in FC. The compiler uses the C header's definition for layout and sizing, so undeclared fields still occupy their correct memory positions.
 - The compiler always emits `union C_name` in the generated C.
 - Pattern matching is not supported on extern unions — there is no tag to dispatch on, and reading all overlapping fields simultaneously is semantically wrong.

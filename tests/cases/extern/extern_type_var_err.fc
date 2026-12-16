@@ -1,0 +1,4 @@
+module c from "string.h" =
+    extern strlen: ('a*) -> usize
+
+let main = (args: str[]) -> 0

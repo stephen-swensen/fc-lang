@@ -1,0 +1,1 @@
+extern function 'strlen' cannot use the type variable 'a: C has no generics

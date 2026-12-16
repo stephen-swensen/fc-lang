@@ -1,0 +1,5 @@
+let slot = (xs: 'a[]) ->
+    let p = &xs.ptr
+    0
+
+let main = (args: str[]) -> slot(i32[] { 1 })

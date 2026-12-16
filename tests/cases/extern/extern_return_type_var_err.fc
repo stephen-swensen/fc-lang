@@ -1,0 +1,4 @@
+module c from "stdlib.h" =
+    extern malloc as make: (usize) -> 'a*?
+
+let main = (args: str[]) -> 0

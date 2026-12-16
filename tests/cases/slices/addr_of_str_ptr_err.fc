@@ -1,0 +1,4 @@
+let main = (args: str[]) ->
+    let mut s = "abc"
+    let p = &s.ptr
+    0

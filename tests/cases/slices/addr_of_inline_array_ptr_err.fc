@@ -1,0 +1,7 @@
+struct holder =
+    xs: i32[4]
+
+let main = (args: str[]) ->
+    let mut h = default(holder)
+    let p = &h.xs.ptr
+    0

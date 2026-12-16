@@ -1,0 +1,7 @@
+// A pointer to .ptr could point a slice at fewer elements than its .len says.
+let main = (args: str[]) ->
+    let mut xs = i32[] { 1, 2, 3 }
+    let ys = i32[] { 7, 8 }
+    let pp = &xs.ptr
+    *pp = ys.ptr
+    xs[2]
