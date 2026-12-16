@@ -1,0 +1,1 @@
+extern constant 'INT_MAX' cannot have type 'level'

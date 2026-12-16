@@ -1,0 +1,5 @@
+let three = () -> 3
+
+let main = (args: str[]) ->
+    let p = &three()
+    0

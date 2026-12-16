@@ -3186,9 +3186,22 @@ static void emit_binary(Expr *e, FILE *out) {
     if (unwidened[1]) e->binary.right = unwidened[1];
 }
 
+/* The element count of an alloc or alloca, aborting when it is negative. */
+static void emit_alloc_count(Expr *e, CountRisk risk, FILE *out) {
+    if (risk == COUNT_SIGNED) {
+        fprintf(out, "fc_count(");
+        emit_loc_args(e->loc, out);
+        fprintf(out, ", ");
+    }
+    emit_expr(e->alloc_expr.size_expr, out);
+    if (risk == COUNT_SIGNED) fprintf(out, ")");
+}
+
 /* alloc(...) and alloca(...) as a statement expression yielding the
  * pointer, slice or option. */
 static void emit_alloc(Expr *e, FILE *out) {
+    CountRisk risk = e->alloc_expr.size_expr
+        ? alloc_count_risk(e->alloc_expr.size_expr) : COUNT_OK;
     if (e->alloc_expr.is_stack) {
         /* alloca(...): dynamic stack, no option wrapper, no failure sentinel.
          * Reclaimed when the enclosing function returns. */
@@ -3197,7 +3210,7 @@ static void emit_alloc(Expr *e, FILE *out) {
             fprintf(out, "(");
             emit_type(e->alloc_expr.alloc_type, out);
             fprintf(out, "*)__builtin_alloca(fc_to_size(");
-            emit_expr(e->alloc_expr.size_expr, out);
+            emit_alloc_count(e, risk, out);
             fprintf(out, ") * sizeof(");
             emit_type(e->alloc_expr.alloc_type, out);
             fprintf(out, "))");
@@ -3205,14 +3218,14 @@ static void emit_alloc(Expr *e, FILE *out) {
             /* alloca(T[] { len = n }) yields T[] (zero-initialized runtime-sized slice) */
             int tid = g_temp_counter++;
             fprintf(out, "({ int64_t _asz%d = (int64_t)", tid);
-            emit_expr(e->alloc_expr.size_expr, out);
+            emit_alloc_count(e, risk, out);
             fprintf(out, "; ");
-            if (g_len_repr < 64) {
+            if (g_len_repr < 64 || risk == COUNT_UNSIGNED) {
                 /* Cap before the alloca so an impossible length traps
                  * instead of dimensioning the stack buffer. */
-                fprintf(out, "if (__builtin_expect(_asz%d > FC_LEN_MAX, 0)) fc_len_cap(", tid);
+                fprintf(out, "if (__builtin_expect((uint64_t)_asz%d > FC_LEN_MAX, 0)) fc_len_cap(", tid);
                 emit_loc_args(e->loc, out);
-                fprintf(out, ", (long long)_asz%d); ", tid);
+                fprintf(out, ", (unsigned long long)_asz%d); ", tid);
             }
             emit_elem_type(e->alloc_expr.alloc_type, out);
             fprintf(out, "* _aptr%d = (", tid);
@@ -3242,26 +3255,35 @@ static void emit_alloc(Expr *e, FILE *out) {
         return;
     }
     if (e->alloc_expr.alloc_type && e->alloc_expr.size_expr && e->alloc_expr.alloc_raw) {
-        /* alloc(T, N) yields T*? (raw buffer, null sentinel) */
+        /* alloc(T, N) yields T*? (raw buffer, null sentinel). A count past
+         * the largest i64 is an allocation that cannot succeed: none. */
+        int tid = risk == COUNT_UNSIGNED ? g_temp_counter++ : 0;
+        if (risk == COUNT_UNSIGNED) {
+            fprintf(out, "({ int64_t _asz%d = (int64_t)", tid);
+            emit_alloc_count(e, risk, out);
+            fprintf(out, "; _asz%d < 0 ? NULL : ", tid);
+        }
         fprintf(out, "(");
         emit_type(e->alloc_expr.alloc_type, out);
         fprintf(out, "*)calloc(fc_alloc_n(");
-        emit_expr(e->alloc_expr.size_expr, out);
+        if (risk == COUNT_UNSIGNED) fprintf(out, "_asz%d", tid);
+        else emit_alloc_count(e, risk, out);
         fprintf(out, "), sizeof(");
         emit_type(e->alloc_expr.alloc_type, out);
-        fprintf(out, "))");
+        fprintf(out, risk == COUNT_UNSIGNED ? ")); })" : "))");
     } else if (e->alloc_expr.alloc_type && e->alloc_expr.size_expr) {
-        /* alloc(T[N]) yields T[]?. Under a narrow --len-repr, a count over
-         * the stored width is an allocation that cannot succeed, so it
-         * answers through the failure channel (none), not a trap. */
+        /* alloc(T[N]) yields T[]?. A count over the stored width (a narrow
+         * --len-repr, or past the largest i64) is an allocation that cannot
+         * succeed, so it answers through the failure channel (none), not a
+         * trap. */
         int tid = g_temp_counter++;
         fprintf(out, "({ int64_t _asz%d = (int64_t)", tid);
-        emit_expr(e->alloc_expr.size_expr, out);
+        emit_alloc_count(e, risk, out);
         fprintf(out, "; ");
         emit_elem_type(e->alloc_expr.alloc_type, out);
         fprintf(out, "* _aptr%d = ", tid);
-        if (g_len_repr < 64)
-            fprintf(out, "_asz%d > FC_LEN_MAX ? NULL : ", tid);
+        if (g_len_repr < 64 || risk == COUNT_UNSIGNED)
+            fprintf(out, "(uint64_t)_asz%d > FC_LEN_MAX ? NULL : ", tid);
         fprintf(out, "(");
         emit_elem_type(e->alloc_expr.alloc_type, out);
         fprintf(out, "*)calloc(fc_alloc_n(_asz%d), sizeof(", tid);
@@ -7043,9 +7065,11 @@ static void symmap_reset(void) {
     g_symmap_cap = 0;
 }
 
-/* Add a function to the symbol table for --backtraces.  Pass fc_name=NULL to
- * mark a runtime helper (fc_oob, fc_oob_sub, ...) whose frames are left out
- * of the printed backtrace.  Otherwise fc_name is the FC display name (e.g.
+/* Add a function to the symbol table for --backtraces.  Every function emitted
+ * needs an entry, or its frames take the name of the function before it.  Pass
+ * fc_name=NULL to mark a runtime helper (fc_oob, fc_oob_sub, ...) or a C
+ * boundary shim (fc_ctramp_*, fc_cwrap_*), whose frames are left out of the
+ * printed backtrace.  Otherwise fc_name is the FC display name (e.g.
  * "foo<i32>", "<lambda>"). */
 static void symmap_add(const char *c_name, const char *fc_name,
                        const char *file, int line) {
@@ -7119,16 +7143,22 @@ static const struct { const char *name; const char *text; } STDIO_HELPERS[] = {
     { "fc_neg_len",
         "__attribute__((cold, noreturn, unused))\n"
         "static void fc_neg_len(const char *file, int line, long long len) {\n"
-        "    fprintf(stderr, \"%s:%d: slice literal length is negative: len=%lld\\n\",\n"
+        "    fprintf(stderr, \"%s:%d: length is negative: len=%lld\\n\",\n"
         "            file, line, len);\n"
         "    FC_ABORT();\n"
         "}\n" },
     { "fc_len_cap",
         "__attribute__((cold, noreturn, unused))\n"
-        "static void fc_len_cap(const char *file, int line, long long len) {\n"
-        "    fprintf(stderr, \"%s:%d: slice length %lld exceeds length capacity %lld\\n\",\n"
+        "static void fc_len_cap(const char *file, int line, unsigned long long len) {\n"
+        "    fprintf(stderr, \"%s:%d: slice length %llu exceeds length capacity %lld\\n\",\n"
         "            file, line, len, (long long)FC_LEN_MAX);\n"
         "    FC_ABORT();\n"
+        "}\n" },
+    { "fc_count",
+        "__attribute__((unused))\n"
+        "static inline int64_t fc_count(const char *file, int line, int64_t n) {\n"
+        "    if (__builtin_expect(n < 0, 0)) fc_neg_len(file, line, (long long)n);\n"
+        "    return n;\n"
         "}\n" },
     { "fc_chk_len",
         "__attribute__((unused))\n"
@@ -7955,12 +7985,13 @@ static void emit_extern_wrapper(const Symbol *sym, bool body, FILE *out) {
         params[i].name = params[i].codegen_name = arena_sprintf(g_arena, "_p%d", i);
         params[i].type = ft->func.param_types[i];
     }
-    emit_fn_signature(arena_sprintf(g_arena, "fc_cwrap_%s", d->ext.name),
-                      ft->func.return_type, params, n, out);
+    const char *c_name = arena_sprintf(g_arena, "fc_cwrap_%s", d->ext.name);
+    emit_fn_signature(c_name, ft->func.return_type, params, n, out);
     if (!body) {
         fprintf(out, ";\n");
         return;
     }
+    symmap_add(c_name, NULL, "<runtime>", 0);
     Expr *callee = arena_alloc(g_arena, sizeof(Expr));
     callee->kind = EXPR_IDENT;
     callee->loc = d->loc;
@@ -8172,6 +8203,7 @@ static void emit_functions(FILE *out, Decl **all_decls, int all_count,
         TrampolineEntry *te = &code->trampolines.entries[i];
         Type *ft = te->type;
         emit_trampoline_signature(te, out);
+        symmap_add(arena_sprintf(g_arena, "fc_ctramp_%s", te->name), NULL, "<runtime>", 0);
         fprintf(out, " {\n");
         if (ft->func.return_type->kind == TYPE_VOID) {
             fprintf(out, "    %s(", te->name);
@@ -8201,9 +8233,12 @@ static void emit_functions(FILE *out, Decl **all_decls, int all_count,
  * address just past the function, which can be the next function's first
  * byte (arm64 macOS puts the cold fc_oob right after its caller, with no
  * padding).  It does not use the dynamic symbol table, so `-rdynamic` is
- * not required.  Entries with
- * fc_name == NULL mark runtime helpers (fc_oob, fc_oob_sub, ...) whose
- * frames are left out of the printed backtrace.
+ * not required.  A frame in another image (libc calling a comparator back)
+ * lies past every entry and would take the name of the last one, so it is
+ * recognized first, by the image backtrace_symbols() gives, and printed as
+ * that names it.  Entries with
+ * fc_name == NULL mark runtime helpers (fc_oob, fc_oob_sub, ...) and C
+ * boundary shims, whose frames are left out of the printed backtrace.
  *
  * The body is gated on __linux__/__APPLE__ via #if; on other platforms
  * the helper is a no-op stub and abort() still fires.  The forward
@@ -8254,8 +8289,22 @@ static void emit_backtrace_table(FILE *out) {
         "    int _n = backtrace(_frames, 64);\n"
         "    if (_n < 2) return;\n"
         "    fprintf(stderr, \"backtrace:\\n\");\n"
+        "    /* The image (executable or library) each frame is in: the table only\n"
+        "     * speaks for this one, which frame 0 gives. An image the platform\n"
+        "     * cannot name (a static executable) leaves nothing to compare. */\n"
+        "    char **_syms = backtrace_symbols(_frames, _n);\n"
+        "#ifdef __APPLE__\n"
+        "    size_t _skip = 4, _image = 35;   /* columns: index, image, address, symbol */\n"
+        "#else\n"
+        "    size_t _skip = 0;                /* image(symbol+offset) [address] */\n"
+        "    size_t _image = _syms && _syms[0][0] != '[' ? strcspn(_syms[0], \"(\") + 1 : 0;\n"
+        "#endif\n"
         "    int _printed = 0;\n"
         "    for (int _i = 1; _i < _n; _i++) {\n"
+        "        if (_syms && strncmp(_syms[_i] + _skip, _syms[0] + _skip, _image) != 0) {\n"
+        "            fprintf(stderr, \"  #%%d %%s\\n\", _printed++, _syms[_i] + _skip);\n"
+        "            continue;\n"
+        "        }\n"
         "        /* Binary search: largest entry with fn_addr <= the call. */\n"
         "        uintptr_t _a = (uintptr_t)_frames[_i] - 1;\n"
         "        int _lo = 0, _hi = _fc_symtab_count;\n"
@@ -8274,6 +8323,7 @@ static void emit_backtrace_table(FILE *out) {
         "                _printed++, _e->fc_name, _e->file, _e->line);\n"
         "        if (strcmp(_e->fc_name, \"main\") == 0) break;\n"
         "    }\n"
+        "    free(_syms);\n"
         "#else\n"
         "    (void)_fc_symtab;\n"
         "    (void)_fc_symtab_count;\n"

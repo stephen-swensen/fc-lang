@@ -1,0 +1,4 @@
+let main = (args: str[]) ->
+    let o = some(3)
+    let p = &o.is_some
+    0

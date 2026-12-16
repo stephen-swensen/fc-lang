@@ -1,0 +1,3 @@
+let main = (args: str[]) ->
+    let p = &i32.max
+    0

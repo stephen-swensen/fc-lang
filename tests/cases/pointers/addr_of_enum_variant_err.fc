@@ -1,0 +1,7 @@
+enum color =
+    | red
+    | green
+
+let main = (args: str[]) ->
+    let p = &color.green
+    0

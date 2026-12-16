@@ -1462,18 +1462,34 @@ static int fail_simple(SrcLoc loc, const char *rest) {
     return l;
 }
 
-/* Under a narrow --len-repr, a slice length known only at run time (in
- * %rax) must fit the stored width. A slice that long cannot exist, so this
- * fails where it would be built, as the emitted C's fc_len_cap does. */
-static void len_cap(SrcLoc loc) {
-    if (g_len_repr >= 64) return;
-    int m = msg_label(loc, "slice length %lld exceeds length capacity %lld\n");
+/* Fail when the length in %rax is over the stored width. */
+static void len_cap_always(SrcLoc loc) {
+    int m = msg_label(loc, "slice length %llu exceeds length capacity %lld\n");
     int l = fail_begin();
     movq(R(RAX), R(RDX));
     movq(IMM(fc_len_max()), R(RCX));
     fail_end(m);
-    cmpq(IMM(fc_len_max()), R(RAX));
-    jcc(CC_G, l);
+    movq(IMM(fc_len_max()), R(RCX));
+    cmpq(R(RCX), R(RAX));
+    jcc(CC_A, l);
+}
+
+/* Under a narrow --len-repr, a slice length known only at run time (in
+ * %rax) must fit the stored width. A slice that long cannot exist, so this
+ * fails where it would be built, as the emitted C's fc_len_cap does. */
+static void len_cap(SrcLoc loc) {
+    if (g_len_repr < 64) len_cap_always(loc);
+}
+
+/* Fail when the length or count in %rax is negative, as the emitted C's
+ * fc_neg_len does. */
+static void len_nonneg(SrcLoc loc) {
+    int m = msg_label(loc, "length is negative: len=%lld\n");
+    int l = fail_begin();
+    movq(R(RAX), R(RDX));
+    fail_end(m);
+    testq(R(RAX), R(RAX));
+    jcc(CC_S, l);
 }
 
 /* ---- Source lines ---- */
@@ -4143,14 +4159,7 @@ static void gen_slice_lit(Expr *e) {
         movq(R(RAX), fp(t));
         gen_expr(e->slice_lit.len_expr);
     }
-    if (!e->slice_lit.len_nonneg) {
-        int m = msg_label(e->loc, "slice literal length is negative: len=%lld\n");
-        int l = fail_begin();
-        movq(R(RAX), R(RDX));
-        fail_end(m);
-        testq(R(RAX), R(RAX));
-        jcc(CC_S, l);
-    }
+    if (!e->slice_lit.len_nonneg) len_nonneg(e->loc);
     /* pass2 judges a literal len against the capacity */
     Expr *le = e->slice_lit.len_expr;
     if (le->kind == EXPR_CAST) le = le->cast.operand;
@@ -4319,19 +4328,28 @@ static void some_slice_or_none(Type *opt, int32_t len_slot) {
     leaq(fp(t), R(RAX));
 }
 
+/* %rax = the element count of an alloc or alloca, failing when it is
+ * negative. Returns what else can be wrong with it. */
+static CountRisk gen_alloc_count(Expr *e) {
+    CountRisk risk = alloc_count_risk(e->alloc_expr.size_expr);
+    gen_expr(e->alloc_expr.size_expr);
+    if (risk == COUNT_SIGNED) len_nonneg(e->loc);
+    return risk;
+}
+
 static void gen_alloc(Expr *e) {
     Expr *init = e->alloc_expr.init_expr;
     Type *at = e->alloc_expr.alloc_type ? conc(e->alloc_expr.alloc_type) : NULL;
     if (e->alloc_expr.is_stack) {
         if (at && e->alloc_expr.size_expr && e->alloc_expr.alloc_raw) {
-            gen_expr(e->alloc_expr.size_expr);
+            gen_alloc_count(e);
             int64_t es = ty_size(at);
             scale_reg(es, RAX);
             dyn_alloca_rax();
         } else if (at && e->alloc_expr.size_expr) {
             int64_t es = ty_size(at);
-            gen_expr(e->alloc_expr.size_expr);
-            len_cap(e->loc);
+            if (gen_alloc_count(e) == COUNT_UNSIGNED) len_cap_always(e->loc);
+            else len_cap(e->loc);
             int32_t t = slot_alloc(16, 8);
             movq(R(RAX), fp(t + 8));
             scale_reg(es, RAX);
@@ -4354,24 +4372,36 @@ static void gen_alloc(Expr *e) {
         return;
     }
     if (at && e->alloc_expr.size_expr && e->alloc_expr.alloc_raw) {
-        gen_expr(e->alloc_expr.size_expr);
+        /* A count past the largest i64 is an allocation that cannot succeed:
+         * none, a null pointer. */
+        int lnone = -1;
+        if (gen_alloc_count(e) == COUNT_UNSIGNED) {
+            lnone = new_label();
+            testq(R(RAX), R(RAX));
+            movl(IMM(0), R(RCX));
+            cmovq(CC_S, R(RCX), R(RAX));
+            jcc(CC_S, lnone);
+        }
         alloc_n_rdi();
         movq(IMM(ty_size(at)), R(RSI));
         call_c("calloc");
+        if (lnone >= 0) label(lnone);
         return;
     }
     if (at && e->alloc_expr.size_expr) {
-        gen_expr(e->alloc_expr.size_expr);
+        CountRisk risk = gen_alloc_count(e);
         int32_t ls = slot_alloc(8, 8);
         movq(R(RAX), fp(ls));
-        /* Under a narrow --len-repr, a count over the stored width is an
-         * allocation that cannot succeed: none, not a trap. */
+        /* A count over the stored width (a narrow --len-repr, or past the
+         * largest i64) is an allocation that cannot succeed: none, not a
+         * trap. */
         int lnone = -1;
-        if (g_len_repr < 64) {
+        if (g_len_repr < 64 || risk == COUNT_UNSIGNED) {
             lnone = new_label();
-            cmpq(IMM(fc_len_max()), R(RAX));
+            movq(IMM(fc_len_max()), R(RCX));
+            cmpq(R(RCX), R(RAX));
             movl(IMM(0), R(RAX));
-            jcc(CC_G, lnone);
+            jcc(CC_A, lnone);
             movq(fp(ls), R(RAX));
         }
         alloc_n_rdi();
@@ -6790,8 +6820,8 @@ static int end_function(const char *sym, bool global) {
  * aborts; that walks the stack with the C library's backtrace(), which
  * unwinds through the functions' .eh_frame entries, names each return
  * address by the entry whose range holds it, and stops at main. A frame no
- * entry holds (the C library's, a shim function's) is printed as its
- * address. The output is the C backend's. */
+ * entry holds (the C library's, a shim function's) is printed as
+ * backtrace_symbols() names it. The output is the C backend's. */
 
 typedef struct { int sym, end; const char *name; SrcLoc def; } TraceEntry;
 static TraceEntry *g_traces;
@@ -6859,12 +6889,24 @@ static void emit_backtrace_helper(void) {
     subq(IMM(1), R(RCX));
     jmp(lsearch);
     label(lunknown);
+    int lnamed = new_label(), lprint = new_label();
+    movq(fp(i), R(RAX));
+    leaq(MI(RBP, RAX, 8, frames), R(RDI));
+    movl(IMM(1), R(RSI));
+    call_plt("backtrace_symbols");
+    testq(R(RAX), R(RAX));
+    jcc(CC_NE, lnamed);
+    movq(fp(i), R(RAX));            /* out of memory: the address alone */
+    movq(MI(RBP, RAX, 8, frames), R(RCX));
+    leaq(RIPREL(cstr_label("  #%d %p\n"), 0), R(RSI));
+    jmp(lprint);
+    label(lnamed);
+    movq(M(RAX, 0), R(RCX));
+    leaq(RIPREL(cstr_label("  #%d %s\n"), 0), R(RSI));
+    label(lprint);
     movq(GOTREL(asm_sym("stderr")), R(RDI));
     movq(M(RDI, 0), R(RDI));
-    leaq(RIPREL(cstr_label("  #%d %p\n"), 0), R(RSI));
     movq(fp(printed), R(RDX));
-    movq(fp(i), R(RAX));
-    movq(MI(RBP, RAX, 8, frames), R(RCX));
     xorl(R(RAX), R(RAX));
     call_plt("fprintf");
     incq(fp(printed));

@@ -1,0 +1,7 @@
+// A negative element count aborts, as a negative slice length does: it is a bug
+// in the program, not an allocation failure, and a slice of that length would
+// defeat every later bounds check. With no extra argv, n is -1.
+let main = (args: str[]) ->
+    let n = args.len - 2
+    let a = alloc(i32[] { len = n })
+    if a.is_some then 1 else 2   // not reached

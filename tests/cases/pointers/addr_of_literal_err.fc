@@ -1,0 +1,3 @@
+let main = (args: str[]) ->
+    let p = &5
+    0

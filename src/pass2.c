@@ -4182,25 +4182,6 @@ static Type *resolve_generic_types_in_ret(CheckCtx *ctx, Type *t) {
 
 static void check_tuple_destruct(CheckCtx *ctx, Pattern *pat, Type *tup, bool is_mut, SrcLoc loc);
 
-/* The value of a raw-parts slice literal's len when it is an integer literal,
- * seen through casts (an implicit widening or a written `(i64)`), each applied
- * to the value. check_expr judges exactly these lens, and const_fold_expr the
- * other constant ones, so each len is judged once. */
-static bool slice_len_literal_value(Expr *len, int64_t *out) {
-    if (!len) return false;
-    if (len->kind == EXPR_INT_LIT) {
-        if (len->int_lit.out_of_range) return false;
-        *out = (int64_t)len->int_lit.value;
-        return true;
-    }
-    if (len->kind != EXPR_CAST || !slice_len_literal_value(len->cast.operand, out))
-        return false;
-    int w = type_fixed_int_bits(len->cast.target);
-    if (w == 0) return false;
-    *out = (int64_t)const_mask_extend((uint64_t)*out, w, type_is_signed(len->cast.target));
-    return true;
-}
-
 /* Bind the names a pattern introduces as poison, after the value it
  * destructures (or matches) failed to check, so their uses do not cascade into
  * "undefined name" errors. A name already bound in the pattern's scope is not
@@ -5616,17 +5597,36 @@ static void validate_generic_expr(Expr *e, void *check) {
     }
 }
 
-/* Is e an lvalue (addressable storage that outlives the expression)? Used to
- * reject fixed-array field access on temporaries and to pick the provenance of
- * an address-of. */
-static bool is_lvalue_expr(Expr *e) {
+/* Whether a field access reads a property computed from an option or result
+ * (`.is_some`, `.is_err`) rather than a stored field. */
+static bool is_computed_property(const Expr *f) {
+    Type *t = f->field.object->type;
+    if (t && f->kind == EXPR_DEREF_FIELD && t->kind == TYPE_POINTER) t = t->pointer.pointee;
+    return t && (t->kind == TYPE_OPTION || t->kind == TYPE_RESULT);
+}
+
+/* Is the checked expression e an lvalue: does it name storage that outlives
+ * the expression? Only an lvalue has an address, and a fixed-array field is
+ * viewed as a slice only in one. */
+static bool is_lvalue_expr(const Expr *e) {
     switch (e->kind) {
-    case EXPR_IDENT:       return true;   /* named binding */
-    case EXPR_FIELD:       return is_lvalue_expr(e->field.object);   /* chain: s.inner.data */
-    case EXPR_DEREF_FIELD: return true;   /* p.field on a pointer: the pointee has its own lifetime */
+    case EXPR_IDENT:                      /* a binding; an extern constant is a C macro */
+        return !e->ident.resolved_sym || e->ident.resolved_sym->kind != DECL_EXTERN;
+    case EXPR_FIELD:
+        /* An enum variant, `i32.max` and a C macro are values. */
+        if (e->field.is_variant_constructor || e->field.is_type_property ||
+            e->field.is_extern_const)
+            return false;
+        if (e->field.resolved_member) return true;       /* a module's binding */
+        return !is_computed_property(e) && is_lvalue_expr(e->field.object);
+    case EXPR_DEREF_FIELD:                /* the pointee has its own lifetime */
+        return !is_computed_property(e);
     case EXPR_UNARY_PREFIX:               /* *p: likewise, the pointee */
         return e->unary_prefix.op == TOK_STAR;
-    case EXPR_INDEX:       return true;   /* arr[i] is an lvalue */
+    case EXPR_INDEX: {                    /* s[i], p[i]; a tuple's t[0] is a field of t */
+        Type *t = e->index.object->type;
+        return !(t && t->kind == TYPE_STRUCT) || is_lvalue_expr(e->index.object);
+    }
     case EXPR_GUARD:       return is_lvalue_expr(e->guard.body);  /* unguarded s[i] = v */
     default:               return false;  /* function calls, literals, etc. */
     }
@@ -6910,6 +6910,25 @@ static Type *check_field(CheckCtx *ctx, Expr *e) {
     return check_value_field(ctx, e, obj_type);
 }
 
+/* Check the element count of an alloc or alloca form, named `what` in
+ * diagnostics: an integer, and not a negative literal. Any other count is
+ * judged when the program runs (alloc_count_risk). */
+static bool check_alloc_count(CheckCtx *ctx, Expr *e, const char *what) {
+    Expr *count = e->alloc_expr.size_expr;
+    Type *t = check_operand(ctx, count);
+    if (type_is_error(t)) return false;
+    if (!type_is_integer(t)) {
+        diag_error(e->loc, "%s must be integer, got %s", what, type_name(t));
+        return false;
+    }
+    int64_t v;
+    if (type_is_signed(t) && length_literal_value(count, &v) && v < 0) {
+        diag_error(count->loc, "%s cannot be negative, got %lld", what, (long long)v);
+        return false;
+    }
+    return true;
+}
+
 /* alloca(...): a dynamic-stack buffer alloca(T, n) or alloca(T[] { len = n }), or a
  * stack copy of an interpolated string or slice literal. */
 static Type *check_alloca(CheckCtx *ctx, Expr *e) {
@@ -6921,13 +6940,9 @@ static Type *check_alloca(CheckCtx *ctx, Expr *e) {
         Type *ty = resolve_type(ctx, e->alloc_expr.alloc_type);
         e->alloc_expr.alloc_type = ty;
         if (e->alloc_expr.size_expr) {
-            Type *st = check_operand(ctx, e->alloc_expr.size_expr);
-            if (type_is_error(st)) { return poison(e); }
-            if (!type_is_integer(st)) {
-                diag_error(e->loc, "alloca buffer size must be integer, got %s",
-                           type_name(st));
+            if (!check_alloc_count(ctx, e, e->alloc_expr.alloc_raw
+                                   ? "alloca buffer size" : "alloca slice length"))
                 return poison(e);
-            }
             e->type = e->alloc_expr.alloc_raw
                 ? type_pointer(ctx->arena, ty)   /* alloca(T, N): T* */
                 : type_slice(ctx->arena, ty);    /* alloca(T[] { len = n }): T[] */
@@ -7290,22 +7305,12 @@ static Type *check_alloc(CheckCtx *ctx, Expr *e) {
 
         if (e->alloc_expr.size_expr && e->alloc_expr.alloc_raw) {
             /* alloc(T, N): T*? (raw buffer) */
-            Type *st = check_operand(ctx, e->alloc_expr.size_expr);
-            if (type_is_error(st)) { return poison(e); }
-            if (!type_is_integer(st)) {
-                diag_error(e->loc, "alloc buffer size must be integer, got %s", type_name(st));
-                return poison(e);
-            }
+            if (!check_alloc_count(ctx, e, "alloc buffer size")) return poison(e);
             e->type = type_option(ctx->arena, type_pointer(ctx->arena, ty));
             e->prov = PROV_HEAP;
         } else if (e->alloc_expr.size_expr) {
             /* alloc(T[] { len = n }): T[]? */
-            Type *st = check_operand(ctx, e->alloc_expr.size_expr);
-            if (type_is_error(st)) { return poison(e); }
-            if (!type_is_integer(st)) {
-                diag_error(e->loc, "alloc slice length must be integer, got %s", type_name(st));
-                return poison(e);
-            }
+            if (!check_alloc_count(ctx, e, "alloc slice length")) return poison(e);
             e->type = type_option(ctx->arena, type_slice(ctx->arena, ty));
             e->prov = PROV_HEAP;
         } else {
@@ -7871,6 +7876,11 @@ static Type *check_address_of(CheckCtx *ctx, Expr *e, Type *ot) {
             return poison(e);
         }
     }
+    if (ot->kind != TYPE_FUNC && !is_lvalue_expr(operand)) {
+        diag_error(e->loc, "cannot take address of a value that is not stored anywhere; "
+            "bind it to a local first");
+        return poison(e);
+    }
     /* Does the operand name a whole binding (an ident or a module
      * member), rather than a content sub-path? If so, record its
      * mutability and storage class. `is_mut`/`is_local` are stamped on
@@ -7931,10 +7941,8 @@ static Type *check_address_of(CheckCtx *ctx, Expr *e, Type *ot) {
         if (is_binding)
             e->prov = binding_static ? PROV_STATIC
                                      : prov_stack_at(operand->ident.binding_loop_level);
-        else if (is_lvalue_expr(operand))
-            e->prov = lvalue_storage_prov(operand);
         else
-            e->prov = prov_stack_at(ctx->scope->loop_level);   /* a temporary's address */
+            e->prov = lvalue_storage_prov(operand);
     }
     return e->type;
 }
@@ -9942,7 +9950,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
          * codegen, except in a const context, where const_fold_expr rejects a
          * negative value because no runtime guard is emitted there. */
         int64_t lit_len;
-        bool len_is_lit = slice_len_literal_value(orig_len, &lit_len);
+        bool len_is_lit = length_literal_value(orig_len, &lit_len);
         if (len_type_ok && type_is_integer(lt)) {
             /* A literal len is judged here; any other is guarded at
              * construction (codegen fc_chk_len). */
@@ -12657,11 +12665,11 @@ static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
         if (!p || !l) return NULL;
         /* Const-context slice literals are emitted as C file-scope initializers
          * with no runtime guard, so a bad len must be caught here. A literal
-         * len (slice_len_literal_value) was already judged in check_expr, so
+         * len (length_literal_value) was already judged in check_expr, so
          * report only another constant len (`0 - 1`, a reference to a negative
          * const) whose folded value is out of range. */
         int64_t lit_len;
-        if (!slice_len_literal_value(e->slice_lit.len_expr, &lit_len)) {
+        if (!length_literal_value(e->slice_lit.len_expr, &lit_len)) {
             /* A len is at most a u32 (only those widen to i64), so an
              * unsigned value fits int64_t. */
             ConstScalar cs;

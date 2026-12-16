@@ -1,0 +1,27 @@
+// An element count may have any integer type. One past the largest i64 asks
+// for an object that cannot exist, so a heap request for it is an ordinary
+// failure, none.
+let main = (args: str[]) ->
+    let huge = 18446744073709551615u64 - (u64) args.len + 1u64
+    assert(alloc(i32[] { len = huge }).is_none)
+    assert(alloc(i32, huge).is_none)
+    assert(alloc(u8, 18446744073709551615u64).is_none)
+
+    let n = (u64) args.len + 2u64
+    let a = alloc(i32[] { len = n })!
+    defer free(a)
+    assert(a.len == 3 && a[2] == 0)
+    let b = alloca(i32[] { len = n })
+    assert(b.len == 3 && b[2] == 0)
+    let c = alloca(i32[] { len = (u8) args.len })
+    assert(c.len == 1 && c[0] == 0)
+
+    // zero, signed and only known at run time, is a valid count
+    let z = args.len - 1
+    let e = alloc(i32[] { len = z })!
+    assert(e.len == 0)
+    free(e)
+    let f = alloc(i32, z)!
+    free(f)
+    assert(alloca(i32[] { len = z }).len == 0)
+    0

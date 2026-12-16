@@ -1,0 +1,27 @@
+// Everything stored has an address: a binding, and what is reached from one
+// by field, element, dereference or tuple index.
+struct pt =
+    x: i32
+    y: i32
+
+module m =
+    let mut hits = 3
+    let origin = pt { x = 7, y = 8 }
+
+let total = 5
+
+let main = (args: str[]) ->
+    let mut p = pt { x = 1, y = 2 }
+    let mut t = { 10, { 20, 30 } }
+    let xs = i32[] { 4, 5, 6 }
+    let pp = &p
+    *(&p.x) = 11
+    *(&t[1][0]) = 21
+    *(&xs[1]) = 51
+    *(&pp.y) = 12
+    *(&(*pp).y) = 13
+    *(&m.hits) = 4
+    assert(p.x == 11 && p.y == 13 && t[1][0] == 21 && xs[1] == 51 && m.hits == 4)
+    assert(*(&m.origin.y) == 8 && *(&total) == 5)
+    assert(*(unguarded &xs[2]) == 6)
+    0

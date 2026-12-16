@@ -1,5 +1,7 @@
 assertion failed: x != 3
 backtrace:
 # The callback, called by qsort
-cmp
+#0 cmp
+# The caller on the far side of the C library's frames
+sorted                   defined at
 main                     defined at

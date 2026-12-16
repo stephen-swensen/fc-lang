@@ -1,0 +1,5 @@
+let pair = () -> { 1, 2 }
+
+let main = (args: str[]) ->
+    let p = &pair()[0]
+    0

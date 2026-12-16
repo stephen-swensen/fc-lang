@@ -97,6 +97,25 @@ Type *instance_arg_target(const Expr *call, int i);
  * NULL. */
 const Expr *error_const_literal(const Expr *e);
 
+/* The value of a length or count that is an integer literal, seen through
+ * casts to fixed-width types (an implicit widening or a written `(i64)`), each
+ * applied to the value. pass2 judges these at compile time, and only these:
+ * any other run-time length is judged when the program runs. */
+bool length_literal_value(const Expr *len, int64_t *out);
+
+/* What can be wrong with the element count of `alloc(T, n)`, `alloca(T, n)`
+ * and the zero-filled slices `alloc(T[] { len = n })` and
+ * `alloca(T[] { len = n })`, once converted to the i64 a length is:
+ *   COUNT_OK        nothing: a literal (pass2 rejected a negative one) or a
+ *                   type whose values are all valid
+ *   COUNT_SIGNED    it may be negative, which aborts, as a negative slice
+ *                   length does
+ *   COUNT_UNSIGNED  it may be past the largest i64 (u64, usize), which shows
+ *                   as a negative i64: no such object can exist, so a heap
+ *                   request for it fails and a stack slice of it aborts */
+typedef enum { COUNT_OK, COUNT_SIGNED, COUNT_UNSIGNED } CountRisk;
+CountRisk alloc_count_risk(const Expr *count);
+
 /* The helpers the interpolation facts are built from, which codegen's buffer
  * emitter also uses. */
 bool interp_conv_is_unsigned(char conv, Type *t);

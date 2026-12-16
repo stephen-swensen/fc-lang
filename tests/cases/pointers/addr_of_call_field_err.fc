@@ -1,0 +1,8 @@
+struct pt =
+    x: i32
+
+let make = () -> pt { x = 1 }
+
+let main = (args: str[]) ->
+    let p = &make().x
+    0

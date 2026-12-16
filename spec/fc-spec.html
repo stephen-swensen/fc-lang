@@ -1945,6 +1945,7 @@ Several operations in FC can fail at runtime with no meaningful recovery path. T
 | Division by zero | Integer division or remainder with a zero divisor |
 | Overflow | Integer overflow, or a narrowing cast that loses the value, under `checked` (§Checked arithmetic) |
 | Slice construction | A run-time `len` that is negative, or more than the length representation holds (§Length representation) |
+| Allocation | A run-time element count that is negative, in any form of `alloc` or `alloca` that takes one (§alloc forms summary) |
 | Inline array store | A slice longer than the fixed-array field it is copied into (§Fixed-Size Inline Arrays) |
 | Bit-field store | A value that does not fit the field's bits (§Bit-layout structs) |
 | Assertion | `assert(cond)` with a false condition |
@@ -1984,7 +1985,7 @@ This is "observed under the configurations we test" rather than a hard guarantee
 
 **Platform support.** The trace uses `backtrace()` from `<execinfo.h>`, available on Linux and macOS. On other platforms the same `.c` file still compiles (the helper body is gated with `#if defined(__linux__) || defined(__APPLE__)`) but the trace silently degrades to just the existing one-line diagnostic. Generated code remains portable.
 
-**No linker flags required.** Address-to-name resolution is done entirely through an FC-emitted lookup table, keyed by function addresses taken with `&fn` at codegen time. The table is sorted at program startup via a `__attribute__((constructor))` that calls `qsort`; lookup is a binary search for the largest entry whose address is `≤` the return address. The dynamic symbol table is not consulted, so `-rdynamic` is unnecessary. Internal helpers (`fc_oob`, `fc_oob_sub`) are registered in the table with a sentinel marker so their frames are skipped from the printed trace.
+**No linker flags required.** Address-to-name resolution is done entirely through an FC-emitted lookup table, keyed by function addresses taken with `&fn` at codegen time. The table is sorted at program startup via a `__attribute__((constructor))` that calls `qsort`; lookup is a binary search for the largest entry whose address is `≤` the return address. The dynamic symbol table is not consulted for FC's own frames, so `-rdynamic` is unnecessary. Internal helpers (`fc_oob`, `fc_oob_sub`) and the shims that adapt a function at the C boundary are registered in the table with a sentinel marker so their frames are skipped from the printed trace.
 
 **What's in a frame.** The **top frame** (`#0`) shows the exact FC `file:line` of the failure — the same location as the existing one-line diagnostic. Subsequent frames show where each function in the call chain was **defined**, not where the call was made. FC's backtrace does not parse DWARF, so per-frame call sites are not recovered; that requires a richer backend (e.g. `libbacktrace`). The trade-off keeps the dependency surface to just `<execinfo.h>`.
 
@@ -1993,7 +1994,8 @@ This is "observed under the configurations we test" rather than a hard guarantee
 - Top-level functions: the FC short name, e.g. `helper`.
 - Monomorphized generics: `name<T1, T2>`, e.g. `check<i32>`.
 - Lifted lambdas: `<lambda>`. The trailing `defined at file:line` column carries the location.
-- Frames the compiler did not emit (libc, the C runtime entry point, etc.) appear with their raw symbol name; the walk halts at `main` or `fc_main` to avoid runtime noise.
+- Frames in another library, such as libc's `qsort` calling a comparator back, appear as the platform's `backtrace_symbols()` gives them: the library, the symbol if it exports one, and the address. C code linked into the program itself has no entry in the table, and its frames may be left out or take a neighbouring function's name.
+- The walk halts at `main`, so the C runtime's entry frames are not shown.
 
 **Optimization and frame completeness.** `noinline` (plus the GCC no-reorder pragma) keeps every *non-tail* call a distinct, correctly-named frame. What it deliberately does **not** do is defeat tail-call optimization, so at higher `-O` the C compiler legitimately elides tail-call frames: a function that tail-calls another — `return helper(args)`, a lambda reached through an `apply`-style forwarder, direct or mutual tail recursion — reuses the caller's frame and cannot appear in the walk. That is graceful degradation, not a bug. The **top failure line is always exact**: `#0`'s `file:line` and failure kind are passed as *data* to the abort helper, never read off the stack, so they survive any optimization; only intermediate tail frames may be missing. Frame *completeness* is therefore a low-optimization property, dialed through the C build — the same trade-off you meet debugging an optimized C program: run `gdb` on an `-O2` binary and the stack still walks, but tail-called and inlined frames collapse and locals read `<optimized out>`; you drop to `-O0 -g` (or `-Og`) when you need every frame faithfully. FC's own test C is built at `-O0`, where frames are complete; `-Og` or `-fno-optimize-sibling-calls` restores full frames at higher `-O`; a plain `-O2` trades some tail frames for speed. The trace shape is thus stable across compilers at a given fidelity level, but not across `-O` levels.
 
@@ -3846,6 +3848,14 @@ let px2 = &p.x      // const i32*: p's field is p's storage
 let mut q = point { x = 1, y = 2 }
 let qx = &q.x       // i32*
 *qx = 10            // ok: q.x is now 10
+```
+
+An address is the address of storage, so `&` needs an operand that has some: a binding, or a field, element or dereference reached from one or through a pointer or slice. A literal, a struct literal included, the result of a call or an operator, an enum variant and an extern constant are values stored nowhere, and `&` on one is a compile error. Bind the value with `let` first:
+
+```fc
+let limit = 5
+let pl = &limit        // ok: const i32*
+// let pe = &5         // compile error: 5 is not stored anywhere
 ```
 
 The path's grant ends where the binding's storage does. Past a pointer or slice the binding holds, the address has the access that reference gives: with `let pt = &q` (a `let` holding a `point*`), `&pt.x` is a writable `i32*`, and with `let heap = alloc(i32[] { len = 4 })!`, `&heap[0]` is a writable `i32*`. An inline (fixed) array is stored in the binding, so on a `let` it is viewed as a read-only slice: `p.cells` has type `const T[]`.
@@ -6105,6 +6115,8 @@ A literal is not an operand of `alloc_copy`: it does not exist until something m
 
 `alloc(T[N])` is not a form: `T[N]` is the fixed-array type, and a slice is allocated from a slice literal. For runtime-sized allocation, the zero-initialized form's `len` may be any integer expression (`alloc(T[] { len = n })`); an element list's `len` assertion must still be a compile-time constant.
 
+**The element count** in `alloc(T[] { len = n })`, `alloc(T, n)`, `alloca(T[] { len = n })` and `alloca(T, n)` may have any integer type. A negative count is a bug in the program, not a failure to allocate, so it is never `none`: a negative literal is a compile error, and any other negative count aborts, as a negative slice length does (§Slice construction from raw pointer). A `u64` or `usize` count past the largest `i64` asks for an object that cannot exist: `alloc` yields `none`, and `alloca` of a slice, which has no failure result, aborts.
+
 > **Design rationale: build, or copy**
 > C++ and Go build a value in new storage from a literal, with `new T{...}` and `&T{...}`. Copying a value that already exists is a separate operation: Odin's `new_clone(v)` and Go's `new(v)` copy a value into a new heap object, and C's `strdup`, Zig's `dupe` and Go's `slices.Clone` copy what a slice or string refers to. FC gives building and copying one operator each, and lets the type give the result in both, as it does for any value: a slice is a reference that already carries its pointer and length, so its heap copy is a slice, while a struct needs a pointer to reach it. How the operand is written picks the operator and its type picks the result, so each heap operation has exactly one spelling. The two values with no copy are the ones where the type does not settle what a copy means: a pointer, which may point at one value or many, and a value of a type variable's type, which is a slice in one instance and a struct in another.
 
@@ -6588,7 +6600,9 @@ let flags = sdl_init_video | sdl_init_audio    // bitwise OR of C constants
 **Rejected types** — the compiler rejects extern constants with types that have no C `#define` equivalent:
 - Slice types (`T[]`) — FC slices are fat pointers with length; a C macro cannot produce one.
 - Option types (`T?`) — FC-internal tagged/sentinel types with no C equivalent.
-- Struct and union types — C `#define` values are scalar or pointer, not aggregate.
+- Result types (`T!`) — a constant cannot fail.
+- Struct, union and tuple types — C `#define` values are scalar or pointer, not aggregate.
+- Enum types — every value of an enum is a declared variant (§Enums), and nothing checks that a C macro is one. Declare the constant as an integer and convert it with `enum_of`.
 - `void` — meaningless for a constant.
 
 **Programmer responsibility** — the programmer must declare the correct FC type. The compiler does not verify the declared type against the actual C macro value — that responsibility falls to the C compiler at the next stage. As a guideline, choose the widest FC type that is safely convertible from the C value. For example, declare a POSIX `int` constant as `i64` rather than `i32`, since C `int` width varies but `int64_t` always holds it.

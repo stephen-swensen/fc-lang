@@ -1,0 +1,6 @@
+module c from "limits.h" =
+    extern INT_MAX: i32
+
+let main = (args: str[]) ->
+    let p = &c.INT_MAX
+    0

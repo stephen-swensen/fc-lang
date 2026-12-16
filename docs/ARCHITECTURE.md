@@ -451,8 +451,8 @@ table of code ranges, names and definition sites. Before it aborts, each
 failure path calls a helper that walks the stack with the C library's
 `backtrace()`, which unwinds through the backend's `.eh_frame`, and prints
 the frames as the C backend does. A frame outside every range, such as the C
-library's under a callback, is printed as its address. Since tail calls are
-jumps, a trace has the frames a C build at `-O2` has.
+library's under a callback, is printed as `backtrace_symbols()` names it. Since
+tail calls are jumps, a trace has the frames a C build at `-O2` has.
 
 The linker (`elflink.c`) makes what `cc -pie -z now -z relro` makes of the
 same object, for glibc, with an entry point of its own (`_start`, which calls

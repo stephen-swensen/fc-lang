@@ -1692,29 +1692,21 @@ static void register_module_members(Decl *d, const char *mangle_prefix,
              * directly to C #define constant values. */
             Type *et = child->ext.type;
             if (et && et->kind != TYPE_FUNC) {
-                const char *reason = NULL;
                 switch (et->kind) {
                 case TYPE_SLICE:
                 case TYPE_FIXED_ARRAY:
-                    reason = "slice"; break;
                 case TYPE_OPTION:
-                    reason = "option"; break;
                 case TYPE_RESULT:
-                    reason = "result"; break;
-                case TYPE_STRUCT:
-                    reason = "struct"; break;
+                case TYPE_STRUCT:      /* a tuple */
                 case TYPE_UNION:
-                    reason = "union"; break;
-                case TYPE_STUB:
-                    reason = "struct"; break;  /* stubs may resolve to struct or union */
+                case TYPE_STUB:        /* a name: a struct, union or enum */
                 case TYPE_VOID:
-                    reason = "void"; break;
-                default: break;
-                }
-                if (reason) {
                     diag_error(child->loc,
-                        "extern constant '%s' cannot have %s type '%s'",
-                        child->ext.name, reason, type_name(et));
+                        "extern constant '%s' cannot have type '%s': a C constant is an "
+                        "integer, float, bool, pointer or cstr",
+                        child->ext.name, type_name(et));
+                    break;
+                default: break;
                 }
                 if (child->ext.protocol != EXT_PROTO_NONE &&
                     child->ext.protocol != EXT_PROTO_ERROR) {
@@ -2432,9 +2424,12 @@ static void register_top_level_decls(Program *prog, SymbolTable *symtab,
                                qualified, current_ns, d->is_private);
             break;
         }
+        case DECL_EXTERN:
+            diag_error(d->loc, "extern '%s' must be inside a module with a 'from' clause",
+                       d->ext.name);
+            break;
         case DECL_MODULE:
         case DECL_IMPORT:
-        case DECL_EXTERN:
         case DECL_NAMESPACE:
         case DECL_ERROR:
             break;

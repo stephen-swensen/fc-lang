@@ -460,6 +460,35 @@ Type *instance_arg_target(const Expr *call, int i) {
     return ft->func.param_types[i];
 }
 
+/* ---- Lengths ---- */
+
+bool length_literal_value(const Expr *len, int64_t *out) {
+    if (!len) return false;
+    if (len->kind == EXPR_INT_LIT) {
+        if (len->int_lit.out_of_range) return false;
+        *out = (int64_t)len->int_lit.value;
+        return true;
+    }
+    if (len->kind != EXPR_CAST || !length_literal_value(len->cast.operand, out))
+        return false;
+    int w = type_fixed_int_bits(len->cast.target);
+    if (w == 0) return false;
+    *out = (int64_t)const_mask_extend((uint64_t)*out, w, type_is_signed(len->cast.target));
+    return true;
+}
+
+CountRisk alloc_count_risk(const Expr *count) {
+    Type *t = count->type;
+    if (type_is_signed(t)) {
+        int64_t v;
+        return length_literal_value(count, &v) && v >= 0 ? COUNT_OK : COUNT_SIGNED;
+    }
+    if (t->kind != TYPE_UINT64 && t->kind != TYPE_USIZE) return COUNT_OK;
+    /* (int64_t) keeps a small literal as it is and makes a huge one negative. */
+    return count->kind == EXPR_INT_LIT && (int64_t)count->int_lit.value >= 0
+        ? COUNT_OK : COUNT_UNSIGNED;
+}
+
 /* ---- Effects ---- */
 
 static bool has_effects_child(Expr *child, void *ctx) {

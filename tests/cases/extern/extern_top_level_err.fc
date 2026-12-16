@@ -1,0 +1,6 @@
+// An extern names the header that declares it through its module.
+extern abs: (i32) -> i32
+
+let main = (args: str[]) ->
+    let a = 1
+    0

@@ -120,7 +120,7 @@ Nine modules, written in FC ([`stdlib/`](stdlib/)):
 ## Platform contract
 
 - **Requires a GCC-compatible C11 compiler** (GCC, Clang with the GNU driver, MinGW-w64, or a GCC-derived cross-compiler). MSVC is not supported
-- **Runtime dependency is a handful of libc functions** — `malloc`, `calloc`, `free`, `abort`, `memcmp`, `memcpy`, `memset`, `strlen`, `snprintf`, and `fprintf` to stderr for runtime-failure messages (plus C's `assert` where a length is narrowed, and `strcmp`, `qsort` and `backtrace()` under `--backtraces`) — which covers desktop, mobile, and libc-bearing embedded targets (Cortex-M, RISC-V, ESP32, AVR)
+- **Runtime dependency is a handful of libc functions** — `malloc`, `calloc`, `free`, `abort`, `memcmp`, `memcpy`, `memset`, `strlen`, `snprintf`, and `fprintf` to stderr for runtime-failure messages (plus C's `assert` where a length is narrowed, and `strcmp`, `strncmp`, `strcspn`, `qsort`, `backtrace()` and `backtrace_symbols()` under `--backtraces`) — which covers desktop, mobile, and libc-bearing embedded targets (Cortex-M, RISC-V, ESP32, AVR)
 - **Linux, macOS and Windows** — `fcc` builds and its suite passes on all three, Windows through MinGW-w64. Each stdlib module that wraps the operating system has one signature over POSIX and Win32 implementations
 - **Emitted C is int-width-agnostic**, so 16-bit-`int` targets are in scope
 - **`--native` is a host-only development backend** — it runs only where fcc itself runs on Linux x86-64, and always produces a Linux x86-64 glibc program. It does not cross-compile; every other target goes through C

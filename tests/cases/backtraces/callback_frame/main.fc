@@ -1,5 +1,6 @@
 // A callback that fails under a C function (qsort) is named, and the walk
-// goes on through the C library's frames to main.
+// goes on through the C library's frames to main. `sorted` is there to be
+// missed: a C library frame taken for an FC one can hide it.
 module libc from "stdlib.h" =
     extern qsort: (any*, usize, usize, (const any*, const any*) -> i32) -> void
 
@@ -8,7 +9,11 @@ let cmp = (a: const any*, b: const any*) ->
     assert(x != 3)
     0
 
+let sorted = (xs: i32[]) ->
+    libc.qsort((any*) xs.ptr, (usize) xs.len, 4usize, cmp)
+    xs.len
+
 let main = (args: str[]) ->
     let mut xs = i32[] { 4, 3, 2, 1 }
-    libc.qsort((any*) xs.ptr, 4usize, 4usize, cmp)
-    0
+    let n = sorted(xs)
+    (i32) n

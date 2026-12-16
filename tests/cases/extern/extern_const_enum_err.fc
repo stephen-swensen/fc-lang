@@ -1,0 +1,12 @@
+// enum_of is the only way an integer becomes an enum, and nothing checks that
+// a C macro is a declared variant: declare the integer and convert it.
+enum level =
+    | low
+    | high
+
+module c from "limits.h" =
+    extern INT_MAX: level
+
+let main = (args: str[]) ->
+    let a = 1
+    0
