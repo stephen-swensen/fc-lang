@@ -14,7 +14,8 @@ module times =
             tm_min: i32
 
 module by_path from "time.h" =
-    extern gmtime: (const i64*) -> times.c.tm*! from errno(null)
+    // any*, since time_t is long on macOS, where int64_t is long long
+    extern gmtime: (const any*) -> times.c.tm*! from errno(null)
 
 module by_import =
     import tm from times.c
