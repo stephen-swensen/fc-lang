@@ -1,0 +1,16 @@
+// A callback parameter's types may come from another module too.
+module types from "helper.h" =
+    extern struct reading =
+        value: i32
+
+module calls from "helper.h" =
+    extern best: (const types.reading*, const types.reading*, (const types.reading*, const types.reading*) -> i32) -> i32
+
+let by_value = (a: const types.reading*, b: const types.reading*) -> a.value - b.value
+
+let main = (args: str[]) ->
+    let a = types.reading { value = 3 }
+    let b = types.reading { value = 8 }
+    assert(calls.best(&a, &b, by_value) == 8)
+    assert(calls.best(&a, &b, (a: const types.reading*, b: const types.reading*) -> b.value - a.value) == 3)
+    0

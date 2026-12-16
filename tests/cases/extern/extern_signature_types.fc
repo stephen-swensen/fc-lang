@@ -1,0 +1,52 @@
+// An extern's signature names types as any other signature does: by a path, by
+// an imported name, or from an enclosing module, and instances of generics.
+struct box =
+    v: 'a
+
+enum sign =
+    | zero
+    | one
+
+module times =
+    module c from "time.h" =
+        extern struct tm =
+            tm_sec: i32
+            tm_min: i32
+
+module by_path from "time.h" =
+    extern gmtime: (const i64*) -> times.c.tm*! from errno(null)
+
+module by_import =
+    import tm from times.c
+    module c from "time.h" =
+        extern strftime: (cstr, usize, const cstr, const tm*) -> usize
+
+module outer =
+    struct pair =
+        a: i32
+        b: i32
+    module c from "string.h" =
+        extern memset as set_pair: (pair*, i32, usize) -> any*
+        extern memset as set_box: (box<pair>*, i32, usize) -> any*
+
+module lib from "stdlib.h" =
+    extern abs: (sign) -> i32
+
+let main = (args: str[]) ->
+    let when_ = 125i64
+    let t = by_path.gmtime(&when_)!
+    assert(t.tm_min == 2 && t.tm_sec == 5)
+
+    let buf = u8[] { len = 16 }
+    assert(by_import.c.strftime((cstr) buf.ptr, 16usize, c"%M:%S", t) == 5usize)
+    assert(buf[1] == '2' && buf[4] == '5')
+
+    let mut p = outer.pair { a = 1, b = 2 }
+    let _ = outer.c.set_pair(&p, 0, (usize) size_of(outer.pair))
+    assert(p.a == 0 && p.b == 0)
+    let mut b = box { v = outer.pair { a = 3, b = 4 } }
+    let _ = outer.c.set_box(&b, 0, (usize) size_of(outer.pair))
+    assert(b.v.a == 0 && b.v.b == 0)
+
+    assert(lib.abs(sign.one) == 1)
+    0

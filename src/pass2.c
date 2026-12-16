@@ -3441,12 +3441,9 @@ static Type *resolve_type(CheckCtx *ctx, Type *t) {
         if (ret != t->func.return_type) changed = true;
         if (!changed) return t;
         Type *nf = arena_alloc(ctx->arena, sizeof(Type));
-        nf->kind = TYPE_FUNC;
+        *nf = *t;
         nf->func.param_types = params;
-        nf->func.param_count = t->func.param_count;
         nf->func.return_type = ret;
-        nf->func.type_params = t->func.type_params;
-        nf->func.type_param_count = t->func.type_param_count;
         return nf;
     }
 
@@ -13045,15 +13042,6 @@ static void normalize_decl_field_sizes(CheckCtx *ctx, Decl *d) {
             ctx->type_loc = d->unio.variants[i].loc;
             normalize_type_sizes(ctx, d->unio.variants[i].payload);
         }
-    } else if (d->kind == DECL_EXTERN && d->ext.type &&
-               d->ext.type->kind == TYPE_STRUCT) {
-        /* Extern struct fields also admit T[N]; they are never generic, so a
-         * size expression must fold concrete here. */
-        ctx->td_params = NULL;
-        ctx->td_kinds = NULL;
-        ctx->td_ntp = 0;
-        ctx->type_loc = d->loc;
-        normalize_type_sizes(ctx, d->ext.type);
     }
     ctx->td_params = saved_params;
     ctx->td_kinds = saved_kinds;
@@ -13069,8 +13057,7 @@ static void normalize_decl_field_sizes(CheckCtx *ctx, Decl *d) {
  * checked before the template's own. */
 static void canonicalize_type_decl(CheckCtx *ctx, Decl *d) {
     normalize_decl_field_sizes(ctx, d);
-    if (d->kind != DECL_EXTERN)
-        canonicalize_decl_field_stubs(ctx, d);
+    canonicalize_decl_field_stubs(ctx, d);
 }
 
 /* A fixed array that lies in a packed struct is read through a slice view
@@ -13101,13 +13088,31 @@ static void check_packed_arrays(CheckCtx *ctx, Type *t, const char *field,
             check_packed_arrays(ctx, t->struc.fields[i].type, field, packed, loc, depth + 1);
 }
 
-/* Instantiate the generic types a struct's or union's field types name. A
- * pass of its own after canonicalize_type_decl: an instance is built from its
- * template's field types, which must be canonical by then, and the template
- * may be declared after the struct that names it. */
+/* Resolve the types an extern's signature names, in the scope of its module,
+ * as a parameter's type is. One that names something unknown is poisoned, so
+ * that its uses don't report it again. */
+static void resolve_extern_type(CheckCtx *ctx, Decl *d) {
+    Symbol *sym = ctx->module_symtab ? symtab_lookup_kind(ctx->module_symtab,
+        d->ext.alias ? d->ext.alias : d->ext.name, DECL_EXTERN) : NULL;
+    if (!sym || sym->decl != d) return;   /* misplaced or redefined: reported */
+    SrcLoc saved = ctx->type_loc;
+    ctx->type_loc = d->loc;
+    int errs = diag_error_count();
+    Type *t = resolve_type(ctx, d->ext.type);
+    ctx->type_loc = saved;
+    d->ext.type = sym->type = diag_error_count() > errs ? type_error() : t;
+}
+
+/* Resolve an extern's type, and instantiate the generic types a struct's or
+ * union's field types name. A pass of its own after canonicalize_type_decl: an
+ * instance is built from its template's field types, which must be canonical by
+ * then, and the template may be declared after the declaration that names it. */
 static void instantiate_type_decl_fields(CheckCtx *ctx, Decl *d) {
-    if (d->kind != DECL_EXTERN)
-        for_each_member_type(ctx, d, instantiate_field_type);
+    if (d->kind == DECL_EXTERN) {
+        resolve_extern_type(ctx, d);
+        return;
+    }
+    for_each_member_type(ctx, d, instantiate_field_type);
     if (d->kind == DECL_STRUCT && d->struc.is_packed)
         for (int i = 0; i < d->struc.field_count; i++)
             check_packed_arrays(ctx, d->struc.fields[i].type, d->struc.fields[i].name,

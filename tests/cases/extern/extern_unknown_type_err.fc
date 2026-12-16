@@ -1,0 +1,4 @@
+module c from "time.h" =
+    extern mktime: (nope*) -> i64
+
+let main = (args: str[]) -> 0

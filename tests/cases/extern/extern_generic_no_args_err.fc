@@ -1,0 +1,7 @@
+struct box =
+    v: 'a
+
+module c from "string.h" =
+    extern strlen: (const box*) -> usize
+
+let main = (args: str[]) -> 0

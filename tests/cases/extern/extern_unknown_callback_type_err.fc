@@ -1,0 +1,4 @@
+module c from "stdlib.h" =
+    extern qsort: (any*, usize, usize, (const nope*, const any*) -> i32) -> void
+
+let main = (args: str[]) -> 0

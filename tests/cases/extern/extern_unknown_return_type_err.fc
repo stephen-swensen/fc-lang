@@ -1,0 +1,4 @@
+module c from "stdlib.h" =
+    extern getenv: (const cstr) -> c.nope*
+
+let main = (args: str[]) -> 0

@@ -978,88 +978,6 @@ static void canonicalize_stub_names(Type *t, SymbolTable *members) {
     }
 }
 
-/* Resolve non-generic type stubs in a type tree against a module's members.
- * Walks through pointers, slices, options, results, fixed arrays and function
- * types, replacing each TYPE_STUB with the sibling type it names (the nodes
- * above a replacement are copied, not mutated). This is how extern signatures
- * and constants refer to sibling types in the same module. A field type
- * keeps its stubs (canonicalize_stub_names): a type that refers to itself
- * would otherwise contain itself. */
-static Type *resolve_type_stubs(Arena *arena, Type *t, SymbolTable *members) {
-    if (!t) return t;
-    if (t->kind == TYPE_POINTER) {
-        Type *inner = resolve_type_stubs(arena, t->pointer.pointee, members);
-        if (inner != t->pointer.pointee) {
-            Type *r = arena_alloc(arena, sizeof(Type));
-            *r = *t;
-            r->pointer.pointee = inner;
-            return r;
-        }
-        return t;
-    }
-    if (t->kind == TYPE_SLICE) {
-        Type *inner = resolve_type_stubs(arena, t->slice.elem, members);
-        if (inner != t->slice.elem) {
-            Type *r = arena_alloc(arena, sizeof(Type));
-            *r = *t;
-            r->slice.elem = inner;
-            return r;
-        }
-        return t;
-    }
-    if (t->kind == TYPE_OPTION) {
-        Type *inner = resolve_type_stubs(arena, t->option.inner, members);
-        if (inner != t->option.inner) {
-            Type *r = arena_alloc(arena, sizeof(Type));
-            *r = *t;
-            r->option.inner = inner;
-            return r;
-        }
-        return t;
-    }
-    if (t->kind == TYPE_RESULT) {
-        Type *inner = resolve_type_stubs(arena, t->result.inner, members);
-        if (inner != t->result.inner) {
-            Type *r = arena_alloc(arena, sizeof(Type));
-            *r = *t;
-            r->result.inner = inner;
-            return r;
-        }
-        return t;
-    }
-    if (t->kind == TYPE_FIXED_ARRAY) {
-        Type *inner = resolve_type_stubs(arena, t->fixed_array.elem, members);
-        if (inner != t->fixed_array.elem) {
-            Type *r = arena_alloc(arena, sizeof(Type));
-            *r = *t;
-            r->fixed_array.elem = inner;
-            return r;
-        }
-        return t;
-    }
-    if (t->kind == TYPE_FUNC) {
-        bool changed = false;
-        Type **params = arena_alloc(arena, sizeof(Type*) * (size_t)t->func.param_count);
-        for (int i = 0; i < t->func.param_count; i++) {
-            params[i] = resolve_type_stubs(arena, t->func.param_types[i], members);
-            if (params[i] != t->func.param_types[i]) changed = true;
-        }
-        Type *ret = resolve_type_stubs(arena, t->func.return_type, members);
-        if (ret != t->func.return_type) changed = true;
-        if (!changed) return t;
-        Type *r = arena_alloc(arena, sizeof(Type));
-        *r = *t;
-        r->func.param_types = params;
-        r->func.return_type = ret;
-        return r;
-    }
-    if (t->kind == TYPE_STUB && t->stub.name && t->stub.type_arg_count == 0) {
-        Symbol *sym = symtab_lookup_type(members, t->stub.name);
-        if (sym && sym->type) return sym->type;
-    }
-    return t;
-}
-
 /* The name field of a struct, union or enum declaration. */
 static const char **type_decl_name(Decl *d) {
     return d->kind == DECL_STRUCT ? &d->struc.name
@@ -1570,24 +1488,11 @@ static void set_type_resolved_syms(SymbolTable *tab) {
     }
 }
 
-/* With a module's members registered: resolve type names against sibling
- * types, bind each type to its symbol, and register the types in the global
- * table under their mangled names. */
-static void finish_module_members(SymbolTable *members, InternTable *intern,
+/* With a module's members registered: name sibling types canonically, bind each
+ * type to its symbol, and register the types in the global table under their
+ * mangled names. */
+static void finish_module_members(SymbolTable *members,
                                   SymbolTable *global_symtab) {
-    /* Resolve type stubs against sibling types within the module: each
-     * symbol's own type (extern function signatures, extern constants). */
-    for (int j = 0; j < members->count; j++) {
-        Symbol *msym = &members->symbols[j];
-        if (!msym->type) continue;
-        Type *resolved = resolve_type_stubs(intern->arena, msym->type, members);
-        if (resolved != msym->type) {
-            msym->type = resolved;
-            if (msym->kind == DECL_EXTERN && msym->decl)
-                msym->decl->ext.type = resolved;
-        }
-    }
-
     /* Canonicalize the stub names in struct/union field types that name
      * sibling types: parser names (e.g., "inner") become canonical mangled
      * names (e.g., "fc__m__inner"), so pass1's kind inference and codegen
@@ -1678,11 +1583,12 @@ static void register_module_members(Decl *d, const char *mangle_prefix,
         }
         case DECL_EXTERN: {
             const char *src_name = child->ext.alias ? child->ext.alias : child->ext.name;
+            Symbol *msym = NULL;
             if (symtab_lookup(members, src_name)) {
                 diag_error(child->loc, "redefinition of '%s' in module '%s'",
                     src_name, mod_name);
             } else {
-                Symbol *msym = symtab_add(members, src_name, DECL_EXTERN, child);
+                msym = symtab_add(members, src_name, DECL_EXTERN, child);
                 msym->type = child->ext.type;
                 msym->is_private = child->is_private;
             }
@@ -1705,6 +1611,8 @@ static void register_module_members(Decl *d, const char *mangle_prefix,
                         "extern constant '%s' cannot have type '%s': a C constant is an "
                         "integer, float, bool, pointer or cstr",
                         child->ext.name, type_name(et));
+                    child->ext.type = type_error();
+                    if (msym) msym->type = child->ext.type;
                     break;
                 default: break;
                 }
@@ -1745,7 +1653,7 @@ static void register_module_members(Decl *d, const char *mangle_prefix,
         }
     }
 
-    finish_module_members(members, intern, global_symtab);
+    finish_module_members(members, global_symtab);
 }
 
 /* Resolve one import declaration into `tbl`, the import table of the file or

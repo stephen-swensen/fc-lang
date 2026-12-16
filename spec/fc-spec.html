@@ -6572,6 +6572,18 @@ module c_string from "string.h" =
 > **Note on the examples above**
 > Each `from` module corresponds to one C header — the compiler emits `#include <header>` for each. `free` is declared as `c_free` because `free` is a reserved identifier in FC — see §Reserved identifiers and `extern as`. `any*` is used where C uses `void*` — see §any* — opaque pointers. The `usize` parameters for `malloc`, `memcpy`, and `strlen` map directly to C's `size_t` — the generated C uses `size_t` at the call boundary, matching the real C prototypes exactly on every target. Using `i64` here also works (the C compiler narrows it via the real header prototypes) but `usize` is more precise and avoids unnecessary 64-bit arithmetic on smaller targets.
 
+An `extern`'s signature names types as a function's parameters do: a type of its own module or an enclosing one by its bare name, an imported one by the name it was imported under, and any other by its path. Two headers that share a struct therefore need one declaration of it. An unknown name is a compile error at the `extern`.
+
+```fc
+module ctime from "time.h" =
+    extern struct timespec =
+        tv_sec: i64
+        tv_nsec: i64
+
+module cthreads from "threads.h" =
+    extern thrd_sleep: (const ctime.timespec*, ctime.timespec*) -> i32
+```
+
 ### Feature-test macro defines
 
 Some C headers require feature-test macros (e.g., `_POSIX_C_SOURCE`, `_GNU_SOURCE`) to be `#define`d before the header is included. The `define` clause on a `from` module declaration places this requirement alongside the extern declarations that need it:
