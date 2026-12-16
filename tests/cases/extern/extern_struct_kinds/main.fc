@@ -1,0 +1,26 @@
+// The structs C knows: an extern one, by value and by pointer, and a bit-layout
+// struct, which is its integer. One declared in FC crosses behind a pointer.
+struct pos =
+    x: i32
+    y: i32
+
+struct reg of u8 =
+    mode: u8 at 0..3
+    on: bool at 7
+
+module c from "kinds.h" =
+    extern struct point =
+        x: i32
+        y: i32
+    extern point_sum: (point) -> i32
+    extern sum_at: (const any*) -> i32
+    extern low_bits: (reg) -> u8
+
+let main = (args: str[]) ->
+    let q = c.point { x = 1, y = 2 }
+    let p = pos { x = 3, y = 4 }
+    assert(c.point_sum(q) == 3)
+    assert(c.sum_at(&q) == 3)
+    assert(c.sum_at(&p) == 7)
+    assert(c.low_bits(reg { mode = 5u8, on = true }) == 5u8)
+    0

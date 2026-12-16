@@ -1,0 +1,9 @@
+// An index past the length is no element to set, though there is room for one.
+import array_list from std::data
+
+let main = (args: str[]) ->
+    let l = array_list.make<i32>()
+    array_list.add(l, 1)
+    array_list.add(l, 2)
+    array_list.update(l, 5, 9)
+    0

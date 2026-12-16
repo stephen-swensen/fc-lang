@@ -29,8 +29,10 @@ let main = (args: str[]) ->
     assert(linked_list.pop_first(l) == 1)
     assert(linked_list.pop_first(l) == 2)
     assert(linked_list.pop_first(l) == 99)
-    linked_list.prepend(l, 2)
-    linked_list.prepend(l, 1)
+    linked_list.insert(l, 0, 2)     // the two ends of the range insert takes
+    linked_list.insert(l, 0, 1)
+    linked_list.insert(l, 4, 5)
+    assert(linked_list.pop_last(l) == 5)
     // back to: 1, 2, 3, 4
 
     // fold / fold_right

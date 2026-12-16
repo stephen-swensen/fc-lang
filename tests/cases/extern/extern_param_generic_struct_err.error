@@ -1,0 +1,1 @@
+extern function 'abs' parameter 1 cannot have type 'box<i32>': a struct declared in FC is not one of C's; declare C's with extern struct

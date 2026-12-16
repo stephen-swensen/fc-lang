@@ -1,0 +1,9 @@
+// An index past the end is an error, not an append.
+import linked_list from std::data
+
+let main = (args: str[]) ->
+    let l = linked_list.make<i32>()
+    linked_list.append(l, 1)
+    linked_list.append(l, 2)
+    linked_list.insert(l, 3, 9)
+    0

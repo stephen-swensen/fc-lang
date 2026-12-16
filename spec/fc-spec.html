@@ -3091,7 +3091,7 @@ ptr.x      // field access through a pointer — `.` auto-derefs one level
 
 The auto-deref is a single level only (a pure front-end desugar, no runtime cost). For a pointer-to-pointer (`T**`), dereference the extra level explicitly and let `.` take the last one: `(*pp).x` (equivalently `(**pp).x`). There is no `->` operator — writing `ptr->x` is a compile error that points you to `.`.
 
-Structs may be allocated on the stack or heap. Memory layout is identical to the equivalent C struct in declaration order — FC defers entirely to the C compiler for field alignment and padding. This means FC structs and their C equivalents are always ABI-compatible. Two layout modifiers change that layout on request: a **packed struct** has no padding, and a **bit-layout struct** places its fields at declared bit positions of one integer.
+Structs may be allocated on the stack or heap. Memory layout is identical to the equivalent C struct in declaration order — FC defers entirely to the C compiler for field alignment and padding. So a pointer to an FC struct can be handed to C as an `any*`, and C reads the fields at the offsets it expects. C still tells structs apart by their declarations, not their fields, so a struct that a C function takes or returns by value is declared as an `extern struct` (§Extern structs). Two layout modifiers change that layout on request: a **packed struct** has no padding, and a **bit-layout struct** places its fields at declared bit positions of one integer.
 
 ### Packed structs
 
@@ -3123,7 +3123,7 @@ The packed struct itself has alignment 1, so `&h` is always allowed. A pointer d
 
 **Byte order** is the target's. A packed struct overlaid on a file or a network buffer reads multi-byte fields in the target's byte order, as the same struct does in C: BMP is little-endian, so a BMP header overlays correctly on x86 and ARM but not on a big-endian 68000. A program that must read a format on either byte order assembles each field from bytes with shifts.
 
-**ABI.** A packed struct passed to or returned from a C function follows the C compiler's rules for the same `__attribute__((packed))` struct: on x86-64 System V, one whose fields are not all at offsets their types' alignment allows is passed in memory.
+**ABI.** A packed struct passed to or returned from a function by value follows the C compiler's rules for the same `__attribute__((packed))` struct: on x86-64 System V, one whose fields are not all at offsets their types' alignment allows is passed in memory. C sees this when it calls an FC function it was handed with `&f`. A packed struct that a C function takes or returns by value is C's own, declared as an `extern struct` (§Packed extern structs).
 
 > **Transpilation**
 > `packed struct t` emits `struct __attribute__((packed)) t { ... }`. The C compiler generates the unaligned loads and stores. FC itself checks the address rules above, so the emitted C never takes a misaligned field address.
@@ -6957,7 +6957,7 @@ module pthreads from "pthread.h" =
 
 ### Passing FC values to C
 
-An extern names only types C has: numbers, `bool`, `char`, enums, structs, extern unions, pointers (`cstr` and `any*` included) to anything, and an option of a pointer, whose `none` is `NULL`. A slice (`str` included), a tuple, an FC `union` and any other option are layouts of FC's own, so naming one as a parameter, a result, a callback's parameter or result, or the field of an extern struct or union is a compile error at the declaration:
+An extern names only types C has: numbers, `bool`, `char`, enums, bit-layout structs (each its integer), extern structs and unions, pointers (`cstr` and `any*` included) to anything, and an option of a pointer, whose `none` is `NULL`. A slice (`str` included), a tuple, an FC `struct` or `union` and any other option are declared by FC, not by C, so naming one as a parameter, a result, a callback's parameter or result, or the field of an extern struct or union is a compile error at the declaration:
 
 ```fc
 module c from "string.h" =
@@ -6972,7 +6972,7 @@ A result type is one too, except as an extern function's own result, where an er
 - `T[]` — pass its `.ptr`, and its `.len` where the C function takes a length
 - `T*?` — pass directly; `none` is `NULL`. Unwrap any other `T?` with `x!` or `match` before passing
 - `T!` — has no C equivalent; `match` (or unwrap) and pass the payload or the code
-- Structs — memory-compatible with C structs if declared in the same field order
+- Structs — pass an `extern struct` directly, by value or by pointer. A `struct` declared in FC is a different type to C even when a C struct has the same fields, so declare C's and build that. A pointer to an FC struct passes where C takes a `void*`, as `any*`
 
 ### Automatic boundary casts
 
@@ -7328,6 +7328,8 @@ Contains:
 All sequential collections (array_list, linked_list, slice) share a consistent functional API: `fold_left`, `fold_right`, `reduce`, `scan`, `map`, `mapi`, `filter`, `iter`, `iteri`, `any`, `all`, `find`, `count`. In-place mutating variants: `sort`, `reverse`, `retain`, `apply`, `applyi`.
 
 **Two forms.** A function that hands back an element or a value comes in two forms. The `try_` name returns an option, `none` when there is nothing to hand back; the bare name aborts then. So `array_list` has `try_get` and `get`, `try_remove_at` and `remove_at`, and `try_pop` and `pop`; `linked_list` has `try_pop_first` and `pop_first`, and `try_pop_last` and `pop_last`; `hash_dict` has `try_get` and `get`, and `try_remove` and `remove`; and the sequential collections share `try_first` and `first`, `try_last` and `last`, `try_find` and `find`, and `try_reduce` and `reduce`.
+
+An index outside a list aborts in `update` and `insert` as well. The index given to `insert` may also be the length, which appends.
 
 ## std::random
 

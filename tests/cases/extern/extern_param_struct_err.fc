@@ -1,0 +1,10 @@
+// C tells structs apart by declaration: a header's struct with the same fields
+// is a type of its own.
+struct point =
+    x: i32
+    y: i32
+
+module c from "stdlib.h" =
+    extern abs: (point) -> i32
+
+let main = (args: str[]) -> 0

@@ -1,0 +1,9 @@
+// A negative index is an error, not a prepend.
+import linked_list from std::data
+
+let main = (args: str[]) ->
+    let l = linked_list.make<i32>()
+    linked_list.append(l, 1)
+    linked_list.append(l, 2)
+    linked_list.insert(l, -1, 9)
+    0

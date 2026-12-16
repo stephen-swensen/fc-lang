@@ -1,0 +1,1 @@
+extern struct field 'tm_sec' cannot have type 'span': a struct declared in FC is not one of C's; declare C's with extern struct

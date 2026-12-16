@@ -13107,7 +13107,7 @@ static void check_packed_arrays(CheckCtx *ctx, Type *t, const char *field,
 
 /* Why C has nothing of type `t`, and what an extern declares instead; NULL
  * when C has it. The two backends disagree about such a type (the C compiler
- * rejects the emitted call, the native backend passes something C does not
+ * rejects the emitted call, the native backend passes something C may not
  * expect), so no extern may name one. A pointer is C's whatever it points at.
  * A function type is judged where it appears: as a callback by
  * check_extern_callback, and anywhere else by pass1. */
@@ -13134,7 +13134,13 @@ static const char *type_not_in_c(CheckCtx *ctx, Type *t) {
         return "C has no tagged unions; declare the type C has there, such as an "
                "extern union or struct";
     case TYPE_STRUCT:
-        return t->struc.is_tuple ? "C has no tuples; declare an extern struct" : NULL;
+        /* A struct C knows is an extern one (c_name), or an integer with named
+         * bits. One declared in FC is a distinct type to C, even from a header's
+         * struct with the same fields. */
+        if (t->struc.c_name || t->struc.bits_repr) return NULL;
+        return t->struc.is_tuple
+            ? "C has no tuples; declare an extern struct"
+            : "a struct declared in FC is not one of C's; declare C's with extern struct";
     case TYPE_FIXED_ARRAY:
         return type_not_in_c(ctx, t->fixed_array.elem);
     default:

@@ -1,0 +1,8 @@
+struct point =
+    x: i32
+    y: i32
+
+module c from "stdlib.h" =
+    extern atexit: ((point) -> void) -> i32
+
+let main = (args: str[]) -> 0

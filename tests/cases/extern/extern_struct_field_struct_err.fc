@@ -1,0 +1,8 @@
+module c from "time.h" =
+    extern struct tm =
+        tm_sec: span
+
+struct span =
+    lo: i32
+
+let main = (args: str[]) -> 0

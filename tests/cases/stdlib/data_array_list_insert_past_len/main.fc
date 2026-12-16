@@ -1,0 +1,9 @@
+// Inserting past the end would leave a gap.
+import array_list from std::data
+
+let main = (args: str[]) ->
+    let l = array_list.make<i32>()
+    array_list.add(l, 1)
+    array_list.add(l, 2)
+    array_list.insert(l, 3, 9)
+    0

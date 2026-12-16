@@ -57,6 +57,9 @@ let main = (args: str[]) ->
     assert(array_list.try_remove_at(t, 0) == some(7))
     assert(array_list.try_pop(t) == some(9))
     assert(array_list.get(t, 0) == 8 && array_list.len(t) == 1)
+    array_list.insert(t, 0, 6)      // the two ends of the range insert takes
+    array_list.insert(t, 2, 9)
+    assert(array_list.get(t, 0) == 6 && array_list.get(t, 2) == 9)
     array_list.destroy(t)
 
     // to_slice

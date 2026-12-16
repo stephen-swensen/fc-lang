@@ -121,12 +121,15 @@ module data =
             l.data[l.len] = value
             l.len = l.len + 1
 
-        // Sets element at index.
+        // Sets element at index. Aborts if index is out of range.
         let update = (l: array_list<'a>*, index: i64, value: 'a) ->
-            l.data[index] = value
+            let items = array_list.to_slice(l)
+            items[index] = value
 
-        // Inserts element at index, shifting right.
+        // Inserts value before the element at index, shifting right; index len
+        // appends. Aborts if index is out of range.
         let insert = (l: array_list<'a>*, index: i64, value: 'a) ->
+            assert(index >= 0 && index <= l.len, "array_list.insert: index out of range")
             if l.len == l.data.len then array_list.grow(l)
             let mut i = l.len
             loop
@@ -580,11 +583,12 @@ module data =
             l.tail = some(n)
             l.len = l.len + 1
 
-        // Inserts value before the element at index. O(n) traversal.
-        // index 0 = prepend, index len = append.
+        // Inserts value before the element at index; index len appends. O(n)
+        // traversal. Aborts if index is out of range.
         let insert = (l: linked_list<'a>*, index: i64, value: 'a) ->
-            if index <= 0 then linked_list.prepend(l, value)
-            else if index >= l.len then linked_list.append(l, value)
+            assert(index >= 0 && index <= l.len, "linked_list.insert: index out of range")
+            if index == 0 then linked_list.prepend(l, value)
+            else if index == l.len then linked_list.append(l, value)
             else
                 let mut cur = l.head
                 let mut i = 0i64
