@@ -5517,14 +5517,9 @@ static void gen_graph_free(GenGraph *g) {
  * same call with concrete types gets. Generic callees are matched in
  * validate_generic_callee. */
 static void check_generic_call_args(Expr *e, GenericCheck *gc) {
-    Symbol *callee = e->call.resolved_callee;
-    if (callee && callee->is_generic) return;
-    if (e->call.func->kind == EXPR_FIELD && e->call.func->field.is_variant_constructor) return;
-    Type *ft = e->call.func->type;
-    if (!ft || ft->kind != TYPE_FUNC) return;
-    for (int i = 0; i < e->call.arg_count && i < ft->func.param_count; i++) {
+    for (int i = 0; i < e->call.arg_count; i++) {
         Type *at_raw = e->call.args[i]->type;
-        Type *pt_raw = ft->func.param_types[i];
+        Type *pt_raw = instance_arg_target(e, i);
         if (!at_raw || !pt_raw) continue;
         if (!type_contains_type_var(at_raw) && !type_contains_type_var(pt_raw)) continue;
         Type *at = type_substitute(gc->arena, at_raw, gc->type_params, gc->bindings, gc->ntp);

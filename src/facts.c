@@ -450,6 +450,16 @@ const Expr *fn_static_target(const Expr *e) {
     }
 }
 
+Type *instance_arg_target(const Expr *call, int i) {
+    const Expr *func = call->call.func;
+    const Symbol *callee = call->call.resolved_callee;
+    if (callee && callee->is_generic) return NULL;
+    if (func->kind == EXPR_FIELD && func->field.is_variant_constructor) return NULL;
+    Type *ft = func->type;
+    if (!ft || ft->kind != TYPE_FUNC || i >= ft->func.param_count) return NULL;
+    return ft->func.param_types[i];
+}
+
 /* ---- Effects ---- */
 
 static bool has_effects_child(Expr *child, void *ctx) {

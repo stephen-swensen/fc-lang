@@ -3795,10 +3795,10 @@ static void emit_call(Expr *e, FILE *out) {
     /* Arguments widen to their parameters' types, as pass2 arranges for
      * concrete code. */
     Expr **unwidened = NULL;
-    if (g_subst && call_ft && call_ft->kind == TYPE_FUNC && e->call.arg_count > 0) {
+    if (g_subst && e->call.arg_count > 0) {
         unwidened = arena_alloc(g_arena, sizeof(Expr*) * (size_t)e->call.arg_count);
-        for (int i = 0; i < e->call.arg_count && i < call_ft->func.param_count; i++)
-            unwidened[i] = widen_for_instance(&e->call.args[i], call_ft->func.param_types[i]);
+        for (int i = 0; i < e->call.arg_count; i++)
+            unwidened[i] = widen_for_instance(&e->call.args[i], instance_arg_target(e, i));
     }
 
     /* Force left-to-right argument evaluation when any argument has side

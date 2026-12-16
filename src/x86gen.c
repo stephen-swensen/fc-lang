@@ -3664,10 +3664,10 @@ static bool gen_call(Expr *e, bool want_tail) {
     Type *ft = conc(fn->type);
     int n = e->call.arg_count;
     Expr **unw = NULL;
-    if (g_subst && ft && ft->kind == TYPE_FUNC && n > 0) {
+    if (g_subst && n > 0) {
         unw = xcalloc((size_t)n, sizeof(Expr*));
-        for (int i = 0; i < n && i < ft->func.param_count; i++)
-            unw[i] = widen_for_instance(&e->call.args[i], ft->func.param_types[i]);
+        for (int i = 0; i < n; i++)
+            unw[i] = widen_for_instance(&e->call.args[i], instance_arg_target(e, i));
     }
     CallArg *args = xcalloc((size_t)n + 1, sizeof(CallArg));
     bool *at = xcalloc((size_t)n + 1, sizeof(bool));

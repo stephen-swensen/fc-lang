@@ -1,0 +1,38 @@
+// A generic function that calls another hands each argument over unchanged,
+// even when the callee spells its type variables as the caller does and the
+// two bind one name to different numeric types.
+
+let id = (v: 'a) -> v
+let last = (a: 'a, b: 'a, c: 'a) -> c
+let set = (p: 'a*, v: 'a) -> *p = v
+let at = (xs: 'a[], i: i64, dflt: 'a) -> if i < xs.len then xs[i] else dflt
+
+let second = (x: 'a, y: 'b) -> id(y)
+let crossed = (x: 'a, y: 'b) -> last(y + y, y, y * y)
+let through_pointer = (x: 'a, f: ('a) -> 'b) ->
+    let mut r = default('b)
+    set(&r, f(x))
+    r
+let twice = (x: 'a, y: 'b) -> second(y, second(x, y))
+// The index is a concrete parameter, so its i32 literal still widens.
+let widened = (x: 'a, y: 'b) -> at('b[] { y, y }, 1, y)
+// A function value's parameter is in the caller's variables: it still widens.
+let g = (v: i64) -> v
+let called = (x: 'a, y: 'b) -> g(x)
+
+let main = (args: str[]) ->
+    // the value is wider than the caller's 'a
+    assert(second(3, 5000000000i64) == 5000000000i64)
+    assert(second(3u8, 70000) == 70000)
+    // the value is a float and the caller's 'a an integer, and the reverse
+    assert(second(3, 3.5) == 3.5)
+    assert(second(1.5f32, 16777217) == 16777217)
+    // signedness
+    assert(second(3u32, -7) == -7)
+    assert(crossed(3u8, 1000) == 1000000)
+    assert(crossed(3, 2.5) == 6.25)
+    assert(through_pointer(3, (x: i32) -> (f64) x + 0.5) == 3.5)
+    assert(twice(3u8, 5000000000i64) == 5000000000i64)
+    assert(widened(3u8, 5000000000i64) == 5000000000i64)
+    assert(called(7u8, 2.5) == 7i64)
+    0

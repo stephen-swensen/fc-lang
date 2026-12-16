@@ -81,6 +81,16 @@ bool int_value_provably_zero(const Expr *e);
  * function is known only at run time. */
 const Expr *fn_static_target(const Expr *e);
 
+/* In a generic instance, the type argument `i` of `call` widens to: its
+ * parameter's type, spelled in the type variables of the body `call` is
+ * written in. NULL when the instance has nothing to widen. That is so for
+ * every argument of a generic function: pass2 matched each one to its
+ * parameter exactly, or widened it already, and the parameter's type names
+ * the callee's own type variables. The body being emitted may use the same
+ * names for other types ('a in both is the usual case), so its bindings must
+ * not be applied to that type. */
+Type *instance_arg_target(const Expr *call, int i);
+
 /* If e is a resolved reference to a declared error constant (a member of an
  * `error` group, reached as `group.member`/`mod.group.member` or through an
  * import as a bare name), return the member's assigned EXPR_INT_LIT; else

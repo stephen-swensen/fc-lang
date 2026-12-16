@@ -91,6 +91,14 @@ let main = (args: str[]) ->
     assert(array_list.get(indexed, 2i64) == 7)
     array_list.destroy(indexed)
 
+    // map and mapi to another numeric type, wider or a float
+    let halves = array_list.map(l, (x: i32) -> (f64) x + 0.5)
+    assert(array_list.get(halves, 0i64) == 10.5)
+    array_list.destroy(halves)
+    let wide = array_list.mapi(l, (i: i64, x: i32) -> i + 5000000000i64)
+    assert(array_list.get(wide, 2i64) == 5000000002i64)
+    array_list.destroy(wide)
+
     // filter
     let big_ones = array_list.filter(l, (x: i32) -> x > 8)
     assert(array_list.len(big_ones) == 2)
