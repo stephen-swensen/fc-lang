@@ -14,8 +14,8 @@ namespace std::
 // substring is absence rather than failure, so index_of stays i64?.
 //
 // Watch what each function gives back. trim, trim_left, and trim_right
-// return a subslice of the input and allocate nothing. copy, to_upper,
-// to_lower, and join return a heap-allocated string, and split returns a
+// return a subslice of the input and allocate nothing. to_upper, to_lower,
+// and join return a heap-allocated string, and split returns a
 // heap-allocated array whose elements are subslices of the input (the array
 // is the caller's to free; the parts are views, not copies). Case conversion
 // and the case helpers are ASCII-only — they leave every other byte alone,

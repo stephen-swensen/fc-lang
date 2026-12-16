@@ -21,9 +21,9 @@ a half-wired program:
 
 ```
 $ fcc @demos/fuzzel-fobble/sdl2.rsp -o ff.c        # fine
-$ fcc demos/fuzzel-fobble/*.fc … -o ff.c           # no flag
-demos/fuzzel-fobble/main.fc:47:5: error: static assertion failed: fuzzel-fobble
-needs a backend: --flag backend=sdl2 or --flag backend=raylib
+$ fcc demos/fuzzel-fobble/main.fc … -o ff.c        # the same files, no flag
+demos/fuzzel-fobble/main.fc:614:5: error: static assertion failed: fuzzel-fobble
+needs a backend: --flag backend=sdl2 or --flag backend=raylib (run …)
 ```
 
 **SDL2** requires the library installed for your environment:
@@ -325,7 +325,7 @@ copy the pattern.
 **A global.** SDL2 threads an `SDL_Renderer *` through everything that draws.
 For `art.fc` to be shared, that handle cannot be a parameter — so it is a
 module-level `let mut` in `gfx_sdl2.fc`. FC allows that (a module-level `let`
-is a frozen constant; a `let mut` is a writable global in static storage), but
+is a constant; a `let mut` is a writable global in static storage), but
 it means this build, like the raylib one, can have exactly one window. That is
 raylib's constraint, adopted as the contract. A program that needs two windows
 should thread a handle and not use this design.
@@ -350,7 +350,7 @@ can put side by side.
 | Bindings | `shared/sdl2.fc`, 182 lines | `shared/raylib.fc`, 258 lines |
 | Backend | `gfx_sdl2.fc`, 173 code lines | `gfx_raylib.fc`, 119 code lines |
 | Game code | — | identical |
-| Generated C | 10111 lines | 10012 lines |
+| Generated C | 10128 lines | 10029 lines |
 | Linked binary | 260 KB (against a 1.9 MB shared libSDL2) | 1.8 MB (static, no runtime dependency but the system's GL/X11) |
 | Library on the machine | distro package | fetched + built by `run-raylib.sh` |
 
@@ -960,7 +960,8 @@ numbers are this demo's own.
   exactly three places in the whole program, and never in the game.
 - **Module-level `let mut` as a writable global** — the SDL2 renderer handle
   and raylib's audio-engine pointer, each in the module that owns it. (A
-  module-level plain `let` is the opposite: a frozen, ROM-able constant.)
+  module-level `let const` is the opposite: read-only all the way down, in
+  read-only memory.)
 - **Cross-file name resolution without imports** — `struct world` and `module
   gfx` are top-level declarations, so every file in `global::` sees them;
   `art.fc` pulls the game's constants in with `import * from game`.

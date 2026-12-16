@@ -6,9 +6,10 @@ namespace std::
 // atan2); exponential and logarithmic exp, log, log2, log10; and the
 // classifiers is_nan, is_inf, is_finite.
 //
-// Every function takes and returns f64. FC never converts between integers
-// and floats implicitly, so an integer argument needs an explicit cast:
-// math.sqrt((f64) n). On Linux the generated C must be linked with -lm.
+// Every function takes f64 and returns f64, except the classifiers, which
+// return bool. An f32 or an integer of up to 32 bits widens to f64, so
+// math.sqrt(n) takes an i32 as it is; a 64-bit integer needs an explicit
+// cast: math.sqrt((f64) n). On Linux the generated C must be linked with -lm.
 module math =
     private module c from "math.h" =
         extern sqrt: (f64) -> f64

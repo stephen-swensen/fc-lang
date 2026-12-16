@@ -349,7 +349,7 @@ is either the named code or the raw one.
 - **Groups are named for the failing domain** and nest in their module (`io.file.not_found`,
   `net.conn.refused`, `text.parse.invalid`); `error net` inside `module net` would stutter.
 - **Operations return results; predicates stay `bool`** (false is an answer, not a failure);
-  **absence stays `T?`** (`env`, a container's `get`).
+  **absence stays `T?`** (`env`, a container's `try_get`).
 - **`read`/`write` stay raw byte counts:** partial I/O is data, and `fread`/`fwrite` have no
   sentinel to test. **`close`/`flush` return `void!`:** `fclose` failure loses buffered writes.
 - **`parse_*` return `T!`** with an all-named `error parse`: parse failure has reasons, overflow

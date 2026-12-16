@@ -180,10 +180,10 @@ starts it again.
 ## Settings
 
 - `fc.serverPath` (default `"fcc"`) — path to the `fcc` binary, for the
-  language server and the interactive session. Set this to an absolute build
+  language server, the interactive session and the debugger's builds. Set this to an absolute build
   path (e.g. `.../build/linux/fcc`) if `fcc` is not on `PATH`.
 - `fc.stdlibPath` (default empty) — directory holding the stdlib `.fc` files;
-  sets `FCC_STDLIB_DIR` for the server and the session. Leave empty to use the installed
+  sets `FCC_STDLIB_DIR` for the server, the session and debug builds. Leave empty to use the installed
   location (or, failing that, a `stdlib` directory under the server's working
   directory).
 - `fc.typeDisplay` (default `"inline"`) — how each `let`'s inferred type is

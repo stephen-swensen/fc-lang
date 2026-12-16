@@ -88,7 +88,8 @@ $ cat /tmp/page.html
 - **DNS resolution** via `net.resolve`: Hostname-to-IP lookup using the stdlib's `std::net` module (which wraps `gethostbyname` and `inet_addr` internally).
 - **String parsing with `std::text`**: URL parsing uses `starts_with`, `index_of`, and `parse_i32` to extract host, port, and path components via subslicing (zero-copy).
 - **Heap-allocated interpolated strings**: HTTP request lines are built dynamically with `alloc("%s{method} %s{path} HTTP/1.0\r\n...")!` and freed after sending.
-- **Option types for error handling**: Socket creation (`i32?`), DNS resolution (`u32?`), file open (`any*?`), and string search (`i64?`) all use option types with `.is_none` checks and `!` unwrap.
+- **Result types for error handling**: Socket creation (`i32!`), DNS resolution (`u32!`), file open (`any*!`), and port parsing (`i32!`) are matched with `ok`/`err`, and a refused connection is picked out by name (`net.conn.refused`). `send_request` passes a failed write up with `?`.
+- **Option types for absence**: `text.index_of` returns `i64?`, checked with `.is_some` and unwrapped with `!`.
 - **Streaming I/O**: Response is read in 4KB chunks and streamed directly to output, with header accumulation limited to 8KB — handles responses of any size.
 - **File I/O with `std::io`**: Supports `-o` flag via `io.open`/`io.write`/`io.close` for writing response body to a file.
 - **String interpolation**: Formatted output with `%s{}` and `%d{}` for verbose headers, error messages, and dynamic request construction.

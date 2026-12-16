@@ -190,7 +190,7 @@ to be added when a program needs it:
 
 - **asm opt-outs** — every `asm` is volatile and clobbers memory and flags. Rust's `pure`,
   `nomem` and `readonly` would let the optimizer move or drop one; measure a program that
-  pays for the barrier first (see *Don't duplicate the C optimizer*).
+  pays for the barrier first.
 - **asm forms** — `asm goto`, file-scope asm, named operands (`%[x]`), and an `interrupt`
   function attribute (ISR prologues). Today a toolchain's ISR wrapper takes an FC function
   (djgpp's `_go32_dpmi_allocate_iret_wrapper`).
@@ -353,6 +353,7 @@ this section is the open-item backlog. None of these block release.
 - **A script whose first line is `#line`.** A session takes `#line N "file"` off the
   head of any input, an `.fcx` file's too; `analyze_script` does not, so such a script
   stops at a lexical error in the editor.
-- **`install-vscode` is Linux-only** — it installs into `~/.vscode/extensions` and
-  registers the extension in VSCode's Linux layout. `make install` itself is the generic
-  GNU layout; packaging for Windows and macOS is unwritten.
+- **`install-vscode` is Linux-only** — it packages the extension as a `.vsix` and installs
+  it through the editor's CLI (unpacking into `~/.vscode/extensions` when there is none),
+  tested on Linux only. `make install` itself is the generic GNU layout; packaging for
+  Windows and macOS is unwritten.

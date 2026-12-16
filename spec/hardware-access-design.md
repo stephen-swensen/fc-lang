@@ -194,7 +194,7 @@ asm(template_line, …, operand, …)
 - **Always `volatile` and always clobbering `"memory"` and `"cc"`.** An FC
   asm is never deleted, merged or moved across memory accesses. This is
   Rust's safe default, without the opt-outs yet (add `pure`/`nomem` only if a
-  measured program needs them; see *Don't duplicate the C optimizer*). Writing
+  measured program needs them). Writing
   `clobber("memory")` or `clobber("cc")` is an error, like a redundant
   `unguarded`: "a marker that would change nothing is a compile error".
 - **Evaluation order**: inputs are evaluated left to right (FC's rule, which

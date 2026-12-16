@@ -522,7 +522,7 @@ FC requires a **GCC-compatible C11 compiler**. Supported toolchains:
 
 #### Runtime requirements
 
-FC requires a **libc providing `malloc`, `calloc`, `free`, `abort`, `memcmp`, `memcpy`, `memset`, `strlen`, `snprintf`, and `fprintf`** (to `stderr`, for a runtime failure's message), and C's `assert` unless the generated C is compiled with `-DNDEBUG` (§Length representation) — that's the whole runtime contract; `--backtraces` adds `strcmp`, `qsort` and the platform's `backtrace()` (§Backtraces). Whether the C implementation is technically *hosted* or *freestanding* in the C11 sense doesn't matter; what matters is that those symbols are linkable. This covers desktop, server, and mobile (iOS, Android NDK), as well as embedded platforms that link against a libc — Raspberry Pi, ESP32 with ESP-IDF, Arduino with avr-libc, and ARM Cortex-M / RISC-V with newlib or picolibc. The last group is nominally freestanding in C11 terms, but the libc layer is present and that is what FC cares about.
+FC requires a **libc providing `malloc`, `calloc`, `free`, `abort`, `memcmp`, `memcpy`, `memset`, `strlen`, `snprintf`, and `fprintf`** (to `stderr`, for a runtime failure's message), and C's `assert` unless the generated C is compiled with `-DNDEBUG` (§Length representation) — that's the whole runtime contract; `--backtraces` adds `strcmp`, `strncmp`, `strcspn`, `qsort` and the platform's `backtrace()` and `backtrace_symbols()` (§Backtraces). Whether the C implementation is technically *hosted* or *freestanding* in the C11 sense doesn't matter; what matters is that those symbols are linkable. This covers desktop, server, and mobile (iOS, Android NDK), as well as embedded platforms that link against a libc — Raspberry Pi, ESP32 with ESP-IDF, Arduino with avr-libc, and ARM Cortex-M / RISC-V with newlib or picolibc. The last group is nominally freestanding in C11 terms, but the libc layer is present and that is what FC cares about.
 
 **Not supported:** no-libc bare metal (nothing providing `malloc`/`abort`/`snprintf`), static-memory-only environments where heap allocation is forbidden, and custom allocator-only environments where libc's `malloc` cannot be used. FC's core language features — heap allocation (`alloc`/`free`), string interpolation, bounds-check traps (`abort`) — depend on those runtime symbols being available. Platforms without them are better served by C directly.
 
@@ -774,7 +774,7 @@ Numeric literals may contain single underscores (`_`) between digits as visual s
 let million = 1_000_000        // same as 1000000
 let bytes = 0xFF_FF            // hex with separator
 let bits = 0b1010_0101         // binary with separator
-let word = 0x_dead_beef        // separator after the prefix
+let word = 0x_dead_beefu32     // separator after the prefix
 let pi = 3.14_159              // float with separator
 let big = 1_000_000i64         // suffixed with separator
 let avo = 6.022_140_76e23      // separators in mantissa, scientific notation
@@ -812,7 +812,7 @@ Float literals are likewise range-checked. Overflow to ±infinity and underflow 
 let a = 1e400          // compile error — overflows f64 (max ~1.8e308)
 let b = 1e40f32        // compile error — overflows f32 (max ~3.4e38)
 let c = 1e-400         // compile error — underflows to zero in f64
-let d = -1e400         // compile error — overflow with signed value reported
+let d = -1e400         // compile error — overflows f64, as 1e400 does
 let e = 5e-324         // ok — rounds to a representable f64 subnormal
 let f = 0e500          // ok — mantissa is exactly zero
 ```
@@ -1868,7 +1868,6 @@ Widening applies only where there is a single **anchor** — a type written some
 - **function call arguments** — the parameter type is the anchor; this covers a union variant constructor's payload and an extern variadic argument alike
 - **assignment** — to a variable, a struct field, a slice or array element, or a pointer's target
 - **struct-literal fields and slice-literal elements** — the declared field or element type is the anchor
-- **option payloads** — the `x` in `some(x)`, against an option type
 - **slice indices and subslice bounds**
 - **`for`-range endpoints**
 - the value operands of the **atomic builtins** (`atomic_store_release` and the read-modify-writes)
@@ -1952,7 +1951,7 @@ Several operations in FC can fail at runtime with no meaningful recovery path. T
 
 All hard failures call `abort()` from the C standard library, which terminates the process immediately without unwinding, without running cleanup functions, and without flushing output buffers.
 
-There is no exception handling and no recoverable failure path for these operations in this version of FC. All hard failures print a diagnostic to stderr before aborting — source file and line number, the failure kind, and the relevant runtime values (index and slice length for bounds failures; `lo`, `hi`, and length for subslice failures; the operator name for division-by-zero). Option unwrap and assert additionally include the source expression text.
+There is no exception handling and no recoverable failure path for these operations in this version of FC. All hard failures print a diagnostic to stderr before aborting — source file and line number, the failure kind, and the relevant runtime values (index and slice length for bounds failures; `lo`, `hi`, and length for subslice failures). Option unwrap and assert additionally include the source expression text.
 
 **Division by zero** — integer division (`/`) and remainder (`%`) by zero are hard failures. This diverges from C, where integer division by zero is undefined behavior. FC makes it defined: the program aborts. Float division by zero follows IEEE 754 and produces `inf` or `nan` — it is not a hard failure. The other case C leaves undefined for integer division, signed `min / -1`, is *not* a hard failure by default in FC — it overflows and wraps like any other signed overflow (see *Integer overflow*), so by default division aborts only on a zero divisor. (Inside a `checked` block, signed `min / -1` aborts as overflow — see *Checked arithmetic*.)
 
@@ -2641,7 +2640,7 @@ defer free(p)
 | `return` | Unwinds all defers from innermost scope outward to function scope |
 | `break`/`continue` | Unwinds defers from innermost scope to loop boundary |
 | Return value | Discarded — any type is allowed; the expression runs for its side effects, so one that has none is a compile error (§Statements with no effect) |
-| Restriction | The deferred expression must not contain `return`, `break`, or `continue` |
+| Restriction | The deferred expression must not contain `return`, `break`, `continue`, or a propagating `?` |
 
 ### LIFO order
 
@@ -4552,7 +4551,7 @@ The compiler treats `pair` as implicitly parameterized over `'a` and `'b`, `box`
 For generic structs, type arguments are inferred from the struct literal fields:
 
 ```fc
-let p = pair { first = 42, second = "hello" }    // pair<i32, str>
+let p = pair { first = 42, second = "hello" }    // pair<i32, const str>
 let b = box { value = 3.14 }                     // box<f64>
 ```
 
@@ -4746,10 +4745,10 @@ For each unique combination of concrete types a generic function or type is used
 ```fc
 let x = identity(42)        // produces: identity instantiated at i32
 let y = identity(3.14)      // produces: identity instantiated at f64
-let z = identity("hello")   // produces: identity instantiated at str
+let z = identity("hello")   // produces: identity instantiated at const str
 
 let p1 = pair { first = 1,     second = true  }   // produces: pair<i32, bool>
-let p2 = pair { first = "hi",  second = 3.14  }   // produces: pair<str, f64>
+let p2 = pair { first = "hi",  second = 3.14  }   // produces: pair<const str, f64>
 ```
 
 Each instantiation becomes a distinct C type or function. The compiler derives C names from the generic name and the concrete type arguments — for example, `pair<i32, bool>` might emit as `pair_i32_bool` and `identity` at `i32` as `identity_i32`. The exact naming scheme is a compiler implementation detail; what matters is that names are unique, derived deterministically from the types, and human-readable enough to be identifiable in debugger output and compiler errors.
@@ -4760,7 +4759,7 @@ Two uses of the same generic at the same concrete types share a single instantia
 > A generic struct transpiles to a C struct per instantiation:
 > ```c
 > typedef struct { int32_t first; bool second; } pair_i32_bool;
-> typedef struct { fc_slice_u8 first; double second; } pair_str_f64;
+> typedef struct { fc_str first; double second; } pair_const_str_f64;
 > ```
 > A generic function transpiles to a C function per unique call signature:
 > ```c
@@ -4782,10 +4781,10 @@ let add = (a: 'a, b: 'a) -> a + b
 
 add(1, 2)           // ok — i32 supports +
 add(1.0, 2.0)       // ok — f64 supports +
-add("x", "y")       // compile error at this call site — str does not support +
+add("x", "y")       // compile error at this call site — const str does not support +
 ```
 
-The error message identifies the call site and the substitution: something like "when calling `add` with `'a = str`, operator `+` is not defined for `str`." This makes it straightforward to diagnose in practice, even without a formal constraint declaration in the source.
+The error message identifies the call site and the substitution: the error at the call reads "in add(const str, const str) at 1:31: arithmetic requires numeric operands, got const str and const str", where 1:31 is the `+` in the generic's body. This makes it straightforward to diagnose in practice, even without a formal constraint declaration in the source.
 
 **Infinite instantiation.** Because instantiation is monomorphic, a generic that instantiates itself with an *ever-growing* type argument names an infinite family of concrete types and cannot be compiled. The two shapes are a generic **function** that recurses on a larger type and a recursive **type** that wraps its own parameter. A function diverges when each self-call wraps its argument in another generic layer — `let f = (x: 'a) -> if done then 0 else f(some(x))` forces `f<'a>` → `f<'a?>` → `f<'a??>` → …; the wrapper can be any generic, so `f(wrap { v = x })` (a generic struct) or a generic-union constructor diverge identically, through self-recursion or mutually between functions. Such a type diverges whether direct (`node<node<'a>>`, rejected at its definition) or arising mutually/indirectly across several generic types. The compiler detects all of these rather than looping: it reports an *infinite generic instantiation* error once an instantiation's type arguments nest past a fixed depth limit, or once a referenced instance is found to have no finite definition. (A chain of const arguments that never comes round is reported at its own limit; see *Recursion through const arguments*.) Ordinary recursion is unaffected — a generic function that calls itself at the *same* type or with its arguments reordered, or a type that refers to itself with its own parameters (`list<'a>` whose field is `list<'a>*`), produces a finite instance set and compiles normally.
 
@@ -5071,7 +5070,7 @@ The compiler processes source in five stages:
 4. **Monomorphization** — transitive generic instantiations are discovered (generic functions calling other generic functions), concrete types are built for all instantiations, and type dependencies are topologically sorted so by-value struct/union dependencies are emitted before their dependents.
 5. **Code generation** — the typed AST is emitted as C11 source containing only concrete, fully-typed code. No type variables or generic machinery appear in the output. Because the whole program is a single translation unit, every emitted function is marked `static __attribute__((unused))` with only the program entry point as the exception — this gives the C compiler freedom to inline and dead-code-eliminate unreferenced helpers (common with imported-but-partially-used library modules), keeps generated symbol tables clean, and suppresses `-Wunused-function` when `-Wall -Werror` is in effect without disabling the warning globally. Under `--native`, the same typed AST is compiled to x86-64 machine code instead and, unless `-c` is given, linked (see §Native backend).
 
-If any errors are accumulated during passes 1 or 2, later stages are skipped and the compiler exits with code 1. A few diagnostics also surface during code generation — for example, a type property requested on a concrete type that does not support it (reached only through a monomorphized instantiation) or a conflicting C `#define` across two modules sharing a header — and, under `--native`, during linking (an undefined symbol, an input the linker does not support). If any errors are accumulated during code generation or linking, the partially-written output file and its error-code map are removed and the compiler likewise exits with code 1.
+If any errors are accumulated during passes 1 or 2, later stages are skipped and the compiler exits with code 1. A few diagnostics also surface during code generation — for example, a conflicting C `#define` across two modules sharing a header — and, under `--native`, during linking (an undefined symbol, an input the linker does not support). If any errors are accumulated during code generation or linking, the partially-written output file and its error-code map are removed and the compiler likewise exits with code 1.
 
 ---
 
@@ -5331,16 +5330,16 @@ Imports follow lexical scoping. Each import is visible only in the scope where i
 ```fc
 // lib.fc
 namespace mylib::
-import * from std::types               // visible only within lib.fc
+import * from util::types              // visible only within lib.fc
 
 module lib =
     let make = (a: 'a, b: 'b) -> tuple2 { e1 = a, e2 = b }
 ```
 
 ```fc
-// main.fc — must import std::types independently
+// main.fc — must import util::types independently
 import lib from mylib::
-import * from std::types
+import * from util::types
 ```
 
 **Module-level imports** are visible within the declaring module and all its child modules. A child module can see its parent's imports, but the parent's imports and child's imports are independent — each module's declarations are type-checked in their own import context:
@@ -5498,7 +5497,7 @@ Companionship is a rule of *name resolution*, not of declaration: a `module` and
 Types defined inside modules display with their fully qualified path in error messages:
 
 ```
-error: comparison type mismatch: std::types.tuple2<i32, u8> vs local.tuple2<i32, u8>
+error: comparison type mismatch: util::types.tuple2<i32, u8> vs local.tuple2<i32, u8>
 ```
 
 The format is `[namespace::]module.name`. Top-level types (outside any module) display without qualification.
@@ -6046,7 +6045,7 @@ let and_bad = () ->
         break &x                // compile error: same, through a loop's break value
 ```
 
-The last propagation point matters: adding `const` (`cstr` → `const cstr`, `i32[]` → `const i32[]`) or any other lossless widen inserted at an assignment, call argument, struct-literal field, option payload, or branch join carries the operand's provenance through to the widened value — so widening a stack value never launders away its stack taint, and the sinks above still fire on the result. If any branch of an if/match is stack-derived, the result is treated as stack-derived (conservative).
+The last propagation point matters: adding `const` (`cstr` → `const cstr`, `i32[]` → `const i32[]`) or any other lossless widen inserted at an assignment, call argument, or struct-literal field carries the operand's provenance through to the widened value — so widening a stack value never launders away its stack taint, and the sinks above still fire on the result. If any branch of an if/match is stack-derived, the result is treated as stack-derived (conservative).
 
 Reassigning a `let mut` binding merges the assigned value's provenance into the binding: once a binding has held a stack value on any path, it is treated as stack-derived for every later read, so the sinks above fire even when the binding originally came from a parameter or a heap pointer. The merge is conservative and monotone — it never clears a stack taint, so a binding reassigned back to a heap value is still rejected at a later sink, and a stack assignment in one `if` arm taints the binding for code after the join. Loop bodies are analyzed so a read that precedes the tainting assignment textually but follows it across an iteration is also caught:
 
@@ -7079,7 +7078,7 @@ FC code that receives `any*` handles never constructs or inspects them; it passe
 
 ```fc
 module sqlite from "sqlite3.h" =
-    extern sqlite3_open:  (const cstr, any*?) -> i32
+    extern sqlite3_open:  (const cstr, any**) -> i32
     extern sqlite3_exec:  (any*, const cstr, (any*, i32, any*, any*) -> i32, any*?, any*?) -> i32
     extern sqlite3_close: (any*) -> i32
 
@@ -7192,7 +7191,7 @@ The resulting `str` shares memory with the original C string — no allocation o
 
 All standard library modules live in the `std::` namespace and are written in regular FC wrapping C standard library functions. Import with `import <module> from std::`. Source files are in `stdlib/`.
 
-**Error contract.** Fallible *operations* return results (`T!`/`void!`); *predicates* (`exists`, `eof`, …) return `bool`; genuine *absence* (`env`, `index_of`, `data`'s `get`/`pop`) stays `T?`. On failure, the branchable platform conditions arrive as **named FC errors** declared in per-module error groups (`io.file.not_found`, `net.conn.refused`, `text.parse.invalid`) — portable across POSIX errno and Windows error codes, matchable in patterns, rendered by `error_name` and `--backtraces`. A platform code without a curated name passes through **raw**, so nothing is ever lost: a code at or above 65536 is a named FC condition, below it is the platform's own number (interpreted per call, printable as-is). The mapping compares against extern consts supplied by the platform's own headers, so no numbers are hardcoded anywhere.
+**Error contract.** Fallible *operations* return results (`T!`/`void!`); *predicates* (`exists`, `eof`, …) return `bool`; genuine *absence* (`env`, `index_of`, `data`'s `try_get`/`try_find`) stays `T?`. On failure, the branchable platform conditions arrive as **named FC errors** declared in per-module error groups (`io.file.not_found`, `net.conn.refused`, `text.parse.invalid`) — portable across POSIX errno and Windows error codes, matchable in patterns, rendered by `error_name` and `--backtraces`. A platform code without a curated name passes through **raw**, so nothing is ever lost: a code at or above 65536 is a named FC condition, below it is the platform's own number (interpreted per call, printable as-is). The mapping compares against extern consts supplied by the platform's own headers, so no numbers are hardcoded anywhere.
 
 **Allocation failure aborts.** Stdlib functions that heap-allocate internally (`read_all`, `list_dir`, `text.split`/`join`/`to_upper`/`to_lower`, `wideint`'s `to_str`/`to_hex`, `data`'s containers) unwrap their allocations with `alloc(...)!` and **abort** if the allocator fails — out-of-memory is not reported through the result channel. Allocation failure is one bit with no discriminable reason (`alloc` is `T?`, not `T!` — see §Heap Allocation), so a function's `err` always means its *operation* failed, never that memory ran out. This is the Rust default-allocator school; callers who need fallible allocation allocate their own buffers with `alloc` and match on it.
 
@@ -7299,7 +7298,7 @@ The `parse_*` functions return results (`i32!`, `i64!`, `f32!`, `f64!`) with ful
 
 ## std::net
 
-POSIX networking wrapping `sys/socket.h`, `netinet/in.h`, `arpa/inet.h`, and `netdb.h`. IPv4 only. Provides socket lifecycle (`open_tcp`, `open_udp`, `open_icmp`, `close`, `shutdown`), addresses (the `address` struct, an IPv4 `host` and `port` in host byte order, built by `make_addr` and `make_addr_str`), TCP operations (`bind_addr`, `listen`, `accept`, `connect_addr`), data transfer (`send_bytes`, `recv_bytes`, `send_to`, `recv_from`), byte order conversion (`host_to_net16`, `host_to_net32`, `net_to_host16`, `net_to_host32`), DNS resolution (`resolve`), socket options (`set_reuse_addr`), and local address inspection (`local_port`). Exported constants (`af_inet`, `sock_stream`, `sock_dgram`, `shut_rd`/`shut_wr`/`shut_rdwr`, `inaddr_any`/`inaddr_loopback`, and friends) mirror the underlying POSIX values. Requires POSIX sockets (Linux, macOS, Windows via MinGW; on Windows the same FC signatures sit over winsock and `WSAGetLastError`).
+POSIX networking wrapping `sys/socket.h`, `netinet/in.h`, `arpa/inet.h`, and `netdb.h`. IPv4 only. Provides socket lifecycle (`open_tcp`, `open_udp`, `open_icmp`, `close`, `shutdown`), addresses (the `address` struct, an IPv4 `host` and `port` in host byte order, built by `make_addr` and `make_addr_str`), TCP operations (`bind_addr`, `listen`, `accept`, `connect_addr`), data transfer (`send_bytes`, `recv_bytes`, `send_to`, `recv_from`), byte order conversion (`host_to_net16`, `host_to_net32`, `net_to_host16`, `net_to_host32`), DNS resolution (`resolve`, whose address is in network byte order: `make_addr(net_to_host32(ip), port)`), socket options (`set_reuse_addr`), and local address inspection (`local_port`). Exported constants (`af_inet`, `sock_stream`, `sock_dgram`, `shut_rd`/`shut_wr`/`shut_rdwr`, `inaddr_any`/`inaddr_loopback`, and friends) mirror the underlying POSIX values. Requires POSIX sockets (Linux, macOS, Windows via MinGW; on Windows the same FC signatures sit over winsock and `WSAGetLastError`).
 
 Every fallible call returns a result: socket creation and `accept` return `i32!`, transfer functions return `i64!` (byte count; `recv_bytes` yields `ok(0)` when the peer closes, and a send on a closed connection fails with `net.conn.reset` rather than raising a signal), `local_port` returns `u16!`, `resolve` returns `u32!`, and `bind_addr`/`listen`/`connect_addr`/`set_reuse_addr`/`shutdown`/`close` return `void!`. Named conditions live in `error conn` (`net.conn.refused`, `reset`, `timed_out`, `unreachable`, `in_use`, `would_block`) and `error dns` (`net.dns.host_not_found`); anything else is the raw platform code passed through.
 

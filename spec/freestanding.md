@@ -39,7 +39,7 @@ option unwrap, `--backtraces`, and any narrow `--len-repr`), `math.h` / `float.h
 |---|---|
 | Every program (argv → `str[]` setup; `main` must take `args: str[]`) | `strlen`, `__builtin_alloca` |
 | Narrowing helpers `fc_to_size` / `fc_to_int` / `fc_alloc_n` | C `assert` — the only real `assert.h` use |
-| All runtime guards (bounds, unwrap, div-zero, len caps, null-some, zero-err, bit-field fit) **and FC `assert`** | `fprintf(stderr)` + `abort()` via `FC_ABORT` |
+| All runtime guards (bounds, unwrap, div-zero, len caps, negative counts, oversized `alloca`, null-some, zero-err, bit-field fit) **and FC `assert`** | `fprintf(stderr)` + `abort()` via `FC_ABORT` |
 | `alloc` / `free` / `alloc_copy(s)!` | `calloc` / `malloc` / `free` |
 | Slice copies, aggregate equality, cstr casts | `memcpy` / `memset` / `memcmp` / `strlen` |
 | String interpolation | `snprintf` — the one hard stdio dependency |
@@ -73,7 +73,7 @@ Numbered for reference; dependency order is **1 → 2 → (4, 5, 6 in any order)
 ### 1. `fc_trap` — the guard-failure hook (keystone)
 
 All abort helpers (`fc_oob`, `fc_oob_u`, `fc_oob_sub`, `fc_neg_len`, `fc_len_cap`,
-`fc_null_some`, `fc_zero_err`, `fc_overflow`, `fc_bits_fit`, `fc_bits_fit_u`), the inline div-zero and
+`fc_alloca_big`, `fc_null_some`, `fc_zero_err`, `fc_overflow`, `fc_bits_fit`, `fc_bits_fit_u`), the inline div-zero and
 unwrap paths, and FC `assert` share one shape: print `file:line: kind`, then
 `FC_ABORT()`. Under the freestanding profile this becomes a call to an `fc_trap` the
 platform supplies (an extern, with a `__builtin_trap()` loop as the emitted default),
@@ -133,7 +133,7 @@ Freestanding profile: compile error, or the same stub. Hours.
 ### 7. Stdlib layering
 
 Mostly *declaring* the line that already exists: **core** = `data`, `random`,
-`wideint`, `text` minus its parse tail; **hosted** = `io`, `sys`, `net`, `math`. Two
+`wideint`, `text` minus its parse tail; **hosted** = `io`, `sys`, `net`, `thread`, `math`. Two
 real tasks: reimplement `text`'s integer parse in pure FC (`strtoll` is used mainly
 for its ERANGE reporting, which the whole-string-strict wrapper largely re-derives),
 and defer float parse alongside item 4. The *mechanism* needs no work: response files
@@ -158,8 +158,7 @@ Plus a DOSBox smoke script once wolf-fc compiles under djgpp. Deliberately last.
 ## What each target actually needs
 
 - **djgpp DOS (protected mode):** none of this — hosted libc, GCC, 32-bit. The
-  falsifiable experiment (`niche.md`: wolf-fc in DOSBox) is runnable **today** and
-  should stay first; its observed pain should re-rank this list.
+  falsifiable experiment (`niche.md`: wolf-fc in DOSBox) passed on 2026-08-23.
 - **gcc-ia16 real mode:** at most item 1 (its libc is partial) plus the shipped
   `--len-repr`.
 - **Genesis / GBA / bare-metal MCUs:** items 1+2 to link at all; want 4/5; feel 3 the

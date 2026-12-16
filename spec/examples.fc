@@ -988,8 +988,8 @@ let main = (args: str[]) ->
     assert(default(i32?).is_none)
 
     // Atomics — through a pointer to a plain integer, bool, enum or
-    // bit-layout struct. For sharing memory with threads created by C
-    // libraries (FC itself has no threads) and with interrupt handlers.
+    // bit-layout struct. For sharing memory with other threads (std::thread,
+    // or ones a C library creates) and with interrupt handlers.
     // See spec §Atomics & Memory Model.
     let mut shared = 0usize
     atomic_store_release(&shared, 42usize)              // release: publishes prior writes
@@ -1124,8 +1124,8 @@ let main = (args: str[]) ->
     //   free(&local_var)         → cannot free stack memory
     //   alloc(s { p = &local })  → cannot store stack ptr in heap
 
-    // Pointers to inner-scope bindings are valid for the entire
-    // function call (hoisted to function scope).
+    // Pointers to inner-scope bindings are valid for the entire function
+    // call, except that a loop body's bindings last for their iteration.
     let inner_ptr =
         let inner = 77
         &inner                 // const i32*

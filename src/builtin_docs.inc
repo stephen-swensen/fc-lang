@@ -53,8 +53,8 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "buffer that must persist or repeat to the heap with `alloc(...)`." },
 
     { "free", "free(p: T*) -> void",
-      "Releases heap memory obtained from `alloc` (lowers to C `free`; for a slice it frees "
-      "the backing `.ptr`).\n\n"
+      "Releases heap memory obtained from `alloc` or `alloc_copy` (lowers to C `free`; for a "
+      "slice it frees the backing `.ptr`, and for a heap closure its context).\n\n"
       "Only heap pointers may be freed: escape analysis rejects freeing stack (`alloca`, "
       "`&local`), static (string-literal), or `const` memory. After freeing, the pointer is "
       "dangling — don't read it again. Pairs naturally with `defer free(p)`." },
