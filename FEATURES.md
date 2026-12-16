@@ -96,7 +96,7 @@ Nine modules, written in FC ([`stdlib/`](stdlib/)):
 - **`std::thread`** — `spawn`/`join`/`detach`, `spawn_with_options` (stack size, thread name), a zero-initialized `mutex` (with `try_lock`) and `cond`, `cpu_count`, `yield`; POSIX threads on Linux and macOS, Win32 on Windows
 - **`std::math`** — the usual `<math.h>` surface plus `min`/`max`/`is_nan`/`is_finite`
 - **`std::text`** — strict whole-string parsing to `T!`, search, trim, case, split/join
-- **`std::data`** — `array_list`, `linked_list`, `hash_dict`, `hash_set` (generic, reference-semantics handles, each with a `copy` that has storage of its own) and a `slice` module of `map`/`filter`/`fold`-style operations
+- **`std::data`** — `array_list`, `linked_list`, `hash_dict`, `hash_set` (generic, reference-semantics handles, each with a `copy` that has storage of its own, and with lookups and removals in two forms: `try_pop` returns an option, `pop` aborts) and a `slice` module of `map`/`filter`/`fold`-style operations
 - **`std::net`** — TCP, UDP, and raw ICMP sockets; address construction and DNS resolution. A send on a closed connection returns an error, never `SIGPIPE`
 - **`std::random`** — LCG and PCG generators
 - **`std::wideint`** — const-generic `uwide<'n>` / `iwide<'n>` fixed-width big integers of any multiple of 32 bits from 64 up

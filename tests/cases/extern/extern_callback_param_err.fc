@@ -1,0 +1,5 @@
+// C calls a callback, so its parameters are C's types too.
+module c from "stdlib.h" =
+    extern qsort: (any*, usize, usize, (const str, any*) -> i32) -> void
+
+let main = (args: str[]) -> 0

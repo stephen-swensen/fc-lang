@@ -1,0 +1,4 @@
+module c from "stdlib.h" =
+    extern atexit: ((() -> i32!)?) -> i32
+
+let main = (args: str[]) -> 0

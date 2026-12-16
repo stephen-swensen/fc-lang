@@ -1,1 +1,1 @@
-cannot keep i32[] past the loop iteration that made it: its storage is reused on every iteration; use it within the iteration, or copy it to the heap with alloc(...)
+cannot keep i32[] past the loop iteration that made it: its storage is reused on every iteration; use it within the iteration, or build it on the heap with alloc(...)

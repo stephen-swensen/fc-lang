@@ -1,0 +1,1 @@
+extern struct field 'tm_sec' cannot have type 'str[2]': C has no str

@@ -18,8 +18,11 @@ namespace std::
 // The sequential collections (array_list, linked_list, slice) share one
 // functional API — fold_left, fold_right, reduce, scan, map, mapi, filter,
 // iter, iteri, any, all, find, count — alongside the in-place sort, reverse,
-// retain, apply, and applyi. A try_ prefix returns an option; the bare name
-// force-unwraps (try_find vs find).
+// retain, apply, and applyi.
+//
+// A function that hands back an element or a value comes in two forms. The
+// try_ name returns an option, none when there is nothing to hand back; the
+// bare name aborts then (try_find and find, try_pop and pop, try_get and get).
 //
 // Internal allocations are unwrapped with alloc(...)!, so a container aborts
 // on out-of-memory rather than reporting it — an operation never fails for
@@ -72,9 +75,14 @@ module data =
                 new_data[i] = e
             alloc(array_list { data = new_data, len = l.len })!
 
-        // Returns element at index. Bounds-checked by underlying slice.
+        // Returns element at index as option, or none if index is out of range.
+        let try_get = (l: array_list<'a>*, index: i64) ->
+            if index < 0 || index >= l.len then default('a?)
+            else some(l.data[index])
+
+        // Returns element at index. Aborts if index is out of range.
         let get = (l: array_list<'a>*, index: i64) ->
-            l.data[index]
+            array_list.to_slice(l)[index]
 
         // Returns the number of elements.
         let len = (l: array_list<'a>*) ->
@@ -128,9 +136,16 @@ module data =
             l.data[index] = value
             l.len = l.len + 1
 
-        // Removes and returns element at index, shifting left.
+        // Removes and returns element at index, shifting left, or none if index
+        // is out of range.
+        let try_remove_at = (l: array_list<'a>*, index: i64) ->
+            if index < 0 || index >= l.len then default('a?)
+            else some(array_list.remove_at(l, index))
+
+        // Removes and returns element at index, shifting left. Aborts if index
+        // is out of range.
         let remove_at = (l: array_list<'a>*, index: i64) ->
-            let value = l.data[index]
+            let value = array_list.get(l, index)
             let mut i = index
             loop
                 if i >= l.len - 1 then break
@@ -139,11 +154,16 @@ module data =
             l.len = l.len - 1
             value
 
+        // Removes and returns last element, or none if empty.
+        let try_pop = (l: array_list<'a>*) ->
+            if l.len == 0 then default('a?)
+            else
+                l.len = l.len - 1
+                some(l.data[l.len])
+
         // Removes and returns last element. Aborts if empty.
         let pop = (l: array_list<'a>*) ->
-            assert(l.len > 0)
-            l.len = l.len - 1
-            l.data[l.len]
+            array_list.try_pop(l)!
 
         // Removes all elements without freeing storage.
         let clear = (l: array_list<'a>*) ->
@@ -597,7 +617,7 @@ module data =
                     cur = ptr.next
 
         // Removes and returns head element, or none if empty.
-        let pop_first = (l: linked_list<'a>*) ->
+        let try_pop_first = (l: linked_list<'a>*) ->
             match l.head with
             | none -> default('a?)
             | some(ptr) ->
@@ -610,8 +630,12 @@ module data =
                 l.len = l.len - 1
                 some(val)
 
+        // Removes and returns head element. Aborts if empty.
+        let pop_first = (l: linked_list<'a>*) ->
+            linked_list.try_pop_first(l)!
+
         // Removes and returns tail element, or none if empty.
-        let pop_last = (l: linked_list<'a>*) ->
+        let try_pop_last = (l: linked_list<'a>*) ->
             match l.tail with
             | none -> default('a?)
             | some(ptr) ->
@@ -623,6 +647,10 @@ module data =
                 free(ptr)
                 l.len = l.len - 1
                 some(val)
+
+        // Removes and returns tail element. Aborts if empty.
+        let pop_last = (l: linked_list<'a>*) ->
+            linked_list.try_pop_last(l)!
 
         // Removes all elements, freeing nodes.
         let clear = (l: linked_list<'a>*) ->

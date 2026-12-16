@@ -1,0 +1,1 @@
+extern function 'abs' parameter 1 cannot have type 'i32!': C has no result types

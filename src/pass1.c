@@ -1302,15 +1302,19 @@ static bool reject_extern_type_var(Type **t, SrcLoc loc, const char *what, const
  * static function and only as a callback parameter: `(A) -> R`, or
  * `((A) -> R)?` for one that may be NULL, whose own parameters and result
  * hold no function type. Report a function type anywhere else in the
- * extern function or constant `d`. Nothing converts a C function pointer
- * into an FC function value, so a C result or field holding one is `any*`. */
+ * extern function or constant `d`, and poison its type, so that pass2 reports
+ * no more of it. Nothing converts a C function pointer into an FC function
+ * value, so a C result or field holding one is `any*`. */
 static void validate_extern_fn_types(Decl *d, const char *src_name) {
     Type *t = d->ext.type;
     if (!t) return;
+    int errs = diag_error_count();
     if (t->kind != TYPE_FUNC) {
-        if (type_has_func(t))
+        if (type_has_func(t)) {
             diag_error(d->loc, "extern constant '%s' cannot have a function type; "
                        "declare it as any*", src_name);
+            d->ext.type = type_error();
+        }
         return;
     }
     for (int i = 0; i < t->func.param_count; i++) {
@@ -1326,6 +1330,7 @@ static void validate_extern_fn_types(Decl *d, const char *src_name) {
         diag_error(d->loc, "extern function '%s' cannot return a function type: C "
                    "returns a plain function pointer, which is not an FC function "
                    "value; declare the result as any*", src_name);
+    if (diag_error_count() > errs) d->ext.type = type_error();
 }
 
 /* Report a field of the extern struct or union `d` that C cannot have: one

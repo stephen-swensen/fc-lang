@@ -1,0 +1,10 @@
+module c from "signal.h" =
+    extern union sigval =
+        sival_int: num
+
+// Declared after its use.
+union num =
+    | small(i32)
+    | big(i64)
+
+let main = (args: str[]) -> 0

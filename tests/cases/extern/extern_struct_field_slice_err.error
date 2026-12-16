@@ -1,0 +1,1 @@
+extern struct field 'tm_sec' cannot have type 'i32[]': C has no slices

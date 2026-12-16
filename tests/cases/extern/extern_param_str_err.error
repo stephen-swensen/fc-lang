@@ -1,0 +1,1 @@
+extern function 'strlen' parameter 1 cannot have type 'str': C has no str; declare the cstr or const cstr C has there

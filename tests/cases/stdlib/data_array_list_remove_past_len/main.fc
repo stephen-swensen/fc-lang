@@ -1,0 +1,8 @@
+// An index past the length removes nothing: the list would lose its last element.
+import array_list from std::data
+
+let main = (args: str[]) ->
+    let l = array_list.make<i32>()
+    array_list.add(l, 1)
+    array_list.add(l, 2)
+    array_list.remove_at(l, 5)

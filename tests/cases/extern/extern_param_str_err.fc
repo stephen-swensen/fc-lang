@@ -1,0 +1,6 @@
+// C has no such type, so the declaration is an error, whichever backend
+// would compile the call.
+module c from "string.h" =
+    extern strlen: (str) -> usize
+
+let main = (args: str[]) -> 0

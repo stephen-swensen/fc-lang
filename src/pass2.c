@@ -7034,7 +7034,7 @@ static Type *check_alloca(CheckCtx *ctx, Expr *e) {
         "alloca(expr) requires an interpolated string or a slice literal; "
         "any other operand would be "
         "aliased rather than copied; use alloca(T, n) or "
-        "alloca(T[] { len = n }) for an uninitialized buffer");
+        "alloca(T[] { len = n }) for a zeroed buffer");
     return poison(e);
 }
 
@@ -9034,20 +9034,35 @@ static bool target_in_enclosing_frame(Expr *t) {
     return false;
 }
 
+/* How a program keeps `value`, of type `vt` and about to outlive the stack
+ * storage it refers to: on the heap, where alloc builds a literal and
+ * alloc_copy copies what exists already. */
+static const char *heap_advice(Expr *value, Type *vt) {
+    while (value->kind == EXPR_CAST && value->cast.implicit) value = value->cast.operand;
+    if (vt->kind == TYPE_SLICE || vt->kind == TYPE_FUNC || is_cstr_type(vt)) {
+        if (alloc_builds(value)) return "build it on the heap with alloc(...)";
+        return is_cstr_type(vt) ? "make a heap copy with alloc(c\"%s{...}\")"
+                                : "copy it to the heap with alloc_copy(...)";
+    }
+    return is_pointer_value(vt)
+        ? "copy what it points at to the heap with alloc_copy(...)"
+        : "copy what it refers to to the heap with alloc_copy(...)";
+}
+
 /* A value whose storage lives for one loop iteration, stored where it would
  * outlive it. */
 static void report_iteration_escape(SrcLoc loc, Expr *value, Type *vt) {
     if (vt->kind == TYPE_FUNC)
         diag_error(loc, "cannot keep a capturing closure past the loop iteration "
             "that made it: its context is reused on every iteration; call it "
-            "within the iteration, or keep a heap copy with alloc(...)");
+            "within the iteration, or %s", heap_advice(value, vt));
     else
         diag_error(loc, "cannot keep %s past the loop iteration that made it: "
             "its storage is reused on every iteration; use it within the "
-            "iteration, or copy it to the heap with alloc(...)",
+            "iteration, or %s",
             value->kind == EXPR_UNARY_PREFIX && value->unary_prefix.op == TOK_AMP
                 ? "the address of a variable declared in the loop"
-                : type_name(vt));
+                : type_name(vt), heap_advice(value, vt));
 }
 
 /* An assignment: the target must be writable through its whole path, and
@@ -9159,11 +9174,11 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
         if (vt->kind == TYPE_FUNC)
             diag_error(e->loc, "cannot store a capturing closure made in this call in a "
                 "variable of the enclosing function: its context dies when the call "
-                "returns; keep a heap copy with alloc(...)");
+                "returns; %s", heap_advice(e->assign.value, vt));
         else
             diag_error(e->loc, "cannot store stack-allocated %s made in this call in a "
                 "variable of the enclosing function: it dies when the call returns; "
-                "copy it to the heap with alloc(...)", type_name(vt));
+                "%s", type_name(vt), heap_advice(e->assign.value, vt));
     }
     /* Storage the frame reuses on every iteration of a loop (a slice
      * literal's backing, an interpolated string's buffer, a closure's
@@ -9717,7 +9732,8 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         if (from_bytes == 0 || to_bytes == 0) {
             diag_error(e->loc,
                 "bit_cast requires fixed-width scalar types (a fixed-width "
-                "integer, float, or char); %s is not one, in bit_cast(%s, %s)",
+                "integer, float, char, or bit-layout struct); %s is not one, in "
+                "bit_cast(%s, %s)",
                 to_bytes == 0 ? type_name(to) : type_name(from),
                 type_name(to), type_name(from));
             return poison(e);
@@ -13089,9 +13105,95 @@ static void check_packed_arrays(CheckCtx *ctx, Type *t, const char *field,
             check_packed_arrays(ctx, t->struc.fields[i].type, field, packed, loc, depth + 1);
 }
 
+/* Why C has nothing of type `t`, and what an extern declares instead; NULL
+ * when C has it. The two backends disagree about such a type (the C compiler
+ * rejects the emitted call, the native backend passes something C does not
+ * expect), so no extern may name one. A pointer is C's whatever it points at.
+ * A function type is judged where it appears: as a callback by
+ * check_extern_callback, and anywhere else by pass1. */
+static const char *type_not_in_c(CheckCtx *ctx, Type *t) {
+    if (t && t->kind == TYPE_STUB && t->stub.name) {
+        Symbol *s = resolve_type_symbol(ctx, t->stub.name);
+        t = s ? s->type : NULL;
+    }
+    if (!t) return NULL;
+    switch (t->kind) {
+    case TYPE_SLICE:
+        return is_str_type(t)
+            ? "C has no str; declare the cstr or const cstr C has there"
+            : "C has no slices; declare the pointer C has there, with the length "
+              "passed as C passes it";
+    case TYPE_OPTION:
+        if (option_inner_is_null_sentinel(t->option.inner) ||
+            (t->option.inner && t->option.inner->kind == TYPE_FUNC)) return NULL;
+        return "the only option C has is a pointer that may be NULL; declare the "
+               "type C has there";
+    case TYPE_RESULT:
+        return "C has no result types; declare the type C has there";
+    case TYPE_UNION:
+        return "C has no tagged unions; declare the type C has there, such as an "
+               "extern union or struct";
+    case TYPE_STRUCT:
+        return t->struc.is_tuple ? "C has no tuples; declare an extern struct" : NULL;
+    case TYPE_FIXED_ARRAY:
+        return type_not_in_c(ctx, t->fixed_array.elem);
+    default:
+        return NULL;
+    }
+}
+
+/* Judge the parameters and result of the callback type `cb`, parameter
+ * `param` of the extern function `name`: C calls the callback, so they are C's
+ * types too. */
+static void check_extern_callback(CheckCtx *ctx, Type *cb, SrcLoc loc,
+                                  const char *name, int param) {
+    const char *why;
+    for (int i = 0; i < cb->func.param_count; i++)
+        if ((why = type_not_in_c(ctx, cb->func.param_types[i])))
+            diag_error(loc, "extern function '%s' parameter %d: the callback's parameter "
+                "%d cannot have type '%s': %s", name, param, i + 1,
+                type_name(cb->func.param_types[i]), why);
+    if ((why = type_not_in_c(ctx, cb->func.return_type)))
+        diag_error(loc, "extern function '%s' parameter %d: the callback cannot return "
+            "'%s': %s", name, param, type_name(cb->func.return_type), why);
+}
+
+/* Report each type in the signature of the extern function `name` that C does
+ * not have. A result return is the error protocol's to judge (pass1), and so
+ * is the type of an extern constant. */
+static void check_extern_signature(CheckCtx *ctx, Type *ft, SrcLoc loc, const char *name) {
+    const char *why;
+    for (int i = 0; i < ft->func.param_count; i++) {
+        Type *pt = ft->func.param_types[i];
+        Type *cb = pt->kind == TYPE_OPTION ? pt->option.inner : pt;
+        if (cb && cb->kind == TYPE_FUNC)
+            check_extern_callback(ctx, cb, loc, name, i + 1);
+        else if ((why = type_not_in_c(ctx, pt)))
+            diag_error(loc, "extern function '%s' parameter %d cannot have type '%s': %s",
+                name, i + 1, type_name(pt), why);
+    }
+    Type *rt = ft->func.return_type;
+    if (rt && rt->kind != TYPE_RESULT && (why = type_not_in_c(ctx, rt)))
+        diag_error(loc, "extern function '%s' cannot return '%s': %s", name,
+            type_name(rt), why);
+}
+
+/* Report each field of the extern struct or union `d` whose type C does not
+ * have. */
+static void check_extern_fields(CheckCtx *ctx, Decl *d) {
+    for (int i = 0; i < d->struc.field_count; i++) {
+        StructField *f = &d->struc.fields[i];
+        const char *why = type_not_in_c(ctx, f->type);
+        if (why)
+            diag_error(f->loc, "extern %s field '%s' cannot have type '%s': %s",
+                d->struc.is_c_union ? "union" : "struct", f->name, type_name(f->type), why);
+    }
+}
+
 /* Resolve the types an extern's signature names, in the scope of its module,
- * as a parameter's type is. One that names something unknown is poisoned, so
- * that its uses don't report it again. */
+ * as a parameter's type is, and check that C has them. One that names
+ * something unknown or a type C lacks is poisoned, so that its uses don't
+ * report it again. */
 static void resolve_extern_type(CheckCtx *ctx, Decl *d) {
     Symbol *sym = ctx->module_symtab ? symtab_lookup_kind(ctx->module_symtab,
         d->ext.alias ? d->ext.alias : d->ext.name, DECL_EXTERN) : NULL;
@@ -13101,6 +13203,8 @@ static void resolve_extern_type(CheckCtx *ctx, Decl *d) {
     int errs = diag_error_count();
     Type *t = resolve_type(ctx, d->ext.type);
     ctx->type_loc = saved;
+    if (diag_error_count() == errs && t && t->kind == TYPE_FUNC)
+        check_extern_signature(ctx, t, d->loc, d->ext.alias ? d->ext.alias : d->ext.name);
     d->ext.type = sym->type = diag_error_count() > errs ? type_error() : t;
 }
 
@@ -13114,6 +13218,7 @@ static void instantiate_type_decl_fields(CheckCtx *ctx, Decl *d) {
         return;
     }
     for_each_member_type(ctx, d, instantiate_field_type);
+    if (d->kind == DECL_STRUCT && d->struc.is_extern) check_extern_fields(ctx, d);
     if (d->kind == DECL_STRUCT && d->struc.is_packed)
         for (int i = 0; i < d->struc.field_count; i++)
             check_packed_arrays(ctx, d->struc.fields[i].type, d->struc.fields[i].name,

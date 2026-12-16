@@ -1,0 +1,1 @@
+extern function 'getenv' cannot return 'const str': C has no str

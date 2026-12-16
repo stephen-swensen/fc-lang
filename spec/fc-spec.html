@@ -6571,7 +6571,7 @@ module c_string from "string.h" =
 > **Note on the examples above**
 > Each `from` module corresponds to one C header — the compiler emits `#include <header>` for each. `free` is declared as `c_free` because `free` is a reserved identifier in FC — see §Reserved identifiers and `extern as`. `any*` is used where C uses `void*` — see §any* — opaque pointers. The `usize` parameters for `malloc`, `memcpy`, and `strlen` map directly to C's `size_t` — the generated C uses `size_t` at the call boundary, matching the real C prototypes exactly on every target. Using `i64` here also works (the C compiler narrows it via the real header prototypes) but `usize` is more precise and avoids unnecessary 64-bit arithmetic on smaller targets.
 
-An `extern`'s signature names types as a function's parameters do: a type of its own module or an enclosing one by its bare name, an imported one by the name it was imported under, and any other by its path. Two headers that share a struct therefore need one declaration of it. An unknown name is a compile error at the `extern`, and so is a type variable, since C has no generics.
+An `extern`'s signature names types as a function's parameters do: a type of its own module or an enclosing one by its bare name, an imported one by the name it was imported under, and any other by its path. Two headers that share a struct therefore need one declaration of it. An unknown name is a compile error at the `extern`, and so is a type variable, since C has no generics. So is a type C has nothing like, such as `str` (§Passing FC values to C).
 
 ```fc
 module ctime from "time.h" =
@@ -6957,11 +6957,20 @@ module pthreads from "pthread.h" =
 
 ### Passing FC values to C
 
-Higher-level FC types must be explicitly lowered at C call sites:
+An extern names only types C has: numbers, `bool`, `char`, enums, structs, extern unions, pointers (`cstr` and `any*` included) to anything, and an option of a pointer, whose `none` is `NULL`. A slice (`str` included), a tuple, an FC `union` and any other option are layouts of FC's own, so naming one as a parameter, a result, a callback's parameter or result, or the field of an extern struct or union is a compile error at the declaration:
+
+```fc
+module c from "string.h" =
+    extern strlen: (str) -> usize           // compile error — C has no str
+    extern strlen as c_len: (const cstr) -> usize   // ok
+```
+
+A result type is one too, except as an extern function's own result, where an error protocol builds it (§Extern error protocols). Higher-level FC values are therefore lowered explicitly at C call sites:
 
 - `str` — copy it with `alloca(c"%s{s}")` (or a bounded `c"%.Ns{s}"`, §str to cstr), or use `c"..."` for constant strings. The copy is a non-const `cstr` (fresh stack storage). If the extern expects `const char*`, declare the parameter as `const cstr`.
 - `const cstr` / `cstr` — pass directly. `const cstr` maps to `const char*` (read-only), `cstr` maps to `char*` (mutable). Use `c"..."` literals for constant strings (type is `const cstr`).
-- `T?` — unwrap with `x!` or `match` before passing
+- `T[]` — pass its `.ptr`, and its `.len` where the C function takes a length
+- `T*?` — pass directly; `none` is `NULL`. Unwrap any other `T?` with `x!` or `match` before passing
 - `T!` — has no C equivalent; `match` (or unwrap) and pass the payload or the code
 - Structs — memory-compatible with C structs if declared in the same field order
 
@@ -7310,13 +7319,15 @@ The four container types (`array_list`, `linked_list`, `hash_dict`, `hash_set`) 
 
 Contains:
 
-- **`array_list`** — Dynamic array with amortized O(1) append. Backed by a growable heap-allocated slice. Supports indexed access, insert, remove, sort, and functional operations (map, filter, fold, scan, reduce, etc.).
+- **`array_list`** — Dynamic array with amortized O(1) append. Backed by a growable heap-allocated slice. Supports indexed access, insert, remove, pop, sort, and functional operations (map, filter, fold, scan, reduce, etc.).
 - **`linked_list`** — Doubly-linked list with O(1) prepend/append. Pointer-based nodes, each separately heap-allocated. Supports pop from either end, insert at index, sort, and the same functional operations as array_list.
 - **`hash_dict`** — Hash map with open addressing and linear probing. Stores user-provided hash and equality functions. Supports put, get, remove, copy, and iteration over key-value pairs.
 - **`hash_set`** — Hash set using the same probing strategy as hash_dict. Supports add, has, remove, copy, and filtered iteration.
 - **`slice`** — Functional operations on built-in `'a[]` slices: map, filter, fold, scan, reduce, find, sort, reverse, and more (a heap copy of a slice is `alloc_copy(s)!`). Read-only functions take `const 'a[]`; mutating functions (sort, reverse, retain, apply) take `'a[]`.
 
-All sequential collections (array_list, linked_list, slice) share a consistent functional API: `fold_left`, `fold_right`, `reduce`, `scan`, `map`, `mapi`, `filter`, `iter`, `iteri`, `any`, `all`, `find`, `count`. In-place mutating variants: `sort`, `reverse`, `retain`, `apply`, `applyi`. The `try_` prefix convention returns an option; the bare name force-unwraps (e.g., `try_find` vs `find`).
+All sequential collections (array_list, linked_list, slice) share a consistent functional API: `fold_left`, `fold_right`, `reduce`, `scan`, `map`, `mapi`, `filter`, `iter`, `iteri`, `any`, `all`, `find`, `count`. In-place mutating variants: `sort`, `reverse`, `retain`, `apply`, `applyi`.
+
+**Two forms.** A function that hands back an element or a value comes in two forms. The `try_` name returns an option, `none` when there is nothing to hand back; the bare name aborts then. So `array_list` has `try_get` and `get`, `try_remove_at` and `remove_at`, and `try_pop` and `pop`; `linked_list` has `try_pop_first` and `pop_first`, and `try_pop_last` and `pop_last`; `hash_dict` has `try_get` and `get`, and `try_remove` and `remove`; and the sequential collections share `try_first` and `first`, `try_last` and `last`, `try_find` and `find`, and `try_reduce` and `reduce`.
 
 ## std::random
 

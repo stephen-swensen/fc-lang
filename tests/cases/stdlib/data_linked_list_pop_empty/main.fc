@@ -1,0 +1,6 @@
+// The bare name aborts where try_pop_first gives none.
+import linked_list from std::data
+
+let main = (args: str[]) ->
+    let l = linked_list.make<i32>()
+    linked_list.pop_first(l)

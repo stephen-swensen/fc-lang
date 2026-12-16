@@ -250,8 +250,10 @@ Besides typing, pass2 does:
   (argument count and kinds, `void`, sizes) and, when concrete, registered,
   since the struct holding it may be all that names it. The field keeps its
   stub (see [Walkers](#walkers)). An extern's type is resolved at the same
-  point, in its module's scope (`resolve_extern_type`). A type that fails is
-  poisoned, so the uses of the field or extern don't report it again.
+  point, in its module's scope (`resolve_extern_type`), and a type C does not
+  have is rejected there (`type_not_in_c`), as it is in an extern struct's
+  fields. A type that fails is poisoned, so the uses of the field or extern
+  don't report it again.
 - **Generics.** A generic body is checked once, with type variables abstract.
   Each instantiation is registered with the mono table, and the checks that
   depend on the concrete types (operator operands, sizes, const arguments) are

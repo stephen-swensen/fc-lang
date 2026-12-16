@@ -41,6 +41,24 @@ let main = (args: str[]) ->
     assert(popped == 30)
     assert(array_list.len(l) == 2)
 
+    // try_ forms: none for what is not in the list, though the index is
+    // within its capacity
+    let t = array_list.make<i32>()
+    assert(array_list.try_pop(t).is_none)
+    array_list.add(t, 7)
+    array_list.add(t, 8)
+    array_list.add(t, 9)
+    assert(array_list.try_get(t, 2) == some(9))
+    assert(array_list.try_get(t, 3).is_none)
+    assert(array_list.try_get(t, -1).is_none)
+    assert(array_list.try_remove_at(t, 3).is_none)
+    assert(array_list.try_remove_at(t, -1).is_none)
+    assert(array_list.len(t) == 3)
+    assert(array_list.try_remove_at(t, 0) == some(7))
+    assert(array_list.try_pop(t) == some(9))
+    assert(array_list.get(t, 0) == 8 && array_list.len(t) == 1)
+    array_list.destroy(t)
+
     // to_slice
     let s = array_list.to_slice(l)
     assert(s.len == 2i64)

@@ -1,0 +1,20 @@
+// A pointer is C's whatever it points at, an FC type included, and an option
+// of a pointer is one that may be NULL.
+module c from "string.h" =
+    extern memset as clear_str: (str*, i32, usize) -> any*
+    extern memset as clear_opt: (i32?*, i32, usize) -> any*
+
+module env from "stdlib.h" =
+    extern getenv: (const cstr) -> cstr?
+    extern free as c_free: (any*?) -> void
+
+let main = (args: str[]) ->
+    let mut s = args[0]
+    let _ = c.clear_str(&s, 0, (usize) size_of(str))
+    assert(s.len == 0)
+    let mut o = some(3)
+    let _ = c.clear_opt(&o, 0, (usize) size_of(i32?))
+    assert(o.is_none)
+    assert(env.getenv(c"FC_TEST_NOT_SET").is_none)
+    env.c_free(none(any*))
+    0

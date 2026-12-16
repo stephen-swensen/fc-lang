@@ -1,0 +1,8 @@
+// The message names the form that puts this value on the heap: a value that
+// exists already is copied there, which alloc does not do.
+let main = (args: str[]) ->
+    let rows = (i32[])[] { len = 3 }
+    for i in 0..3 do
+        let row = i32[] { (i32) i }
+        rows[i] = row
+    rows[0][0]

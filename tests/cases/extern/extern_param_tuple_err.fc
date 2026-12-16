@@ -1,0 +1,4 @@
+module c from "stdlib.h" =
+    extern abs: ({i32, i32}) -> i32
+
+let main = (args: str[]) -> 0

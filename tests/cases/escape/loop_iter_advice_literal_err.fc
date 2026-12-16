@@ -1,0 +1,6 @@
+// A literal is built on the heap, also where it widens (str to const str).
+let main = (args: str[]) ->
+    let names = (const str)[] { len = 3 }
+    for i in 0..3 do
+        names[i] = "%d{i}"
+    (i32) names[0].len

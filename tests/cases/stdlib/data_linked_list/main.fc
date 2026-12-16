@@ -26,9 +26,9 @@ let main = (args: str[]) ->
     assert(ins_check[4] == 4)
     free(ins_check)
     // remove the 99 so the rest of the test is unaffected
-    let mut _discard = linked_list.pop_first(l)
-    _discard = linked_list.pop_first(l)
-    _discard = linked_list.pop_first(l) // removes 99
+    assert(linked_list.pop_first(l) == 1)
+    assert(linked_list.pop_first(l) == 2)
+    assert(linked_list.pop_first(l) == 99)
     linked_list.prepend(l, 2)
     linked_list.prepend(l, 1)
     // back to: 1, 2, 3, 4
@@ -82,11 +82,13 @@ let main = (args: str[]) ->
     assert(scanned[4i64] == 10)
     free(scanned)
 
-    // pop_first / pop_last
-    let f = linked_list.pop_first(l)
-    assert(f == some(1))
-    let b = linked_list.pop_last(l)
-    assert(b == some(4))
+    // pop_first / pop_last, as options and unwrapped
+    assert(linked_list.try_pop_first(l) == some(1))
+    assert(linked_list.try_pop_last(l) == some(4))
+    linked_list.prepend(l, 8)
+    linked_list.append(l, 9)
+    assert(linked_list.pop_first(l) == 8)
+    assert(linked_list.pop_last(l) == 9)
     assert(linked_list.len(l) == 2)
     assert(linked_list.first(l) == 2)
     assert(linked_list.last(l) == 3)
@@ -107,7 +109,8 @@ let main = (args: str[]) ->
     // clear
     linked_list.clear(l)
     assert(linked_list.is_empty(l))
-    assert(linked_list.pop_first(l).is_none)
+    assert(linked_list.try_pop_first(l).is_none)
+    assert(linked_list.try_pop_last(l).is_none)
 
     // grow beyond initial capacity
     for i in 0..20 do

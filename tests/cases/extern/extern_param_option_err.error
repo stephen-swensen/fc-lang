@@ -1,0 +1,1 @@
+extern function 'abs' parameter 1 cannot have type 'i32?': the only option C has is a pointer that may be NULL
