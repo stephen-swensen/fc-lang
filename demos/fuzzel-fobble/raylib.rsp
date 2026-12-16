@@ -8,9 +8,9 @@
 # build takes one or the other. Everything below the backend line is shared
 # with sdl2.rsp, byte for byte.
 
-# The backend. Required: main.fc static_asserts on it, gfx_raylib.fc
-# static_asserts that it names *this* backend, and demos/shared/opl_audio.fc
-# reads it to pick raylib's audio device over SDL's.
+# The backend. Required: main.fc static_asserts on it, and gfx_raylib.fc
+# static_asserts that it names *this* backend, so a build cannot end up with
+# one backend's sources and the other's flag.
 --flag backend=raylib
 
 # The backend, and the bindings only it needs.

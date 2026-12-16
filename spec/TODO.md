@@ -167,7 +167,7 @@ alongside it (2026-11-29); neither miscompiles, but the first crashes.
 
 - **The front end overflows its stack.** At the default 8 MB stack, `pass2`'s
   `check_expr` (or, for nested calls, the parser) crashes with a segfault and no message:
-  a flat `+` chain at about 7,000 terms, nested calls or an `&&` chain at about 10,500,
+  a flat `+` chain, nested calls or an `&&` chain at about 10,500 terms,
   under both backends and in the language server and the interactive session, which it
   ends. The native backend's guard (`stack_exhausted` in `x86gen.c`) shows the shape of a
   fix: the stack used against `RLIMIT_STACK` less a margin, checked at the recursive entry

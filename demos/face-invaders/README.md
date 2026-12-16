@@ -1,6 +1,6 @@
 # face-invaders
 
-A Space Invaders clone written in FC using SDL2 — fullscreen-desktop with
+A Space Invaders clone written in FC using SDL2 — a maximized window with
 high-DPI awareness, accelerated vsync rendering, a parallax starfield,
 particle explosions, and pixel-art face-themed enemies.
 
@@ -67,8 +67,8 @@ WSL2 experience is to just use the default (don't hit F11).
 
 ## FC features demonstrated
 
-- **Fullscreen + high-DPI SDL2 setup**: `SDL_WINDOW_FULLSCREEN_DESKTOP`,
-  `SDL_WINDOW_ALLOW_HIGHDPI`, `SDL_RenderSetLogicalSize`, accelerated
+- **Fullscreen + high-DPI SDL2 setup**: `SDL_MaximizeWindow`, borderless
+  fullscreen on F11, `SDL_WINDOW_ALLOW_HIGHDPI`, `SDL_RenderSetLogicalSize`, accelerated
   renderer with vsync, blend-mode alpha.
 - **A world struct threaded explicitly**: `main` allocates one `world`
   (`alloc(world)!`) and its heap buffers (`alloc(enemy[] { len = 55 })!`,

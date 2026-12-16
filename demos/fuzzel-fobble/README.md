@@ -230,7 +230,7 @@ can arrive there later.
 
 The bubbles can also carry a small mark (diamond, ring, cross, star, square,
 tree) so the six colours stay distinguishable without relying on hue. That is
-**off** by default; **S** turns it on. The specials are not part of that
+**off** by default; **K** turns it on. The specials are not part of that
 setting: a star is a gold star inscribed across its whole face and a stone is
 a faceted hexagon rather than a sphere, so both are told apart by shape at
 any distance, and neither is the player's to switch off.
@@ -382,7 +382,7 @@ let disc = (cx: i32, cy: i32, rad: i32, cr: u8, cg: u8, cb: u8, ca: u8) ->
 
 Three of the four primitives collapse this way — `disc` 12 lines to 1,
 `thick_line` 11 to 3, `hex` (plus its half-width helper) 18 to 4. That is
-most of the 53-line difference between the two backends.
+most of the 54-line difference between the two backends.
 
 The quality gap is widest on the *small* discs, which is not where you would
 expect to look for it. A bubble's specular highlight is `rad = 5` at
@@ -506,7 +506,7 @@ cleanly. It does, including nested structs returned by value.
 Both builds run the OPL2 engine from the host's audio callback, on the host's
 audio thread, and both post commands to it over the same lock-free ring.
 `demos/shared/opl_audio.fc` is shared *and library-free*: the device is a
-separate thirty-line file — `opl_audio_sdl.fc` or `opl_audio_raylib.fc`, each
+separate short file — `opl_audio_sdl.fc` or `opl_audio_raylib.fc`, each
 defining `module opl_dev` — and the response file lists one, exactly as it
 lists one `gfx` backend. The engine itself names no library and reads no
 flag.
@@ -577,8 +577,9 @@ chip an AdLib or Sound Blaster card put in a 1990 PC. Nothing is pre-rendered
 and no audio file is shipped; the only asset is a MIDI file, which is notes
 rather than sound.
 
-Five files. `demos/shared/opl2.fc` is the chip (shared with the `wolf-fc`
-project, which uses it to play Wolfenstein 3D's own IMF music).
+`demos/shared/opl2.fc` is the chip (shared with the `wolf-fc` project, which
+uses it to play Wolfenstein 3D's own IMF music), with its lookup tables in
+`opl2_tables.fc`.
 `demos/shared/opl_midi.fc` parses Standard MIDI Files and plays them,
 `demos/shared/opl_bank_gm.fc` is the hand-authored General MIDI instrument
 bank it plays them through, `demos/shared/opl_audio.fc` is the reusable engine

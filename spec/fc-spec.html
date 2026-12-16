@@ -890,7 +890,7 @@ Width, precision, and flag modifiers are allowed: `%04d{x}`, `%8.2f{pi}`, `%20s{
 
 A field width and a precision are each limited to **32767**. Both are passed to the platform's formatter as a C `int`, whose range is only guaranteed to 16 bits, so a larger number could not be represented on every target FC compiles to; the limit also bounds the buffer a single segment can demand.
 
-A bare `%f` is allowed and defaults like C `printf` (six fractional digits); width and precision are optional (`%f{x}`, `%.2f{x}`, `%8.2f{x}`). Any width given is a *minimum* field width, exactly as in C `printf` — it never caps the output. A `%f` value wider than its field is **not** truncated: the compiler sizes the buffer from the type's largest possible magnitude (and any explicit precision), so `%8.2f{1e9}` correctly renders all 13 characters of `1000000000.00`. (Earlier drafts required an explicit width on `%f`; that requirement was removed once the buffer was sized from the type rather than the width, leaving it with no purpose.)
+A bare `%f` is allowed and defaults like C `printf` (six fractional digits); width and precision are optional (`%f{x}`, `%.2f{x}`, `%8.2f{x}`). Any width given is a *minimum* field width, exactly as in C `printf` — it never caps the output. A `%f` value wider than its field is **not** truncated: the compiler sizes the buffer from the type's largest possible magnitude (and any explicit precision), so `%8.2f{1e9}` correctly renders all 13 characters of `1000000000.00`.
 
 #### Allocation
 
@@ -1056,13 +1056,13 @@ let total = unguarded           // block form
     acc + data[i]               // bounds trusted
 ```
 
-The guard axis is one of two orthogonal lexical context axes; the overflow axis (`checked`/`unchecked`) is described in [Checked arithmetic](#checked-arithmetic) below.
+The guard axis is one of two orthogonal lexical context axes; the overflow axis (`checked`/`unchecked`) is described in §Checked arithmetic below.
 
 The governing idea: **the operation's spelling states intent; the guard context states whether the precondition is verified or trusted.** `s[i]` always means "index"; `(i32) f` always means "narrow." Whether each is checked at runtime or taken on faith is decided by the enclosing `guarded`/`unguarded` context.
 
 **`unguarded` governs exactly four guards** — float→int saturation, integer divide-by-zero (`/` and `%`), slice bounds (index and subslice), and the fit check of a bit-field store (§Bit-layout structs). For an in-range, finite, non-zero operand the result is identical to the guarded form; otherwise the first three are **undefined behavior** (exactly C's semantics), and an unguarded bit-field store keeps the value's low bits, which never reach another field. It governs nothing else. In particular, **option and result unwrap `x!` is always checked** — its tag test is a software invariant, not a range guard, and skipping it would resurrect the null-dereference class that options exist to remove. `unguarded x!` is therefore a redundant-marker error (below), not an unchecked unwrap.
 
-**Guard is not overflow.** `unguarded` removes *precondition* checks only; it never changes an operation's *result*. A `+` inside an `unguarded` region still wraps, and `unguarded (a / b)` still upholds the defined `min / -1` wrap — integer overflow is governed by the separate overflow axis (`checked`/`unchecked`, [below](#checked-arithmetic)), never by guards. So `unguarded` on a divide drops exactly the divide-by-zero check and nothing else, keeping division consistent with every other operator (the always-correct `min / -1` and `min % -1` results cost one predictable branch, negligible beside the divide itself). (A bare `unguarded (a + b)` is itself a redundant-marker error — `+` is not a guarded operation, so the marker has nothing to toggle.)
+**Guard is not overflow.** `unguarded` removes *precondition* checks only; it never changes an operation's *result*. A `+` inside an `unguarded` region still wraps, and `unguarded (a / b)` still upholds the defined `min / -1` wrap — integer overflow is governed by the separate overflow axis (`checked`/`unchecked`, §Checked arithmetic below), never by guards. So `unguarded` on a divide drops exactly the divide-by-zero check and nothing else, keeping division consistent with every other operator (the always-correct `min / -1` and `min % -1` results cost one predictable branch, negligible beside the divide itself). (A bare `unguarded (a + b)` is itself a redundant-marker error — `+` is not a guarded operation, so the marker has nothing to toggle.)
 
 **Strictly lexical.** A marker affects only the operations written inside it. `unguarded f(x)` suppresses guards while evaluating the arguments and the call, never inside `f`'s body or a nested lambda — a marker never crosses a function boundary.
 
@@ -1093,7 +1093,7 @@ let acc = checked               // block form
 
 **A string precision is not governed.** `%.Ns` clips a longer string by design (§String Interpolation): the cap is written in the spec, and printf-family formatting treats it as a cap in every language that has it (C, Go, Rust, Python), with no mode that turns it into a failure. `checked` governs arithmetic, so a block wrapped in it to catch overflow leaves the formatting inside it alone, and a `checked` over nothing but an interpolation is redundant. Where a clip would be a bug, the code checks the length first or puts the string in a home sized to it.
 
-**Narrowing casts vs. `float→int`.** A lossy *integer* narrowing cast is on the overflow axis (it is defined truncation that may lose a value). A `float→int` conversion is **not** — it is C-undefined out of range and lives on the guard axis as saturation (above). The dividing line between the axes: the overflow axis governs operations that are *already defined* but may silently yield an out-of-range value; the guard axis governs operations that are *undefined in C* unless made safe. Two checks of length are on neither axis: a string precision clips under either marker, as above, and the fixed-array field assignment check (§Fixed arrays) always aborts, under `unchecked` and `unguarded` alike, since there is no defined clipped result for binary data.
+**Narrowing casts vs. `float→int`.** A lossy *integer* narrowing cast is on the overflow axis (it is defined truncation that may lose a value). A `float→int` conversion is **not** — it is C-undefined out of range and lives on the guard axis as saturation (above). The dividing line between the axes: the overflow axis governs operations that are *already defined* but may silently yield an out-of-range value; the guard axis governs operations that are *undefined in C* unless made safe. Two checks of length are on neither axis: a string precision clips under either marker, as above, and the fixed-array field assignment check (§Fixed-Size Inline Arrays) always aborts, under `unchecked` and `unguarded` alike, since there is no defined clipped result for binary data.
 
 **Orthogonal to guards, freely combined.** `checked`/`unchecked` and `guarded`/`unguarded` are independent axes — a marker on one never constrains the other. `checked unguarded (xs[i] + xs[j])` traps arithmetic overflow while trusting the indices. The lexical-scope, strict-nesting, function-boundary-reset, and redundancy rules are identical to `unguarded`. The four combinations:
 
@@ -1685,7 +1685,7 @@ Unsigned integer overflow wraps modulo 2ⁿ — this is C's existing guarantee a
 
 Signed integer overflow is also defined as two's complement wrapping for all signed integer types (`i8`, `i16`, `i32`, `i64`, `isize`). This diverges from C, where signed overflow is undefined behavior and the compiler is permitted to optimize on the assumption it never occurs — a source of subtle, dangerous bugs. FC eliminates this class of bug entirely: overflow is never undefined, it is *always* one of two defined outcomes.
 
-Wrapping is the **default** outcome. Where a silent wrap would be a bug rather than the intent, a `checked` block makes overflowing `+ - *`, signed `/`, signed negation, and lossy narrowing casts **abort** instead — see [Checked arithmetic](#checked-arithmetic). The rest of this section describes the default (wrapping) behavior.
+Wrapping is the **default** outcome. Where a silent wrap would be a bug rather than the intent, a `checked` block makes overflowing `+ - *`, signed `/`, signed negation, and lossy narrowing casts **abort** instead — see §Checked arithmetic. The rest of this section describes the default (wrapping) behavior.
 
 In generated C, signed arithmetic is emitted as a cast through the unsigned equivalent for each type:
 
@@ -2978,7 +2978,7 @@ Semantics of the promoted closure:
 - **The extern boundary is unchanged.** A heap closure still cannot cross to a C function pointer parameter — that limit is the C ABI's missing context channel, not lifetime.
 - **Cost:** one `malloc` of exactly the context struct's size at creation, one `free` at death, zero change to call sites. The generated C is the `void* user_data` pattern a C programmer writes by hand — a malloc'd context struct passed alongside the function pointer.
 >
-> **`extern` function pointer parameters** — when a function type appears as a parameter in an `extern` declaration, the compiler maps it to a plain C function pointer at the C boundary. The programmer passes a function known at compile time directly — a top-level or module function, a non-capturing lambda literal, or a `let` bound to one — and the compiler passes its C calling-convention wrapper. Passing a capturing lambda, or any function value known only at run time, to an `extern` function pointer parameter is a compile error.
+> **`extern` function pointer parameters** — when a function type appears as a parameter in an `extern` declaration, the compiler maps it to a plain C function pointer at the C boundary. The programmer passes a function known at compile time directly — a top-level or module function, an `extern` function, a non-capturing lambda literal, or a `let` bound to one — and the compiler passes its C calling-convention wrapper. Passing a capturing lambda, or any function value known only at run time, to an `extern` function pointer parameter is a compile error.
 >
 > The compiler may elide the fat-pointer wrapping when it can prove a function value is never used in a first-class manner — never stored, never passed as a `() -> T` parameter. This is an implementation quality optimization, not a language guarantee. Correct code is always generated without it.
 >
@@ -5809,7 +5809,7 @@ A program that uses none of these features gets a 7-header preamble (the seven c
 
 FC's memory model is manual — no garbage collector, no borrow checker. Memory lives on the stack, on the heap, or in **static storage**, and the programmer is responsible for managing heap allocations explicitly. Static storage is not allocated or freed: it is laid out by the compiler and lives for the whole program. Globals (every `let`, `let mut` and `let const` outside a function), the slice-literal backing arrays their initializers build, and string literals live there. What cannot be written is placed in *read-only* static storage — `.rodata` on a hosted target, ROM on a target that has one: a constant's own bytes, everything a `let const` builds, and string literals (§Constants). A slice-literal backing that a plain `let` builds, and a `let mut` outside a function, are static storage too, but writable.
 
-Seven built-in compile-time operators handle memory and runtime checking operations that require compiler participation to resolve:
+Eight built-in compile-time operators handle memory and runtime checking operations that require compiler participation to resolve:
 
 | Operator | Description |
 |----------|-------------|
@@ -5819,6 +5819,7 @@ Seven built-in compile-time operators handle memory and runtime checking operati
 | `alloc(T, N)` | Heap-allocate a raw buffer of `N` elements of type `T`, returning `T*?`. No length tracking — caller must manage size manually. |
 | `alloc(literal)` | Build a literal in new heap storage: a struct or tuple literal or a union constructor returns `T*?`; a string or `cstr` literal or an interpolation keeps its type (`str?`, `cstr?`); a capturing lambda returns `F?`, a heap closure that may outlive its creator (§Closures & Capture). Any other value is a compile error (§Heap Allocation). |
 | `alloc_copy(v)` | Copy a value that already exists to the heap, giving what `alloc` gives for a literal of its type: a slice or string keeps its type with its elements copied (`T[]?`, `str?`); a closure bound by a `let` to a capturing lambda keeps its type with its context copied (`F?`); any other value is copied into a new heap object (`T*?`). The copy is one level deep. A pointer and a value of a type variable's type are compile errors (§Heap Allocation). |
+| `alloca(T, n)` and its other forms | Allocate on the stack a buffer, slice or string whose size is known only at run time (§Stack Allocation). |
 | `free(ptr)` | Free a heap-allocated pointer, slice, or heap closure. When passed a slice, compiler emits `free(slice.ptr)`; when passed a function value, `free(f.ctx)`. |
 | `default(T)` | Produce the default (zero-initialized) value of type `T` on the stack. |
 | `size_of(T)` | Return the size in bytes of type `T` as an `i64`. |
@@ -6703,7 +6704,7 @@ match ts with                                        // pattern matching
 - All fields must be declared with FC types that are assignment-compatible with the actual C field types.
 - The compiler always emits `struct C_name` in the generated C. This works for both `struct timespec` (no typedef) and `typedef struct SDL_Rect { ... } SDL_Rect;` (where the struct tag matches the typedef name).
 - Fields may reference other extern struct or extern union types, those of other modules included.
-- Anonymous inner structs are not supported — use `any*` for those types. Bit fields are supported; see §Packed extern structs below.
+- Anonymous inner structs are not supported — use `any*` for those types. Bit fields are supported; see §Bit fields above.
 
 #### Packed extern structs
 

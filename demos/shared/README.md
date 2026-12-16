@@ -85,7 +85,7 @@ with a single hi-hat.
 
 The engine is backend-agnostic, and literally so: `opl_audio.fc` names no
 platform library, contains no `#if`, and reads no flag. Everything about
-*where the samples go* is one of the two thirty-line device files beside it,
+*where the samples go* is one of the two short device files beside it,
 each defining `module opl_dev`, of which a build lists one — the same
 either/or, and the same mechanism, that `demos/fuzzel-fobble` uses to pick a
 `gfx` backend. A program that wants the engine with no device at all (a tool
@@ -173,7 +173,7 @@ linking, at compile time. This replaces an earlier `#if` inside the engine —
 which meant a shared, library-agnostic module had to know the set of backends
 that existed, and had to guess what an unrecognised one meant.
 
-Both device files are thirty lines and both do the same thing: open the host's
+Both device files are short and both do the same thing: open the host's
 device and call `opl_audio.render` from its callback.
 
 The only visible difference between them is `start`. raylib's audio callback is
@@ -505,6 +505,8 @@ struct bank =
     patches: patch[]        // the distinct voices, however many
     melodic: i32[]          // 128 entries: GM program -> index into patches
     drums: i32[]            // 128 entries: note number -> index, -1 = silent
+    rhythm: patch[]         // the five rhythm-mode voices, or empty
+    rhythm_map: i32[]       // 128 entries: note number -> rhythm voice, -1 = use drums
 ```
 
 The indirection is what keeps 128 programs from meaning 128 hand-authored
@@ -513,14 +515,16 @@ plus sixteen percussion — with every program pointed at the nearest, so nothin
 is silent and nothing is wildly wrong, though a bassoon and an oboe share a
 patch and a splash cymbal is a crash.
 
-A `patch` is the same eleven register bytes as an effect `instrument`, plus two
-fields the register set has no room for: `transpose`, and `fixed_note` for
+A `patch` is the same eleven register bytes as an effect `instrument`, plus
+fields the register set has no room for: `transpose`; `fixed_note` for
 percussion, where a drum's pitch belongs to the drum rather than to the note
-number that selected it. `fixed_note = 0` means pitched, so a zeroed `patch` is
-a valid melodic one and a bank written as source can omit both fields.
+number that selected it; and `second` and `detune`, which pair two patches into
+a dual-voice instrument. Zero in `fixed_note` means pitched and zero in
+`second` means single-voice, so a zeroed `patch` is a valid plain one and a bank
+written as source can omit all four fields.
 
-`opl_midi.load_bank` reads the three legacy formats — `.op2`/GENMIDI, `.ibk`
-and `.sbi` — sniffing the magic to tell which. Worth knowing: nearly every bank
+`opl_midi.load_bank` reads four existing formats — `.op2`/GENMIDI, `.wopl`,
+`.ibk` and `.sbi` — sniffing the magic to tell which. Worth knowing: nearly every bank
 file in circulation was extracted from a commercial game and its
 redistribution terms are unclear. Loading one a user supplies is a different
 thing from shipping one, which is why `opl_bank_gm.fc` is written out by hand
@@ -528,7 +532,7 @@ and checked in.
 
 `banks/` is where a borrowed one goes while you listen to it. The directory is
 gitignored for the reason above, so it is empty in a fresh clone and every tool
-that reads a bank — both demos' `--bank`, `midi_render`, `bank_probe` — takes a
+that reads a bank — fuzzel-fobble's `--bank`, `midi_render`, `bank_probe` — takes a
 path, so nothing depends on it existing. Put a `README` beside whatever you drop
 in naming the licence you got it under.
 
@@ -652,14 +656,15 @@ cc -std=c11 -o /tmp/mr /tmp/mr.c -lm
 
 /tmp/mr demos/fuzzel-fobble/music/minuet.mid /tmp/out.wav
   demos/fuzzel-fobble/music/minuet.mid: division 480, 1813 events, 92160 ticks
-  bank fc-gm: 60 voices
+  bank fc-gm: 60 instruments, rhythm mode on (6 melodic voices)
+  tuning equal, A=440.00 Hz
   rendered 4233600 frames (96.00 s) at 44100 Hz to /tmp/out.wav
-  peak 20890 of 32767, 0 clipped samples, 0 voice steals
+  peak 26178 of 32767, 0 clipped samples, 0 voice steals
 ```
 
 A third argument sets the length in seconds — ask for more than the song has
 and looping turns on, which is how you audition the wrap. A fourth loads a
-`.op2`/`.ibk`/`.sbi` bank in place of the built-in one, which is how two banks
+`.op2`/`.wopl`/`.ibk`/`.sbi` bank in place of the built-in one, which is how two banks
 get compared on the same piece; `-` there means the built-in bank.
 
 A fifth names a temperament, optionally with a pitch standard after an `@`.
@@ -681,10 +686,12 @@ can be compared against the built-in one before you trust it with your music.
 
 ```
 /tmp/bp
-  bank fc-gm: 60 voices
+  bank fc-gm: 60 instruments
   ...
-  melodic: 44 patches, median -21.7 dBFS, middle 80% spans 4.6 dB
-  drums  : 16 patches, median -26.9 dBFS, middle 80% spans 8.8 dB
+  melodic: 44 patches, median -21.7 dBFS, middle 80% spans 8.6 dB (-29.8 to -21.2), full range 14.3 dB
+  drums  : 16 patches, median -26.9 dBFS, middle 80% spans 4.0 dB (-28.6 to -24.6), full range 4.2 dB
+  rhythm : 6 patches, median -24.7 dBFS, middle 80% spans 0.3 dB (-24.9 to -24.6), full range 0.3 dB
+  ...
 ```
 
 Writing it found two things worth knowing about any OPL bank. **SL is a level,
@@ -693,7 +700,8 @@ the release rate is consulted at all, and as fast as DR allows — SL 11 threw
 away 33 dB in ten milliseconds and left a hi-hat that measured 24 dB under the
 rest of its kit. Length belongs in RR. And **patches have to be level-matched,
 because velocity cannot do it for them**: this bank's melodic voices once
-spanned 23 dB at the same velocity, and now sit inside about 4 dB.
+spanned 23 dB at the same velocity, and the middle 80% of them now sit within
+about 9 dB.
 
 A third came from the acoustic piano — program 0, and so the voice every file
 that names no instrument arrives on. It was reasoned out from first principles
@@ -782,8 +790,8 @@ backend by calling this very function.
 # opl2.fc — the chip
 
 A from-scratch YM3812 emulator: 9 two-operator channels, four waveforms, the
-real 9-bit envelope generator with its sub-rate fire patterns, KSR/KSL, and
-both LFOs. Rhythm mode is not implemented. It is shared with the `wolf-fc`
+real 9-bit envelope generator with its sub-rate fire patterns, KSR/KSL, both
+LFOs, and rhythm mode. It is shared with the `wolf-fc`
 project, which uses it to play Wolfenstein 3D's IMF music.
 
 You should not need it directly — `opl_audio` covers the game-facing use. Reach
@@ -812,7 +820,7 @@ accelerated rendering, high-DPI, alpha blending, textures, events, timing, and
 audio. Add what you need — that is the file's job.
 
 ```fc
-extern SDL_RenderDrawLine as draw_line: (any*, i32, i32, i32, i32) -> void
+extern SDL_RenderDrawLine as draw_line: (any*, i32, i32, i32, i32) -> i32
 extern SDL_WINDOW_RESIZABLE as window_resizable: u32
 extern struct SDL_Rect as rect =
     x: i32

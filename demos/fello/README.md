@@ -74,7 +74,7 @@ Two findings that only showed up once the idiomatic control was measured:
 
 - Peak RSS runs 64 KB *lower* than the `printf` version, reproducibly.
   `printf` pulls glibc's format interpreter into residency and `fwrite`
-  doesn't, and FC can't reach `printf` even in principle. The pages are
+  doesn't, and `io.write` can't reach `printf` even in principle. The pages are
   `shared_clean` libc, so it costs the machine nothing either way — but the
   measurement points that direction and the report says so.
 - This distro defaults to `_FORTIFY_SOURCE=3`, which rewrites `printf` to
