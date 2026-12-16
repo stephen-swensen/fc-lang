@@ -149,11 +149,11 @@ ring nobody drains and are dropped once it fills. There is no silent-mode
 branch to write.
 
 **Put the data inside a `module`.** A game's sound file should be one
-`module snd = …`, not top-level `let`s, because a *file-level* initializer may
-not reference other bindings — so a `sounds` table naming its instrument
-constants (`instr = i_shoot`) compiles at module level and is rejected at file
-level. Module scope also freezes the tables, which is what gives them the
+`module snd = …`, not top-level `let`s, so that names like `sounds` and
+`script` stay out of the global scope every file sees. Declare the tables
+`let const`: that puts them in read-only memory and gives them the
 `const i32[]` / `const instrument[]` types the `bank` and `song` fields expect.
+A table may name the module's other constants (`instr = i_shoot`).
 
 ### Supplying a device
 

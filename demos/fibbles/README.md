@@ -35,11 +35,11 @@ Rules:
 
 ## FC features demonstrated
 
-- **SDL2 C interop**: Binds to SDL2 via `extern` functions, structs, and constants in a separate `sdl.fc` module — window creation, rendering, event polling, and audio queuing.
+- **SDL2 C interop**: Binds to SDL2 via `extern` functions, structs, and constants in the shared `../shared/sdl2.fc` — window creation, rendering, event polling, and audio queuing.
 - **Extern structs**: `rect`, `sdl_event`, and `audio_spec` are declared as extern structs and used directly for SDL API calls.
 - **Union types for game state**: `game_state` union with `splash`, `playing`, `paused`, and `over` variants, matched for rendering and update logic.
-- **Procedural audio**: Square wave sound effects generated at startup using raw `int16*` buffers and queued via SDL audio.
-- **Bitmap font rendering**: 3x5 pixel glyphs packed into `int32` bitmasks, unpacked with bitwise operations for text rendering.
+- **Procedural audio**: Square wave sound effects generated at startup using raw `i16*` buffers and queued via SDL audio.
+- **Bitmap font rendering**: 3x5 pixel glyphs packed into `i32` bitmasks, unpacked with bitwise operations for text rendering.
 - **File I/O with `std::io`**: High score persistence via `io.open`/`io.read`/`io.write`/`io.close`.
 - **String interpolation**: Window title updates and terminal output use `%d{expr}` and `%s{expr}` format specifiers.
 - **Stdlib modules**: Uses `std::io` (file I/O), `std::text` (score parsing), and `std::sys` (home directory lookup).

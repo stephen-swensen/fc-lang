@@ -280,7 +280,7 @@ generic behavior in `generics/`.
    - `validate_generic_expr` (pass2): the per-instance check of a generic
      body. A kind whose rule depends on its operand's type needs a case here,
      or an instance at a type the rule rejects reaches codegen unchecked.
-   - `const_fold_expr`, `is_init_expr` and `const_clone_expr` (pass2):
+   - `const_fold_expr`, `is_const_expr` and `const_clone_expr` (pass2):
      whether the kind is a compile-time constant and may initialize a module
      constant. The three must agree.
    - `ra_node` (the native backend's register walk): a kind that binds a

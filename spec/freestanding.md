@@ -39,8 +39,8 @@ option unwrap, `--backtraces`, and any narrow `--len-repr`), `math.h` / `float.h
 |---|---|
 | Every program (argv → `str[]` setup; `main` must take `args: str[]`) | `strlen`, `__builtin_alloca` |
 | Narrowing helpers `fc_to_size` / `fc_to_int` / `fc_alloc_n` | C `assert` — the only real `assert.h` use |
-| All runtime guards (bounds, unwrap, div-zero, len caps, null-some, zero-err, trunc) **and FC `assert`** | `fprintf(stderr)` + `abort()` via `FC_ABORT` |
-| `alloc` / `free` / `alloc(s)!` | `calloc` / `malloc` / `free` |
+| All runtime guards (bounds, unwrap, div-zero, len caps, null-some, zero-err, bit-field fit) **and FC `assert`** | `fprintf(stderr)` + `abort()` via `FC_ABORT` |
+| `alloc` / `free` / `alloc_copy(s)!` | `calloc` / `malloc` / `free` |
 | Slice copies, aggregate equality, cstr casts | `memcpy` / `memset` / `memcmp` / `strlen` |
 | String interpolation | `snprintf` — the one hard stdio dependency |
 | Atomics | `__atomic_*` builtins + lock-free `_Static_assert` (no libc) |
@@ -60,7 +60,7 @@ Two findings that shrink the problem:
 **Stdlib tiering as it stands:** `data.fc`, `random.fc`, `wideint.fc` are already pure
 FC — zero externs. `math.fc` is a `math.h` wrapper (float-gated by nature). `text.fc`
 is libc-free *except* `strtoll`/`strtod` + errno in its parse functions. `io.fc`,
-`sys.fc`, `net.fc` are fully hosted by design. The "core layer" mostly already exists;
+`sys.fc`, `net.fc`, `thread.fc` are fully hosted by design. The "core layer" mostly already exists;
 nobody has drawn the line yet (item 7).
 
 ---
@@ -73,7 +73,7 @@ Numbered for reference; dependency order is **1 → 2 → (4, 5, 6 in any order)
 ### 1. `fc_trap` — the guard-failure hook (keystone)
 
 All abort helpers (`fc_oob`, `fc_oob_u`, `fc_oob_sub`, `fc_neg_len`, `fc_len_cap`,
-`fc_null_some`, `fc_zero_err`, `fc_overflow`, `fc_trunc`), the inline div-zero and
+`fc_null_some`, `fc_zero_err`, `fc_overflow`, `fc_bits_fit`, `fc_bits_fit_u`), the inline div-zero and
 unwrap paths, and FC `assert` share one shape: print `file:line: kind`, then
 `FC_ABORT()`. Under the freestanding profile this becomes a call to an `fc_trap` the
 platform supplies (an extern, with a `__builtin_trap()` loop as the emitted default),

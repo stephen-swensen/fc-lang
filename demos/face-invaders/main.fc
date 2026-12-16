@@ -367,8 +367,8 @@ let enemy_bit = (kind: i32, frame: i32, row: i32) ->
     | _ -> if frame == 0 then boss_frame0(row) else boss_frame1(row)
 
 let enemy_color = (kind: i32) ->
-    // returns packed (r, g, b) via outparam-free trick: we just use if-else
-    // downstream. (FC has no tuples yet — a struct would also work.)
+    // The kind stands for its color: the drawing code picks the (r, g, b)
+    // with if-else.
     kind
 
 let draw_enemy = (r: any*, kind: i32, px: i32, py: i32, frame: i32) ->

@@ -57,9 +57,9 @@ Suffixes compose by position with no special cases, so both `u8?!` and `u8!?` ar
 is the idiomatic one (`read_char: u8?!`: `ok(some(b))` a byte, `ok(none(u8))` EOF,
 `err(u8?, code)` an I/O error). That composition is the answer to merging options and results.
 
-The one parse ambiguity, `(foo!)`, resolves **in favor of the cast** to `foo!` when an expression
-start follows. Parentheses around a bare postfix unwrap are dead syntax (`foo!` already binds
-tightest), so nothing is lost; it is the same class of rule as `(a*) b` versus `(a * b)`.
+The one parse ambiguity, `(foo!)`, resolves **in favor of the expression**: no cast targets an
+option or result type, so parentheses holding a name under `!` or `?` are always an unwrap or a
+propagation, and `(foo!) - 1` subtracts 1 from the unwrapped `foo` (spec §Casting).
 
 **Constructors are intrinsics.** `ok(v)` infers from its payload like `some(v)`; `err(T, code)`
 takes the type like `none(T)`, because directional inference cannot infer a generic union's type

@@ -70,13 +70,14 @@ WSL2 experience is to just use the default (don't hit F11).
 - **Fullscreen + high-DPI SDL2 setup**: `SDL_WINDOW_FULLSCREEN_DESKTOP`,
   `SDL_WINDOW_ALLOW_HIGHDPI`, `SDL_RenderSetLogicalSize`, accelerated
   renderer with vsync, blend-mode alpha.
-- **Rich file-level initializers**: heap buffers (`alloc(enemy[] { len = 55 })!`,
-  `alloc(bullet[] { len = 64 })!`, `alloc(game_state)!`, etc.) are allocated
-  *at file scope* — a feature that lets the whole game share mutable
-  state without threading pointers through every function.
+- **A world struct threaded explicitly**: `main` allocates one `world`
+  (`alloc(world)!`) and its heap buffers (`alloc(enemy[] { len = 55 })!`,
+  `alloc(bullet[] { len = 64 })!`, etc.) and passes it as a `world*`, so the
+  game has no mutable globals.
 - **Union types for game phases**: `splash`, `playing`, `paused`,
   `wave_clear`, `dying`, `game_over`, dispatched with `match`.
-- **Extern structs and functions** for SDL2 C interop in `sdl.fc`.
+- **Extern structs and functions** for SDL2 C interop in
+  `../shared/sdl2.fc`.
 - **Procedural audio**: square-wave sound effects generated at startup
   with envelopes, queued via SDL audio.
 - **Pixel-art sprites**: three enemy types encoded as row bitmaps with
@@ -85,6 +86,6 @@ WSL2 experience is to just use the default (don't hit F11).
   fade-out.
 - **Parallax starfield**: three speed tiers of twinkling stars.
 - **Bitmap font**: 3x5 glyphs scaled up for HUD and overlay text.
-- **String interpolation**: HUD text via `"%d{game->score}"` etc.
+- **String interpolation**: HUD text via `"%d{w.game.score}"` etc.
 - **Stdlib modules**: `std::io`, `std::text`, `std::sys`, `std::math`,
   `std::random` (PCG generator).

@@ -442,7 +442,7 @@ The guiding principles are:
 - Indentation-based lexical scoping
 - A clean statement / expression divide — top-level declarations are statements, everything inside an expression context is an expression with a type
 - One way to do things — minimize redundant syntax
-- Zero-cost abstractions — generics, modules, and option types produce no runtime representation in the generated C; safety and structure are compile-time concepts
+- Zero-cost abstractions — generics and modules leave nothing behind in the generated C, an option of a pointer is the bare pointer, and any other option is its value and a flag; safety and structure are compile-time concepts
 - Small performance and memory cost acceptable for safety improvements (fat pointers, bounds checking). Where performance is critical and the programmer is willing to take responsibility, escape mechanisms are available: an `unguarded` block opts out of the value-precondition guards (bounds checks, float→int saturation, integer divide/modulo) for a hot region while keeping slices and the rest of the type system intact, and raw pointer arithmetic drops out of the slice abstraction entirely. Neither undermines the rest of the type system.
 
 ### Where FC sits
@@ -489,13 +489,15 @@ C is the route for release builds and for every target. The edit-build-run loop 
 
 FC targets **C11** specifically, plus a small set of GNU extensions supported by GCC and Clang. Key C features used by the compiler: `_Alignof`, `<stdint.h>` fixed-width types, compound literals, and designated initializers. (The compiler emits `_Static_assert` only to reject a target where an atomic operation would not be lock-free — see §Atomics & Memory Model; otherwise it appears only in programmer-authored extern C headers — see §C Interop.)
 
+The *Transpilation* notes in this document show the shape of the emitted C, with its names shortened. The emitted name of a declaration is its FC path under the root `fc__` (`fc__geometry__point`), and the names the compiler derives start with `fc_` or `_`.
+
 #### GNU extensions required
 
 The generated C uses the following extensions beyond the C11 standard:
 
 - **GNU statement expressions** (`({ ... })`) — used pervasively for bounds-checked slice access, option unwrap, `alloc` expressions, match-as-expression, loop-as-expression, and other constructs that must evaluate a sequence of statements and produce a value. This is the primary GNU dependency.
 - **`__builtin_alloca`** — used only for *runtime-sized* stack temporaries the programmer asked for explicitly with the `alloca` operator (an unbounded interpolation, a runtime str→cstr copy, or a runtime-sized buffer), plus the `argc`/`argv` conversion in the generated `main` wrapper. Constant-size temporaries — slice literals (whose length is always a compile-time literal) and interpolation buffers whose every segment is compile-time-bounded — instead use a plain fixed C array hoisted to the top of the enclosing function, so a single stack slot is reused across loop iterations rather than the frame growing on every pass. There is no *implicit* `alloca`. Avoids any `<alloca.h>` dependency.
-- **`__attribute__`** — every emitted helper is marked `static __attribute__((unused))` (so unreferenced helpers stay warning-clean); the runtime also uses `((constructor))`, `((cold))`, `((noinline))`, and `((noreturn))` on a few internal functions.
+- **`__attribute__`** — every emitted function and helper is marked `static __attribute__((unused))` (so unreferenced ones stay warning-clean), and the out-of-line failure helpers are also `((cold))` and `((noreturn))`. `--backtraces` adds `((noinline))` to FC functions and a `((constructor))` that sorts its symbol table, and on Windows a `((constructor))` turns off the C runtime's abort dialog.
 - **`__builtin_expect`** — emitted in slice/option bounds checks to hint the failure branch as cold.
 - **`__builtin_add_overflow`, `__builtin_sub_overflow`, `__builtin_mul_overflow`** — emitted for arithmetic inside a `checked` region, which must detect overflow (a checked negation is `0 - x`); see §Checked arithmetic.
 - **`__atomic_load_n`, `__atomic_store_n`, `__atomic_fetch_add`, `__atomic_fetch_sub`, `__atomic_exchange_n`, `__atomic_compare_exchange_n`, `__atomic_always_lock_free`** — the lowering of the atomic builtins, and the `_Static_assert` that rejects a target where they would not be lock-free (see §Atomics & Memory Model).
@@ -520,7 +522,7 @@ FC requires a **GCC-compatible C11 compiler**. Supported toolchains:
 
 #### Runtime requirements
 
-FC requires a **libc providing `malloc`, `calloc`, `free`, `abort`, `memcmp`, `memcpy`, `memset`, `strlen`, `snprintf`, and `fprintf`** (to `stderr`, for a runtime failure's message) — that's the whole runtime contract; `--backtraces` adds `strcmp` and the platform's `backtrace()` (§Backtraces). Whether the C implementation is technically *hosted* or *freestanding* in the C11 sense doesn't matter; what matters is that those symbols are linkable. This covers desktop, server, and mobile (iOS, Android NDK), as well as embedded platforms that link against a libc — Raspberry Pi, ESP32 with ESP-IDF, Arduino with avr-libc, and ARM Cortex-M / RISC-V with newlib or picolibc. The last group is nominally freestanding in C11 terms, but the libc layer is present and that is what FC cares about.
+FC requires a **libc providing `malloc`, `calloc`, `free`, `abort`, `memcmp`, `memcpy`, `memset`, `strlen`, `snprintf`, and `fprintf`** (to `stderr`, for a runtime failure's message), and C's `assert` unless the generated C is compiled with `-DNDEBUG` (§Length representation) — that's the whole runtime contract; `--backtraces` adds `strcmp`, `qsort` and the platform's `backtrace()` (§Backtraces). Whether the C implementation is technically *hosted* or *freestanding* in the C11 sense doesn't matter; what matters is that those symbols are linkable. This covers desktop, server, and mobile (iOS, Android NDK), as well as embedded platforms that link against a libc — Raspberry Pi, ESP32 with ESP-IDF, Arduino with avr-libc, and ARM Cortex-M / RISC-V with newlib or picolibc. The last group is nominally freestanding in C11 terms, but the libc layer is present and that is what FC cares about.
 
 **Not supported:** no-libc bare metal (nothing providing `malloc`/`abort`/`snprintf`), static-memory-only environments where heap allocation is forbidden, and custom allocator-only environments where libc's `malloc` cannot be used. FC's core language features — heap allocation (`alloc`/`free`), string interpolation, bounds-check traps (`abort`) — depend on those runtime symbols being available. Platforms without them are better served by C directly.
 
@@ -554,7 +556,7 @@ The specific number of spaces used does not matter — only the relative column 
 A **block** is a sequence of peer expressions at the same column, introduced after a block-forming construct. Blocks are the fundamental unit of sequencing and scoping in FC:
 
 - Expressions in a block are evaluated top to bottom.
-- The value of the block is its last expression. All preceding expressions are evaluated for their side effects — non-void values may be discarded without warning. FC is a systems language where side effects are not discouraged.
+- The value of the block is its last expression. All preceding expressions are evaluated for their side effects, so a call's value may be dropped there. One that has no effect is a compile error (§Statements with no effect), and so is dropping a result (§Results cannot be silently ignored).
 - A `let` binding is visible to all subsequent expressions in the same block and in any nested blocks within those expressions. It is not visible before its declaration or outside the enclosing block. **Exception:** when the binding's value is a lambda (`let f = (…) -> …`), the binding *is* visible inside that lambda's own body, so a nested function may call itself recursively. This applies only to immutable `let` bindings whose initializer is written directly as a lambda; `let mut` bindings and lambdas produced by other expressions do not get this self-visibility.
 
 These rules make explicit sequencing and scoping syntax *optional* rather than required: a block sequences its peers with no separator, and a `let` scopes over the block that follows it with no `in` keyword. The ML-style spellings are the **inline** forms of these same two concepts, and are equally valid in either position — `;` is a same-level separator (an explicit newline) for putting peers on one line, and `let x = v in body` writes the scope-over-body explicitly (required only in expression position, where there is no following block to serve as the body — see §Inline bodies and §`let … in` — the expression form). Both are sugar over the block model, not additions to it: `a; b` is `a` then `b` on consecutive lines, and `let x = v in body` binds `x` over `body` exactly as the offside `let x = v` with `body` on the following line.
@@ -717,20 +719,20 @@ A **type or module** may **not** be named after a built-in type. A `struct`, `un
 
 | Type | Description | C equivalent |
 |------|-------------|--------------|
-| i8 | Signed 8-bit integer | i8_t |
-| i16 | Signed 16-bit integer | i16_t |
-| i32 | Signed 32-bit integer (default integer) | i32_t |
-| i64 | Signed 64-bit integer | i64_t |
-| u8 | Unsigned 8-bit integer | u8_t |
-| u16 | Unsigned 16-bit integer | u16_t |
-| u32 | Unsigned 32-bit integer | u32_t |
-| u64 | Unsigned 64-bit integer | u64_t |
+| i8 | Signed 8-bit integer | int8_t |
+| i16 | Signed 16-bit integer | int16_t |
+| i32 | Signed 32-bit integer (default integer) | int32_t |
+| i64 | Signed 64-bit integer | int64_t |
+| u8 | Unsigned 8-bit integer | uint8_t |
+| u16 | Unsigned 16-bit integer | uint16_t |
+| u32 | Unsigned 32-bit integer | uint32_t |
+| u64 | Unsigned 64-bit integer | uint64_t |
 | isize | Signed pointer-width integer — width matches the target's pointer size | ptrdiff_t |
 | usize | Unsigned pointer-width integer — width matches the target's pointer size | size_t |
 | f32 | 32-bit IEEE 754 float | float |
 | f64 | 64-bit IEEE 754 float (default float) | double |
 | bool | Boolean — true or false | bool (stdbool.h) |
-| char | Alias for `u8`. Represents a single ASCII/UTF-8 byte. Supports character literal syntax. | u8_t |
+| char | Alias for `u8`. Represents a single ASCII/UTF-8 byte. Supports character literal syntax. | uint8_t |
 | void | Non-instantiable type. Used by the compiler for type inference and control flow analysis. May appear in function type signatures (`() -> void`) but never as a value in expression positions — `void` cannot be assigned to a let binding, passed as an argument, used as a `match` subject, or bound to a generic type parameter. | void |
 | any* | Opaque pointer — a raw address with no associated type. Cannot be dereferenced. Used for C interop — wrapping opaque C handles (file handles, database connections, etc.) and pointer casts. See §any* — opaque pointers. | void* |
 | str | Alias for `u8[]`. An FC string — fat pointer with length. | — |
@@ -848,7 +850,7 @@ An interpolation segment has the form `%spec{expr}`, where `spec` is a printf-st
 ```fc
 let name = "world"
 let age = 30
-let greeting = "hello %s{name}, you are %d{age} years old"
+let greeting = "hello %.64s{name}, you are %d{age} years old"   // at most 64 bytes of name
 ```
 
 The compiler validates that each format specifier is compatible with the expression's type — a mismatch is a compile error.
@@ -1037,7 +1039,7 @@ let low32 = (u32) (usize) some_ptr   // address truncated to 32 bits — explici
 let p = (i32*) (usize) raw_u64        // a u64 address reaches a pointer via usize
 ```
 
-**Identity casts** — casting a scalar value to its own type (e.g. `(i32) x` where `x` is already `i32`, or `(bool) b`) is a permitted no-op for any numeric, `bool`, `char`, or pointer type. Aggregate types (structs, unions, slices) cannot be cast at all, so they have no identity-cast form.
+**Identity casts** — casting a scalar value to its own type (e.g. `(i32) x` where `x` is already `i32`, or `(bool) b`) is a permitted no-op for any numeric, `bool`, `char`, or pointer type. A slice may likewise be cast to its own type, or to the type that adds or strips `const` (§Pointer casts). Structs, unions, tuples, options and results cannot be cast at all, so they have no identity-cast form.
 
 **Bit reinterpretation** — inspecting the raw bits of a value (e.g. reading a `f32` as a `u32` to hash or serialize it) is a *different operation* from the value casts above, and has its own form: the built-in `bit_cast(T, x)`. A cast like `(u32) f` converts the *value* (`1.0f32` → `1`); `bit_cast(u32, f)` leaves the bytes untouched and reinterprets them (`1.0f32` → `0x3f800000`). See §bit_cast.
 
@@ -1424,9 +1426,9 @@ The copy is one level deep, so each element is what the source hands out: a refe
 
 ### Statements vs. expressions
 
-At the top level of a file, `let`, `let mut`, `struct`, `union`, `enum`, `module`, `import`, and `namespace` are **statements** — they are processed by the first compiler pass, have no type, and produce no value. Inside module bodies, the same applies to `let`, `let mut`, `struct`, `union`, `enum`, `module`, `import`, and `extern`.
+At the top level of a file, `let`, `let mut`, `let const`, `struct`, `union`, `enum`, `error`, `module`, `import`, and `namespace` are **statements** — they are processed by the first compiler pass, have no type, and produce no value. Inside module bodies, the same applies to all of these but `namespace`, and to `extern` in a module with a `from` clause (§C Interop).
 
-**A global's initializer is a constant expression.** A non-function `let`, `let mut` or `let const` at the top level of a file or in a module body — a *global* — is computed by the compiler, so it must be initialized with a **constant expression** — literals, arithmetic on literals, casts of constants, `size_of`, `align_of`, `default`, static type properties (`i32.min`, `f64.nan`, `isize.bits`, …), enum variants and `E.count`, struct literals with constant fields, slice literals (backed and raw-part forms) with constant elements, `some(...)` wrapping a constant, union variant constructors with constant payloads, and **functions** — the name of a static function, or a non-capturing lambda literal (§Static functions), so a table of functions is a constant. A constant may also **reference other constants by name**; references are resolved using FC's normal lookup rules (same module, imports, parent modules, and the top level), so forward and cross-module references are both fine as long as the target is itself a constant. `let mut` targets and local bindings cannot be referenced. Value cycles (`let a = b`, `let b = a`) are rejected. Function calls, `alloc`, option unwrap (`!`), and string interpolation are not constant expressions. This matches C's requirement that file-scope variable initializers be constant expressions; slice literals are lifted to a `static` backing array at file scope, and referenced constants are folded into the initializer at compile time.
+**A global's initializer is a constant expression.** A non-function `let`, `let mut` or `let const` at the top level of a file or in a module body — a *global* — is computed by the compiler, so it must be initialized with a **constant expression** — literals (string and `cstr` literals included), operators on constant scalars, casts of constants, `size_of`, `align_of`, `default`, static type properties (`i32.min`, `f64.nan`, `isize.bits`, …), enum variants and `E.count`, error codes, extern constants, struct and tuple literals with constant members, slice literals (backed and raw-part forms) with constant elements, `some(...)`, `ok(...)` and `err(T, ...)` of a constant, `none(T)`, union variant constructors with constant payloads, and **functions** — the name of a static function, or a non-capturing lambda literal (§Static functions), so a table of functions is a constant. A constant may also **reference other constants by name**; references are resolved using FC's normal lookup rules (same module, imports, parent modules, and the top level), so forward and cross-module references are both fine as long as the target is itself a constant. `let mut` targets and local bindings cannot be referenced. Value cycles (`let a = b`, `let b = a`) are rejected. Function calls, `alloc`, option unwrap (`!`), and string interpolation are not constant expressions. Neither are `if` and `match`, `bit_cast` and `enum_of`, `==` on structs and other compound values, or taking a constant apart: an element of a constant slice, a field of a constant struct, the `.len` of a constant string. This matches C's requirement that file-scope variable initializers be constant expressions; slice literals are lifted to a `static` backing array at file scope, and referenced constants are folded into the initializer at compile time.
 
 **Nothing runs before `main`.** No initializer outside a function runs code, so the program starts at `main` with every global already in place, and code that must run, such as an allocation, is written in a function, where its order is visible. A global the program fills at run time starts empty and is assigned there:
 
@@ -1615,7 +1617,7 @@ Operators are listed from highest to lowest precedence. Operators at the same le
 
 | Level | Operators | Associativity | Notes |
 |-------|-----------|---------------|-------|
-| 1 | `x!` &nbsp; `x[i]` &nbsp; `x.f` &nbsp; `x()` | left | postfix — unwrap, index, member access, call |
+| 1 | `x!` &nbsp; `x?` &nbsp; `x[i]` &nbsp; `x.f` &nbsp; `x()` | left | postfix — unwrap, propagate, index, member access, call |
 | 2 | `-x` &nbsp; `!x` &nbsp; `~x` &nbsp; `&x` &nbsp; `*x` &nbsp; `(T)x` | right | unary prefix |
 | 3 | `*` &nbsp; `/` &nbsp; `%` | left | multiplicative |
 | 4 | `+` &nbsp; `-` | left | additive |
@@ -1623,7 +1625,7 @@ Operators are listed from highest to lowest precedence. Operators at the same le
 | 6 | `&` | left | bitwise AND |
 | 7 | `^` | left | bitwise XOR |
 | 8 | `\|` | left | bitwise OR |
-| 9 | `==` &nbsp; `!=` &nbsp; `<` &nbsp; `>` &nbsp; `<=` &nbsp; `>=` | left | comparison — produce `bool`; `<` `>` `<=` `>=` also valid on pointers |
+| 9 | `==` &nbsp; `!=` &nbsp; `<` &nbsp; `>` &nbsp; `<=` &nbsp; `>=` | left | comparison — produce `bool` |
 | 10 | `&&` | left | logical AND |
 | 11 | `\|\|` | left | logical OR |
 | 12 | `=` | right | assignment — mutable let bindings only |
@@ -1638,12 +1640,12 @@ Operators are listed from highest to lowest precedence. Operators at the same le
 
 | Operator | Valid on | Result type |
 |----------|----------|-------------|
-| `+` `-` `*` `/` | integer types, float types | same as operands (after widening) |
+| `+` `-` `*` `/` | integer types, float types; `+` and `-` also on pointers (§Pointer arithmetic) | same as operands (after widening) |
 | `%` | integer types | same as operands (after widening) |
 | `<<` `>>` | integer types | left operand type |
 | `&` `^` `\|` | integer types | same as operands (after widening) |
-| `==` `!=` | primitives, structs, unions, options, slices | `bool` |
-| `<` `>` `<=` `>=` | integer types, float types, pointer types | `bool` |
+| `==` `!=` | every type (§Structural Equality) | `bool` |
+| `<` `>` `<=` `>=` | integer types, float types, pointer types, two values of one enum | `bool` |
 | `&&` `\|\|` | `bool` only | `bool` |
 
 Integer division truncates toward zero. `%` produces the remainder with the sign of the dividend. Division by zero is a hard failure (see *Division by zero*); signed `min / -1` overflows and wraps by default, or aborts under `checked` (see *Integer overflow* and *Checked arithmetic*).
@@ -1689,22 +1691,22 @@ In generated C, signed arithmetic is emitted as a cast through the unsigned equi
 
 ```c
 // FC: let x = a + b   (a, b: i32)
-i32_t x = (i32_t) ((u32_t) a + (u32_t) b);
+int32_t x = (int32_t) ((uint32_t) a + (uint32_t) b);
 
 // FC: let x = a + b   (a, b: i64)
-i64_t x = (i64_t) ((u64_t) a + (u64_t) b);
+int64_t x = (int64_t) ((uint64_t) a + (uint64_t) b);
 ```
 
-Each signed type casts through its same-width unsigned counterpart — `i8` through `u8_t`, `i16` through `u16_t`, and so on. All signed integer types share the same two's complement layout as their unsigned counterparts — the cast is a reinterpretation of bits, not a computation. Unsigned addition is guaranteed to wrap in C, so the result is fully defined behavior on any C11 compiler with no additional flags required.
+Each signed type casts through its same-width unsigned counterpart — `i8` through `uint8_t`, `i16` through `uint16_t`, and so on. All signed integer types share the same two's complement layout as their unsigned counterparts — the cast is a reinterpretation of bits, not a computation. Unsigned addition is guaranteed to wrap in C, so the result is fully defined behavior on any C11 compiler with no additional flags required.
 
 **Sub-`int` widths.** C's integer-promotion rules widen `i8`, `u8`, `i16`, and `u16` operands to `int` before `+`, `-`, `*`, or `<<`. A naive `a + b` would therefore leave a value wider than the FC type visible to the surrounding expression (`200u8 + 100u8` would read as `300`, not `44`), and a narrow *signed* multiply would overflow `int` — reintroducing the very undefined behavior the cast-through-unsigned pattern exists to eliminate (`-1i16 * -1i16` would compute `65535 * 65535`). For these four types each of `+ - * <<` is performed in `unsigned` and the result truncated back to the FC type. Because `unsigned` arithmetic is modular and only the low bits are kept, this is correct for *any* conforming `int` width — including 16-bit-`int` embedded targets (where `unsigned` is 16 bits and the truncation is simply a no-op). This applies to both signed and unsigned sub-`int` types:
 
 ```c
 // FC: let x = a * b   (a, b: i16)
-i16_t x = (i16_t)(u16_t)((unsigned)(u16_t) a * (unsigned)(u16_t) b);
+int16_t x = (int16_t)(uint16_t)((unsigned)(uint16_t) a * (unsigned)(uint16_t) b);
 
 // FC: let x = a + b   (a, b: u8)
-u8_t x = (u8_t)((unsigned)(u8_t) a + (unsigned)(u8_t) b);
+uint8_t x = (uint8_t)((unsigned)(uint8_t) a + (unsigned)(uint8_t) b);
 ```
 
 The consequences of wrapping are predictable and consistent:
@@ -1760,13 +1762,16 @@ A negative amount is masked by the same rule, taking its low bits: since `-1` ha
 |------|----------------|
 | Primitives | value comparison |
 | `T*` pointers | address comparison — pointed-to value is not dereferenced |
+| Enums | value comparison |
 | `T?` options | both `none` → equal; one `none` → not equal; both `some` → compare inner values |
+| `T!` results | both `ok` → compare the payloads; both `err` → compare the codes; otherwise not equal |
 | Structs | field-by-field recursively, in declaration order |
+| Tuples | element-by-element, in order |
 | Unions | compare tags first; if tags match, compare the active variant's payload |
 | Slices | compare `len` first; if equal, compare element-by-element |
 | Function types | compare `fn_ptr` and `ctx` — both fields must be equal |
 
-The unifying principle is that each type is compared by what it *represents* to the programmer. Value-like types (primitives, structs, unions, options, slices) compare contents. Reference-like types (`T*` pointers, function values) compare identity. A slice is a sequence of values — comparing two slices asks "are these the same sequence?" and follows the pointer to check element-by-element. A `T*` is an explicit indirection — comparing two pointers asks "do these refer to the same location?" and does not follow the pointer.
+The unifying principle is that each type is compared by what it *represents* to the programmer. Value-like types (primitives, enums, structs, tuples, unions, options, results, slices) compare contents. Reference-like types (`T*` pointers, function values) compare identity. A slice is a sequence of values — comparing two slices asks "are these the same sequence?" and follows the pointer to check element-by-element. A `T*` is an explicit indirection — comparing two pointers asks "do these refer to the same location?" and does not follow the pointer.
 
 The compiler emits a comparison function for each struct and union type where `==` is used. For slices this is O(n) in the number of elements — equality on slice-containing types is not free.
 
@@ -1850,7 +1855,7 @@ let bad = hits / shots + x           // compile error: integer or float division
 let ratio = (f64) hits / shots       // 3.5: divides as f64 (shots widens)
 let whole = (f64) (hits / shots)     // 3.0: the truncated quotient, widened
 let q = hits / shots
-let ok = q + x                       // 3.5: a named quotient widens as any i32 does
+let sum = q + x                      // 3.5: a named quotient widens as any i32 does
 ```
 
 The rule applies at every anchored position below: `s.ratio = hits / shots` into an `f64` field and `half(total / count)` into an `f64` parameter are errors in the same way. `%` needs no such rule, because it is defined only on integers. An integer `*` that wraps before widening to a float is not caught; it is the same choice as an `i32` product widening to `i64`.
@@ -1914,8 +1919,14 @@ Several tokens have multiple meanings distinguished by context:
 | `!` | type context (suffix) | result type — `i32!` |
 | `!` | expression context (prefix) | boolean not — `!flag` |
 | `!` | expression context (postfix) | option/result unwrap — `val!` |
+| `?` | type context (suffix) | option type — `i32?` |
+| `?` | expression context (postfix) | propagation — `val?` |
+| `\|` | expression context (binary) | bitwise OR — `a \| b` |
+| `\|` | start of a line | match arm, or variant in a declaration — `\| some(x) -> ...` |
+| `\|` | pattern | or-pattern — `1 \| 2` |
 | `.` | expression context (postfix) | field access; auto-derefs one pointer level — `s.f`, `ptr.f` |
 | `->` | type context | function type arrow — `(i32) -> i32` |
+| `->` | after a lambda's parameters | start of the body — `(x: i32) -> x * 2` |
 | `->` | match arm | match arm separator — `\| some(x) -> ...` |
 | `..` | slice indexing | sub-slice range — `s[i..j]` |
 | `..` | `for` range | iteration range — `for i in 0..n` |
@@ -1930,7 +1941,13 @@ Several operations in FC can fail at runtime with no meaningful recovery path. T
 | Option unwrap | `x!` on a `none` value |
 | Result unwrap | `x!` on an `err` value (diagnostic includes the code) |
 | Result construction | `err(T, code)` with a runtime code of 0 (0 is the ok tag) |
+| Option construction | `some(p)` of a null pointer (null is the `none` of a pointer option; see §Option Types) |
 | Division by zero | Integer division or remainder with a zero divisor |
+| Overflow | Integer overflow, or a narrowing cast that loses the value, under `checked` (§Checked arithmetic) |
+| Slice construction | A run-time `len` that is negative, or more than the length representation holds (§Length representation) |
+| Inline array store | A slice longer than the fixed-array field it is copied into (§Fixed-Size Inline Arrays) |
+| Bit-field store | A value that does not fit the field's bits (§Bit-layout structs) |
+| Assertion | `assert(cond)` with a false condition |
 
 All hard failures call `abort()` from the C standard library, which terminates the process immediately without unwinding, without running cleanup functions, and without flushing output buffers.
 
@@ -1939,7 +1956,7 @@ There is no exception handling and no recoverable failure path for these operati
 **Division by zero** — integer division (`/`) and remainder (`%`) by zero are hard failures. This diverges from C, where integer division by zero is undefined behavior. FC makes it defined: the program aborts. Float division by zero follows IEEE 754 and produces `inf` or `nan` — it is not a hard failure. The other case C leaves undefined for integer division, signed `min / -1`, is *not* a hard failure by default in FC — it overflows and wraps like any other signed overflow (see *Integer overflow*), so by default division aborts only on a zero divisor. (Inside a `checked` block, signed `min / -1` aborts as overflow — see *Checked arithmetic*.)
 
 > **Transpilation**
-> Bounds checks emit an unsigned-compare (`(u64_t)idx >= (u64_t)len`, which fuses the negative-index and past-end cases into one branch since slice lengths are non-negative by invariant), wrapped in `__builtin_expect(..., 0)` so the fast path is fall-through. Under a narrow `--len-repr` (§Length representation) the same fused compare is emitted at the width of the index's static type or the stored length, whichever is wider — equivalent to the 64-bit form given the construction invariant, and a single native compare when the index type is narrow. On failure the check calls a shared out-of-line helper — `fc_oob` for indexing, `fc_oob_sub` for subslicing — emitted once per translation unit and marked `static __attribute__((cold, noreturn, unused))`; the helper prints the diagnostic and calls `abort()`. Keeping the failure path out of line lets the C compiler schedule it after the function body, avoid keeping state live across a (statically-unreachable) call, and autovectorize loops containing slice accesses. Subslice checks use the same pattern with a two-compare form (`(u64_t)lo > (u64_t)hi` and `(u64_t)hi > (u64_t)s.len`) that covers all four failure modes including negative operands. Option unwrap emits a tag check before the value read; on failure, it prints a diagnostic to stderr (`file:line: unwrap failed: expr`) before calling `abort()`. Division by zero emits a divisor check before the division; for signed types the same guard also tests the divisor for `-1` and, on a match, substitutes the wrapped result (a wrapping negation for `/`, `0` for `%`) instead of executing the divide that would trap on `min / -1`. The compiler may elide checks it can prove unnecessary at compile time (constant indices within known bounds, divisors provably non-zero).
+> Bounds checks emit an unsigned-compare (`(uint64_t)idx >= (uint64_t)len`, which fuses the negative-index and past-end cases into one branch since slice lengths are non-negative by invariant), wrapped in `__builtin_expect(..., 0)` so the fast path is fall-through. Under a narrow `--len-repr` (§Length representation) the same fused compare is emitted at the width of the index's static type or the stored length, whichever is wider — equivalent to the 64-bit form given the construction invariant, and a single native compare when the index type is narrow. On failure the check calls a shared out-of-line helper — `fc_oob` for indexing, `fc_oob_sub` for subslicing — emitted once per translation unit and marked `static __attribute__((cold, noreturn, unused))`; the helper prints the diagnostic and calls `abort()`. Keeping the failure path out of line lets the C compiler schedule it after the function body, avoid keeping state live across a (statically-unreachable) call, and autovectorize loops containing slice accesses. Subslice checks use the same pattern with a two-compare form (`(uint64_t)lo > (uint64_t)hi` and `(uint64_t)hi > (uint64_t)s.len`) that covers all four failure modes including negative operands. Option unwrap emits a tag check before the value read; on failure, it prints a diagnostic to stderr (`file:line: unwrap failed: expr`) before calling `abort()`. Division by zero emits a divisor check before the division; for signed types the same guard also tests the divisor for `-1` and, on a match, substitutes the wrapped result (a wrapping negation for `/`, `0` for `%`) instead of executing the divide that would trap on `min / -1`. The compiler may elide checks it can prove unnecessary at compile time (constant indices within known bounds, divisors provably non-zero).
 
 ### Backtraces (`--backtraces`)
 
@@ -2110,7 +2127,7 @@ Only these forms are judged. A `loop` with no `break`, and a call to a function 
 
 ## If Expressions
 
-`if` is an expression. Both branches must return the same type. The `else` branch is required when the `if` expression produces a non-void value. When both branches are void-typed — or when there is no `else` — the expression is void. Branches are introduced at a deeper indentation level than the `if` keyword.
+`if` is an expression. Both branches must return the same type. The `else` branch is required when the value of the `if` is used. Without an `else` the expression is void: the branch runs for its effect and any value it ends in is dropped, so a branch with no effect is a compile error (§Statements with no effect). Branches are introduced at a deeper indentation level than the `if` keyword.
 
 ```fc
 let max = if a > b then a else b
@@ -2580,25 +2597,25 @@ loop
 > ```c
 > // for p in points do (element iteration)
 > fc_slice_point _s = points;          // iterable evaluated once
-> for (i64_t _i = 0; _i < _s.len; _i++) {
+> for (int64_t _i = 0; _i < _s.len; _i++) {
 >     point p = _s.ptr[_i];
 >     // body
 > }
 >
 > // for i in 0..n do (range iteration)
-> i32_t _end = n;                    // end evaluated once
-> for (i32_t i = 0; i < _end; i++) {
+> int32_t _end = n;                    // end evaluated once
+> for (int32_t i = 0; i < _end; i++) {
 >     // body
 > }
 >
 > // for i, p in points do (index-element iteration)
 > fc_slice_point _s = points;
-> for (i64_t i = 0; i < _s.len; i++) {
+> for (int64_t i = 0; i < _s.len; i++) {
 >     point p = _s.ptr[i];
 >     // body
 > }
 > ```
-> For element iteration, `i64_t` is used for the internal loop counter, matching the slice `.len` type. This does not affect FC semantics. For range and index-element iteration, the counter is the user-visible binding `i`, typed according to the widening rules.
+> For element iteration, the internal loop counter has the width slice lengths are stored in, `int64_t` by default (§Length representation). This does not affect FC semantics. For range and index-element iteration, the counter is the user-visible binding `i`, typed according to the widening rules.
 > `loop` transpiles to a C `while(1)` with `break` and `continue` mapping directly.
 
 ## Defer
@@ -2767,7 +2784,7 @@ A function with *no* base case — one whose **every** path makes a recursive ca
 import io from std::
 
 let main = (args: str[]) ->
-    io.write("program: %s{args[0]}\n", stdout)
+    io.write(alloca("program: %s{args[0]}\n"), stdout)
     0
 ```
 
@@ -2777,16 +2794,16 @@ let main = (args: str[]) ->
 > The compiler generates a C `main` wrapper that converts `argc`/`argv` into a `str[]` slice:
 > ```c
 > int main(int argc, char** argv) {
->     fc_slice_u8* _args = (fc_slice_u8*) alloca(argc * sizeof(fc_slice_u8));
+>     fc_str* _args = (fc_str*) __builtin_alloca(argc * sizeof(fc_str));
 >     for (int i = 0; i < argc; i++) {
->         _args[i].ptr = (u8_t*) argv[i];
->         _args[i].len = (i64_t) strlen(argv[i]);
+>         _args[i].ptr = (uint8_t*) argv[i];
+>         _args[i].len = (int64_t) strlen(argv[i]);
 >     }
->     fc_slice_slice_u8 args = { .ptr = _args, .len = (i64_t) argc };
+>     fc_slice_str args = { .ptr = _args, .len = (int64_t) argc };
 >     return fc_main(args);
 > }
 > ```
-> Each `argv[i]` becomes a `str` (fat pointer) pointing directly at the existing `argv[i]` string — no string data is copied. The length is computed via `strlen`. The only allocation is the array of `fc_str` structs (`argc * 16 bytes` on 64-bit), stack-allocated via `alloca`. A pathologically large `argc` could overflow the stack, but this is outside the range of normal program invocation.
+> Each `argv[i]` becomes a `str` (fat pointer) pointing directly at the existing `argv[i]` string — no string data is copied. The length is computed via `strlen`. The only allocation is the array of `fc_str` structs (`argc * 16 bytes` on 64-bit), stack-allocated via `__builtin_alloca`. A pathologically large `argc` could overflow the stack, but this is outside the range of normal program invocation.
 
 ### Stack frames and lifetime
 
@@ -2886,7 +2903,7 @@ modify(&x)
 >     void* ctx;
 > } fc_fn_A_R;
 > ```
-> Every function value of a given function type has the same size and layout, regardless of what it captures. This uniformity is what makes function values composable — an `arraylist<() -> i32>` works correctly because every element is the same two-word struct.
+> Every function value of a given function type has the same size and layout, regardless of what it captures. This uniformity is what makes function values composable — an `array_list<() -> i32>` works correctly because every element is the same two-word struct.
 >
 > **Capturing lambdas** — the compiler generates a context struct holding a copy of each `let` the lambda uses and the address of each `let mut`, and allocates it on the **stack frame of the function that creates the lambda**. For example, given this FC code:
 > ```fc
@@ -2897,10 +2914,10 @@ modify(&x)
 > The compiler emits (simplified):
 > ```c
 > // context struct: a let's value, a let mut's address
-> typedef struct { i32_t threshold; i32_t* count; } _ctx_tally;
+> typedef struct { int32_t threshold; int32_t* count; } _ctx_tally;
 >
 > // generated function: receives the context as void*
-> void _tally_impl(i32_t x, void* _ctx) {
+> void _tally_impl(int32_t x, void* _ctx) {
 >     _ctx_tally* c = (_ctx_tally*)_ctx;
 >     if (x > c->threshold) *c->count = *c->count + 1;
 > }
@@ -2927,13 +2944,13 @@ modify(&x)
 
 ### Heap closures
 
-`alloc` of a capturing lambda builds its context on the heap instead of the stack, and `alloc_copy(f)` copies the context of a capturing closure `f` there, as `alloc_copy` of a stack string copies its bytes. The result is `F?` where `F` is the lambda's function type — an option like every other heap allocation, `none` on failure. The promoted closure has heap provenance, so every escape restriction lifts: it can be returned, stored in heap structs, and captured by other lambdas. The caller owns the context and releases it with `free(f)`:
+`alloc` of a capturing lambda builds its context on the heap instead of the stack, and `alloc_copy(f)` copies the context of a capturing closure `f` there, as `alloc_copy` of a stack string copies its bytes. The result is `F?` where `F` is the lambda's function type — an option like every other heap allocation, `none` on failure. The promoted closure has heap provenance, so every escape restriction lifts: it can be returned, stored in heap structs, and captured by other lambdas. The caller owns the context and releases it with `free(f)`.
 
 The context holds what the closure captured, one level deep, so what it captures must itself outlive the frame: promoting a closure that captures stack data — a stack slice, the address of a local, or another capturing closure — is a compile error, the same judgment `alloc(struct { f = ... })` already takes. So is promoting one that uses a `let mut`: the closure uses the variable itself, which stays in the frame. Capture heap or static values (or a pointer to heap-allocated state) instead, or bind a `let mut`'s current value with `let` and use that.
 
 ```fc
 let make_adder = (n: i32) ->
-    alloc((x: i32) -> x + n)!    // context copied to the heap; returnable
+    alloc((x: i32) -> x + n)!    // context built on the heap; returnable
 
 let add5 = make_adder(5)
 let y = add5(3)                  // 8 — call sites are unchanged
@@ -3438,7 +3455,7 @@ let origin = { 0, 0 }                          // module-level constant
 ```
 
 > **Transpilation**
-> Each distinct tuple type is emitted as an ordinary C struct with positional fields `e0, e1, …`. `{i32, str}` becomes roughly `typedef struct { i32_t e0; fc_str e1; } fc_tuple2_i32_str;`, indexing becomes `.e0`/`.e1`, and the generated structural `==` and zero-`default` are shared with every other struct.
+> Each distinct tuple type is emitted as an ordinary C struct with positional fields `e0, e1, …`. `{i32, str}` becomes roughly `typedef struct { int32_t e0; fc_str e1; } fc_tuple2_i32_str;`, indexing becomes `.e0`/`.e1`, and the generated structural `==` and zero-`default` are shared with every other struct.
 
 ---
 
@@ -3507,7 +3524,7 @@ For safe unwrapping, use a `match` expression. To hand the absence to your calle
 >
 > **All other options** (`i32?`, `f64?`, `str?`, `point?`, etc.) transpile to a C struct with a value field and a boolean tag:
 > ```c
-> typedef struct { i32_t value; bool has_value; } fc_option_i32;
+> typedef struct { int32_t value; bool has_value; } fc_option_i32;
 > ```
 > Non-pointer types have no spare bit pattern that can safely serve as a sentinel — every bit pattern is a valid value — so an explicit tag is required.
 
@@ -3917,7 +3934,7 @@ str         // built-in alias for u8[]
 A slice transpiles to a C struct with two fields:
 
 ```c
-typedef struct { i32_t* ptr; i64_t len; } fc_slice_i32;
+typedef struct { int32_t* ptr; int64_t len; } fc_slice_i32;
 ```
 
 The struct is two words. Passing a slice to a function copies those two words — cheap, and no heap involvement.
@@ -3955,7 +3972,7 @@ The declared element type is an **anchor**: each element is checked against it a
 
 A view built from parts (`T[] { ptr = .., len = .. }`, see §Slice construction from raw pointer) requires a `T*` for `ptr`; since `&f` on a function value yields an opaque `any*` rather than a function pointer, a slice of functions is built by listing the functions rather than from raw parts.
 
-The backing storage for a stack slice literal is a fixed C array — its length is always known at compile time — hoisted to the top of the enclosing function. The single slot is reused on every loop iteration, so constructing a slice literal inside a loop uses bounded stack rather than growing the frame each pass. The backing has function-frame lifetime: the slice it yields stays valid until the function returns, exactly like a pointer to a local. For storage that must outlive the function, or whose size is computed at runtime, use `alloc` (heap) instead.
+The backing storage for a stack slice literal is a fixed C array — its length is always known at compile time — hoisted to the top of the enclosing function. The single slot is reused on every loop iteration, so constructing a slice literal inside a loop uses bounded stack rather than growing the frame each pass. The slice it yields stays valid until the function returns or, when the literal is in a loop body, until the iteration that made it ends (§Stack frames and lifetime). For storage that must outlive that, or whose size is computed at runtime, use `alloc` (heap) instead.
 
 `free` accepts a slice directly — the compiler emits `free(buf.ptr)`. Only free slices returned by `alloc`. The compiler's escape analysis detects and rejects `free` on stack-allocated slices and string literals at compile time. Freeing a sub-slice or other non-heap memory that escapes detection is undefined behavior.
 
@@ -4003,7 +4020,7 @@ Sub-slices share memory with the original — no allocation occurs. A sub-slice'
 
 `str` is `u8[]` and `char` is `u8`: a string is a sequence of bytes and a `char` is one byte, nothing more. FC assigns no character-encoding semantics to string data. The language does not decode, validate, normalize, or count Unicode code points, and `str.len` is a **byte** count — never a code-point or grapheme count. This is C's string model, stated explicitly rather than left as folklore.
 
-UTF-8 is the conventional encoding for FC text, and the byte model is deliberately friendly to it: because UTF-8 is ASCII-compatible and every byte of a multi-byte sequence has its high bit set (so no ASCII byte ever appears mid-sequence), the byte-oriented operations FC provides — literals, indexing, slicing, concatenation, `==`, and searching for an ASCII delimiter — all work correctly on UTF-8 data with no encoding awareness. But the encoding lives in the *data*, not the *type*. Indexing or sub-slicing at an arbitrary byte offset can split a multi-byte code point, and code-point/grapheme iteration, case folding, and normalization are library concerns (see §std::text), not language ones. A `char` literal likewise holds one byte: `'a'` is fine, but a non-ASCII character that encodes to multiple bytes is not a single `char`.
+UTF-8 is the conventional encoding for FC text, and the byte model is deliberately friendly to it: because UTF-8 is ASCII-compatible and every byte of a multi-byte sequence has its high bit set (so no ASCII byte ever appears mid-sequence), the byte-oriented operations FC provides — literals, interpolation, indexing, slicing, `==`, and searching for an ASCII delimiter — all work correctly on UTF-8 data with no encoding awareness. But the encoding lives in the *data*, not the *type*. Indexing or sub-slicing at an arbitrary byte offset can split a multi-byte code point, and code-point/grapheme iteration, case folding, and normalization are library concerns (see §std::text), not language ones. A `char` literal likewise holds one byte: `'a'` is fine, but a non-ASCII character that encodes to multiple bytes is not a single `char`.
 
 ### String literals and memory
 
@@ -4040,7 +4057,7 @@ The resulting slice shares memory with the original pointer — no allocation oc
 
 As with every slice literal, the head is the type the view has. `ptr` must be a `T*` for the element type `T`. A read-only view is written with the read-only slice type, `const T[] { ptr = p, len = n }` (or `const str { … }`), and takes either a `T*` or a `const T*`; a writable `T[]` cannot be built over a `const T*`, since writing through it would write read-only memory.
 
-A slice's length must be **non-negative**. The bounds checks for indexing and sub-slicing fuse the negative-index test into a single unsigned comparison (`(u64_t) idx >= (u64_t) len`), which relies on `len ≥ 0` — a negative length casts to an enormous unsigned value and would silently disable every later bounds check. A statically-negative length is therefore a **compile error**:
+A slice's length must be **non-negative**. The bounds checks for indexing and sub-slicing fuse the negative-index test into a single unsigned comparison (`(uint64_t) idx >= (uint64_t) len`), which relies on `len ≥ 0` — a negative length casts to an enormous unsigned value and would silently disable every later bounds check. A statically-negative length is therefore a **compile error**:
 
 ```fc
 let bad = i32[] { ptr = p, len = -1 }   // error: slice literal length cannot be negative
@@ -4106,6 +4123,7 @@ let main = (args: str[]) ->
     mem.memset((any*) buf, 0, size)            // zero-fill with platform-native size
     // ... use buf with pointer arithmetic ...
     c.c_free((any*) buf)
+    0
 ```
 
 This compiles to the same C you would write by hand — `malloc(256)`, `memset(buf, 0, 256)` — with no intermediate slice construction and no `i64` arithmetic. The `usize` type emits `size_t` in the generated C, so on an 8-bit AVR it is 16 bits, on a 32-bit ARM it is 32 bits, and on a 64-bit host it is 64 bits — matching the target's native address width in every case.
@@ -4122,7 +4140,7 @@ struct packet =
     len: i32
 ```
 
-This produces the C struct `struct packet { u8_t data[256]; i32_t len; };`.
+This produces the C struct `struct packet { uint8_t data[256]; int32_t len; };`.
 
 ### Access
 
@@ -4189,7 +4207,7 @@ module m =
 
 ```fc
 size_of(i32[4])     // 16
-size_of(packet)     // >= 257 (256 bytes of data + 4 bytes of len, plus padding)
+size_of(packet)     // 260 (256 bytes of data + 4 bytes of len)
 ```
 
 ### align_of
@@ -4216,7 +4234,7 @@ get_align<i32>()   // 4
 get_align<i64>()   // 8
 ```
 
-Transpiles to `(i64_t) _Alignof(...)` in C11.
+Transpiles to `(int64_t) _Alignof(...)` in C11.
 
 ### bit_cast
 
@@ -4261,7 +4279,7 @@ module net from "netinet/in.h" =
         s6_addr: u8[16]
 ```
 
-The field maps directly to `u8_t s6_addr[16]` in the C header.
+The field maps directly to `uint8_t s6_addr[16]` in the C header.
 
 ### Generics
 
@@ -4297,7 +4315,7 @@ A postfix type modifier (`?`, `*`, `[]`) binds to the type immediately to its le
 ((i32) -> i32)[]              // slice of functions
 ```
 
-Function types transpile to C function pointers. When the function type appears in a position that may receive a closure (such as a function parameter), the compiler uses a fat function pointer — a function pointer paired with a `void*` context pointer. See §Closures & Capture for the full transpilation treatment.
+A value of a function type is a fat function pointer — a C function pointer paired with a `void*` context pointer — in every position, so any of them may hold a closure. Only at the C boundary does a function become a plain C function pointer. See §Closures & Capture for the full transpilation treatment.
 
 > **Aside — function values and slices as fat pointers**
 > Both slices and function values are two-word structs at the representation level. The similarity ends there.
@@ -4419,22 +4437,24 @@ let x = identity(42)                          // 'a = i32, inferred from argumen
 let z = map(points, (p: point) -> p.x)        // 'a = point, 'b = f64, inferred
 ```
 
-However, some functions introduce type variables that do not appear in any parameter. The most common case is a constructor or factory function where the element type is not given by any argument:
+However, some functions introduce type variables that do not appear in any parameter. The most common case is a constructor or factory function where the element type is not given by any argument, such as the `make` of the standard library's `array_list` (§std::data):
 
 ```fc
 // 'a cannot be inferred from any argument — it only appears in the return type
 let make = <'a>() ->
-    arraylist { data = alloc('a[] { len = 4 })!, len = 0 }
+    alloc(array_list { data = alloc('a[] { len = 8 })!, len = 0 })!
 ```
 
 The `<'a>` prefix declares that `'a` is a type variable that must be explicitly supplied at every call site:
 
 ```fc
-let mut nums = arraylist.make<i32>()
-let mut strs = arraylist.make<str>()
-```
+import array_list from std::data
 
-(The `arraylist` shown in this Part is an illustrative sketch, not the standard library API — the stdlib module is `array_list` in `std::data`, and its function set differs; e.g. there is no `repeat`.)
+let main = (args: str[]) ->
+    let nums = array_list.make<i32>()       // array_list<i32>*
+    let strs = array_list.make<str>()       // array_list<str>*
+    0
+```
 
 Multiple explicit type variables are separated by commas:
 
@@ -4454,37 +4474,49 @@ let bad = <'a>(x: 'a) -> x
 
 This keeps the explicit syntax minimal — it only appears when genuinely necessary, and a `<>` declaration is a clear signal to the reader that the type cannot be derived from the arguments.
 
-**Inside a generic function body**, a `<>` type variable may be satisfied by a type variable already in scope from the enclosing function's own parameters — no explicit `<type>` annotation is needed at internal call sites:
+**Inside a generic function body**, the type argument may be a type variable of the enclosing function, which each instance fixes to a concrete type:
 
 ```fc
-let map = (l: arraylist<'a>, f: ('a) -> 'b) ->
-    let mut result = arraylist.make<'b>()    // 'b is in scope — explicit but no concrete type needed
+import array_list from std::data
+
+let map = (l: array_list<'a>*, f: ('a) -> 'b) ->
+    let result = array_list.make<'b>()       // 'b comes from map's own parameters
     for x in l.data[..l.len] do
-        arraylist.add(&result, f(x))
+        array_list.add(result, f(x))
     result
 ```
 
-The explicit `<type>` syntax is only required when calling from a non-generic context where no type variable is in scope.
+It is written there too: a bare `array_list.make()` is a compile error in generic code as in concrete code, since nothing at the call says which type is meant.
 
 **Passing generic functions as arguments** — `<type>` syntax is only valid in call position, never as a standalone expression. A generic function cannot be passed as a value directly — it has no single concrete type until instantiated. The idiomatic pattern is a wrapper lambda that instantiates at the required type:
 
 ```fc
+import array_list from std::data
+
 let factory = <'a>() -> default('a)
 
-// wrapper lambda instantiates factory at a specific type
+// a list of n values, each made by a call to f
+let repeat = (n: i64, f: () -> 'a) ->
+    let l = array_list.make<'a>()
+    for _ in 0..n do array_list.add(l, f())
+    l
+
+// wrapper function instantiates factory at a specific type
 let str_factory = () -> factory<str>()
 
-let l = arraylist.repeat<str>(5, str_factory)
+let main = (args: str[]) ->
+    let l = repeat(5, str_factory)
 
-// or inline
-let l = arraylist.repeat<str>(5, () -> factory<str>())
+    // or inline
+    let l = repeat(5, () -> factory<str>())
+    0
 ```
 
 The wrapper is a plain concrete `() -> str` — no new language mechanism required. This covers all practical factory and callback patterns without rank-2 polymorphism.
 
 **Rank-2 polymorphism is not supported** — a function parameter typed as "a generic function that works for any type" (e.g. `f: <'a>() -> 'a`) would require the callee to invoke `f` at multiple different types, which implies runtime type information or a constraint system. FC has neither, and this pattern is explicitly out of scope. The wrapper lambda approach covers all realistic cases without it.
 
-**Parsing** — an expression-position `name<...>` is read as a generic instantiation only when `name` is a **generic declaration** — a generic function, struct, or union declared anywhere in the program (or an `as` import alias). The compiler knows every declaration's genericness before it parses expression bodies, so the decision is per name, exactly as in C++: for a generic `f`, `f<i32>(x)` and `f<10>(x)` are generic calls; for any other name, `<` keeps its ordinary comparison reading — `both(x < 2, x > (c))` passes two comparisons, and `a < (b + 1) > (c)` is a (type-erroneous) comparison chain, never a call. When the name is generic, the tokens between `<` and `>` form a valid argument spelling, and the `>` is followed by `(` (or `.` for generic variant construction like `maybe<m.point>.just(v)`), the generic-call reading wins over the comparison one — so `g < m.b > (c)` is a generic call *for a generic `g`*; parenthesize the comparisons (`(g < m.b) > (c)`) to force the value reading in the rare shadowing case where a local binding shares a generic declaration's name. Type arguments may be any type spelling: built-in names (`i32`, `str`), type variables (`'a`), user-defined names (`point`), module-qualified names (`m.point`), suffixed forms (`point*`, `m.point?`, `m.point[]`) — and const-generic value expressions (see §Const Parameters), which is why the name gate exists: integer literals are as at home in a comparison as in an argument list. No disambiguation sigil (such as Rust's `::<>` turbofish) is required. A generic call is a call, so it binds at call precedence in any operand position — `1 + size_of<i32>()` and `!is_big<i32>()` parse the same way `1 + f()` and `!g()` do. Nested type arguments need no space between the closing angle brackets: a `>>` token is split into two closers in type-argument position, so `box<box<i32>>` and `zero<box<i32>>()` parse like their spaced equivalents (this applies to all type-argument positions — parameter, field, and return types, generic calls, and variant construction). As in C++11, Java, and Rust, the split is confined to type-argument context; in expression position `>>` remains the right-shift operator, so `a < b >> c` is `a < (b >> c)`.
+**Parsing** — an expression-position `name<...>` is read as a generic instantiation only when `name` is a **generic declaration** — a generic function, struct, or union declared anywhere in the program (or an `as` import alias). The compiler knows every declaration's genericness before it parses expression bodies, so the decision is per name, exactly as in C++: for a generic `f`, `f<i32>(x)` and `f<10>(x)` are generic calls; for any other name, `<` keeps its ordinary comparison reading — `both(x < 2, x > (c))` passes two comparisons, and `a < (b + 1) > (c)` is a (type-erroneous) comparison chain, never a call. When the name is generic, the tokens between `<` and `>` form a valid argument spelling, and the `>` is followed by `(` (or `.` for generic variant construction like `maybe<m.point>.just(v)`), the generic-call reading wins over the comparison one — so `g < m.b > (c)` is a generic call *for a generic `g`*; parenthesize the comparisons (`(g < m.b) > (c)`) to force the value reading in the rare shadowing case where a local binding shares a generic declaration's name. Type arguments may be any type spelling: built-in names (`i32`, `str`), type variables (`'a`), user-defined names (`point`), module-qualified names (`m.point`), suffixed forms (`point*`, `m.point?`, `m.point[]`) — and const-generic value expressions (see §Const Parameters), which is why the name gate exists: integer literals are as at home in a comparison as in an argument list. No disambiguation sigil (such as Rust's `::<>` turbofish) is required. A generic call is a call, so it binds at call precedence in any operand position — `1 + width_of<i32>()` and `!is_big<i32>()` parse the same way `1 + f()` and `!g()` do. Nested type arguments need no space between the closing angle brackets: a `>>` token is split into two closers in type-argument position, so `box<box<i32>>` and `zero<box<i32>>()` parse like their spaced equivalents (this applies to all type-argument positions — parameter, field, and return types, generic calls, and variant construction). As in C++11, Java, and Rust, the split is confined to type-argument context; in expression position `>>` remains the right-shift operator, so `a < b >> c` is `a < (b >> c)`.
 
 ---
 
@@ -4500,12 +4532,12 @@ struct pair =
 struct box =
     value: 'a
 
-union result =
-    | ok('a)
-    | err('b)
+union outcome =
+    | success('a)
+    | failure('b)
 ```
 
-The compiler treats `pair` as implicitly parameterized over `'a` and `'b`, `box` over `'a`, and `result` over `'a` and `'b`. The type parameters are ordered by first appearance in the body, reading top-to-bottom, left-to-right.
+The compiler treats `pair` as implicitly parameterized over `'a` and `'b`, `box` over `'a`, and `outcome` over `'a` and `'b`. The type parameters are ordered by first appearance in the body, reading top-to-bottom, left-to-right.
 
 For generic structs, type arguments are inferred from the struct literal fields:
 
@@ -4523,11 +4555,11 @@ let b = box<f64> { value = 3.14 }   // error: explicit type arguments are not
 
 Where a generic struct's parameters cannot be read off field values — a const parameter that only sizes a fixed array, say — the instance is named in a *type* position instead, most directly `default(wide<128>)` (see §Const Parameters).
 
-For generic unions, type arguments must be provided explicitly at the construction site using `name<types>.variant(args)` syntax. This is required because a variant's payload may not constrain all type parameters — for example, `result.err(32)` cannot determine `'a`:
+For generic unions, type arguments must be provided explicitly at the construction site using `name<types>.variant(args)` syntax. This is required because a variant's payload may not constrain all type parameters — for example, `outcome.failure(32)` cannot determine `'a`:
 
 ```fc
-let r = result<i32, const str>.ok(42)          // result<i32, const str>
-let e = result<i32, const str>.err("fail")     // result<i32, const str>
+let r = outcome<i32, const str>.success(42)         // outcome<i32, const str>
+let e = outcome<i32, const str>.failure("fail")     // outcome<i32, const str>
 ```
 
 Type variables in a struct or union propagate through — a function accepting a `pair<'a, 'b>` introduces those variables into its own signature:
@@ -4717,12 +4749,12 @@ Two uses of the same generic at the same concrete types share a single instantia
 > **Transpilation**
 > A generic struct transpiles to a C struct per instantiation:
 > ```c
-> typedef struct { i32_t first; bool second; } pair_i32_bool;
+> typedef struct { int32_t first; bool second; } pair_i32_bool;
 > typedef struct { fc_slice_u8 first; double second; } pair_str_f64;
 > ```
 > A generic function transpiles to a C function per unique call signature:
 > ```c
-> i32_t identity_i32(i32_t x) { return x; }
+> int32_t identity_i32(int32_t x) { return x; }
 > double  identity_f64(double x) { return x; }
 > ```
 > Option types (`T?`) follow the existing option transpilation rules per instantiation — pointer types use the null-sentinel form, all others use the tagged struct form.
@@ -4752,7 +4784,7 @@ The error message identifies the call site and the substitution: something like 
 The following operations are valid on type variables within a generic body, with validation deferred to monomorphization:
 
 - **Operators**: arithmetic (`+`, `-`, `*`, `/`, `%`), comparison (`==`, `!=`, `<`, `>`, `<=`, `>=`), bitwise (`&`, `|`, `^`, `~`, `<<`, `>>`)
-- **Built-in type operators**: `default('a)`, `size_of('a)`
+- **Built-in type operators**: `default('a)`, `size_of('a)`, `align_of('a)`
 - **Built-in static type properties**: `'a.min`, `'a.max`, `'a.bits`, `'a.nan`, `'a.inf`, `'a.neg_inf`, `'a.epsilon`
 
 **Result types.** A generic body gives each operation its type before any instantiation: a comparison is `bool`, and any other operator on a type variable has the type variable's type. An instantiation is accepted only if the same operation on the concrete types has that type too (§Errors at monomorphization). Mixing a type-variable operand with an operand of another type therefore works only where no widening happens:
@@ -4980,7 +5012,7 @@ The first line is the canonical version string. Its components:
 
 - **SemVer prefix** (`1.0.0-rc.10`) — hand-maintained in the project's `VERSION` file. Bumped on intentional releases.
 - **Commit hash** — first 12 characters of the source commit's SHA. Long enough to be collision-resistant in practice while remaining quotable in bug reports.
-- **Commit date** — `yy.mm.dd` form in UTC, derived from the commit's authored timestamp. UTC-normalisation means two builds of the same commit on different timezones produce identical version strings.
+- **Commit date** — `yy.mm.dd` form in UTC, derived from the commit's committer timestamp. UTC-normalisation means two builds of the same commit on different timezones produce identical version strings.
 - **`-dirty` suffix** (when present) — appended to the date when the working tree had uncommitted changes at build time, indicating the resulting binary is not commit-stable.
 - **Tarball fallback** — outside a git checkout the parenthetical degrades to `(nogit unknown)` rather than producing a half-broken hash.
 
@@ -5079,7 +5111,7 @@ A namespace and a module both group names, and they divide the work:
 
 ### Top-level declarations
 
-`module`, `struct`, `union`, `enum` and `let` may be declared at the top level of any file under any namespace — including the implicit `global::`. Every program must have exactly one `let main`, and it must live in `global::` (a namespace may not declare a top-level `main`); the file that holds it is the **entry-point file**, and is otherwise like any other.
+`module`, `struct`, `union`, `enum`, `error` and `let` (with `let mut` and `let const`) may be declared at the top level of any file under any namespace — including the implicit `global::`. Every program must have exactly one `let main`, and it must live in `global::` (a namespace may not declare a top-level `main`); the file that holds it is the **entry-point file**, and is otherwise like any other.
 
 ```fc
 // main.fc — the entry-point file
@@ -5319,7 +5351,7 @@ The compiler resolves identifiers through a scope chain, innermost to outermost:
 3. **File-level imports** — imports declared at the top level of the current file. These are per-file: each file's imports are visible only to modules defined in that file, never to modules in other files (even in the same namespace). File-level imports sit at the bottom of the import chain, after all module-level imports.
 4. **Global declarations** — module definitions and top-level declarations
 
-At each level, members take priority over imports. A child's import shadows a parent's member — consistent with the rule that imports follow the same lexical scoping rules as `let` bindings. Later declarations shadow earlier ones at each level.
+At each level, members take priority over imports. A child's import shadows a parent's member — consistent with the rule that imports follow the same lexical scoping rules as `let` bindings. Among a function's local `let`s and among one level's imports, a later name shadows an earlier one. Two declarations of one name in the same module, or at the top level of the same namespace, are a redefinition error instead, since their order carries no meaning.
 
 ### Types and values with one name
 
@@ -5341,6 +5373,7 @@ let main = (args: str[]) ->
     let x = pt.x               // the value's field
     let q = pt.make(4)         // compile error: 'pt' here is a value, which hides module 'pt'
     let p = alloc(pt)          // the type: zeroed storage
+    0
 ```
 
 > **Design rationale: names by position**
@@ -5356,6 +5389,7 @@ let main = (args: str[]) ->
     let d = geometry.manhattan(p)                   // function call
     let p2 = geometry.transforms.scale(p, 10)      // nested module
     let size = size_of(geometry.point)               // type context
+    0
 ```
 
 Dot notation works for all modules visible in the current scope — same-namespace modules, imported modules, and modules in the import chain. Cross-namespace modules must be imported first; dot notation then accesses their members.
@@ -5704,25 +5738,27 @@ The compiler emits a small set of C headers in the generated output. These are o
 
 | Header | Provides |
 |--------|----------|
-| `<stdint.h>` | Fixed-width integer types (`i8_t`, `u64_t`, etc.) |
+| `<stdint.h>` | Fixed-width integer types (`int8_t`, `uint64_t`, etc.) and their limits (`INT64_MAX`, `SIZE_MAX`) |
 | `<stddef.h>` | `ptrdiff_t`, `size_t`, `NULL` |
 | `<stdbool.h>` | `bool` |
-| `<stdlib.h>` | `malloc`, `free`, `abort` |
-| `<string.h>` | `memcmp`, `strlen` |
-| `<assert.h>` | `assert` (used by generated bounds/range-check helpers) |
-| `<limits.h>` | `INT_MAX`, `SIZE_MAX`, and other integer limits used by generated helpers |
+| `<stdlib.h>` | `malloc`, `calloc`, `free`, `abort` |
+| `<string.h>` | `memcmp`, `memcpy`, `memset`, `strlen` |
+| `<assert.h>` | `assert` (used by the helpers that narrow a length to `size_t` or `int`; see §Length representation) |
+| `<limits.h>` | `INT_MAX`, used by the same helpers |
 
 **Feature-gated headers** — emitted only when the program uses the corresponding feature:
 
 | Header | Triggered by |
 |--------|-------------|
-| `<stdio.h>` | String interpolation (`"%spec{expr}"`, e.g. `"%d{x}"`), or `stdin`/`stdout`/`stderr` globals |
+| `<stdio.h>` | String interpolation (`"%spec{expr}"`, e.g. `"%d{x}"`), the `stdin`/`stdout`/`stderr` globals, or any run-time check, whose failure prints a message (§Runtime Failures) |
 | `<math.h>` | Float type properties using `NAN`/`INFINITY` (`.nan`, `.inf`, `.neg_inf`) |
 | `<float.h>` | Float type properties using `FLT_*`/`DBL_*` (`.min`, `.max`, `.epsilon`) |
+| `<errno.h>` | An extern with an `errno` protocol (§Extern error protocols) |
+| `<execinfo.h>` | `--backtraces`, on Linux and macOS |
 
 **Extern-driven headers** — emitted from `module ... from "header.h"` declarations in user code or the standard library. See §C Interop.
 
-A pure-integer program with no string interpolation and no floats gets a 7-header preamble (the seven core headers above). Stack-dynamic allocation uses `__builtin_alloca` (see §GNU extensions required), avoiding any `<alloca.h>` dependency.
+A program that uses none of these features gets a 7-header preamble (the seven core headers above). Stack-dynamic allocation uses `__builtin_alloca` (see §GNU extensions required), avoiding any `<alloca.h>` dependency.
 
 # PART 7 — Memory Management
 
@@ -5730,7 +5766,7 @@ A pure-integer program with no string interpolation and no floats gets a 7-heade
 
 FC's memory model is manual — no garbage collector, no borrow checker. Memory lives on the stack, on the heap, or in **static storage**, and the programmer is responsible for managing heap allocations explicitly. Static storage is not allocated or freed: it is laid out by the compiler and lives for the whole program. Globals (every `let`, `let mut` and `let const` outside a function), the slice-literal backing arrays their initializers build, and string literals live there. What cannot be written is placed in *read-only* static storage — `.rodata` on a hosted target, ROM on a target that has one: a constant's own bytes, everything a `let const` builds, and string literals (§Constants). A slice-literal backing that a plain `let` builds, and a `let mut` outside a function, are static storage too, but writable.
 
-Five built-in compile-time operators handle memory and runtime checking operations that require compiler participation to resolve:
+Seven built-in compile-time operators handle memory and runtime checking operations that require compiler participation to resolve:
 
 | Operator | Description |
 |----------|-------------|
@@ -5786,10 +5822,13 @@ Default values by type category:
 | Integer types | `0` |
 | Float types | `0.0` |
 | `bool` | `false` |
+| Enums | The variant with value 0, which every enum declares (§Enums) |
 | `T?` | `none` |
 | `T*?` | `none` |
+| `T!` | `ok(default(T))` — all zeros reads as success (§Result Types) |
 | Slices (`T[]`) | Empty slice — `{ ptr = null, len = 0 }`. Safe because bounds checking prevents indexing into a zero-length slice. |
 | Structs | Zero bytes across all fields — each field holds whatever zero means for its type at its memory offset. No construction occurs. |
+| Tuples | Zero bytes across all elements, as for a struct. |
 | Unions | Zero bytes — tag field is 0, which maps to the first declared variant. Payload bytes are also zero. The resulting value is a valid union of the first variant with zeroed payload memory. |
 | `T*` | Zero bytes — physically null. The programmer is responsible for initializing raw pointer fields before use. |
 | Function types | Zero bytes — null `fn_ptr` and null `ctx`. Calling a zero-initialized function value will crash. The programmer is responsible for initializing function-typed fields before calling them. |
@@ -5858,11 +5897,11 @@ Stack slices are backed by a compiler-generated C array. The slice binding is th
 `N` in `T[] { len = N }` must be a compile-time integer constant for stack-allocated slices — a literal or a constant expression the compiler folds to one (`len = 1 + 2`, `len = i32.bits`, `len = dir.count`). FC does not emit C variable-length arrays (VLAs) — they were made optional in C11 and are absent or unreliable on many embedded compilers. For heap-allocated slices (`alloc(T[] { len = N })`), `N` may be a runtime value since `calloc` accepts a runtime count.
 
 > **Transpilation**
-> `i32[] { len = 128 }` transpiles to `i32_t _buf[128] = {0}` plus a slice struct `{ .ptr = _buf, .len = 128 }`. `default(point)` transpiles to `point p = {0}`.
+> `i32[] { len = 128 }` transpiles to `int32_t _buf[128] = {0}` plus a slice struct `{ .ptr = _buf, .len = 128 }`. `default(point)` transpiles to `point p = {0}`.
 
 #### Dynamic stack (`alloca`)
 
-When a stack temporary's size is only known at runtime, the `alloca` operator allocates it on the current frame explicitly. It is the stack counterpart of `alloc`: same forms, but it yields the value **directly** (no option, no failure sentinel) and there is **no `free`** — the memory is reclaimed automatically when the enclosing function returns.
+When a stack temporary's size is only known at runtime, the `alloca` operator allocates it on the current frame explicitly. It is the stack counterpart of `alloc` for what a plain local cannot hold, a size known only at run time: it takes a raw buffer (`alloca(T, n)`), a slice literal, or an interpolated string. It yields the value **directly** (no option, no failure sentinel) and there is **no `free`** — the memory is reclaimed automatically when the enclosing function returns. Any other operand is a compile error: a `let` already puts a single value, such as a struct, on the stack.
 
 ```fc
 let n = parse(arg)                   // runtime length
@@ -5873,13 +5912,15 @@ let msg = alloca("status: %s{name}") // str  — unbounded interpolation on the 
 let cs  = alloca(c"%s{path}")        // cstr — runtime str→cstr copy on the stack
 ```
 
-`alloca` exists so that runtime-sized stack allocation is always a deliberate, visible choice — the constructs that would otherwise allocate it implicitly (an unbounded `%s` interpolation, a `(cstr) str` cast) are instead compile errors that point here. Wrapping an interpolation — `alloca(c"%s{s}")` — *is* that deliberate choice, giving the runtime-sized result a home. It is reached only through the keyword; there is no hidden `alloca` anywhere in emitted code.
+`alloca` exists so that runtime-sized stack allocation is always a deliberate, visible choice — the constructs that would otherwise allocate it implicitly (an unbounded `%s` interpolation, a `(cstr) str` cast) are instead compile errors that point here. Wrapping an interpolation — `alloca(c"%s{s}")` — *is* that deliberate choice, giving the runtime-sized result a home. It is reached only through the keyword: no other construct in an FC function uses `alloca`, and the generated C `main` wrapper uses it once, for `args` (§Entry point).
 
 **Cost** — `alloca` memory lives until the function returns, exactly like a normal local. Evaluating an `alloca` inside a loop *within the same function* therefore extends the frame on every iteration (the C `alloca` behavior); the size and the loop are both visible at the call site. For a hot loop, prefer a compile-time bound (`%.Ns`, including the bounded copy `c"%.Ns{s}"`) so the buffer is a single reused slot, or `alloc`/`free` per iteration. A runtime str→cstr copy passed straight to a C function — `c_fn(alloca(c"%s{s}"))` — is loop-safe from the *caller's* side, since the wrapping FC function reclaims the buffer on return.
 
 **Lifetime** — an `alloca` result is stack memory and is governed by the same escape analysis as any other stack binding: returning it or storing it in heap/static memory is a compile error.
 
-**Lifetime** — all local bindings share the stack frame of their enclosing function. A pointer or slice into stack memory is valid for the duration of the function call and must not escape it. Returning a stack-allocated pointer or slice, or storing it in heap memory that outlives the call, produces a dangling pointer. Use heap allocation for data that must outlive a function call.
+#### Lifetime of stack memory
+
+All local bindings share the stack frame of their enclosing function. A pointer or slice into stack memory is valid for the duration of the function call and must not escape it, and one into storage a loop body makes is valid only for that iteration (§Stack frames and lifetime). Returning a stack-allocated pointer or slice, or storing it in heap memory that outlives the call, would leave a dangling pointer. Use heap allocation for data that must outlive a function call.
 
 #### Escape analysis
 
@@ -5967,10 +6008,10 @@ Reassigning a `let mut` binding merges the assigned value's provenance into the 
 
 ```fc
 let bad = () ->
+    let mut x = 5
     let mut p = default(i32*)
     for i in 0..2 do
-        if i > 0 then return p else void()   // compile error: iteration 2 returns iteration 1's &x
-        let mut x = 5
+        if i > 0 then return p else void()   // compile error: p may hold &x from the first iteration
         p = &x
     return default(i32*)
 ```
@@ -6011,7 +6052,7 @@ let n = alloc(node)!             // unwrap — crash on failure
 let buf = alloc(node[] { len = 128 }) // heap-allocated slice of 128 nodes, returns node[]?
 let raw = alloc(u8, 256)      // raw buffer of 256 bytes, returns u8*?
 let copy = alloc_copy(name)!     // a heap copy of a string's bytes
-let saved = alloc_copy(origin)!  // a heap copy of a struct value, point*?
+let saved = alloc_copy(origin)!  // a heap copy of a struct value, point*
 free(ptr)                        // free a heap-allocated pointer
 free(buf)                        // free a heap-allocated slice — compiler emits free(buf.ptr)
 ```
@@ -6085,8 +6126,8 @@ let tail = alloc_copy(buf[1..])!    // a subslice copies the same way
 `alloc("hello")` creates a heap copy of the string literal, returning `str?`. `alloc(c"hello")` creates a heap copy of the cstr literal including the null terminator, returning `cstr?` (= `u8*?`). The caller must free the result.
 
 ```fc
-let s = alloc("hello")!         // str? — heap copy of literal
-let c = alloc(c"hello")!        // cstr? — heap copy with null terminator
+let s = alloc("hello")!         // str — heap copy of literal
+let c = alloc(c"hello")!        // cstr — heap copy with null terminator
 ```
 
 #### Built in place
@@ -6098,12 +6139,12 @@ let c = alloc(c"hello")!        // cstr? — heap copy with null terminator
 `alloc(T, N)` allocates a raw buffer of `N` elements of type `T`, returning `T*?`. Unlike `alloc(T[] { len = N })`, it does not wrap the result in a slice — the caller must track the buffer size manually. This is useful for manual buffer construction (cstr buffers, C interop) and cases where slice overhead is unwanted.
 
 ```fc
-let buf = alloc(u8, 256)!    // u8*? — raw buffer, no length tracking
+let buf = alloc(u8, 256)!    // u8* — raw buffer, no length tracking
 ```
 
 `alloc(T, N)` transpiles to `calloc(N, sizeof(T))`. Like all alloc forms, the memory is zero-initialized.
 
-`alloc` and `free` require a hosted C environment with heap allocation (FC's platform contract — see §Platform contract).
+`alloc` and `free` use the C library's `calloc`, `malloc` and `free` (see §Platform contract).
 
 ### Initialized alloc
 
@@ -6119,7 +6160,7 @@ let p = alloc(point3d { x = 2, z = 4 })!        // y defaults to 0
 **Tuple literal:**
 
 ```fc
-let t = alloc({ 3, 4 })!                        // {i32, i32}*?
+let t = alloc({ 3, 4 })!                        // {i32, i32}*
 ```
 
 **Union variant, option or result:**
@@ -6127,7 +6168,7 @@ let t = alloc({ 3, 4 })!                        // {i32, i32}*?
 ```fc
 let s = alloc(shape.circle(3.14))!
 let r = alloc(parse_outcome.success(42))!
-let o = alloc(some(7))!                         // i32?*?
+let o = alloc(some(7))!                         // i32?*
 ```
 
 **Slice literal** — same rules as stack slice initialization, except that a zero-initialized slice's `len` may be a runtime value:
@@ -6141,7 +6182,7 @@ let buf = alloc(i32[] { len = n })!      // heap slice, n zeros
 **A value that already exists** — a variable, a field, a call's result, or what a pointer points at — is copied with `alloc_copy`:
 
 ```fc
-let p = alloc_copy(origin)!         // a copy of a struct variable: point3d*?
+let p = alloc_copy(origin)!         // a copy of a struct variable: point3d*
 let q = alloc_copy(make_point(3))!  // a call's result
 let r = alloc_copy(*src)!           // what src points at
 ```
@@ -6149,7 +6190,7 @@ let r = alloc_copy(*src)!           // what src points at
 The return type follows from the literal's type — `T*?` for a struct, tuple or union literal, as for `alloc_copy` of a struct value; `T[]?` for a slice literal.
 
 > **Transpilation**
-> `alloc(point3d { x = 2, z = 4 })` transpiles to `malloc(sizeof(point3d))` followed by a compound literal assignment `*_p = (point3d) { .x = 2, .z = 4 }`. `alloc(i32[] { 1, 2, 3, 4 })` transpiles to `malloc(4 * sizeof(i32_t))` followed by element assignments. (`malloc` rather than `calloc`, since the initializer overwrites every byte; the bare-type form `alloc(T)`, the raw-buffer form `alloc(T, N)`, and the zero-initialized slice-literal form `alloc(i32[] { len = 4 })` use `calloc` instead.) All are conditional on the allocation succeeding: a struct, tuple or union literal, and a value `alloc_copy` copies into a new heap object, is evaluated only once its heap object exists, so a literal is built in place, as C++'s `new T(...)` builds it; a slice or string that `alloc_copy` copies is evaluated first, since its length sizes the allocation.
+> `alloc(point3d { x = 2, z = 4 })` transpiles to `malloc(sizeof(point3d))` followed by a compound literal assignment `*_p = (point3d) { .x = 2, .z = 4 }`. `alloc(i32[] { 1, 2, 3, 4 })` transpiles to `malloc(4 * sizeof(int32_t))` followed by element assignments. (`malloc` rather than `calloc`, since the initializer overwrites every byte; the bare-type form `alloc(T)`, the raw-buffer form `alloc(T, N)`, and the zero-initialized slice-literal form `alloc(i32[] { len = 4 })` use `calloc` instead.) All are conditional on the allocation succeeding: a struct, tuple or union literal, and a value `alloc_copy` copies into a new heap object, is evaluated only once its heap object exists, so a literal is built in place, as C++'s `new T(...)` builds it; a slice or string that `alloc_copy` copies is evaluated first, since its length sizes the allocation.
 
 ### Initialization after alloc
 
@@ -6550,9 +6591,9 @@ let flags = sdl_init_video | sdl_init_audio    // bitwise OR of C constants
 - Struct and union types — C `#define` values are scalar or pointer, not aggregate.
 - `void` — meaningless for a constant.
 
-**Programmer responsibility** — the programmer must declare the correct FC type. The compiler does not verify the declared type against the actual C macro value — that responsibility falls to the C compiler at the next stage. As a guideline, choose the widest FC type that is safely convertible from the C value. For example, declare a POSIX `int` constant as `i64` rather than `i32`, since C `int` width varies but `i64_t` always holds it.
+**Programmer responsibility** — the programmer must declare the correct FC type. The compiler does not verify the declared type against the actual C macro value — that responsibility falls to the C compiler at the next stage. As a guideline, choose the widest FC type that is safely convertible from the C value. For example, declare a POSIX `int` constant as `i64` rather than `i32`, since C `int` width varies but `int64_t` always holds it.
 
-**Boundary casts** — for `cstr`-typed constants, the compiler emits a cast from `char*` (C's string literal type) to `u8_t*` (FC's `cstr` representation). For other types, C's implicit conversions handle the boundary.
+**Boundary casts** — for `cstr`-typed constants, the compiler emits a cast from `char*` (C's string literal type) to `uint8_t*` (FC's `cstr` representation). For other types, C's implicit conversions handle the boundary.
 
 > **Note on function-like macros**
 > Only value-producing macros can be imported. Function-like macros (`#define MAX(a,b) ...`) are code transformations, not constant values, and cannot be imported as extern constants. To use a function-like macro from FC, wrap it in a C helper function or reimplement the logic in FC.
@@ -6613,11 +6654,11 @@ A packed C type that a header already declares with `__attribute__((packed))` is
 // my_proto.h
 #include <stdint.h>
 struct __attribute__((packed)) tcp_header {
-    u16_t src_port;
-    u16_t dst_port;
-    u32_t seq;
-    u32_t ack;
-    u8_t  flags;
+    uint16_t src_port;
+    uint16_t dst_port;
+    uint32_t seq;
+    uint32_t ack;
+    uint8_t  flags;
 };
 _Static_assert(sizeof(struct tcp_header) == 13, "tcp_header must be 13 bytes");
 ```
@@ -6637,7 +6678,7 @@ let n = size_of(proto.tcp_header)            // 13, not 16
 
 All extern struct features work transparently against a packed C type: construction, field read/write, `default`, `size_of`, structural equality, by-value and `T*` parameter passing, nesting inside other extern structs.
 
-**The one restriction** — you cannot take the address of a field with `&h.field`. Doing so generates a pointer that may not be naturally aligned, which gcc and clang reject under `-Waddress-of-packed-member`. Since FC compiles generated C with `-Werror`, this becomes a build failure.
+**The one restriction** — you cannot take the address of a field with `&h.field`. Doing so generates a pointer that may not be naturally aligned, which gcc and clang warn about by default (`-Waddress-of-packed-member`), so the build fails under `-Werror`. FC does not report it itself, since only the C header says that the type is packed.
 
 The workaround is to copy the field to a local first:
 
@@ -6688,7 +6729,7 @@ All extern struct features work: `default`, designated-initializer construction,
 
 1. **`&bit_field` is rejected.** Bit fields are not addressable in C at all. Taking `&reg.mode` produces a C compile error (`cannot take address of bit-field 'mode'` on gcc, `address of bit-field requested` on clang). The same copy-to-local workaround used for packed fields applies.
 
-2. **Literal values that overflow the bit width are rejected at compile time.** Writing `reg.mode = 9u32` to a 3-bit field triggers `-Werror=overflow` because 9 doesn't fit. This is a free bonus — you get literal-width checking from the C compiler without FC needing to track bit widths. Values computed at runtime still truncate silently, matching normal C bit field semantics.
+2. **Literal values that overflow the bit width are diagnosed at compile time.** Writing `reg.mode = 9u32` to a 3-bit field triggers the C compiler's `-Woverflow`, a warning that is on by default and an error under `-Werror`, because 9 doesn't fit. This is a free bonus — you get literal-width checking from the C compiler without FC needing to track bit widths. Values computed at runtime still truncate silently, matching normal C bit field semantics.
 
 Because FC mirrors only the field name and the underlying integer type, the two declarations can drift if the C header changes bit widths without the FC side noticing. A `_Static_assert(sizeof(struct reg) == N, ...)` in the header catches size changes; explicit range asserts in FC code (`assert(reg.mode < 8u32)`) catch individual field width expectations.
 
@@ -6740,7 +6781,7 @@ let eq = v == default(int_or_float)            // byte-level equality (memcmp)
 
 ### Reserved identifiers and `extern as`
 
-FC reserves `alloc`, `free`, `size_of`, `align_of`, `default`, and `assert` as built-in operator names — they cannot be used as user-defined binding names anywhere in FC code. This creates a conflict when importing C functions that share these names. `free` is the most common case.
+FC reserves its built-in operator names (`alloc`, `free`, `assert` and the others listed in §Identifiers) and its keywords — they cannot be used as user-defined binding names anywhere in FC code. This creates a conflict when importing C functions that share these names. `free` is the most common case.
 
 The `extern as` form resolves this by binding the C function under a different name in the FC module:
 
@@ -6766,7 +6807,7 @@ In practice, `extern free as c_free` is essentially never needed. FC's built-in 
 let free_fn = (ptr: any*) -> free(ptr)   // (any*) -> void — static: addressable, passable to C
 ```
 
-The `extern as` form is shown here for completeness and is more relevant when a C library has a function named `alloc`, `size_of`, or `default`.
+The `extern as` form is shown here for completeness and is more relevant when a C library has a function named `alloc`, `match`, or `loop`.
 
 ### Extern functions are values
 
@@ -6990,7 +7031,7 @@ module c_stdio from "stdio.h" =
 
 module c_stdlib from "stdlib.h" =
     extern malloc: (usize) -> any*?
-    extern free:   (any*) -> void
+    extern free as c_free: (any*) -> void
 ```
 
 Note that `fread` and `fwrite` take `any*` for both the data buffer and the `FILE*` handle — both are `void*` in C. `i64` maps C's `size_t` parameters — a reasonable signed upper bound. For exact platform matching, use `usize` instead (see §Embedded targets and raw pointer arrays).
@@ -7026,6 +7067,7 @@ let main = (args: str[]) ->
     let by_last_digit = (a: const any*, b: const any*) ->
         *((const i32*) a) % 10 - *((const i32*) b) % 10
     libc.qsort(nums.ptr, 5usize, (usize) size_of(i32), by_last_digit)
+    0
 ```
 
 **What can be passed to extern function parameters:**
@@ -7063,9 +7105,9 @@ In C, `void*` is frequently used for patterns that FC handles at the language le
 - **Heterogeneous collections** — in C, a `void*[]` holds mixed types. In FC, use a tagged union: `union shape = | circle(circle) | rect(rect)`. The type system tracks what's in each slot; no unsafe cast required.
 - **Generic algorithms** — in C, `qsort` takes `void*` because it cannot be parameterized by element type. In FC, generic functions handle this directly: `let sort = (arr: 'a[], cmp: ('a, 'a) -> i32) -> ...`.
 - **Stateful callbacks** — in C, a `void*` user_data accompanies every callback to carry context. In FC, closures capture their environment as a fat pointer internally — no manual user_data threading needed.
-- **Opaque types within FC** — in C, hiding a struct's internals requires forward-declaring it in a header and exposing only `void*`. In FC, module-level `private` fields achieve the same thing with a typed pointer — the caller holds a `connection*` but cannot access its fields. No type erasure needed.
+- **Opaque types within FC** — in C, hiding a struct's internals requires forward-declaring it in a header and exposing only `void*`. In FC, a `private struct` in a module gives the caller a typed pointer instead: other modules cannot name the type or build one, but can hold the `connection*` a function returned and pass it back. No type erasure needed. Fields have no `private` of their own, so one can still be read through such a pointer.
 
-`any*` appears in everyday FC code — file handles from `std::io`, database handles from C wrapper libraries — but it always originates from a C boundary. Pure FC modules that want to hide their internals should use private struct fields and typed pointers, not `any*`.
+`any*` appears in everyday FC code — file handles from `std::io`, database handles from C wrapper libraries — but it always originates from a C boundary. Pure FC modules that want to hide their internals should use private types and typed pointers, not `any*`.
 
 ---
 
@@ -7329,8 +7371,8 @@ FC uses **snake_case** for all identifiers — variables, functions, types, fiel
 |---------|----------|
 | Variables | `x`, `sum`, `cur_node` |
 | Functions | `area`, `sum_list`, `find_substring` |
-| Types (struct/union) | `point`, `shape`, `node` |
-| Fields and variants | `width`, `next`, `circle`, `ok` |
+| Types (struct/union/enum) | `point`, `shape`, `color` |
+| Fields and variants | `width`, `next`, `circle`, `empty` |
 | Modules and namespaces | `math`, `io`, `geom::` |
 | Type variables | `'a`, `'b`, `'elem` |
 
@@ -7356,13 +7398,13 @@ The FC compiler and all supporting materials are developed in a single repositor
 
 **`spec/`** — This specification (`fc-spec.html`) and a runnable quick-reference program (`examples.fc`) that demonstrates core language features in commented, compilable FC code. Read `examples.fc` first for a fast overview of the language. This document is the language's only normative description; there is no separate grammar file to consult or keep in step.
 
-**`src/`** — The compiler implementation. A C11 program that reads `.fc` source files and emits a self-contained `.c` file. The pipeline is: lexer → parser → pass 1 (declaration collection) → pass 2 (type checking) → monomorphization → C code emission.
+**`src/`** — The compiler implementation. A C11 program that reads `.fc` source files and emits a self-contained `.c` file. The pipeline is: lexer → parser → pass 1 (declaration collection) → pass 2 (type checking) → monomorphization → code emission: C, or x86-64 machine code under `--native`. The same program is the language server (`--lsp`) and the interactive session (`--interactive`).
 
-**`stdlib/`** — The standard library, written in FC. Modules for I/O (`io.fc`), system operations (`sys.fc`), math (`math.fc`), text processing (`text.fc`), networking (`net.fc`), random number generation (`random.fc`), and generic data structures (`data.fc`). These are regular FC source files that wrap C standard library functions via `extern`.
+**`stdlib/`** — The standard library, written in FC. Modules for I/O (`io.fc`), system operations (`sys.fc`), threads (`thread.fc`), math (`math.fc`), text processing (`text.fc`), networking (`net.fc`), random number generation (`random.fc`), generic data structures (`data.fc`), and wide integers (`wideint.fc`). These are regular FC source files; those that need the platform wrap C functions via `extern`.
 
-**`tests/`** — Comprehensive test suite organized by feature category. Each test is a `.fc` file (or multi-file subdirectory) with expected exit codes or expected compiler error messages. Tests are compiled and run with both GCC and Clang.
+**`tests/`** — Comprehensive test suite organized by feature category. Each test is a `.fc` file (or multi-file subdirectory) with expected exit codes or expected compiler error messages. Tests are compiled and run with both GCC and Clang, and through the native backend.
 
-**`demos/`** — Standalone demo applications that exercise the language and standard library in realistic scenarios: `fibbles` is a Snake/Nibbles clone using SDL2, `fing` is a ping clone using raw ICMP sockets, `furl` is an HTTP client (curl clone) using TCP sockets, and `face-invaders` and `fasteroids` are SDL2 arcade-game clones. Each demo has its own `run.sh` and README.
+**`demos/`** — Standalone demo applications that exercise the language and standard library in realistic scenarios: `fibbles` is a Snake/Nibbles clone using SDL2, `fing` is a ping clone using raw ICMP sockets, `furl` is an HTTP client (curl clone) using TCP sockets, `fanout` and `fpost` share memory between threads, `flasma` drives DOS VGA hardware, and the rest are games on SDL2 or raylib. `README.md` lists them all, and each has its own README and run script.
 
 </script>
 

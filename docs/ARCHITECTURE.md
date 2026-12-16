@@ -682,7 +682,7 @@ folds it with `const_type_eval`. Parameter kinds (`GenParamKind`) sit in
 arrays parallel to `type_params`.
 
 Constant expressions are evaluated in two places. pass2 folds a module
-constant's initializer (`fold_module_let`) or a concrete size, argument or
+constant's initializer (`fold_static_let`) or a concrete size, argument or
 `static_assert` condition (`fold_to_literal`) in context with
 `const_fold_expr`, which evaluates each operator with `try_eval_const`, with
 names resolved and diagnostics at hand. `const_type_eval`

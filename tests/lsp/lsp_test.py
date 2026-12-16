@@ -1907,7 +1907,7 @@ check("hover an error-group member shows the `error` display alias",
 check("completion: 'file_io.' offers the group's members",
       es_labels(3) == {"not_found", "invalid_path"}, str(es_labels(3)))
 check("hover 'error_name' shows the builtin doc",
-      "error_name(e: i32) -> str?" in es_hover(4), es_hover(4))
+      "error_name(e: i32) -> const str?" in es_hover(4), es_hover(4))
 check("hover a binding initialized from an error constant shows type error",
       "error" in es_hover(5), es_hover(5))
 

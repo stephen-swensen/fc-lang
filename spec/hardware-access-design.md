@@ -112,8 +112,8 @@ let ticks = (const u32*) (bda + 0x46Cusize)
 let t0 = volatile_load(ticks)
 ```
 ```c
-const u32_t t0 = (*(volatile const u32_t *)(ticks));
-volatile_store(p, v)  →  (*(volatile u32_t *)(p) = (v))
+const uint32_t t0 = (*(volatile const uint32_t *)(ticks));
+volatile_store(p, v)  →  (*(volatile uint32_t *)(p) = (v))
 ```
 The pointee's C type is written out (`emit_type`), as the atomics' static
 assert already does. Register blocks follow from FC's existing `.` dereference
@@ -221,10 +221,10 @@ let sum = asm("addl %1, %0", inout("r", x), in("r", y))
 ```
 ```c
 /* inb */
-({ u16_t _a0 = (port); u8_t _o0;
+({ uint16_t _a0 = (port); uint8_t _o0;
    __asm__ __volatile__("inb %w1, %b0" : "=a"(_o0) : "Nd"(_a0) : "memory", "cc"); _o0; })
 /* rdtsc: a tuple */
-({ u32_t _o0, _o1; __asm__ __volatile__("rdtsc" : "=a"(_o0), "=d"(_o1) : : "memory", "cc");
+({ uint32_t _o0, _o1; __asm__ __volatile__("rdtsc" : "=a"(_o0), "=d"(_o1) : : "memory", "cc");
    (fc_tuple_u32_u32){ _o0, _o1 }; })
 ```
 
@@ -370,8 +370,8 @@ let in_retrace = () -> bit_cast(vga_input_status, inb(0x3DAu16)).vretrace
 
 **Emission** (`c.mode = v` on a `u8` backing):
 ```c
-c = (u8_t)((c & ~(u8_t)0x0E) | (u8_t)(((v) & 0x07u) << 1));   /* after the fits-guard on v */
-/* read c.mode */  (u8_t)(((c) >> 1) & 0x07u)
+c = (uint8_t)((c & ~(uint8_t)0x0E) | (uint8_t)(((v) & 0x07u) << 1));   /* after the fits-guard on v */
+/* read c.mode */  (uint8_t)(((c) >> 1) & 0x07u)
 ```
 
 ---

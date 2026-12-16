@@ -28,23 +28,23 @@ See [FEATURES.md](FEATURES.md) for the complete inventory.
 
 ## Status
 
-FC is at version 1.0.0-rc.10. The compiler implements the features in the language specification and has robust test coverage, passing on gcc and clang across Linux, Windows (MSYS2/UCRT64) and macOS. Breaking changes are still possible during the release-candidate phase as the surface settles.
+FC is at version 1.0.0-rc.10. The compiler implements the features in the language specification and has robust test coverage, passing with gcc and clang on Linux, gcc on Windows (MSYS2/UCRT64) and clang on macOS. Breaking changes are still possible during the release-candidate phase as the surface settles.
 
-Beyond the test suite, a few real programs exercise the language and stdlib in practice. The largest is **[wolf-fc](https://github.com/stephen-swensen/wolf-fc)**, a ~10,000-line port of id Software's *Wolfenstein 3D* written in FC. It uses a game loop, SDL bindings via `extern`, manual `alloc`/`free` with `defer`, modules and namespaces, structs and unions, slices, options, string interpolation, closures, and five of the nine stdlib modules (`io`, `sys`, `math`, `random`, `text`). It runs on Linux and Windows.
+Beyond the test suite, a few real programs exercise the language and stdlib in practice. The largest is **[wolf-fc](https://github.com/stephen-swensen/wolf-fc)**, a ~20,000-line port of id Software's *Wolfenstein 3D* written in FC. It uses a game loop, SDL bindings via `extern`, manual `alloc`/`free` with `defer`, modules and namespaces, structs and unions, slices, options, string interpolation, closures, and five of the nine stdlib modules (`io`, `sys`, `math`, `random`, `text`). It runs on Linux and Windows.
 
 Smaller programs in [`demos/`](demos/) round out the surface:
 
 - **`fasteroids`** (~1300 lines) — vector-style Asteroids clone, SDL2.
 - **`face-invaders`** (~1500 lines) — Space Invaders clone, SDL2.
-- **`fuzzel-fobble`** (~1500 lines) — Puzzle Bobble clone, on **SDL2 or
+- **`fuzzel-fobble`** (~4300 lines) — Puzzle Bobble clone, on **SDL2 or
   raylib** from one set of sources: `--flag backend=sdl2|raylib` picks which
-  of two 100-line backend files defines the `gfx` module, and the other 1400
+  of two 300-line backend files defines the `gfx` module, and the other 3700
   lines — rules, art, sound — are shared byte for byte.
   [Its README](demos/fuzzel-fobble/README.md) covers the layering and tallies
   what each library costs and buys.
-- **`fibbles`** (~640 lines) — Snake/Nibbles clone, SDL2 graphics + audio.
+- **`fibbles`** (~670 lines) — Snake/Nibbles clone, SDL2 graphics + audio.
 - **`fing`** (~160 lines) — `ping` clone, uses `std::net` (raw ICMP).
-- **`furl`** (~220 lines) — `curl`-style HTTP client, uses `std::net` (TCP).
+- **`furl`** (~240 lines) — `curl`-style HTTP client, uses `std::net` (TCP).
 - **`fario`** (~4200 lines) — NES-style platformer with original levels,
   sprites and music, raylib.
 - **`foregon-frail`** (~2300 lines) and **`foregon-deluxe`** (~3600 lines) —
@@ -54,7 +54,7 @@ Smaller programs in [`demos/`](demos/) round out the surface:
   `int 10h` through `asm`, the VGA and timer registers as bit-layout structs,
   BIOS memory through `volatile_load`, and a BMP screenshot through
   `packed struct`.
-- **`fanout`** (~150 lines) and **`fpost`** (~200 lines) — threads sharing
+- **`fanout`** (~150 lines) and **`fpost`** (~180 lines) — threads sharing
   memory through atomics: a parallel Mandelbrot renderer that claims work
   with `atomic_fetch_add`, and a lock-free multi-producer mailbox built on
   `atomic_compare_exchange` and `atomic_exchange`.

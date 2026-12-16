@@ -6,7 +6,7 @@ gravity for everything you cut loose, and a ceiling that grinds down on you.
 
 It builds on **SDL2** or on **raylib**, from one set of sources. Which one is a
 compile-time flag, and the only file that differs between the two builds is the
-backend — 100-odd lines out of 1400. See [Architecture](#architecture).
+backend — under 200 lines of code out of 2300. See [Architecture](#architecture).
 
 ## Usage
 
@@ -241,16 +241,16 @@ Six files, in four layers:
 
 | File | Lines of code | What it is |
 |---|---:|---|
-| `plat.fc` | 16 | The contract: `struct input`, the nine actions, and the `gfx` interface written out as a comment. |
-| `gfx_sdl2.fc` | 154 | `module gfx` on SDL2. |
-| `gfx_raylib.fc` | 101 | `module gfx` on raylib. |
-| `game.fc` | 792 | The rules. No pixels, no keys, no library. |
-| `art.fc` | 410 | The look, drawn on `gfx`'s four primitives. |
-| `sound.fc` | 93 | Ten effect instruments and ten effect scripts. |
-| `main.fc` | 88 | Loads the music, hands the pieces to each other, and loops. |
+| `plat.fc` | 20 | The contract: `struct input`, the nine actions, and the `gfx` interface written out as a comment. |
+| `gfx_sdl2.fc` | 173 | `module gfx` on SDL2. |
+| `gfx_raylib.fc` | 119 | `module gfx` on raylib. |
+| `game.fc` | 1145 | The rules. No pixels, no keys, no library. |
+| `art.fc` | 478 | The look, drawn on `gfx`'s four primitives. |
+| `sound.fc` | 102 | Ten effect instruments and ten effect scripts. |
+| `main.fc` | 363 | Loads the music, hands the pieces to each other, and loops. |
 
-Everything but the backend is shared, byte for byte: **1399 lines of game
-against 154 (SDL2) or 101 (raylib) lines of platform.** Adding a rule or
+Everything but the backend is shared, byte for byte: **2108 lines of game
+against 173 (SDL2) or 119 (raylib) lines of platform.** Adding a rule or
 retouching a bubble is one edit, not two edits kept in step.
 
 ### How the swap works
@@ -347,11 +347,11 @@ can put side by side.
 
 | | SDL2 | raylib |
 |---|---|---|
-| Bindings | `shared/sdl2.fc`, 176 lines | `shared/raylib.fc`, 228 lines |
-| Backend | `gfx_sdl2.fc`, 154 code lines | `gfx_raylib.fc`, 101 code lines |
+| Bindings | `shared/sdl2.fc`, 182 lines | `shared/raylib.fc`, 258 lines |
+| Backend | `gfx_sdl2.fc`, 173 code lines | `gfx_raylib.fc`, 119 code lines |
 | Game code | — | identical |
-| Generated C | 5473 lines | 5362 lines |
-| Linked binary | 190 KB (against a 1.9 MB shared libSDL2) | 1.8 MB (static, no runtime dependency but the system's GL/X11) |
+| Generated C | 10111 lines | 10012 lines |
+| Linked binary | 260 KB (against a 1.9 MB shared libSDL2) | 1.8 MB (static, no runtime dependency but the system's GL/X11) |
 | Library on the machine | distro package | fetched + built by `run-raylib.sh` |
 
 ### 1. Real 2D primitives — the biggest win
@@ -559,7 +559,7 @@ unusable is a genuine wart.
 Neither is a clear default, which is why the demo keeps both. What the exercise
 established is that the FC side is a non-issue: raylib's by-value structs, its
 struct returns, its nested structs and its bare function pointers all cross
-`extern` cleanly, and swapping the platform under a 1400-line game is a
+`extern` cleanly, and swapping the platform under a 2100-line game is a
 recompile.
 
 ## Display

@@ -37,14 +37,17 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "and so is a value of type `'a` (`alloc('a)` and a store).\n\n"
       "Release with `free`." },
 
-    { "alloca", "alloca(T) -> T*",
-      "Allocates `T` on the **dynamic stack** (`__builtin_alloca`), zero-initialized. "
+    { "alloca", "alloca(T, n) -> T*",
+      "Allocates a buffer, slice or string on the **dynamic stack** (`__builtin_alloca`), "
+      "for a size known only at run time. "
       "Unlike `alloc` it cannot fail, returns the value directly (no option), and is "
       "reclaimed automatically when the enclosing function returns — never `free` it.\n\n"
       "Forms:\n"
-      "- `alloca(T)` → `T*`\n"
-      "- `alloca(T[] { len = n })` → `T[]` — a slice of `n` zeroed elements\n"
-      "- `alloca(T, n)` → `T*` — a raw buffer\n\n"
+      "- `alloca(T, n)` → `T*` — a raw buffer of `n` elements, not zeroed\n"
+      "- `alloca(T[] { len = n })` → `T[]` — a slice of `n` zeroed elements; a literal that "
+      "lists its elements works too\n"
+      "- `alloca(\"%s{s}\")` → `str`, `alloca(c\"%s{s}\")` → `cstr` — an interpolated string\n\n"
+      "A single value needs no `alloca`: a `let` already lives on the stack. "
       "The result has stack provenance: escape analysis forbids returning it or storing it "
       "in heap/static memory. **Beware loops** — each iteration grows the frame; promote a "
       "buffer that must persist or repeat to the heap with `alloc(...)`." },
@@ -91,7 +94,7 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "success case with `ok(x)`, match failure with an `err(e)` arm (literal codes like "
       "`err(2)` work too), or test with `.is_err`." },
 
-    { "error_name", "error_name(e: i32) -> str?",
+    { "error_name", "error_name(e: i32) -> const str?",
       "The fully-qualified name of a declared error code — `some(\"file_io.not_found\")` for a "
       "constant declared in an `error` group, `none` for anything else (reserved-range platform "
       "passthrough codes like errno/Win32, and negative codes).\n\n"
@@ -112,7 +115,7 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "Reinterprets the raw bytes of `x` as type `T` — e.g. inspect an `f32`'s bits as a "
       "`u32` for hashing or serialization (`bit_cast(u32, x)`), or vice versa.\n\n"
       "`T` and `x`'s type must both be **equal-size fixed-width scalars** (a fixed-width "
-      "integer, float, or `char`); a size mismatch is a compile error, and `isize`/`usize` "
+      "integer, float, `char`, or bit-layout struct); a size mismatch is a compile error, and `isize`/`usize` "
       "(target-defined width) and `bool` are not accepted. Unlike the value cast `(T) x`, no "
       "conversion happens — the bits are unchanged. Every bit pattern is a valid result, so "
       "there is no runtime failure (no `checked`/`unguarded` variant). Lowers to a C11 union "
