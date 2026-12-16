@@ -3209,32 +3209,36 @@ static void emit_alloc(Expr *e, FILE *out) {
             /* alloca(T, N) yields T* (raw buffer) */
             fprintf(out, "(");
             emit_type(e->alloc_expr.alloc_type, out);
-            fprintf(out, "*)__builtin_alloca(fc_to_size(");
+            fprintf(out, "*)__builtin_alloca(fc_alloca_size(");
+            emit_loc_args(e->loc, out);
+            fprintf(out, ", ");
             emit_alloc_count(e, risk, out);
-            fprintf(out, ") * sizeof(");
+            fprintf(out, ", sizeof(");
             emit_type(e->alloc_expr.alloc_type, out);
-            fprintf(out, "))");
+            fprintf(out, ")))");
         } else if (e->alloc_expr.alloc_type && e->alloc_expr.size_expr) {
             /* alloca(T[] { len = n }) yields T[] (zero-initialized runtime-sized slice) */
             int tid = g_temp_counter++;
             fprintf(out, "({ int64_t _asz%d = (int64_t)", tid);
             emit_alloc_count(e, risk, out);
             fprintf(out, "; ");
-            if (g_len_repr < 64 || risk == COUNT_UNSIGNED) {
+            if (g_len_repr < 64) {
                 /* Cap before the alloca so an impossible length traps
                  * instead of dimensioning the stack buffer. */
                 fprintf(out, "if (__builtin_expect((uint64_t)_asz%d > FC_LEN_MAX, 0)) fc_len_cap(", tid);
                 emit_loc_args(e->loc, out);
                 fprintf(out, ", (unsigned long long)_asz%d); ", tid);
             }
+            fprintf(out, "size_t _asb%d = fc_alloca_size(", tid);
+            emit_loc_args(e->loc, out);
+            fprintf(out, ", _asz%d, sizeof(", tid);
+            emit_elem_type(e->alloc_expr.alloc_type, out);
+            fprintf(out, ")); ");
             emit_elem_type(e->alloc_expr.alloc_type, out);
             fprintf(out, "* _aptr%d = (", tid);
             emit_elem_type(e->alloc_expr.alloc_type, out);
-            fprintf(out, "*)__builtin_alloca(fc_to_size(_asz%d) * sizeof(", tid);
-            emit_elem_type(e->alloc_expr.alloc_type, out);
-            fprintf(out, ")); memset(_aptr%d, 0, fc_to_size(_asz%d) * sizeof(", tid, tid);
-            emit_elem_type(e->alloc_expr.alloc_type, out);
-            fprintf(out, ")); (");
+            fprintf(out, "*)__builtin_alloca(_asb%d); memset(_aptr%d, 0, _asb%d); (",
+                    tid, tid, tid);
             emit_type(e->type, out);
             fprintf(out, "){ .ptr = _aptr%d, .len = _asz%d }; })", tid, tid);
         } else if (e->alloc_expr.init_expr &&
@@ -7159,6 +7163,23 @@ static const struct { const char *name; const char *text; } STDIO_HELPERS[] = {
         "static inline int64_t fc_count(const char *file, int line, int64_t n) {\n"
         "    if (__builtin_expect(n < 0, 0)) fc_neg_len(file, line, (long long)n);\n"
         "    return n;\n"
+        "}\n" },
+    /* The bytes of an alloca of n elements. The product must not wrap: a small
+     * buffer would pass for n elements. C has no object over PTRDIFF_MAX
+     * bytes, and stopping there leaves room for the rounding alloca does. */
+    { "fc_alloca_big",
+        "__attribute__((cold, noreturn, unused))\n"
+        "static void fc_alloca_big(const char *file, int line, unsigned long long n, unsigned long long size) {\n"
+        "    fprintf(stderr, \"%s:%d: alloca is too large: count=%llu, element size=%llu\\n\",\n"
+        "            file, line, n, size);\n"
+        "    FC_ABORT();\n"
+        "}\n" },
+    { "fc_alloca_size",
+        "__attribute__((unused))\n"
+        "static inline size_t fc_alloca_size(const char *file, int line, int64_t n, size_t size) {\n"
+        "    if (__builtin_expect((uint64_t)n > (size_t)PTRDIFF_MAX / size, 0))\n"
+        "        fc_alloca_big(file, line, (unsigned long long)n, (unsigned long long)size);\n"
+        "    return (size_t)n * size;\n"
         "}\n" },
     { "fc_chk_len",
         "__attribute__((unused))\n"

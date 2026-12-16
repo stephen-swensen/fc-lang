@@ -1,0 +1,6 @@
+// A count past the largest i64 is too large for an element of any size.
+// alloca has no failure result, so it aborts.
+let main = (args: str[]) ->
+    let huge = 18446744073709551615u64 - (u64) args.len + 1u64
+    let a = alloca(u8[] { len = huge })
+    if a.len < 0 then 1 else 2   // not reached

@@ -1,1 +1,3 @@
-main.fc:5: slice length 18446744073709551615 exceeds length capacity
+# Which limit it reports depends on --len-repr: the length, or the byte size.
+main.fc:6:
+4611686018427387904

@@ -112,7 +112,8 @@ bool length_literal_value(const Expr *len, int64_t *out);
  *                   length does
  *   COUNT_UNSIGNED  it may be past the largest i64 (u64, usize), which shows
  *                   as a negative i64: no such object can exist, so a heap
- *                   request for it fails and a stack slice of it aborts */
+ *                   request for it fails. An alloca needs no check for it
+ *                   beyond the one on its byte size. */
 typedef enum { COUNT_OK, COUNT_SIGNED, COUNT_UNSIGNED } CountRisk;
 CountRisk alloc_count_risk(const Expr *count);
 

@@ -1,0 +1,7 @@
+// 2^61 - 1 elements of 8 bytes are 2^64 - 8 bytes, which fits a size_t, but the
+// stack pointer moves by that rounded up for alignment, which is 2^64: the
+// limit is the size of the largest object, not where the product wraps.
+let main = (args: str[]) ->
+    let n = 2305843009213693951i64 * args.len
+    let a = alloca(i64[] { len = n })
+    if a.len < 0 then 1 else 2   // not reached

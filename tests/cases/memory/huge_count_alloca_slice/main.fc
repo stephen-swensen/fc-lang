@@ -1,6 +1,7 @@
-// A stack slice whose length is past the largest i64 cannot exist. alloca has
-// no failure result, so building one aborts.
+// The byte size of an alloca must not wrap: 2^62 elements of 4 bytes are 2^64
+// bytes, which as a size_t is 0, and the slice would claim 2^62 elements of a
+// buffer that has none.
 let main = (args: str[]) ->
-    let huge = 18446744073709551615u64 - (u64) args.len + 1u64
-    let a = alloca(i32[] { len = huge })
+    let n = 4611686018427387904i64 * args.len
+    let a = alloca(i32[] { len = n })
     if a.len < 0 then 1 else 2   // not reached

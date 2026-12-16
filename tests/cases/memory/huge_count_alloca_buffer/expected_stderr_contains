@@ -1,0 +1,1 @@
+main.fc:4: alloca is too large: count=4611686018427387904, element size=4

@@ -1462,8 +1462,11 @@ static int fail_simple(SrcLoc loc, const char *rest) {
     return l;
 }
 
-/* Fail when the length in %rax is over the stored width. */
-static void len_cap_always(SrcLoc loc) {
+/* Under a narrow --len-repr, a slice length known only at run time (in
+ * %rax) must fit the stored width. A slice that long cannot exist, so this
+ * fails where it would be built, as the emitted C's fc_len_cap does. */
+static void len_cap(SrcLoc loc) {
+    if (g_len_repr >= 64) return;
     int m = msg_label(loc, "slice length %llu exceeds length capacity %lld\n");
     int l = fail_begin();
     movq(R(RAX), R(RDX));
@@ -1472,13 +1475,6 @@ static void len_cap_always(SrcLoc loc) {
     movq(IMM(fc_len_max()), R(RCX));
     cmpq(R(RCX), R(RAX));
     jcc(CC_A, l);
-}
-
-/* Under a narrow --len-repr, a slice length known only at run time (in
- * %rax) must fit the stored width. A slice that long cannot exist, so this
- * fails where it would be built, as the emitted C's fc_len_cap does. */
-static void len_cap(SrcLoc loc) {
-    if (g_len_repr < 64) len_cap_always(loc);
 }
 
 /* Fail when the length or count in %rax is negative, as the emitted C's
@@ -4337,22 +4333,35 @@ static CountRisk gen_alloc_count(Expr *e) {
     return risk;
 }
 
+/* %rax = the bytes of an alloca of %rax elements of `es` bytes each, failing
+ * when that is more than any object has, as the emitted C's fc_alloca_size
+ * does. */
+static void alloca_size_rax(int64_t es, SrcLoc loc) {
+    int m = msg_label(loc, "alloca is too large: count=%llu, element size=%llu\n");
+    int l = fail_begin();
+    movq(R(RAX), R(RDX));
+    movq(IMM(es), R(RCX));
+    fail_end(m);
+    movq(IMM(INT64_MAX / es), R(RCX));
+    cmpq(R(RCX), R(RAX));
+    jcc(CC_A, l);
+    scale_reg(es, RAX);
+}
+
 static void gen_alloc(Expr *e) {
     Expr *init = e->alloc_expr.init_expr;
     Type *at = e->alloc_expr.alloc_type ? conc(e->alloc_expr.alloc_type) : NULL;
     if (e->alloc_expr.is_stack) {
         if (at && e->alloc_expr.size_expr && e->alloc_expr.alloc_raw) {
             gen_alloc_count(e);
-            int64_t es = ty_size(at);
-            scale_reg(es, RAX);
+            alloca_size_rax(ty_size(at), e->loc);
             dyn_alloca_rax();
         } else if (at && e->alloc_expr.size_expr) {
-            int64_t es = ty_size(at);
-            if (gen_alloc_count(e) == COUNT_UNSIGNED) len_cap_always(e->loc);
-            else len_cap(e->loc);
+            gen_alloc_count(e);
+            len_cap(e->loc);
             int32_t t = slot_alloc(16, 8);
             movq(R(RAX), fp(t + 8));
-            scale_reg(es, RAX);
+            alloca_size_rax(ty_size(at), e->loc);
             int32_t bytes = slot_alloc(8, 8);
             movq(R(RAX), fp(bytes));
             dyn_alloca_rax();
