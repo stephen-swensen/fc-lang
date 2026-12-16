@@ -2165,10 +2165,31 @@ static Type *check_block(CheckCtx *ctx, Expr **stmts, int count, bool tail_used)
     return last;
 }
 
+/* Can the code being checked name `sym`, a member of a module? A private
+ * member is seen throughout its module, the modules nested in it included. */
+static bool member_visible(CheckCtx *ctx, const Symbol *sym) {
+    if (!sym->is_private || !sym->parent) return true;
+    const SymbolTable *owner = sym->parent->members;
+    if (ctx->module_symtab == owner) return true;
+    for (ModuleScopeChain *p = ctx->parent_modules; p; p = p->parent)
+        if (p->members == owner) return true;
+    return false;
+}
+
+/* Report a member that member_visible refuses. */
+static void report_private_member(SrcLoc loc, const Symbol *sym) {
+    diag_error(loc, "cannot access private member '%s' of module '%s'",
+        sym->name, sym->parent->name);
+}
+
 /* Look up a dotted name (e.g., "module.type" or "a.b.type") by walking the module chain.
- * Returns the symbol for the final member, or NULL if any segment is not found. */
+ * Returns the symbol for the final member, or NULL if any segment is not found.
+ * *out_hidden, when given, is set to the first segment that is private where
+ * the name is written, or to NULL. */
 static Symbol *resolve_dotted_name_ex(CheckCtx *ctx, const char *dotted_name,
-    SymbolTable **out_owner_members) {
+                                      Symbol **out_hidden) {
+    Symbol *hidden = NULL;
+    if (out_hidden) *out_hidden = NULL;
     const char *dot = strchr(dotted_name, '.');
     if (!dot) return NULL;
 
@@ -2182,16 +2203,18 @@ static Symbol *resolve_dotted_name_ex(CheckCtx *ctx, const char *dotted_name,
         } else {
             mod_sym = mod_sym->members ?
                 symtab_lookup_kind(mod_sym->members, seg_name, DECL_MODULE) : NULL;
+            if (mod_sym && !hidden && !member_visible(ctx, mod_sym)) hidden = mod_sym;
         }
         if (!mod_sym) return NULL;
         path = dot + 1;
         dot = strchr(path, '.');
     }
     if (!mod_sym || !mod_sym->members) return NULL;
-    if (out_owner_members) *out_owner_members = mod_sym->members;
     const char *member_name = intern_cstr(ctx->intern, path);
     Symbol *sym = symtab_lookup_type(mod_sym->members, member_name);
     if (!sym) sym = symtab_lookup(mod_sym->members, member_name);
+    if (sym && !hidden && !member_visible(ctx, sym)) hidden = sym;
+    if (out_hidden) *out_hidden = hidden;
     return sym;
 }
 
@@ -2211,6 +2234,17 @@ static Symbol *resolve_type_symbol(CheckCtx *ctx, const char *name) {
 }
 
 static void register_concrete_tuple(CheckCtx *ctx, Type *tup);
+
+/* A written name that goes through or ends at something private to another
+ * module. Every place that turns a written name into a type or a constant
+ * judges it here (an expression's `m.x` is judged by check_module_member).
+ * Returns true when it reported (the caller poisons). */
+static bool reject_hidden_name(CheckCtx *ctx, const char *name, SrcLoc loc) {
+    Symbol *hidden;
+    if (!resolve_dotted_name_ex(ctx, name, &hidden) || !hidden) return false;
+    report_private_member(loc, hidden);
+    return true;
+}
 
 /* A generic type name written without its type arguments is not a type: its
  * type variables are unbound, so it has no layout and `fc__box` would be
@@ -2321,6 +2355,7 @@ static void canonicalize_field_stubs(CheckCtx *ctx, Type *t) {
             canonicalize_field_stubs(ctx, t->stub.type_args[i]);
         }
         if (t->stub.name) {
+            if (reject_hidden_name(ctx, t->stub.name, ctx->type_loc)) return;
             Symbol *sym = resolve_type_symbol(ctx, t->stub.name);
             if (sym && sym->type) {
                 const char *disp = t->stub.qualified_name ? t->stub.qualified_name
@@ -2840,6 +2875,7 @@ static Type *try_named_const_arg(CheckCtx *ctx, const char *name, SrcLoc loc) {
                                   : resolve_symbol(ctx, name);
     if (!s || s->kind != DECL_LET || !s->decl)
         return try_type_property_const_arg(ctx, name, loc);
+    if (reject_hidden_name(ctx, name, loc)) return type_error();
     Expr *ref = arena_alloc(ctx->arena, sizeof(Expr));
     ref->kind = EXPR_IDENT;
     ref->loc = loc;
@@ -3415,6 +3451,7 @@ static Type *resolve_type(CheckCtx *ctx, Type *t) {
     }
 
     if (t->kind == TYPE_STUB && t->stub.name) {
+        if (reject_hidden_name(ctx, t->stub.name, ctx->type_loc)) return type_error();
         Symbol *sym = resolve_type_symbol(ctx, t->stub.name);
         if (!sym)
             sym = resolve_symbol(ctx, t->stub.name);
@@ -6096,6 +6133,12 @@ static Type *check_union_variant_ref(CheckCtx *ctx, Expr *e, Symbol *usym, Type 
     return e->type;
 }
 
+static bool union_has_variant(const Type *ut, const char *name) {
+    for (int v = 0; v < ut->unio.variant_count; v++)
+        if (ut->unio.variants[v].name == name) return true;
+    return false;
+}
+
 /* Whether `name` is a member `E.name` of the enum `et` can name: a variant, or
  * the variant-count property `count`. */
 static bool enum_has_member(Type *et, const char *name) {
@@ -6558,6 +6601,15 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
 static Type *check_module_member(CheckCtx *ctx, Expr *e, Symbol *mod_sym,
                                  SymbolTable *mod_owner) {
     Symbol *member = symtab_lookup(mod_sym->members, e->field.name);
+    Symbol *module_half = symtab_lookup_kind(mod_sym->members, e->field.name, DECL_MODULE);
+    if (module_half && !member_visible(ctx, module_half)) module_half = NULL;
+    if (member && !member_visible(ctx, member)) {
+        /* The private half of a companion pair stays behind; the other half
+         * is a member of its own. */
+        Symbol *half = member->kind == DECL_MODULE
+            ? symtab_lookup_type(mod_sym->members, e->field.name) : module_half;
+        if (half && member_visible(ctx, half)) member = half;
+    }
     if (!member) {
         /* Companion type fallback: if a union or enum shares the module's
          * name, the field may name one of its variants, as in
@@ -6576,29 +6628,27 @@ static Type *check_module_member(CheckCtx *ctx, Expr *e, Symbol *mod_sym,
         if (!companion && mod_owner)
             companion = symtab_lookup_type(mod_owner, mod_sym->name);
         Type *ct = companion ? companion->type : NULL;
-        if (ct && ct->kind == TYPE_UNION) {
-            for (int v = 0; v < ct->unio.variant_count; v++)
-                if (ct->unio.variants[v].name == e->field.name)
-                    return check_union_variant_ref(ctx, e, companion, ct);
+        bool of_union = ct && ct->kind == TYPE_UNION && union_has_variant(ct, e->field.name);
+        bool of_enum = ct && ct->kind == TYPE_ENUM && enum_has_member(ct, e->field.name);
+        if ((of_union || of_enum) && !member_visible(ctx, companion)) {
+            report_private_member(e->loc, companion);
+            return poison(e);
         }
-        if (ct && ct->kind == TYPE_ENUM && enum_has_member(ct, e->field.name))
-            return check_enum_member(ctx, e, ct);
+        if (of_union) return check_union_variant_ref(ctx, e, companion, ct);
+        if (of_enum) return check_enum_member(ctx, e, ct);
         diag_error(e->loc, "module '%s' has no member '%s'",
             mod_sym->name, e->field.name);
         return poison(e);
     }
-    if (member->is_private && ctx->module_symtab != mod_sym->members) {
-        diag_error(e->loc, "cannot access private member '%s' of module '%s'",
-            e->field.name, mod_sym->name);
+    if (!member_visible(ctx, member)) {
+        report_private_member(e->loc, member);
         return poison(e);
     }
     /* Record the resolved member so editor queries (go-to-definition) can
      * reach its declaration, for every member kind below, and the module
      * half of a companion pair so a chain can continue through it. */
     e->field.resolved_member = member;
-    if (member->kind != DECL_MODULE)
-        e->field.companion_module =
-            symtab_lookup_kind(mod_sym->members, e->field.name, DECL_MODULE);
+    if (member->kind != DECL_MODULE) e->field.companion_module = module_half;
     /* Submodule access: return void sentinel for further chaining */
     if (member->kind == DECL_MODULE) {
         e->type = type_void();
@@ -7290,8 +7340,12 @@ static Type *check_alloc(CheckCtx *ctx, Expr *e) {
             Type *stub = arena_alloc(ctx->arena, sizeof(Type));
             stub->kind = TYPE_STUB;
             stub->stub.name = intern_cstr(ctx->intern, dotted);
+            SrcLoc saved = ctx->type_loc;
+            ctx->type_loc = e->alloc_expr.init_expr->loc;
             Type *ty = resolve_type(ctx, stub);
-            if (!type_is_error(ty) && ty != stub) {
+            ctx->type_loc = saved;
+            if (type_is_error(ty)) return poison(e);
+            if (ty != stub) {
                 e->alloc_expr.alloc_type = ty;
                 e->alloc_expr.init_expr = NULL;
             }
@@ -7424,7 +7478,7 @@ static void check_returns(CheckCtx *ctx, LambdaCtx *lc, Type *ret) {
  * a returned value disagrees with the function's type and check_returns
  * reports it. */
 
-static Symbol *struct_lit_symbol(CheckCtx *ctx, Expr *e, bool *routed, SymbolTable **owner);
+static Symbol *struct_lit_symbol(CheckCtx *ctx, Expr *e, Symbol **hidden);
 
 /* The type e has by its spelling alone, without checking it, or NULL. A cast
    to str is left out, as one from a const cstr comes out const. A type
@@ -7441,10 +7495,9 @@ static Type *spelled_type(CheckCtx *ctx, Expr *e) {
         if (!is_str_type(e->cast.target)) t = e->cast.target;
         break;
     case EXPR_STRUCT_LIT: {
-        bool routed;
-        SymbolTable *owner;
-        Symbol *sym = struct_lit_symbol(ctx, e, &routed, &owner);
-        if (sym && sym->kind == DECL_STRUCT && !sym->is_generic && sym->type &&
+        Symbol *hidden;
+        Symbol *sym = struct_lit_symbol(ctx, e, &hidden);
+        if (sym && !hidden && sym->kind == DECL_STRUCT && !sym->is_generic && sym->type &&
             sym->type->kind == TYPE_STRUCT)
             t = sym->type;
         break;
@@ -8243,17 +8296,11 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
 /* A struct literal: every field named once, each value checked against its
  * field type, and a generic struct instantiated from the values. */
 /* The type a struct literal names: a module-qualified name ("module.type",
- * "a.b.type") through its route, setting *routed and *owner (the member table
- * it was found in), else a struct in scope, else any symbol of that name (for
- * within-module struct references). NULL when nothing is found. */
-static Symbol *struct_lit_symbol(CheckCtx *ctx, Expr *e, bool *routed, SymbolTable **owner) {
-    Symbol *sym = NULL;
-    *routed = false;
-    *owner = NULL;
-    if (strchr(e->struct_lit.type_name, '.')) {
-        sym = resolve_dotted_name_ex(ctx, e->struct_lit.type_name, owner);
-        *routed = sym != NULL;
-    }
+ * "a.b.type") through its route, setting *hidden to the part of it that is
+ * private here, if any, else a struct in scope, else any symbol of that name
+ * (for within-module struct references). NULL when nothing is found. */
+static Symbol *struct_lit_symbol(CheckCtx *ctx, Expr *e, Symbol **hidden) {
+    Symbol *sym = resolve_dotted_name_ex(ctx, e->struct_lit.type_name, hidden);
     if (!sym)
         sym = resolve_symbol_kind(ctx, e->struct_lit.type_name, DECL_STRUCT);
     if (!sym)
@@ -8294,12 +8341,10 @@ static void bits_check_constant(CheckCtx *ctx, const StructField *f, Expr **slot
 
 static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
     if (e->type) return e->type;
-    bool routed;
-    SymbolTable *owner_members;
-    Symbol *sym = struct_lit_symbol(ctx, e, &routed, &owner_members);
-    if (routed && sym->is_private && ctx->module_symtab != owner_members) {
-        diag_error(e->loc, "cannot access private type '%s'",
-            e->struct_lit.type_name);
+    Symbol *hidden;
+    Symbol *sym = struct_lit_symbol(ctx, e, &hidden);
+    if (hidden) {
+        report_private_member(e->loc, hidden);
         return poison(e);
     }
     if (!sym) {
@@ -13274,6 +13319,162 @@ static void check_infinite_size(Program *prog, SymbolTable *symtab) {
     free(udts);
 }
 
+/* ---- Private types in public declarations ----
+ * Where a name can be used is bounded by the innermost `private` it is under,
+ * its own or an enclosing module's: the module holding that declaration, or
+ * its namespace at the top level. A declaration may not be usable where a type
+ * in its signature or fields is not, since code there would get values of a
+ * type it cannot name. Types are judged as inferred, so this runs after type
+ * checking: `let open = () -> conn { ... }` mentions conn without writing it
+ * as a type. */
+
+/* The innermost private declaration `sym` is, or is inside; NULL when it can
+ * be used anywhere. */
+static const Symbol *innermost_private(const Symbol *sym) {
+    while (sym && !sym->is_private) sym = sym->parent;
+    return sym;
+}
+
+/* Does `sym` sit in the scope that the private declaration `priv` is limited
+ * to? */
+static bool inside_scope_of(const Symbol *sym, const Symbol *priv) {
+    for (; sym->parent; sym = sym->parent)
+        if (sym->parent == priv->parent) return true;
+    return !priv->parent && sym->ns_prefix == priv->ns_prefix;
+}
+
+/* The first type named in `t` that cannot be used everywhere `user` can, with
+ * the private declaration that limits it, or NULL. */
+typedef struct { const Symbol *type, *priv; } HiddenType;
+
+static bool find_hidden_type(SymbolTable *symtab, Type *t, const Symbol *user,
+                             HiddenType *out);
+
+static bool judge_type_symbol(const Symbol *type, const Symbol *user, HiddenType *out) {
+    const Symbol *priv = innermost_private(type);
+    /* A user outside that scope got the type from some other declaration,
+     * which is the one reported. */
+    if (!priv || !inside_scope_of(user, priv)) return false;
+    const Symbol *user_priv = innermost_private(user);
+    if (user_priv && inside_scope_of(user_priv, priv)) return false;
+    *out = (HiddenType){ type, priv };
+    return true;
+}
+
+static bool find_hidden_in(SymbolTable *symtab, Type **types, int count,
+                           const Symbol *user, HiddenType *out) {
+    for (int i = 0; i < count; i++)
+        if (find_hidden_type(symtab, types[i], user, out)) return true;
+    return false;
+}
+
+static bool find_hidden_type(SymbolTable *symtab, Type *t, const Symbol *user,
+                             HiddenType *out) {
+    if (!t) return false;
+    switch (t->kind) {
+    case TYPE_POINTER: return find_hidden_type(symtab, t->pointer.pointee, user, out);
+    case TYPE_OPTION:  return find_hidden_type(symtab, t->option.inner, user, out);
+    case TYPE_RESULT:  return find_hidden_type(symtab, t->result.inner, user, out);
+    case TYPE_SLICE:   return find_hidden_type(symtab, t->slice.elem, user, out);
+    case TYPE_FIXED_ARRAY:
+        return find_hidden_type(symtab, t->fixed_array.elem, user, out);
+    case TYPE_FUNC:
+        return find_hidden_in(symtab, t->func.param_types, t->func.param_count, user, out) ||
+               find_hidden_type(symtab, t->func.return_type, user, out);
+    case TYPE_STRUCT:
+        if (t->struc.is_tuple) {
+            for (int i = 0; i < t->struc.field_count; i++)
+                if (find_hidden_type(symtab, t->struc.fields[i].type, user, out)) return true;
+            return false;
+        }
+        return (t->struc.resolved_sym && judge_type_symbol(t->struc.resolved_sym, user, out)) ||
+               find_hidden_in(symtab, t->struc.type_args, t->struc.type_arg_count, user, out);
+    case TYPE_UNION:
+        return (t->unio.resolved_sym && judge_type_symbol(t->unio.resolved_sym, user, out)) ||
+               find_hidden_in(symtab, t->unio.type_args, t->unio.type_arg_count, user, out);
+    case TYPE_ENUM:
+        return t->enu.resolved_sym && judge_type_symbol(t->enu.resolved_sym, user, out);
+    case TYPE_STUB: {
+        /* A field type: a canonical name, which the global table has. */
+        Symbol *s = symtab_lookup_type(symtab, t->stub.base_name ? t->stub.base_name
+                                                                 : t->stub.name);
+        const Type *named = s ? s->type : NULL;
+        const Symbol *type = !named ? NULL
+            : named->kind == TYPE_STRUCT ? named->struc.resolved_sym
+            : named->kind == TYPE_UNION  ? named->unio.resolved_sym
+            : named->kind == TYPE_ENUM   ? named->enu.resolved_sym : NULL;
+        return (type && judge_type_symbol(type, user, out)) ||
+               find_hidden_in(symtab, t->stub.type_args, t->stub.type_arg_count, user, out);
+    }
+    CASE_TYPE_PRIMITIVES:
+    case TYPE_ANY_PTR:
+    case TYPE_TYPE_VAR:
+    case TYPE_CONST_INT:
+    case TYPE_CONST_EXPR:
+    case TYPE_ERROR:
+    case TYPE_NEVER:
+    case TYPE_UNRESOLVED:
+    case TYPE_COUNT:
+        return false;
+    }
+    return false;
+}
+
+/* Judge one type of declaration `user`; `part` names the field or variant
+ * that has it, NULL for the declaration's own type. */
+static void check_exposed_type(SymbolTable *symtab, const Symbol *user, const char *part,
+                               Type *t, SrcLoc loc) {
+    HiddenType h;
+    if (!find_hidden_type(symtab, t, user, &h)) return;
+    char *what = part ? str_sprintf("'%s' of '%s'", part, user->name)
+                      : str_sprintf("'%s'", user->name);
+    char *scope = h.priv->parent ? str_sprintf("module '%s'", h.priv->parent->name) : NULL;
+    if (!scope) {
+        char *ns = ns_display_dup(h.priv->ns_prefix);
+        scope = str_sprintf("namespace '%s::'", ns);
+        free(ns);
+    }
+    diag_error(loc, "%s can be used outside %s, but its type uses '%s', which is "
+        "private to it: make '%s' private, or '%s' public", what, scope,
+        type_name(h.type->type), user->name, h.priv->name);
+    free(what);
+    free(scope);
+}
+
+static void check_exposed_types(SymbolTable *symtab, SymbolTable *decls) {
+    for (int i = 0; i < decls->count; i++) {
+        Symbol *s = &decls->symbols[i];
+        Decl *d = s->decl;
+        if (!d || symbol_is_mangled_type_twin(s)) continue;
+        switch (s->kind) {
+        case DECL_LET:
+            check_exposed_type(symtab, s, NULL, d->let.resolved_type, d->loc);
+            break;
+        case DECL_EXTERN:
+            check_exposed_type(symtab, s, NULL, s->type, d->loc);
+            break;
+        case DECL_STRUCT:
+            for (int f = 0; f < d->struc.field_count; f++)
+                check_exposed_type(symtab, s, d->struc.fields[f].name,
+                                   d->struc.fields[f].type, d->struc.fields[f].loc);
+            break;
+        case DECL_UNION:
+            for (int v = 0; v < d->unio.variant_count; v++)
+                check_exposed_type(symtab, s, d->unio.variants[v].name,
+                                   d->unio.variants[v].payload, d->unio.variants[v].loc);
+            break;
+        case DECL_MODULE:
+            if (s->members) check_exposed_types(symtab, s->members);
+            break;
+        case DECL_ENUM:
+        case DECL_IMPORT:
+        case DECL_NAMESPACE:
+        case DECL_ERROR:
+            break;
+        }
+    }
+}
+
 /* ---- Module cycles ----
  * Top-level module A depends on top-level module B when anything written
  * inside A (at any depth, nested modules included) refers to something
@@ -14247,6 +14448,7 @@ void pass2_check(Program *prog, SymbolTable *symtab, InternTable *intern_tbl, Mo
     report_endless_chains(&gen_graph);
     gen_graph_free(&gen_graph);
     check_infinite_size(prog, symtab);
+    check_exposed_types(symtab, symtab);
     check_module_cycles(symtab);
 
     /* The arena belongs to the caller, which owns the AST; the types pass2

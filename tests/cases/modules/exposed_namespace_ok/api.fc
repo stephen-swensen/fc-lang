@@ -1,0 +1,7 @@
+namespace acme::
+
+private let twice = (c: conn) -> c.fd * 2
+
+let run = (fd: i32) ->
+    let c = open(fd)
+    twice(c) + io.fd_of(&c)

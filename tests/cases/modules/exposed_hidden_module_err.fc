@@ -1,0 +1,8 @@
+module m =
+    private module hidden =
+        struct s =
+            n: i32
+
+    let make = () -> default(hidden.s)
+
+let main = (args: str[]) -> 0

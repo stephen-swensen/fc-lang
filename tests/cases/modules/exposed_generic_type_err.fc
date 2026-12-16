@@ -1,0 +1,7 @@
+module m =
+    private struct box =
+        v: 'a
+
+    let boxed = (v: 'a) -> box { v = v }
+
+let main = (args: str[]) -> 0

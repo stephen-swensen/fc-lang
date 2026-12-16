@@ -1,0 +1,20 @@
+// Each half of a companion pair is private or public on its own.
+module m =
+    private union shape =
+        | dot
+        | line(i32)
+    module shape =
+        let sides = 3
+
+    enum mode =
+        | off
+        | on
+    private module mode =
+        let bits = 8
+    let mode_bits = () -> mode.bits
+
+let main = (args: str[]) ->
+    assert(m.shape.sides == 3)
+    assert(m.mode.on != m.mode.off && m.mode.count == 2)
+    assert(m.mode_bits() == 8)
+    0

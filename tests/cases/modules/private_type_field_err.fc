@@ -1,0 +1,10 @@
+module m =
+    private struct conn =
+        fd: i32
+
+    let fresh = () -> (conn { fd = 3 }).fd
+
+struct holder =
+    c: m.conn*?
+
+let main = (args: str[]) -> 0

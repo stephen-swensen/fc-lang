@@ -1,0 +1,10 @@
+namespace acme::
+
+// Private to acme::, so every file of it may use both, in signatures too.
+private struct conn =
+    fd: i32
+
+private let open = (fd: i32) -> conn { fd = fd }
+
+private module io =
+    let fd_of = (c: const conn*) -> c.fd

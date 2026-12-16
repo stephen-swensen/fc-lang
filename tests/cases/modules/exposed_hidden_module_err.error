@@ -1,0 +1,1 @@
+'make' can be used outside module 'm', but its type uses 'm.hidden.s', which is private to it: make 'make' private, or 'hidden' public

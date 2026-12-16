@@ -1,0 +1,9 @@
+// The public half of a companion pair gives no access to the private half.
+module m =
+    union shape =
+        | dot
+        | line(i32)
+    private module shape =
+        let sides = 3
+
+let main = (args: str[]) -> m.shape.sides

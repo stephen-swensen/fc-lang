@@ -1,0 +1,1 @@
+'mktime' can be used outside module 'c', but its type uses 'm.c.tm'

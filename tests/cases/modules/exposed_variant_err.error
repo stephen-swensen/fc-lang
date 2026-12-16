@@ -1,0 +1,1 @@
+'opened' of 'event' can be used outside module 'm', but its type uses 'm.conn'

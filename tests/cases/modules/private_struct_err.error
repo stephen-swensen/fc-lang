@@ -1,1 +1,1 @@
-cannot access private type
+cannot access private member 'secret' of module 'mymod'

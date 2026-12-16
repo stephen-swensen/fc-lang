@@ -1,0 +1,10 @@
+module m =
+    private struct conn =
+        fd: i32
+
+    struct box =
+        v: 'a
+
+    let boxed = () -> box { v = conn { fd = 3 } }
+
+let main = (args: str[]) -> 0

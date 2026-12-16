@@ -1,24 +1,28 @@
 import net from std::
 
+// An address is a type a program can name: store one, or take one as a
+// parameter.
+struct endpoint =
+    name: const str
+    addr: net.address
+
+let same_host = (a: net.address, b: const net.address*) -> a.host == b.host
+
 let main = (args: str[]) ->
     // make_addr with inaddr_any
     let a1 = net.make_addr(net.inaddr_any, 8080u16)
-    assert(a1.sin_family == (u16) net.af_inet)
-    assert(net.net_to_host16(a1.sin_port) == 8080u16)
-    assert(a1.sin_addr.s_addr == 0u32)
+    assert(a1.host == 0u32 && a1.port == 8080u16)
 
     // make_addr with inaddr_loopback
     let a2 = net.make_addr(net.inaddr_loopback, 9000u16)
-    assert(a2.sin_family == (u16) net.af_inet)
-    assert(net.net_to_host16(a2.sin_port) == 9000u16)
-    assert(a2.sin_addr.s_addr == net.host_to_net32(net.inaddr_loopback))
+    assert(a2.host == 0x7F000001u32 && a2.port == 9000u16)
 
-    // make_addr_str
+    // make_addr_str gives the same address, in host byte order too
     let a3 = net.make_addr_str("127.0.0.1", 8080u16)
-    assert(a3.sin_family == (u16) net.af_inet)
-    assert(net.net_to_host16(a3.sin_port) == 8080u16)
-    assert(a3.sin_addr.s_addr == net.host_to_net32(net.inaddr_loopback))
+    assert(same_host(a2, &a3) && a3.port == 8080u16)
+    assert(net.make_addr_str("10.1.2.3", 1u16).host == 0x0A010203u32)
+    assert(net.make_addr_str("not an address", 1u16).host == 0xFFFFFFFFu32)
 
-    // make_addr and make_addr_str should produce the same address
-    assert(a2.sin_addr.s_addr == a3.sin_addr.s_addr)
+    let e = endpoint { name = "local", addr = net.address { host = net.inaddr_loopback, port = 1u16 } }
+    assert(same_host(e.addr, &a2))
     0

@@ -1,0 +1,1 @@
+'open' can be used outside module 'm', but its type uses 'm.conn', which is private to it: make 'open' private, or 'conn' public

@@ -1,0 +1,9 @@
+// A public type is no more reachable than the module it is in.
+module m =
+    private module hidden =
+        struct s =
+            n: i32
+
+let main = (args: str[]) ->
+    let x = default(m.hidden.s)
+    0

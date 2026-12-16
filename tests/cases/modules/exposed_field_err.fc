@@ -1,0 +1,10 @@
+module m =
+    private enum kind =
+        | a
+        | b
+
+    struct item =
+        n: i32
+        k: kind?
+
+let main = (args: str[]) -> 0

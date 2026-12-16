@@ -1,0 +1,9 @@
+module m =
+    private struct conn =
+        fd: i32
+
+    let fresh = () -> (conn { fd = 3 }).fd
+
+let width = <'a>() -> size_of('a)
+
+let main = (args: str[]) -> (i32) width<m.conn>()

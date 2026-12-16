@@ -1,0 +1,39 @@
+// A private type is free to appear in anything no more visible than it is, and
+// in the body of anything in its scope.
+module m =
+    private struct node =
+        v: i32
+        next: node*?
+
+    private struct box =
+        v: 'a
+
+    private let single = (v: i32) -> node { v = v, next = none(node*) }
+
+    // private functions, and public ones in a private module
+    private module lists =
+        let sum = (n: const node*) ->
+            match n.next with
+            | some(m) -> n.v + m.v
+            | none -> n.v
+        struct pair =
+            a: node
+            b: node
+
+    let total = () ->
+        let mut tail = single(4)
+        let p = lists.pair { a = node { v = 3, next = some(&tail) }, b = tail }
+        lists.sum(&p.a) + lists.sum(&p.b)
+
+    // an instance made in another module of a body that uses them
+    let round_trip = (v: 'a) ->
+        let b = alloc(box<'a>)!
+        defer free(b)
+        b.v = v
+        let q = (box<'a>*) (any*) b
+        q.v
+
+let main = (args: str[]) ->
+    assert(m.total() == 11)
+    assert(m.round_trip(5) == 5 && m.round_trip(2.5) == 2.5)
+    0

@@ -204,6 +204,13 @@ Besides typing, pass2 does:
   function-level slot. Storing it in a variable declared at a lower level is
   rejected; a `loop`'s break value is demoted to the level outside it. Always
   test with `prov_is_stack`, never `== PROV_STACK`.
+- **Visibility.** `member_visible` is the one test of whether a private
+  module member can be named from the code being checked. `m.x` in an
+  expression is judged by `check_module_member`, and every other written name
+  (a type, a constant argument, a literal's head) by `reject_hidden_name`,
+  each step of the path included. `check_exposed_types` runs once every type
+  is inferred and rejects a declaration whose type uses something more
+  private than itself. Imports are judged in pass1.
 - **The `let` rule.** A `let` is read-only through its own storage: a write
   whose path stays inside a binding's bytes (fields, tuple and inline-array
   elements) needs `let mut`, `&` of such a path is const, and a view of an

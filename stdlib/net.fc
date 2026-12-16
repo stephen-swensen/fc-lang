@@ -32,6 +32,12 @@ module net =
     error dns =
         | host_not_found
 
+    // An IPv4 address and port, both in host byte order. make_addr and
+    // make_addr_str build one; bind_addr, connect_addr and send_to take one.
+    struct address =
+        host: u32
+        port: u16
+
 #if os == "windows"
     private module sock from "winsock2.h" define "WIN32_LEAN_AND_MEAN" "1" =
         extern AF_INET as af_inet: i32
@@ -294,23 +300,23 @@ module net =
 
     // --- Address construction ---
 
-    // Construct a sockaddr_in from a host byte-order IPv4 address and port.
+    // Construct an address from a host byte-order IPv4 address and port.
     // Use inaddr_any or inaddr_loopback for common addresses.
     let make_addr = (host: u32, port: u16) ->
-        inet.sockaddr_in {
-            sin_family = (u16) sock.af_inet,
-            sin_port = host_to_net16(port),
-            sin_addr = inet.in_addr { s_addr = host_to_net32(host) }
-        }
+        address { host = host, port = port }
 
-    // Construct a sockaddr_in from a dotted-decimal IPv4 string and port.
-    // Note: inet_addr returns 0xFFFFFFFF for invalid addresses.
+    // Construct an address from a dotted-decimal IPv4 string and port.
+    // Note: the host is 0xFFFFFFFF when the string is not a valid address.
     let make_addr_str = (ip: const str, port: u16) ->
         ensure_init()
+        address { host = net_to_host32(arpa.inet_addr(alloca(c"%s{ip}"))), port = port }
+
+    // The C form of an address, as the socket calls take it.
+    private let to_sockaddr = (a: address) ->
         inet.sockaddr_in {
             sin_family = (u16) sock.af_inet,
-            sin_port = host_to_net16(port),
-            sin_addr = inet.in_addr { s_addr = arpa.inet_addr(alloca(c"%s{ip}")) }
+            sin_port = host_to_net16(a.port),
+            sin_addr = inet.in_addr { s_addr = host_to_net32(a.host) }
         }
 
     // --- Socket lifecycle ---
@@ -357,8 +363,9 @@ module net =
 
     // Bind a socket to an address.
     // returns: void! — ok on success (err(conn.in_use) if the port is taken).
-    let bind_addr = (fd: i32, addr: inet.sockaddr_in) ->
-        map_void(sock.bind(fd, (const any*) &addr, 16))
+    let bind_addr = (fd: i32, addr: address) ->
+        let sa = to_sockaddr(addr)
+        map_void(sock.bind(fd, (const any*) &sa, 16))
 
     // Start listening for connections.
     // backlog: maximum pending connection queue length.
@@ -374,8 +381,9 @@ module net =
 
     // Connect a socket to a remote address.
     // returns: void! — ok on success (e.g. err(conn.refused), err(conn.timed_out)).
-    let connect_addr = (fd: i32, addr: inet.sockaddr_in) ->
-        map_void(sock.connect(fd, (const any*) &addr, 16))
+    let connect_addr = (fd: i32, addr: address) ->
+        let sa = to_sockaddr(addr)
+        map_void(sock.connect(fd, (const any*) &sa, 16))
 
     // --- Data transfer ---
 
@@ -400,8 +408,9 @@ module net =
     // data: const u8[] — the bytes to send.
     // addr: destination address.
     // returns: i64! — ok(bytes sent) on success.
-    let send_to = (fd: i32, data: const u8[], addr: inet.sockaddr_in) ->
-        map_len(sock.sendto(fd, (const any*) data.ptr, (i32) data.len, send_flags, (const any*) &addr, 16))
+    let send_to = (fd: i32, data: const u8[], addr: address) ->
+        let sa = to_sockaddr(addr)
+        map_len(sock.sendto(fd, (const any*) data.ptr, (i32) data.len, send_flags, (const any*) &sa, 16))
 
     // Receive a datagram (discards source address).
     // buf: u8[] — destination buffer.

@@ -1,0 +1,7 @@
+namespace acme::
+
+private struct conn =
+    fd: i32
+
+module net =
+    let open = () -> conn { fd = 3 }

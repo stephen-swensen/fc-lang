@@ -1,0 +1,5 @@
+import run from acme::
+
+let main = (args: str[]) ->
+    assert(run(3) == 9)
+    0

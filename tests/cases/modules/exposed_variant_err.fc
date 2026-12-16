@@ -1,0 +1,9 @@
+module m =
+    private struct conn =
+        fd: i32
+
+    union event =
+        | quiet
+        | opened(conn*)
+
+let main = (args: str[]) -> 0

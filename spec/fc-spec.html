@@ -5230,7 +5230,41 @@ module math =
 
 `private` applies to every declaration in a module: values and functions, structs, unions, enums and nested modules. An import is never passed on — a module's imports are not its members (§Non-forwarding rule), and a file's are not seen by other files — so `private` on an import is a compile error, as it is on a `namespace` declaration.
 
-At the top level of a file in a namespace, `private` hides a name from other namespaces: every file of the namespace sees it, as Go's lowercase names are seen by every file of their package, and no other namespace can import it. A private half of a companion pair stays behind when the other half is imported. `global::` is never imported, so a top-level `private` there would hide nothing, and it is a compile error.
+A private name can be used anywhere in the module that declares it, the modules nested in it included, and nowhere else: not in an expression, not as a type, and not as a step on the way to something public. Each half of a companion pair is private or public on its own (§Type-associated modules).
+
+```fc
+module db =
+    private struct conn =
+        fd: i32
+    private module raw =
+        let retries = 3
+
+let main = (args: str[]) ->
+    let c = db.conn { fd = 1 }          // compile error: 'conn' is private to 'db'
+    let p = alloc(db.conn)              // compile error, as for any use as a type
+    let n = db.raw.retries              // compile error: 'raw' is private to 'db'
+    0
+```
+
+**A declaration's type uses nothing more private than the declaration itself.** The parameter and return types of a function, the type of a value, the field types of a struct and the payload types of a union must be usable everywhere the declaration is. Otherwise code elsewhere would hold values of a type it cannot name. The type is judged as inferred, wherever it comes from:
+
+```fc
+module db =
+    private struct conn =
+        fd: i32
+    private let open = () -> conn { fd = 3 }   // ok: as private as conn
+    let query = () -> open().fd                // ok: the type is () -> i32
+    // let connect = () -> open()              // compile error: 'connect' can be used outside 'db'
+    // struct pool =
+    //     first: conn                         // compile error: so can 'pool'
+```
+
+So the fields of a private type need no protection of their own: no value of it leaves the scope it is private to. A type that other code may hold is public, and so are its fields.
+
+> **Design rationale: private types in public signatures**
+> F# rejects the declaration, as FC does. Rust warns, and Go and Zig accept it, so that a caller may hold a value of a type it cannot write. That is of little use in FC, where a parameter's type is always written: the caller could not pass the value to a function of its own.
+
+At the top level of a file in a namespace, `private` hides a name from other namespaces: every file of the namespace sees it, as Go's lowercase names are seen by every file of their package, and no other namespace can import it. A declaration that other namespaces can use may not have such a type in its own. A private half of a companion pair stays behind when the other half is imported. `global::` is never imported, so a top-level `private` there would hide nothing, and it is a compile error.
 
 ```fc
 // acme/core.fc
@@ -7119,9 +7153,8 @@ In C, `void*` is frequently used for patterns that FC handles at the language le
 - **Heterogeneous collections** — in C, a `void*[]` holds mixed types. In FC, use a tagged union: `union shape = | circle(circle) | rect(rect)`. The type system tracks what's in each slot; no unsafe cast required.
 - **Generic algorithms** — in C, `qsort` takes `void*` because it cannot be parameterized by element type. In FC, generic functions handle this directly: `let sort = (arr: 'a[], cmp: ('a, 'a) -> i32) -> ...`.
 - **Stateful callbacks** — in C, a `void*` user_data accompanies every callback to carry context. In FC, closures capture their environment as a fat pointer internally — no manual user_data threading needed.
-- **Opaque types within FC** — in C, hiding a struct's internals requires forward-declaring it in a header and exposing only `void*`. In FC, a `private struct` in a module gives the caller a typed pointer instead: other modules cannot name the type or build one, but can hold the `connection*` a function returned and pass it back. No type erasure needed. Fields have no `private` of their own, so one can still be read through such a pointer.
 
-`any*` appears in everyday FC code — file handles from `std::io`, database handles from C wrapper libraries — but it always originates from a C boundary. Pure FC modules that want to hide their internals should use private types and typed pointers, not `any*`.
+`any*` appears in everyday FC code — file handles from `std::io`, database handles from C wrapper libraries — but it always originates from a C boundary. An FC module that hands out a type of its own makes it public and passes typed pointers; a type that is only its own business is `private` and stays inside (§Visibility).
 
 ---
 
@@ -7254,7 +7287,7 @@ The `parse_*` functions return results (`i32!`, `i64!`, `f32!`, `f64!`) with ful
 
 ## std::net
 
-POSIX networking wrapping `sys/socket.h`, `netinet/in.h`, `arpa/inet.h`, and `netdb.h`. IPv4 only. Provides socket lifecycle (`open_tcp`, `open_udp`, `open_icmp`, `close`, `shutdown`), address construction (`make_addr`, `make_addr_str`), TCP operations (`bind_addr`, `listen`, `accept`, `connect_addr`), data transfer (`send_bytes`, `recv_bytes`, `send_to`, `recv_from`), byte order conversion (`host_to_net16`, `host_to_net32`, `net_to_host16`, `net_to_host32`), DNS resolution (`resolve`), socket options (`set_reuse_addr`), and local address inspection (`local_port`). Exported constants (`af_inet`, `sock_stream`, `sock_dgram`, `shut_rd`/`shut_wr`/`shut_rdwr`, `inaddr_any`/`inaddr_loopback`, and friends) mirror the underlying POSIX values. Requires POSIX sockets (Linux, macOS, Windows via MinGW; on Windows the same FC signatures sit over winsock and `WSAGetLastError`).
+POSIX networking wrapping `sys/socket.h`, `netinet/in.h`, `arpa/inet.h`, and `netdb.h`. IPv4 only. Provides socket lifecycle (`open_tcp`, `open_udp`, `open_icmp`, `close`, `shutdown`), addresses (the `address` struct, an IPv4 `host` and `port` in host byte order, built by `make_addr` and `make_addr_str`), TCP operations (`bind_addr`, `listen`, `accept`, `connect_addr`), data transfer (`send_bytes`, `recv_bytes`, `send_to`, `recv_from`), byte order conversion (`host_to_net16`, `host_to_net32`, `net_to_host16`, `net_to_host32`), DNS resolution (`resolve`), socket options (`set_reuse_addr`), and local address inspection (`local_port`). Exported constants (`af_inet`, `sock_stream`, `sock_dgram`, `shut_rd`/`shut_wr`/`shut_rdwr`, `inaddr_any`/`inaddr_loopback`, and friends) mirror the underlying POSIX values. Requires POSIX sockets (Linux, macOS, Windows via MinGW; on Windows the same FC signatures sit over winsock and `WSAGetLastError`).
 
 Every fallible call returns a result: socket creation and `accept` return `i32!`, transfer functions return `i64!` (byte count; `recv_bytes` yields `ok(0)` when the peer closes, and a send on a closed connection fails with `net.conn.reset` rather than raising a signal), `local_port` returns `u16!`, `resolve` returns `u32!`, and `bind_addr`/`listen`/`connect_addr`/`set_reuse_addr`/`shutdown`/`close` return `void!`. Named conditions live in `error conn` (`net.conn.refused`, `reset`, `timed_out`, `unreachable`, `in_use`, `would_block`) and `error dns` (`net.dns.host_not_found`); anything else is the raw platform code passed through.
 

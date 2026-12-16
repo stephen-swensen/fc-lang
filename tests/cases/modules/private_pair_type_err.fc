@@ -1,0 +1,10 @@
+module m =
+    private union shape =
+        | dot
+        | line(i32)
+    module shape =
+        let sides = 3
+
+let main = (args: str[]) ->
+    let s = m.shape.line(4)
+    0

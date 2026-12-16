@@ -1,0 +1,7 @@
+module m =
+    module c from "time.h" =
+        private extern struct tm =
+            tm_sec: i32
+        extern mktime: (tm*) -> i64
+
+let main = (args: str[]) -> 0

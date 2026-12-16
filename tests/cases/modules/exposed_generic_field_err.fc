@@ -1,0 +1,8 @@
+module m =
+    private struct box =
+        v: 'a
+
+    struct holder =
+        b: box<i32>
+
+let main = (args: str[]) -> 0

@@ -1,0 +1,7 @@
+module m =
+    private struct conn =
+        fd: i32
+
+    let pair = () -> { 1, conn { fd = 3 } }
+
+let main = (args: str[]) -> 0

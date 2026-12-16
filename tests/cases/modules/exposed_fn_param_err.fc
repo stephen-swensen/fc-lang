@@ -1,0 +1,7 @@
+module m =
+    private struct conn =
+        fd: i32
+
+    let fd_of = (c: const conn*) -> c.fd
+
+let main = (args: str[]) -> 0

@@ -1,0 +1,9 @@
+module m =
+    private let k = 3
+
+struct buf =
+    bytes: u8['n]
+
+let main = (args: str[]) ->
+    let b = default(buf<m.k>)
+    0

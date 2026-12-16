@@ -1,0 +1,1 @@
+'open' can be used outside namespace 'acme::', but its type uses 'acme::conn', which is private to it: make 'open' private, or 'conn' public

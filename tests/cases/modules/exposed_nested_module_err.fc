@@ -1,0 +1,9 @@
+module m =
+    private struct conn =
+        fd: i32
+
+    // Public in a public module, so as reachable as m itself.
+    module sub =
+        let open = () -> conn { fd = 3 }
+
+let main = (args: str[]) -> 0

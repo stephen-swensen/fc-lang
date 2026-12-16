@@ -1,0 +1,9 @@
+module m =
+    private struct conn =
+        fd: i32
+
+    let with_conn = (f: (conn*) -> i32) ->
+        let mut c = conn { fd = 3 }
+        f(&c)
+
+let main = (args: str[]) -> 0

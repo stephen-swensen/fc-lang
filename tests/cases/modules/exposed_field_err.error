@@ -1,0 +1,1 @@
+'k' of 'item' can be used outside module 'm', but its type uses 'm.kind', which is private to it: make 'item' private, or 'kind' public

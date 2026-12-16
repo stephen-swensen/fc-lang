@@ -1,0 +1,24 @@
+// A private name is seen throughout its module, nested modules included, by
+// its bare name and by its path alike.
+module m =
+    private let base = 40
+    private struct conn =
+        fd: i32
+    private module hidden =
+        struct s =
+            n: i32
+
+    module sub =
+        private let open = (n: i32) -> m.conn { fd = n }
+        private let read = (c: const m.conn*) -> c.fd
+        let total = () ->
+            let c = open(2)
+            let h = m.hidden.s { n = 1 }
+            m.base + read(&c) + h.n + (i32) (size_of(m.conn) - size_of(conn))
+
+    let again = () -> m.base + sub.total()
+
+let main = (args: str[]) ->
+    assert(m.sub.total() == 43)
+    assert(m.again() == 83)
+    0
