@@ -184,7 +184,7 @@ RUN_TESTS = bash tests/run_tests.sh
 # debugger tests, and the language-server and interactive-session tests, run
 # side by side (each one's output kept whole). `check-full` adds the suite
 # under clang and all three with --len-repr 16; CI runs it on every push.
-# test-all-O2, test-native-cc and test-asan are run separately (see
+# test-all-O2, test-native-cc, test-asan and test-dos are run separately (see
 # CONTRIBUTING.md).
 CHECK_QUICK := check-ascii check-warnings check-keywords check-examples test-gcc test-native \
                test-debug test-lsp test-repl
@@ -262,6 +262,13 @@ test-debug: $(BIN)
 test-wine: $(BIN)
 	@echo "=== Testing the Windows build under Wine ==="
 	@WINE=1 CC= $(RUN_TESTS)
+
+# The runtime tests as 32-bit DOS programs: DJGPP builds them and DOSBox runs
+# them (tests/run_dos_tests.sh, which says what it needs). Not part of
+# check-full or CI.
+test-dos: $(BIN)
+	@echo "=== Testing 32-bit DOS programs (DJGPP, DOSBox) ==="
+	@bash tests/run_dos_tests.sh
 
 test-clang: $(BIN)
 	@echo "=== Testing with clang ==="
@@ -400,6 +407,7 @@ help:
 	@echo "  make test-native-cc  Same, with cc linking the native objects"
 	@echo "  make test-debug   Run the native -g programs under gdb (needs gdb with Python)"
 	@echo "  make test-native-len16  The native suite with --len-repr 16"
+	@echo "  make test-dos     Run the runtime tests as 32-bit DOS programs (needs DJGPP, dosbox)"
 	@echo "  make test-wine    Run tests as Windows programs under Wine (needs mingw-w64, wine)"
 	@echo "  make test-x86asm  Check the native backend's instruction encoder against GNU as"
 	@echo "  make test-lsp     Run the LSP server wire tests (needs python3)"
@@ -413,6 +421,6 @@ help:
 .PHONY: all dev clean install uninstall install-vscode uninstall-vscode \
         check check-full check-ascii check-warnings check-keywords check-examples \
         test-lsp test-repl test-vscode asan test-asan test-all-len16 \
-        test-gcc test-clang test-gcc-O2 test-clang-O2 test-native test-native-cc test-debug test-x86asm test-wine \
+        test-gcc test-clang test-gcc-O2 test-clang-O2 test-native test-native-cc test-debug test-x86asm test-wine test-dos \
         test-gcc-len16 test-clang-len16 test-native-len16 \
         test-all test-all-O2 help print-bin

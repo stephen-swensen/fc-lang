@@ -27,6 +27,17 @@ float/atomics/backtraces gates → freestanding interpolation formatter → stdl
 → `--profile <name>` bundles that imply a `--len-repr`, gcc `-O2`-style; `--len-repr`
 stays the single primitive knob). Per-target needs and ordering live there.
 
+## Portability gaps
+
+**`spec/portability-gaps.md`** - found by `make test-dos`: module constants that
+gcc 12 rejects as not constant, and FC callbacks that do not match C's `int`
+where `int32_t` is `long`.
+
+Also from the DOS runs, on the tooling side: `stdlib/sys_time_sleep` hangs
+DOSBox in some full sessions and never alone, so `tests/dos/expected_failures.txt`
+does not run it; the cause is not known. Tests that assume 64-bit sizes or
+8-byte alignment are expected failures there rather than written for both.
+
 ## Not doing: as-if elision of provably-dead bounds guards
 
 Tried and reverted: a pass2 value-range analysis that omitted bounds guards it could

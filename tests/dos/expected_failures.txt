@@ -1,0 +1,121 @@
+# Tests that cannot pass under `make test-dos`, by reason. A line is a test's
+# name; the comment above a group says why. The runner reports a listed test
+# that passes. A name after ! is not run at all.
+
+# FC gap: DJGPP's int32_t is long, so an FC function passed as a C callback has the wrong pointer type for a C int.
+backtraces/callback_frame
+bindings/locals_in_registers
+extern/extern_callback_other_module_type
+extern/extern_fn_addr_c_invoke
+extern/local_let_fn_extern
+extern/module_fn_to_extern
+extern/qsort
+generics/generic_lambda_c_fn_ptr
+generics/generic_static_fn_aliases
+
+# DJGPP's int32_t is long, and the test passes one to printf's %d.
+casts_widening/widen_anchor_sites
+functions/call_arg_forms
+strings/pct_escape_segment
+
+# FC gap: gcc 12 (DJGPP's) rejects the emitted static initializer as not constant; gcc 13 accepts it.
+const/module_let_table_writable
+const/ro_nested_backing
+expressions/eval_order_pointer_targets
+generics/instance_field_generic_module
+memory/module_nested_some_struct
+memory/module_some
+memory/module_variant_carrying_struct
+modules/global_slice_zero_init_frozen
+structs/fixed_array_module_const
+tuples/module_const
+tuples/module_const_slice_elem
+type_properties/type_prop_file_init
+type_properties/type_prop_module_init
+
+# 32-bit: the test assumes a 64-bit size_t, so the count aborts here where it is none there.
+memory/alloc_huge_count_none
+memory/alloc_refused_unused
+
+# 32-bit: the test assumes 64-bit pointers or usize.
+generics/explicit_call_operand_position
+slices/oob_index_unsigned
+
+# i386 aligns 8-byte types to 4.
+generics/align_of_type_var
+memory/align_of
+memory/align_of_float
+packed/layout
+
+# No execinfo backtrace().
+backtraces/basic_assert
+backtraces/err_unwrap_named
+backtraces/fixed_array_overflow
+backtraces/generic_frame
+backtraces/lambda_frame
+backtraces/oob_slice
+backtraces/register_frames
+backtraces/unwrap_chain
+
+# No pthreads.
+atomics/pointer_cells_threads
+atomics/rmw_threads
+stdlib/thread_basics
+stdlib/thread_first_use
+stdlib/thread_options
+stdlib/thread_sizes
+
+# No BSD sockets.
+stdlib/net_byte_order
+stdlib/net_constants
+stdlib/net_error_paths
+stdlib/net_make_addr
+stdlib/net_resolve
+stdlib/net_resolve_connect
+stdlib/net_send_closed
+stdlib/net_tcp_loopback
+stdlib/net_tcp_socket
+stdlib/net_udp_loopback
+stdlib/net_udp_socket
+stdlib/whole_stdlib
+
+# x86-64 inline asm.
+inline_asm/basic
+inline_asm/immediate_constants
+inline_asm/operands
+
+# DOSBox 0.74 has 8.3 file names only, so the test's names collide or do not match.
+stdlib/io_list_dir
+stdlib/io_mkdir
+stdlib/io_remove_rename
+
+# DJGPP's file system calls differ: "" exists, and another errno for a misused stream.
+io/io_exists
+stdlib/io_read_char
+
+# DJGPP's errno values are not Linux's (ENOENT is 22).
+extern/extern_fn_protocol_value
+extern/proto_errno_neg1
+extern/proto_errno_null
+
+# Linux's clock ids and struct timespec layout.
+extern/extern_define
+extern/extern_define_dedup
+extern/extern_struct_ptr
+extern/extern_struct_qualified
+extern/extern_struct_size_of
+
+# DOS timers are coarse and deliver no interval signals.
+stdlib/sys_sleep_interrupted
+volatile/signal_flag
+
+# DOSBox 0.74's FPU compares NaN as ordered, in plain C too.
+bindings/float_locals
+stdlib/text_parse
+type_properties/type_prop_float_nan
+
+# DOSBox 0.74 has no cmpxchg8b, which 64-bit atomics need.
+atomics/rmw_all_types
+
+# DOS timers are coarse, and in a full session this one hangs DOSBox.
+!stdlib/sys_time_sleep

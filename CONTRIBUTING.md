@@ -45,6 +45,7 @@ exit code.
 | `make test-wine` | The suite as Windows programs, from Linux: `fcc` targets Windows, the mingw-w64 cross compiler builds each test, and `spec/examples.fc`, against UCRT, and Wine runs it (needs the `gcc-mingw-w64-x86-64` and `wine` packages). Run it after changing Windows-specific code: a stdlib `#if os == "windows"` branch or the C emitted for Windows. It tests the programs `fcc` produces, not `fcc` running on Windows, which CI covers. |
 | `make test-lsp` | Language server tests (needs `python3`). |
 | `make test-repl` | Interactive session tests (`fcc --interactive`; needs `python3`, Linux x86-64). |
+| `make test-dos` | The runtime tests as 32-bit DOS programs, from Linux: the DJGPP cross compiler builds them and DOSBox runs them, about two minutes. The one 32-bit target the suite runs on; run it after changing how lengths and sizes reach C, or anything else whose answer depends on pointer width. Needs a DJGPP toolchain and `dosbox` installed, and downloads `CWSDPMI.EXE` on first use (see `tests/run_dos_tests.sh`); it is not part of `check-full` or CI. `tests/dos/expected_failures.txt` lists what cannot pass there, by reason, including known compiler gaps. |
 | `make test-asan` | The compiler suite (gcc), the language server tests and the interactive session tests against the `make asan` build. Slower; run it after changing memory handling. |
 | `make test-vscode` | The VSCode extension against a real server, with the VSCode API mocked (needs `node`). Run it after changing `editors/vscode/extension.js`. |
 

@@ -1,0 +1,7 @@
+// A count over a 32-bit size_t is not truncated to a small request, even with
+// the C compiler's assertions off.
+let main = (args: str[]) ->
+    let n = 4294967297i64 * args.len
+    match alloc(u8[] { len = n }) with
+    | some(_) -> 0
+    | none -> 0
