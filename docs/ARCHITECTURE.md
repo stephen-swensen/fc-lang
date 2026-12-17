@@ -608,10 +608,9 @@ cannot make is made per instance by the concrete rule.
   don't warn and the C compiler drops them.
 - It must not assume the width of `int`; FC targets include 16-bit-int
   platforms. Arithmetic on types narrower than `int` goes through `unsigned`,
-  and lengths narrow to `size_t` or `int` through `fc_to_size`/`fc_to_int`.
-  Those two and `fc_alloc_n` check with C `assert`, so compiling the output
-  with `-DNDEBUG` removes the checks (the spec allows it); the bounds and
-  length guards that carry FC semantics are never compiled out.
+  and lengths narrow to `size_t` through `fc_to_size`, which aborts when the
+  value does not fit. No check in the output uses C `assert`, so no C compiler
+  flag removes one.
 - Signed arithmetic goes through unsigned to define overflow:
   `(int32_t)((uint32_t)a + (uint32_t)b)`. Shift counts are masked
   (`a << (b & 31)`). Integer division aborts on a zero divisor and handles

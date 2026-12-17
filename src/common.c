@@ -451,8 +451,8 @@ const char *ns_display(InternTable *t, const char *ns) {
 /* ---- C identifier hygiene ---- */
 
 /* C reserved spellings that must be escaped before reaching C. Covers the C11
- * keywords, the `_Capital` keyword family, and the C23 keywords plus the
- * <stdbool.h>/<assert.h> macros the prelude includes
+ * keywords, the `_Capital` keyword family, and the C23 keywords, plus the
+ * <stdbool.h> and <assert.h> macros (an extern's header may bring the latter)
  * (bool/true/false/static_assert). `bool` is a legal FC field or binding name;
  * the other three are FC keywords, listed so the escape stays correct if that
  * changes. Spellings containing `__` are omitted because the lexer rejects

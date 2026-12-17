@@ -2542,7 +2542,7 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type) {
         fprintf(out, ", (long long)_flen%d); ", tid);
     }
     if (use_heap)
-        fprintf(out, "uint8_t *_fbuf%d = (uint8_t*)malloc(fc_to_size(_flen%d + 1)); ", tid, tid);
+        fprintf(out, "uint8_t *_fbuf%d = (uint8_t*)fc_heap(malloc(fc_to_size(_flen%d + 1))); ", tid, tid);
     else if (e->interp_string.codegen_backing_name)
         fprintf(out, "uint8_t *_fbuf%d = %s; ", tid, e->interp_string.codegen_backing_name);
     else
@@ -3270,12 +3270,12 @@ static void emit_alloc(Expr *e, FILE *out) {
         }
         fprintf(out, "(");
         emit_type(e->alloc_expr.alloc_type, out);
-        fprintf(out, "*)calloc(fc_alloc_n(");
+        fprintf(out, "*)fc_heap(calloc(fc_alloc_n(");
         if (risk == COUNT_UNSIGNED) fprintf(out, "_asz%d", tid);
         else emit_alloc_count(e, risk, out);
         fprintf(out, "), sizeof(");
         emit_type(e->alloc_expr.alloc_type, out);
-        fprintf(out, risk == COUNT_UNSIGNED ? ")); })" : "))");
+        fprintf(out, risk == COUNT_UNSIGNED ? "))); })" : ")))");
     } else if (e->alloc_expr.alloc_type && e->alloc_expr.size_expr) {
         /* alloc(T[N]) yields T[]?. A count over the stored width (a narrow
          * --len-repr, or past the largest i64) is an allocation that cannot
@@ -3291,9 +3291,9 @@ static void emit_alloc(Expr *e, FILE *out) {
             fprintf(out, "(uint64_t)_asz%d > FC_LEN_MAX ? NULL : ", tid);
         fprintf(out, "(");
         emit_elem_type(e->alloc_expr.alloc_type, out);
-        fprintf(out, "*)calloc(fc_alloc_n(_asz%d), sizeof(", tid);
+        fprintf(out, "*)fc_heap(calloc(fc_alloc_n(_asz%d), sizeof(", tid);
         emit_elem_type(e->alloc_expr.alloc_type, out);
-        fprintf(out, ")); _aptr%d ? (", tid);
+        fprintf(out, "))); _aptr%d ? (", tid);
         emit_type(e->type, out);
         fprintf(out, "){ .value = (");
         Type *slice_type = e->type->option.inner;
@@ -3305,15 +3305,15 @@ static void emit_alloc(Expr *e, FILE *out) {
         /* alloc(T) yields T*? (bare pointer, calloc returns NULL on failure) */
         fprintf(out, "(");
         emit_type(e->alloc_expr.alloc_type, out);
-        fprintf(out, "*)calloc(1, sizeof(");
+        fprintf(out, "*)fc_heap(calloc(1, sizeof(");
         emit_type(e->alloc_expr.alloc_type, out);
-        fprintf(out, "))");
+        fprintf(out, ")))");
     } else if (e->alloc_expr.init_expr->kind == EXPR_STRING_LIT) {
         /* alloc("literal") yields str? (direct to heap) */
         int tid = g_temp_counter++;
         Expr *ie = e->alloc_expr.init_expr;
         int actual_len = str_lit_len(ie->string_lit.value, ie->string_lit.length);
-        fprintf(out, "({ uint8_t *_ap%d = (uint8_t*)malloc(%d); ", tid,
+        fprintf(out, "({ uint8_t *_ap%d = (uint8_t*)fc_heap(malloc(%d)); ", tid,
             actual_len > 0 ? actual_len : 1);
         fprintf(out, "_ap%d ? (memcpy(_ap%d, (uint8_t*)\"", tid, tid);
         emit_str_lit_body(ie->string_lit.value, ie->string_lit.length, out);
@@ -3328,7 +3328,7 @@ static void emit_alloc(Expr *e, FILE *out) {
         int tid = g_temp_counter++;
         Expr *ie = e->alloc_expr.init_expr;
         int actual_len = str_lit_len(ie->cstring_lit.value, ie->cstring_lit.length);
-        fprintf(out, "({ uint8_t *_ap%d = (uint8_t*)malloc(%d + 1); ", tid, actual_len);
+        fprintf(out, "({ uint8_t *_ap%d = (uint8_t*)fc_heap(malloc(%d + 1)); ", tid, actual_len);
         fprintf(out, "if (_ap%d) memcpy(_ap%d, (uint8_t*)\"", tid, tid);
         emit_str_lit_body(ie->cstring_lit.value, ie->cstring_lit.length, out);
         fprintf(out, "\", %d + 1); _ap%d; })", actual_len, tid);
@@ -3347,14 +3347,14 @@ static void emit_alloc(Expr *e, FILE *out) {
         if (ec == 0) {
             fprintf(out, " *_ap%d = (", tid);
             emit_elem_type(elem_type, out);
-            fprintf(out, "*)calloc(%d, sizeof(", (int)(size > 0 ? size : 1));
+            fprintf(out, "*)fc_heap(calloc(%d, sizeof(", (int)(size > 0 ? size : 1));
         } else {
             fprintf(out, " *_ap%d = (", tid);
             emit_elem_type(elem_type, out);
-            fprintf(out, "*)malloc(%d * sizeof(", (int)size);
+            fprintf(out, "*)fc_heap(malloc(%d * sizeof(", (int)size);
         }
         emit_elem_type(elem_type, out);
-        fprintf(out, ")); ");
+        fprintf(out, "))); ");
         fprintf(out, "_ap%d ? (", tid);
         for (int i = 0; i < ec; i++) {
             fprintf(out, "_ap%d[%d] = ", tid, i);
@@ -3385,7 +3385,7 @@ static void emit_alloc(Expr *e, FILE *out) {
         bool literal = e->alloc_expr.init_expr->kind == EXPR_FUNC;
         Expr *lam = literal ? e->alloc_expr.init_expr : e->alloc_expr.closure_src;
         const char *ln = lambda_c_name(lam);
-        fprintf(out, "({ _ctx_%s* _cp%d = (_ctx_%s*)malloc(sizeof(_ctx_%s)); ",
+        fprintf(out, "({ _ctx_%s* _cp%d = (_ctx_%s*)fc_heap(malloc(sizeof(_ctx_%s))); ",
             ln, tid, ln, ln);
         if (literal) {
             fprintf(out, "if (_cp%d) { ", tid);
@@ -3428,9 +3428,9 @@ static void emit_alloc(Expr *e, FILE *out) {
         emit_type(val_type, out);
         fprintf(out, "* _ap%d = (", tid);
         emit_type(val_type, out);
-        fprintf(out, "*)malloc(sizeof(");
+        fprintf(out, "*)fc_heap(malloc(sizeof(");
         emit_type(val_type, out);
-        fprintf(out, ")); if (_ap%d) { *_ap%d = ", tid, tid);
+        fprintf(out, "))); if (_ap%d) { *_ap%d = ", tid, tid);
         emit_expr(e->alloc_expr.init_expr, out);
         fprintf(out, "; } _ap%d; })", tid);
     } else if (e->alloc_expr.init_expr->type &&
@@ -3447,9 +3447,9 @@ static void emit_alloc(Expr *e, FILE *out) {
         emit_type(elem_type, out);
         fprintf(out, " *_ap%d = (", tid);
         emit_type(elem_type, out);
-        fprintf(out, "*)malloc(fc_alloc_n(_as%d.len) * sizeof(", tid);
+        fprintf(out, "*)fc_heap(malloc(fc_alloc_n(_as%d.len) * sizeof(", tid);
         emit_type(elem_type, out);
-        fprintf(out, ")); ");
+        fprintf(out, "))); ");
         /* An empty slice may have a null pointer, which memcpy may not be
          * passed even for no bytes (C11 7.24.1), so the copy is skipped. */
         fprintf(out, "_ap%d ? ((_as%d.len > 0 ? memcpy(_ap%d, _as%d.ptr, fc_to_size(_as%d.len) * sizeof(",
@@ -7168,6 +7168,46 @@ static const struct { const char *name; const char *text; } STDIO_HELPERS[] = {
     /* The bytes of an alloca of n elements. The product must not wrap: a small
      * buffer would pass for n elements. C has no object over PTRDIFF_MAX
      * bytes, and stopping there leaves room for the rounding alloca does. */
+    /* Every heap request the compiler emits goes through this. A C compiler
+     * may delete an allocation whose memory is never used and take it to have
+     * succeeded (clang does at -O2), so `alloc(...).is_none` would answer
+     * differently by compiler and level. The empty asm emits no instruction,
+     * and the pointer it reads keeps the call. */
+    { "fc_heap",
+        "__attribute__((unused))\n"
+        "static inline void *fc_heap(void *p) {\n"
+        "    __asm__ volatile(\"\" : : \"r\"(p));\n"
+        "    return p;\n"
+        "}\n" },
+    /* The narrowing of a 64-bit length or count to size_t. It is a check in
+     * its own right, so no C compiler flag removes them: on a 32-bit
+     * target a truncated count would allocate a small buffer for a large
+     * length. Where size_t has 64 bits the upper test folds away. */
+    { "fc_narrow",
+        "__attribute__((cold, noreturn, unused))\n"
+        "static void fc_narrow(long long n, const char *type) {\n"
+        "    fprintf(stderr, \"length %lld does not fit %s\\n\", n, type);\n"
+        "    FC_ABORT();\n"
+        "}\n" },
+    { "fc_to_size",
+        "__attribute__((unused))\n"
+        "static inline size_t fc_to_size(int64_t n) {\n"
+        "    if (__builtin_expect(n < 0 || (uint64_t)n > SIZE_MAX, 0)) fc_narrow((long long)n, \"size_t\");\n"
+        "    return (size_t)n;\n"
+        "}\n" },
+    /* Element/byte count for a heap request that may legitimately be zero
+     * (alloc(T, 0), an empty slice literal, a copy of an empty slice). C
+     * leaves a zero-size malloc/calloc implementation-defined: it may return
+     * NULL, which FC's option would read as an allocation failure, so the same
+     * program would abort on one libc and not another. Ask for one unit
+     * instead, giving a unique freeable pointer on every platform; the
+     * FC-level length stays 0, so nothing may be read through it. A constant
+     * count folds this away entirely. */
+    { "fc_alloc_n",
+        "__attribute__((unused))\n"
+        "static inline size_t fc_alloc_n(int64_t n) {\n"
+        "    return n == 0 ? 1 : fc_to_size(n);\n"
+        "}\n" },
     { "fc_alloca_big",
         "__attribute__((cold, noreturn, unused))\n"
         "static void fc_alloca_big(const char *file, int line, unsigned long long n, unsigned long long size) {\n"
@@ -7397,8 +7437,6 @@ static void emit_preamble(FILE *out, CDefine *defines, int define_count,
     fprintf(out, "#include <stdbool.h>\n");
     fprintf(out, "#include <stdlib.h>\n");
     fprintf(out, "#include <string.h>\n");
-    fprintf(out, "#include <assert.h>\n");
-    fprintf(out, "#include <limits.h>\n");
 
     /* On Windows, FC programs must link against UCRT; msvcrt lacks symbols
      * the emitted code relies on (e.g. _set_abort_behavior). Fail here with a
@@ -7483,37 +7521,6 @@ static void emit_runtime_support(FILE *out) {
 
     /* Always emit fc_str (alias for uint8 slice) */
     fprintf(out, "typedef struct { uint8_t* ptr; fc_len_t len; } fc_str;\n");
-
-    /* Narrowing-conversion guards. FC uses int64 for all slice/string lengths
-     * and sizes; these helpers assert that a value fits in the target width
-     * before narrowing. On 64-bit hosts SIZE_MAX == UINT64_MAX so the size_t
-     * check is trivially true; on 32-bit (and smaller) hosts the assert fires
-     * if user-derived math overflows size_t. Under -DNDEBUG the assert
-     * compiles out and the helper reduces to a plain cast. */
-    fprintf(out,
-        "__attribute__((unused))\n"
-        "static inline size_t fc_to_size(int64_t n) {\n"
-        "    assert(n >= 0 && (uint64_t)n <= SIZE_MAX);\n"
-        "    return (size_t)n;\n"
-        "}\n"
-        "__attribute__((unused))\n"
-        "static inline int fc_to_int(int64_t n) {\n"
-        "    assert(n >= 0 && n <= INT_MAX);\n"
-        "    return (int)n;\n"
-        "}\n"
-        /* Element/byte count for a heap request that may legitimately be zero
-         * (alloc(T, 0), an empty slice literal, a copy of an empty slice).
-         * C leaves a zero-size malloc/calloc implementation-defined: it may
-         * return NULL, which FC's option would read as an allocation failure,
-         * so the same program would abort on one libc and not another. Ask for
-         * one unit instead, giving a unique freeable pointer on every
-         * platform; the FC-level length stays 0, so nothing may be read
-         * through it. A constant count folds this away entirely. */
-        "__attribute__((unused))\n"
-        "static inline size_t fc_alloc_n(int64_t n) {\n"
-        "    assert(n >= 0 && (uint64_t)n <= SIZE_MAX);\n"
-        "    return n > 0 ? (size_t)n : 1;\n"
-        "}\n");
 
     /* Saturating float->int conversion helpers. A raw C cast of an
      * out-of-range or NaN float to an integer is undefined behavior (and

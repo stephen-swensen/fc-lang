@@ -1,8 +1,8 @@
 # On every push and pull request: on Linux, build fcc and run `make check-full`
 # (the compiler suite under gcc and clang, --len-repr 16, the native backend
 # and its debug information under gdb, the language-server and
-# interactive-session tests, and the consistency checks) and the VSCode
-# extension smoke test; on Windows, build fcc under MSYS2 UCRT64 and run the
+# interactive-session tests, and the consistency checks), the suite under
+# clang at -O2, and the VSCode extension smoke test; on Windows, build fcc under MSYS2 UCRT64 and run the
 # language tour and the compiler suite under gcc; on
 # macOS (Apple Silicon), build fcc and run the language tour, the compiler suite
 # under Apple's clang unoptimized and at -O2, and the language-server tests. The language-server tests
@@ -27,6 +27,9 @@ jobs:
         run: make
       - name: Check
         run: make check-full
+      # clang deletes and assumes things at -O2 that it does not at -O0.
+      - name: Check clang -O2
+        run: make test-clang-O2
       - name: VSCode extension
         run: make test-vscode
 

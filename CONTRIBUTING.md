@@ -31,7 +31,7 @@ exit code.
 | Command | What it does |
 |---------|--------------|
 | `make check` | The quick tier, under a minute: the source checks, `test-gcc`, `test-native`, `test-debug`, `test-lsp` and `test-repl`, run side by side. Run this while working and before sending a change. It tests the host platform only; add `make test-wine` for platform-specific changes. |
-| `make check-full` | `make check` with the suite under clang, both suites with `--len-repr 16` (`test-all`, `test-all-len16`) and the native backend with `--len-repr 16` (`test-native-len16`), a few minutes. CI (`.github/workflows/check.yml`) runs it and `test-vscode` on every push, on a Windows runner (MSYS2 UCRT64) builds `fcc` and runs `check-examples` and `test-gcc`, and on a macOS runner (Apple Silicon) builds `fcc` and runs `check-examples`, `test-clang`, `test-clang-O2` and `test-lsp`. Run it locally too when a change shapes the emitted C (`src/codegen.c` and what feeds it) or touches slice code: clang's warnings and 16-bit lengths are where the C backend's output most often differs. |
+| `make check-full` | `make check` with the suite under clang, both suites with `--len-repr 16` (`test-all`, `test-all-len16`) and the native backend with `--len-repr 16` (`test-native-len16`), a few minutes. CI (`.github/workflows/check.yml`) runs it, `test-clang-O2` and `test-vscode` on every push, on a Windows runner (MSYS2 UCRT64) builds `fcc` and runs `check-examples` and `test-gcc`, and on a macOS runner (Apple Silicon) builds `fcc` and runs `check-examples`, `test-clang`, `test-clang-O2` and `test-lsp`. Run it locally too when a change shapes the emitted C (`src/codegen.c` and what feeds it) or touches slice code: clang's warnings and 16-bit lengths are where the C backend's output most often differs. |
 | `make check-ascii`, `check-warnings`, `check-keywords`, `check-examples` | The source checks: `src/` is ASCII; the compiler builds warning-free under gcc and clang; every hand-kept keyword list (token names, the spec, both editor grammars) matches the lexer's table, and every built-in operator has hover text (`tools/check-keywords.py`); `spec/examples.fc` compiles and runs. |
 | `make test-all` | The suite under gcc and clang, in parallel. |
 | `make test-gcc` / `make test-clang` | One compiler. |
@@ -396,7 +396,7 @@ something new.
   read the new C asking what each literal, promotion and shift does when
   `int` is 16 bits. Arithmetic on types narrower than `int` goes through
   `unsigned` (the emitted `(unsigned)(uint16_t)a * (unsigned)(uint16_t)b`),
-  and sizes narrow to `size_t` or `int` through `fc_to_size` / `fc_to_int`.
+  and sizes narrow to `size_t` through `fc_to_size`.
 - **Completeness over partiality.** A restriction that is right in every case
   is better than a feature that works in common cases and is unsound at the
   edges. Don't ship a partial fix: solve the whole problem, or keep the

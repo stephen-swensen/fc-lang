@@ -522,7 +522,7 @@ FC requires a **GCC-compatible C11 compiler**. Supported toolchains:
 
 #### Runtime requirements
 
-FC requires a **libc providing `malloc`, `calloc`, `free`, `abort`, `memcmp`, `memcpy`, `memset`, `strlen`, `snprintf`, and `fprintf`** (to `stderr`, for a runtime failure's message), and C's `assert` unless the generated C is compiled with `-DNDEBUG` (§Length representation) — that's the whole runtime contract; `--backtraces` adds `strcmp`, `strncmp`, `strcspn`, `qsort` and the platform's `backtrace()` and `backtrace_symbols()` (§Backtraces). Whether the C implementation is technically *hosted* or *freestanding* in the C11 sense doesn't matter; what matters is that those symbols are linkable. This covers desktop, server, and mobile (iOS, Android NDK), as well as embedded platforms that link against a libc — Raspberry Pi, ESP32 with ESP-IDF, Arduino with avr-libc, and ARM Cortex-M / RISC-V with newlib or picolibc. The last group is nominally freestanding in C11 terms, but the libc layer is present and that is what FC cares about.
+FC requires a **libc providing `malloc`, `calloc`, `free`, `abort`, `memcmp`, `memcpy`, `memset`, `strlen`, `snprintf`, and `fprintf`** (to `stderr`, for a runtime failure's message) — that's the whole runtime contract; `--backtraces` adds `strcmp`, `strncmp`, `strcspn`, `qsort` and the platform's `backtrace()` and `backtrace_symbols()` (§Backtraces). Whether the C implementation is technically *hosted* or *freestanding* in the C11 sense doesn't matter; what matters is that those symbols are linkable. This covers desktop, server, and mobile (iOS, Android NDK), as well as embedded platforms that link against a libc — Raspberry Pi, ESP32 with ESP-IDF, Arduino with avr-libc, and ARM Cortex-M / RISC-V with newlib or picolibc. The last group is nominally freestanding in C11 terms, but the libc layer is present and that is what FC cares about.
 
 **Not supported:** no-libc bare metal (nothing providing `malloc`/`abort`/`snprintf`), static-memory-only environments where heap allocation is forbidden, and custom allocator-only environments where libc's `malloc` cannot be used. FC's core language features — heap allocation (`alloc`/`free`), string interpolation, bounds-check traps (`abort`) — depend on those runtime symbols being available. Platforms without them are better served by C directly.
 
@@ -4021,7 +4021,7 @@ The cost of the *default* `i64` representation on 32-bit and smaller targets is 
 
 `size_of` a slice type reflects the chosen representation, as it already does pointer width.
 
-Where the generated C must narrow an `i64` length or size to a platform-width type (`size_t` for `malloc`/`memcpy`/etc., `int` for `printf` widths), the emitter routes the cast through `fc_to_size` / `fc_to_int` helpers rather than a plain C cast. The helpers assert that the value fits in the target type before narrowing. On 64-bit hosts the assert is trivially true and compiles to a no-op; on 32-bit and smaller hosts it catches the case where user-derived length math exceeds `SIZE_MAX` or `INT_MAX` before silent truncation corrupts memory. Under `-DNDEBUG` the assertions are elided and the helpers reduce to plain casts. The construction-site capacity guards above are different: they are semantics-bearing (like bounds checks) and are never elided.
+Where the generated C must narrow an `i64` length or size to `size_t` (for `malloc`, `memcpy` and the like), the emitter routes the cast through the `fc_to_size` helper rather than a plain C cast. The helper aborts when the value does not fit, so that on a 32-bit or smaller host a count over `SIZE_MAX` is never silently truncated; on a 64-bit host the upper test folds away. Like the construction-site capacity guards above, this check is part of the language's semantics: no C compiler flag (`-DNDEBUG` included) removes it.
 
 Sub-slices share memory with the original — no allocation occurs. A sub-slice's `.ptr` is an interior pointer into the same backing allocation — freeing a sub-slice is undefined behavior, as is freeing the address of an element or field (`free(&s[1])`, `free(&h.y)`). All range forms are bounds-checked. `s[..j]` is sugar for `s[0..j]` and `s[i..]` is sugar for `s[i..s.len]`.
 
@@ -5786,8 +5786,6 @@ The compiler emits a small set of C headers in the generated output. These are o
 | `<stdbool.h>` | `bool` |
 | `<stdlib.h>` | `malloc`, `calloc`, `free`, `abort` |
 | `<string.h>` | `memcmp`, `memcpy`, `memset`, `strlen` |
-| `<assert.h>` | `assert` (used by the helpers that narrow a length to `size_t` or `int`; see §Length representation) |
-| `<limits.h>` | `INT_MAX`, used by the same helpers |
 
 **Feature-gated headers** — emitted only when the program uses the corresponding feature:
 
@@ -6102,6 +6100,8 @@ free(buf)                        // free a heap-allocated slice — compiler emi
 ```
 
 `alloc(T)` transpiles to `calloc(1, sizeof(T))`. `alloc(T[] { len = N })` transpiles to `calloc(N, sizeof(T))` and wraps the result in a slice with `len = N`. `alloc(T, N)` transpiles to `calloc(N, sizeof(T))` and returns the raw pointer without wrapping it in a slice — the caller is responsible for tracking the buffer size. Memory is always zero-initialized. `free` on a slice transpiles to `free(slice.ptr)`.
+
+**The answer is the allocator's.** Every `alloc` and `alloc_copy` calls the allocator, and `some` or `none` reports what it returned, even when the program never uses the memory. A C compiler may otherwise delete such a call and take it to have succeeded, so the emitted C passes each result through an empty `__asm__` that keeps the call. How large a request succeeds still depends on the platform.
 
 **A zero-size request is not a failure.** `alloc(T, 0)`, `alloc(T[] { })`, and `alloc_copy` of an empty slice all succeed and yield a `some` — a unique, freeable pointer whose FC-level length is `0`, so nothing may be read through it. C leaves a zero-size `malloc`/`calloc` implementation-defined (it may return null, which would be indistinguishable from exhaustion), so FC requests one unit in that case rather than letting the same program abort on one libc and succeed on another. The cost is a single comparison beside the allocator call, and it folds away entirely when the count is a compile-time constant.
 
