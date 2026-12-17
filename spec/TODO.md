@@ -19,6 +19,18 @@ no spec change (§Length representation already grants the latitude). Do it only
 real gcc-ia16/djgpp measurements show it matters, and check first what the C optimizer
 already recovers (see the guard-elision note below).
 
+**An `unguarded` treatment for the `size_t` narrowing check.** Where the emitted C
+narrows an `i64` length or size to `size_t` (`malloc`, `memcpy` and the like), it goes
+through `fc_to_size`, which aborts if the value does not fit; today no marker or C flag
+removes it (spec §Length representation). We might want `unguarded` to drop it on a hot
+path, leaving a plain C cast. Open points: it would be a new guard in the set §Unguarded
+blocks lists as exactly four, and the §Length representation text would change with it;
+a truncated allocation size under-allocates, so the failure is memory corruption; some
+uses sit in generated helpers (`fc_alloc_n`, slice equality) that a lexical marker does
+not reach; and the redundant-marker rule has to say which constructs count as governed.
+The upper test already folds away on 64-bit hosts, so first measure what it costs on a
+32-bit or smaller target after the C optimizer.
+
 **The freestanding profile for GCC-toolchain targets.** The dependency half of small-target
 support: what the emitted C assumes about its runtime (stdio-printing guards, malloc,
 snprintf, …) and how each assumption becomes a hook or a compile-error gate. Planned in
