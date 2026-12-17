@@ -79,6 +79,13 @@
     font-weight: 600;
   }
 
+  #content a.sec-ref {
+    color: var(--accent2);
+    text-decoration: none;
+  }
+  #content a.sec-ref:hover { text-decoration: underline; }
+  #content a.sec-ref code { color: inherit; }
+
   #nav-links a {
     display: block;
     padding: 0.3rem 1.75rem;
@@ -982,7 +989,7 @@ let g = (i32) (0.0 / 0.0) // 0            (nan -> 0)
 
 A `f32` operand is converted as if first promoted to `f64` (which is lossless), so the truncation and the clamping bounds are identical regardless of the source float width.
 
-The saturating float-to-integer conversion is one of a small set of **runtime guards** FC inserts. The `unguarded` block opts out of it on a hot path — see **Unguarded blocks** below.
+The saturating float-to-integer conversion is one of a small set of **runtime guards** FC inserts. The `unguarded` block opts out of it on a hot path — see §Unguarded blocks below.
 
 **Bool to numeric** — `bool` casts to any numeric type, producing `1` for `true` and `0` for `false`. Useful for bit-packing flags, summing boolean conditions, or formatting bools in string interpolation. The reverse direction (numeric to `bool`) is **not allowed**, even as an explicit cast — unlike bool-to-int, there's no unambiguously correct mapping (C-style `!= 0` vs strict 0/1 only), so FC requires the programmer to write the comparison explicitly (`x != 0`):
 
@@ -1039,7 +1046,7 @@ let low32 = (u32) (usize) some_ptr   // address truncated to 32 bits — explici
 let p = (i32*) (usize) raw_u64        // a u64 address reaches a pointer via usize
 ```
 
-**Identity casts** — casting a scalar value to its own type (e.g. `(i32) x` where `x` is already `i32`, or `(bool) b`) is a permitted no-op for any numeric, `bool`, `char`, or pointer type. A slice may likewise be cast to its own type, or to the type that adds or strips `const` (§Pointer casts). Structs, unions, tuples, options and results cannot be cast at all, so they have no identity-cast form.
+**Identity casts** — casting a scalar value to its own type (e.g. `(i32) x` where `x` is already `i32`, or `(bool) b`) is a permitted no-op for any numeric, `bool`, `char`, or pointer type. A slice may likewise be cast to its own type, or to the type that adds or strips `const` (§Pointer-to-pointer casts). Structs, unions, tuples, options and results cannot be cast at all, so they have no identity-cast form.
 
 **Bit reinterpretation** — inspecting the raw bits of a value (e.g. reading a `f32` as a `u32` to hash or serialize it) is a *different operation* from the value casts above, and has its own form: the built-in `bit_cast(T, x)`. A cast like `(u32) f` converts the *value* (`1.0f32` → `1`); `bit_cast(u32, f)` leaves the bytes untouched and reinterprets them (`1.0f32` → `0x3f800000`). See §bit_cast.
 
@@ -1605,7 +1612,7 @@ let x = some(42)                     // inferred as i32?
 
 The two compiler passes correspond directly to the statement / expression divide. The first pass processes all top-level statements — collecting names, types, struct layouts, and module structure — without evaluating any expressions. The second pass type-checks all expressions with the full top-level environment available.
 
-This means top-level bindings can reference each other regardless of declaration order, and mutual recursion requires no special syntax. Inner bindings inside function bodies do not benefit from this — they are resolved left-to-right in the second pass, so a local binding can only reference bindings that appear before it in the same block. The one exception is *self*-reference: a `let`-bound lambda is in scope within its own body, so a nested function can be self-recursive (see Blocks). This does not extend to mutual or forward recursion of local bindings — two nested functions that call each other still require one to be defined before the other, which is impossible, so local mutual recursion is not supported.
+This means top-level bindings can reference each other regardless of declaration order, and mutual recursion requires no special syntax. Inner bindings inside function bodies do not benefit from this — they are resolved left-to-right in the second pass, so a local binding can only reference bindings that appear before it in the same block. The one exception is *self*-reference: a `let`-bound lambda is in scope within its own body, so a nested function can be self-recursive (see §Blocks). This does not extend to mutual or forward recursion of local bindings — two nested functions that call each other still require one to be defined before the other, which is impossible, so local mutual recursion is not supported.
 
 ---
 
@@ -1648,7 +1655,7 @@ Operators are listed from highest to lowest precedence. Operators at the same le
 | `<` `>` `<=` `>=` | integer types, float types, pointer types, two values of one enum | `bool` |
 | `&&` `\|\|` | `bool` only | `bool` |
 
-Integer division truncates toward zero. `%` produces the remainder with the sign of the dividend. Division by zero is a hard failure (see *Division by zero*); signed `min / -1` overflows and wraps by default, or aborts under `checked` (see *Integer overflow* and *Checked arithmetic*).
+Integer division truncates toward zero. `%` produces the remainder with the sign of the dividend. Division by zero is a hard failure (see §Division by zero); signed `min / -1` overflows and wraps by default, or aborts under `checked` (see §Integer overflow and §Checked arithmetic).
 
 ### Evaluation order
 
@@ -1674,7 +1681,7 @@ let mut n = 0
 // a / b evaluates a before b;  s[bump(&n)] = bump(&n) runs the index before the value
 ```
 
-This is the same guarantee already stated for string-interpolation segments (see *String interpolation*) and for `for`-loop range endpoints and iterables (see *For loops*) — it now holds uniformly for every expression position.
+This is the same guarantee already stated for string-interpolation segments (see §String interpolation) and for `for`-loop range endpoints and iterables (see §for) — it now holds uniformly for every expression position.
 
 > **Transpilation**
 > C only specifies an order for a few operators (`&&`, `||`, `?:`, the comma operator, and the assignment of a value before its use in the same full expression). Everywhere else the order is unspecified. To guarantee left-to-right semantics, codegen evaluates the earlier operands of a side-effecting operand list into temporaries — in source order, inside a GNU statement-expression `({ … })` — and then combines them, leaving the final operand in place. Operands with no side effects (literals, plain reads) need no ordering and are emitted directly, so the common case is unchanged. A check that may abort counts as an effect when another operand of the list may abort too, since the order then decides which failure is reported. The temporaries are trivially eliminated by the C optimizer, making the guarantee zero-cost.
@@ -1717,7 +1724,7 @@ The consequences of wrapping are predictable and consistent:
 - `i32.min / -1` → `i32.min`, and `i32.min % -1` → `0` (the same asymmetry: `a / -1` equals `a * -1`)
 
 > **Transpilation**
-> The cast-through-unsigned pattern is applied to `+`, `-`, `*`, and `<<` on all signed integer types and on the sub-`int` unsigned types (`u8`, `u16`); wider unsigned types (`u32`, `u64`, `usize`) are already modular in C and emitted plain. For the sub-`int` types — which C promotes to `int` — the operands are evaluated in `unsigned` and the result truncated back to the FC type, so a narrow `*` cannot hit `int`-overflow UB and the wrap holds at the operand's own width on any target. Comparison and bitwise operators are unaffected — their signed and unsigned semantics already agree. Division has exactly one overflow case, signed `min / -1` (equivalently `min % -1`), which C leaves undefined and most hardware traps like divide-by-zero. Its two concerns are split across the two context axes: the divide-by-*zero* check is a precondition on the **guard** axis (dropped by `unguarded`, see *Division by zero*), while the `min / -1` *overflow* is on the **overflow** axis. The `min / -1` handling branch is always emitted to dodge the hardware trap, and its meaning follows checked/unchecked: by default (`unchecked`) it substitutes the wrapped result (`min` for `/`, `0` for `%`); under `checked` the `/` case aborts (`%` stays `0`, which is representable and never an overflow). This holds at every signed width and on any `int` width — the trap precedes any result, so a cast-back cannot define it.
+> The cast-through-unsigned pattern is applied to `+`, `-`, `*`, and `<<` on all signed integer types and on the sub-`int` unsigned types (`u8`, `u16`); wider unsigned types (`u32`, `u64`, `usize`) are already modular in C and emitted plain. For the sub-`int` types — which C promotes to `int` — the operands are evaluated in `unsigned` and the result truncated back to the FC type, so a narrow `*` cannot hit `int`-overflow UB and the wrap holds at the operand's own width on any target. Comparison and bitwise operators are unaffected — their signed and unsigned semantics already agree. Division has exactly one overflow case, signed `min / -1` (equivalently `min % -1`), which C leaves undefined and most hardware traps like divide-by-zero. Its two concerns are split across the two context axes: the divide-by-*zero* check is a precondition on the **guard** axis (dropped by `unguarded`, see §Division by zero), while the `min / -1` *overflow* is on the **overflow** axis. The `min / -1` handling branch is always emitted to dodge the hardware trap, and its meaning follows checked/unchecked: by default (`unchecked`) it substitutes the wrapped result (`min` for `/`, `0` for `%`); under `checked` the `/` case aborts (`%` stays `0`, which is representable and never an overflow). This holds at every signed width and on any `int` width — the trap precedes any result, so a cast-back cannot define it.
 
 ### Shift semantics
 
@@ -1953,7 +1960,7 @@ All hard failures call `abort()` from the C standard library, which terminates t
 
 There is no exception handling and no recoverable failure path for these operations in this version of FC. All hard failures print a diagnostic to stderr before aborting — source file and line number, the failure kind, and the relevant runtime values (index and slice length for bounds failures; `lo`, `hi`, and length for subslice failures). Option unwrap and assert additionally include the source expression text.
 
-**Division by zero** — integer division (`/`) and remainder (`%`) by zero are hard failures. This diverges from C, where integer division by zero is undefined behavior. FC makes it defined: the program aborts. Float division by zero follows IEEE 754 and produces `inf` or `nan` — it is not a hard failure. The other case C leaves undefined for integer division, signed `min / -1`, is *not* a hard failure by default in FC — it overflows and wraps like any other signed overflow (see *Integer overflow*), so by default division aborts only on a zero divisor. (Inside a `checked` block, signed `min / -1` aborts as overflow — see *Checked arithmetic*.)
+**Division by zero** — integer division (`/`) and remainder (`%`) by zero are hard failures. This diverges from C, where integer division by zero is undefined behavior. FC makes it defined: the program aborts. Float division by zero follows IEEE 754 and produces `inf` or `nan` — it is not a hard failure. The other case C leaves undefined for integer division, signed `min / -1`, is *not* a hard failure by default in FC — it overflows and wraps like any other signed overflow (see §Integer overflow), so by default division aborts only on a zero divisor. (Inside a `checked` block, signed `min / -1` aborts as overflow — see §Checked arithmetic.)
 
 > **Transpilation**
 > Bounds checks emit an unsigned-compare (`(uint64_t)idx >= (uint64_t)len`, which fuses the negative-index and past-end cases into one branch since slice lengths are non-negative by invariant), wrapped in `__builtin_expect(..., 0)` so the fast path is fall-through. Under a narrow `--len-repr` (§Length representation) the same fused compare is emitted at the width of the index's static type or the stored length, whichever is wider — equivalent to the 64-bit form given the construction invariant, and a single native compare when the index type is narrow. On failure the check calls a shared out-of-line helper — `fc_oob` for indexing, `fc_oob_sub` for subslicing — emitted once per translation unit and marked `static __attribute__((cold, noreturn, unused))`; the helper prints the diagnostic and calls `abort()`. Keeping the failure path out of line lets the C compiler schedule it after the function body, avoid keeping state live across a (statically-unreachable) call, and autovectorize loops containing slice accesses. Subslice checks use the same pattern with a two-compare form (`(uint64_t)lo > (uint64_t)hi` and `(uint64_t)hi > (uint64_t)s.len`) that covers all four failure modes including negative operands. Option unwrap emits a tag check before the value read; on failure, it prints a diagnostic to stderr (`file:line: unwrap failed: expr`) before calling `abort()`. Division by zero emits a divisor check before the division; for signed types the same guard also tests the divisor for `-1` and, on a match, substitutes the wrapped result (a wrapping negation for `/`, `0` for `%`) instead of executing the divide that would trap on `min / -1`. The compiler may elide checks it can prove unnecessary at compile time (constant indices within known bounds, divisors provably non-zero).
@@ -1978,7 +1985,7 @@ On GCC, `--backtraces` additionally emits `#pragma GCC optimize("no-reorder-bloc
 
 The categories of optimization this forfeits are those that depend on the callee's body being available at the call site: full inlining, cross-call constant propagation (GCC's `.constprop` clones), and interprocedural dead-store elimination. Each FC call becomes a real call/return pair, with arguments and return values flowing through registers per the C ABI rather than being folded into the caller's surrounding computation.
 
-**TCO is preserved — deliberately.** Tail call optimization is structurally compatible with `noinline`: `noinline` controls whether a callee's body is *copied into* its callers, while TCO rewrites a `call+ret` into a `jmp` that reuses the existing frame. No body copy is involved, so the attribute and the optimization don't conflict. In observed builds (gcc/clang at `-O2`) the following all retain TCO under `--backtraces`: direct self-recursion → backward jump within the same function; mutual recursion between named functions → `jmp` sibcalls between them; cross-function tail calls (`return helper(args)`) → `jmp` sibcalls; and closure-mediated self-recursion where GCC can devirtualize the indirect call. Recursion-heavy FC code remains stack-safe. This is a deliberate choice, not just incidental compatibility: `--backtraces` *could* force every call to leave a frame by disabling sibling-call optimization (`-fno-optimize-sibling-calls`, Clang's `disable_tail_calls`), but it does **not** — in FC's ML/F# lineage the tail-recursive loop pattern relies on TCO to stay stack-safe, and suppressing it would turn stack-safe programs into stack overflows. A frame elided by a genuine tail call is accepted as graceful degradation instead (see *Optimization and frame completeness* below).
+**TCO is preserved — deliberately.** Tail call optimization is structurally compatible with `noinline`: `noinline` controls whether a callee's body is *copied into* its callers, while TCO rewrites a `call+ret` into a `jmp` that reuses the existing frame. No body copy is involved, so the attribute and the optimization don't conflict. In observed builds (gcc/clang at `-O2`) the following all retain TCO under `--backtraces`: direct self-recursion → backward jump within the same function; mutual recursion between named functions → `jmp` sibcalls between them; cross-function tail calls (`return helper(args)`) → `jmp` sibcalls; and closure-mediated self-recursion where GCC can devirtualize the indirect call. Recursion-heavy FC code remains stack-safe. This is a deliberate choice, not just incidental compatibility: `--backtraces` *could* force every call to leave a frame by disabling sibling-call optimization (`-fno-optimize-sibling-calls`, Clang's `disable_tail_calls`), but it does **not** — in FC's ML/F# lineage the tail-recursive loop pattern relies on TCO to stay stack-safe, and suppressing it would turn stack-safe programs into stack overflows. A frame elided by a genuine tail call is accepted as graceful degradation instead (see §Optimization and frame completeness below).
 
 This is "observed under the configurations we test" rather than a hard guarantee — TCO is the C compiler's call and depends on factors unrelated to `noinline` (frame escapes, varargs, ABI mismatches, address-taken locals that outlive the tail call). The same constraints apply with or without `--backtraces`. If you're relying on TCO for correctness (e.g. deep recursion that would otherwise overflow), verify it holds in the C output for your target compiler, just as you would in a non-traced build.
 
@@ -3050,7 +3057,7 @@ struct child_list =
 
 The same rules apply to generic structs — a generic type may reference itself or another generic type via pointer fields. The monomorphizer follows the same pointer rule: it only needs the layout of a type to emit a pointer to it, so the instantiation graph never cycles. A direct recursive field without a pointer — `struct foo = value: foo<'a>` — would be an infinitely-sized type and is a compile error, exactly as for non-generic structs.
 
-A generic type may refer to itself with any arguments, and the instances it makes are the ones those arguments reach. `struct list = head: 'a; tail: list<'a>*?` makes one instance per concrete `'a`. Fixed arguments (`spill: chunk<64>*`) and the type's own parameters in another order (`flip: pair<'b, 'a>*`) make finitely many more: `pair<i32, u8>` makes `pair<u8, i32>`, which makes `pair<i32, u8>` again. Const arguments are values, followed wherever they lead (see *Recursion through const arguments*). What a type may not do is wrap one of its own type parameters in another type that leads back round to that parameter. `next: node<node<'a>>*` puts `'a` inside `node<…>` at every step, and so does `next: pair<'b?, 'a>*`, where `'b`, wrapped, becomes the argument for `'a` and `'a` becomes the argument for `'b`. Each step would make an instance one layer deeper, an infinite family that a by-value monomorphizing backend cannot lay out, so it is rejected, and reported at the definition site. A wrapped parameter that does not come back round is fine: `next: pair<'b?, i32>*` takes `pair<u8, i32>` to `pair<i32?, i32>`, which names itself. The same infinite family can also arise *mutually* or *indirectly* (e.g. `a<'a>` holding a `b<a<'a>>*` whose `b` holds an `a<...>*`); when it does, it is caught during monomorphization (see *Errors at monomorphization*). Note that nesting a *non-recursive* generic — `inner: box<box<'a>>` where `box` does not refer back — is perfectly fine: that family is finite.
+A generic type may refer to itself with any arguments, and the instances it makes are the ones those arguments reach. `struct list = head: 'a; tail: list<'a>*?` makes one instance per concrete `'a`. Fixed arguments (`spill: chunk<64>*`) and the type's own parameters in another order (`flip: pair<'b, 'a>*`) make finitely many more: `pair<i32, u8>` makes `pair<u8, i32>`, which makes `pair<i32, u8>` again. Const arguments are values, followed wherever they lead (see §Recursion through const arguments). What a type may not do is wrap one of its own type parameters in another type that leads back round to that parameter. `next: node<node<'a>>*` puts `'a` inside `node<…>` at every step, and so does `next: pair<'b?, 'a>*`, where `'b`, wrapped, becomes the argument for `'a` and `'a` becomes the argument for `'b`. Each step would make an instance one layer deeper, an infinite family that a by-value monomorphizing backend cannot lay out, so it is rejected, and reported at the definition site. A wrapped parameter that does not come back round is fine: `next: pair<'b?, i32>*` takes `pair<u8, i32>` to `pair<i32?, i32>`, which names itself. The same infinite family can also arise *mutually* or *indirectly* (e.g. `a<'a>` holding a `b<a<'a>>*` whose `b` holds an `a<...>*`); when it does, it is caught during monomorphization (see §Errors at monomorphization). Note that nesting a *non-recursive* generic — `inner: box<box<'a>>` where `box` does not refer back — is perfectly fine: that family is finite.
 
 ### Construction
 
@@ -3296,7 +3303,7 @@ Exhaustiveness is *sound*, not advisory: `enum_of` (below) is the only way an in
 | `==` `!=` `<` `<=` `>` `>=` | Between **same-enum** operands only. Cross-enum and enum↔integer comparisons are compile errors — the operand that is "just a number" must say so with a cast. |
 | Slice index | `table[d]` — an enum value is accepted directly in index position. Indexing is the one implicit use of the underlying value: the position is unambiguous (there is no second operand to confuse, no literal to magic-number against). |
 | Cast out | `(i32) e` — explicit and **total**: the value *is* its representation. Any numeric target works; a narrowing cast follows the same `checked`/`unchecked` rules as narrowing from the representation type itself. |
-| Conversion in | `enum_of(E, x)` — see below. A plain cast `(E) x` is a compile error. |
+| Conversion in | `enum_of(E, x)` — see §`enum_of`. A plain cast `(E) x` is a compile error. |
 | `E.count` | The number of declared variants, as an `i32` constant expression (usable in slice-literal lengths and module-level initializers). `E.count` names nothing else: a variant named `count`, or a member named `count` in the enum's companion module, is a compile error (§Type-associated modules). |
 | `default(E)` | The zero variant. |
 | Arithmetic, bitwise, shifts, unary ops | Compile errors on enum operands — any operation that could produce a value outside the declared set would break the closedness that makes exhaustive matching sound. Cast out first: `(i32) e + 1`. |
@@ -4786,7 +4793,7 @@ add("x", "y")       // compile error at this call site — const str does not su
 
 The error message identifies the call site and the substitution: the error at the call reads "in add(const str, const str) at 1:31: arithmetic requires numeric operands, got const str and const str", where 1:31 is the `+` in the generic's body. This makes it straightforward to diagnose in practice, even without a formal constraint declaration in the source.
 
-**Infinite instantiation.** Because instantiation is monomorphic, a generic that instantiates itself with an *ever-growing* type argument names an infinite family of concrete types and cannot be compiled. The two shapes are a generic **function** that recurses on a larger type and a recursive **type** that wraps its own parameter. A function diverges when each self-call wraps its argument in another generic layer — `let f = (x: 'a) -> if done then 0 else f(some(x))` forces `f<'a>` → `f<'a?>` → `f<'a??>` → …; the wrapper can be any generic, so `f(wrap { v = x })` (a generic struct) or a generic-union constructor diverge identically, through self-recursion or mutually between functions. Such a type diverges whether direct (`node<node<'a>>`, rejected at its definition) or arising mutually/indirectly across several generic types. The compiler detects all of these rather than looping: it reports an *infinite generic instantiation* error once an instantiation's type arguments nest past a fixed depth limit, or once a referenced instance is found to have no finite definition. (A chain of const arguments that never comes round is reported at its own limit; see *Recursion through const arguments*.) Ordinary recursion is unaffected — a generic function that calls itself at the *same* type or with its arguments reordered, or a type that refers to itself with its own parameters (`list<'a>` whose field is `list<'a>*`), produces a finite instance set and compiles normally.
+**Infinite instantiation.** Because instantiation is monomorphic, a generic that instantiates itself with an *ever-growing* type argument names an infinite family of concrete types and cannot be compiled. The two shapes are a generic **function** that recurses on a larger type and a recursive **type** that wraps its own parameter. A function diverges when each self-call wraps its argument in another generic layer — `let f = (x: 'a) -> if done then 0 else f(some(x))` forces `f<'a>` → `f<'a?>` → `f<'a??>` → …; the wrapper can be any generic, so `f(wrap { v = x })` (a generic struct) or a generic-union constructor diverge identically, through self-recursion or mutually between functions. Such a type diverges whether direct (`node<node<'a>>`, rejected at its definition) or arising mutually/indirectly across several generic types. The compiler detects all of these rather than looping: it reports an *infinite generic instantiation* error once an instantiation's type arguments nest past a fixed depth limit, or once a referenced instance is found to have no finite definition. (A chain of const arguments that never comes round is reported at its own limit; see §Recursion through const arguments.) Ordinary recursion is unaffected — a generic function that calls itself at the *same* type or with its arguments reordered, or a type that refers to itself with its own parameters (`list<'a>` whose field is `list<'a>*`), produces a finite instance set and compiles normally.
 
 ### Scope of operations on type variables
 
@@ -6904,7 +6911,7 @@ match buf with
 
 The programmer is responsible for correctly declaring which C functions can return null. A bare `T*` return type is treated as non-nullable — the compiler assumes the function always returns a valid pointer. Getting this wrong (declaring a nullable return as non-nullable) is the same class of bug as in C itself.
 
-For C functions that signal failure via a sentinel value plus an error code (`-1` + `errno`, `NULL` + `errno`, a status return), declare the return as a **result** with an error protocol — see the next section. A plain integer return with a manual sentinel check remains available for functions whose failure carries no code.
+For C functions that signal failure via a sentinel value plus an error code (`-1` + `errno`, `NULL` + `errno`, a status return), declare the return as a **result** with an error protocol — see §Extern error protocols. A plain integer return with a manual sentinel check remains available for functions whose failure carries no code.
 
 ### Extern error protocols: mapping C failures to `T!`
 
@@ -7607,6 +7614,83 @@ hljs.registerLanguage('fc', function(hljs) {
 
     navContainer.appendChild(a);
   });
+
+  linkSectionRefs();
+
+  // Turns "§Title" into a link to that section. A title is a heading or the
+  // bold lead of a paragraph; its trailing qualifier may be left off
+  // ("§Propagation" for "Propagation: `x?`").
+  function linkSectionRefs() {
+    const content = document.getElementById('content');
+    const targets = new Map();
+    const normalize = text =>
+      text.replace(/\s+/g, ' ').trim().replace(/\.$/, '').toLowerCase();
+
+    function register(text, el) {
+      const full = normalize(text);
+      [full, full.replace(/( \(|: | & | — ).*$/, '')].forEach(name => {
+        if (name && !targets.has(name)) targets.set(name, el);
+      });
+    }
+
+    const headings = [...content.querySelectorAll('h1, h2, h3, h4')];
+    const title = h => h.textContent.slice(h.querySelector('.sec-num').textContent.length);
+
+    // In order of precedence, for names used more than once: parts, then the
+    // other headings in document order, then paragraph leads.
+    headings.filter(h => h.tagName === 'H1')
+      .forEach(h => register(title(h).replace(/^PART \d+ — /, ''), h));
+    headings.forEach(h => register(title(h), h));
+    content.querySelectorAll('p > strong:first-child').forEach(lead => {
+      if (lead.previousSibling) return;
+      const p = lead.parentElement;
+      if (!p.id) p.id = 'lead-' + slugify(lead.textContent);
+      register(lead.textContent, p);
+    });
+
+    const names = [...targets.keys()].sort((a, b) => b.length - a.length);
+
+    function link(target) {
+      const a = document.createElement('a');
+      a.className = 'sec-ref';
+      a.href = '#' + target.id;
+      return a;
+    }
+
+    // A title can run across elements ("§`let const`"), so match on the text of
+    // the whole block and map the match back onto its text nodes.
+    content.querySelectorAll('p, li, td, th').forEach(block => {
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      let text = '';
+      while (walker.nextNode()) {
+        nodes.push({ node: walker.currentNode, start: text.length });
+        text += walker.currentNode.data;
+      }
+      const locate = offset => {
+        const n = nodes.findLast(n => n.start <= offset);
+        return [n.node, offset - n.start];
+      };
+
+      // Last to first, so that earlier offsets stay valid.
+      [...text.matchAll(/§/g)].reverse().forEach(({ index }) => {
+        const rest = text.slice(index + 1).replace(/\s/g, ' ').toLowerCase();
+        const name = names.find(n =>
+          rest.startsWith(n) && !/[a-z0-9_]/.test(rest.charAt(n.length)));
+        if (!name) return;
+        const range = document.createRange();
+        range.setStart(...locate(index));
+        const [endNode, endOffset] = locate(index + name.length);
+        range.setEnd(endNode, endOffset + 1);
+        // Take a `code` span whole rather than splitting it.
+        const code = endNode.parentElement.closest('code');
+        if (code) range.setEndAfter(code);
+        const a = link(targets.get(name));
+        a.appendChild(range.extractContents());
+        range.insertNode(a);
+      });
+    });
+  }
 </script>
 
 <script>
