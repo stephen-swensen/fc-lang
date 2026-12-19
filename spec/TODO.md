@@ -43,7 +43,8 @@ stays the single primitive knob). Per-target needs and ordering live there.
 
 **`spec/portability-gaps.md`** - an FC callback or integer pointer that does not
 match the C header's type: C's `int` where `int32_t` is `long` (DJGPP), and
-`long long` where `int64_t` is `long` (x86-64 Linux).
+`long long` where `int64_t` is `long` (x86-64 Linux). The options, a suggested
+direction (C's integer types in FC) and the questions to settle are there.
 
 Also from the DOS runs, on the tooling side: `stdlib/sys_time_sleep` hangs
 DOSBox in some full sessions and never alone, so `tests/dos/expected_failures.txt`
