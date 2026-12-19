@@ -458,16 +458,23 @@ static void emit_c_fn_pointer(const Expr *e, FILE *out) {
     fprintf(out, is_extern ? "%s" : "fc_ctramp_%s", name);
 }
 
-/* A function value built from code that takes no context: a compound literal,
- * or in a constant context the brace initializer C requires there. */
-static void emit_fn_value(Type *ft, const char *code, FILE *out) {
-    if (g_const_context) {
-        fprintf(out, "{ .fn_ptr = %s, .ctx = NULL }", code);
-        return;
-    }
+/* The `(T)` ahead of an aggregate's braces, which makes them a compound
+ * literal. In a constant's initializer the braces stand alone, at every depth:
+ * a compound literal is not a constant expression in C11, and gcc 12 and
+ * earlier reject one nested in another. Braces alone need an initializer's
+ * position, which is the only one an aggregate has there: no operator or cast
+ * that a constant may use takes one as its operand. */
+static void emit_literal_type(Type *t, FILE *out) {
+    if (g_const_context) return;
     fprintf(out, "(");
-    emit_type(ft, out);
-    fprintf(out, "){ .fn_ptr = %s, .ctx = NULL }", code);
+    emit_type(t, out);
+    fprintf(out, ")");
+}
+
+/* A function value built from code that takes no context. */
+static void emit_fn_value(Type *ft, const char *code, FILE *out) {
+    emit_literal_type(ft, out);
+    fprintf(out, "{ .fn_ptr = %s, .ctx = NULL }", code);
 }
 
 /* A static function as an FC value: its code with a null context. An extern
@@ -3656,12 +3663,7 @@ static void emit_struct_lit(Expr *e, FILE *out) {
          * slice (const_fold_expr rejects anything else, and any overflow),
          * emitted as a bare { e0, e1, ... } C array initializer, since the
          * slice header form cannot initialize a raw C array. */
-        if (st->struc.c_name) {
-            fprintf(out, "(%s %s){",
-                st->struc.is_c_union ? "union" : "struct", st->struc.c_name);
-        } else {
-            fprintf(out, "(%s){", sname);
-        }
+        fprintf(out, "{");
         bool first = true;
         for (int i = 0; i < e->struct_lit.field_count; i++) {
             const char *fname = e->struct_lit.fields[i].name;
@@ -3766,7 +3768,9 @@ static void emit_struct_lit(Expr *e, FILE *out) {
          * statement-expressions (e.g. alloc(...)!) don't concatenate into
          * one huge line that trips gcc's column-tracking limit. */
         bool multiline = e->struct_lit.field_count >= 2;
-        if (st && st->kind == TYPE_STRUCT && st->struc.c_name) {
+        if (g_const_context) {
+            fprintf(out, "{");
+        } else if (st && st->kind == TYPE_STRUCT && st->struc.c_name) {
             fprintf(out, "(%s %s){", st->struc.is_c_union ? "union" : "struct",
                 st->struc.c_name);
         } else {
@@ -3808,8 +3812,9 @@ static void emit_call(Expr *e, FILE *out) {
         e->call.func->field.is_variant_constructor) {
         const char *union_name = aggregate_c_name(e->type);
         const char *variant_name = e->call.func->field.name;
-        fprintf(out, "(%s){ .tag = %s, ." FC_PAYLOAD_MEMBER " = { .%s = ",
-            union_name, union_tag_value(union_name, variant_name),
+        if (!g_const_context) fprintf(out, "(%s)", union_name);
+        fprintf(out, "{ .tag = %s, ." FC_PAYLOAD_MEMBER " = { .%s = ",
+            union_tag_value(union_name, variant_name),
             c_safe_ident(g_intern, variant_name));
         emit_expr(e->call.args[0], out);
         fprintf(out, " } }");
@@ -3991,8 +3996,8 @@ static void emit_field(Expr *e, FILE *out) {
             return;
         }
         const char *union_name = aggregate_c_name(e->type);
-        fprintf(out, "(%s){ .tag = %s }",
-            union_name, union_tag_value(union_name, e->field.name));
+        if (!g_const_context) fprintf(out, "(%s)", union_name);
+        fprintf(out, "{ .tag = %s }", union_tag_value(union_name, e->field.name));
         return;
     }
     /* Type variable property access ('a.min): resolve via g_subst */
@@ -4612,14 +4617,12 @@ static void emit_array_lit(Expr *e, FILE *out) {
      * `T[] { len = n }` with n > 0 references a `{0}`-initialized backing. */
     if (g_const_context) {
         Expr *own = e->array_lit.backing_of ? e->array_lit.backing_of : e;
-        fprintf(out, "(");
-        emit_type(e->type, out);
         if (!own->array_lit.codegen_backing_name) {
-            fprintf(out, "){ .ptr = 0, .len = ");
+            fprintf(out, "{ .ptr = 0, .len = ");
             emit_expr(e->array_lit.size_expr, out);
             fprintf(out, " }");
         } else {
-            fprintf(out, "){ .ptr = ");
+            fprintf(out, "{ .ptr = ");
             if (own->array_lit.codegen_backing_rodata) {
                 fprintf(out, "(");
                 emit_elem_type(e->array_lit.elem_type, out);
@@ -4817,9 +4820,9 @@ static void emit_expr(Expr *e, FILE *out) {
         break;
 
     case EXPR_STRING_LIT:
-        fprintf(out, "((fc_str){(uint8_t*)\"");
+        fprintf(out, g_const_context ? "{(uint8_t*)\"" : "((fc_str){(uint8_t*)\"");
         emit_str_lit_body(e->string_lit.value, e->string_lit.length, out);
-        fprintf(out, "\", %d})",
+        fprintf(out, g_const_context ? "\", %d}" : "\", %d})",
             str_lit_len(e->string_lit.value, e->string_lit.length));
         break;
 
@@ -5117,9 +5120,8 @@ static void emit_expr(Expr *e, FILE *out) {
                 fprintf(out, "); _sm%d; })", tid);
             }
         } else {
-            fprintf(out, "(");
-            emit_type(e->type, out);
-            fprintf(out, "){ .value = ");
+            emit_literal_type(e->type, out);
+            fprintf(out, "{ .value = ");
             emit_expr(e->some_expr.value, out);
             fprintf(out, ", .has_value = true }");
         }
@@ -5129,13 +5131,12 @@ static void emit_expr(Expr *e, FILE *out) {
     case EXPR_OK:
         /* ok(v): err = 0 is the ok tag. Always the struct repr. Bare `ok`
          * (void!, which has no payload field) initializes the tag alone. */
-        fprintf(out, "(");
-        emit_type(e->type, out);
+        emit_literal_type(e->type, out);
         if (!e->ok_expr.value) {
-            fprintf(out, "){ .err = 0 }");
+            fprintf(out, "{ .err = 0 }");
             break;
         }
-        fprintf(out, "){ .err = 0, .value = ");
+        fprintf(out, "{ .err = 0, .value = ");
         emit_expr(e->ok_expr.value, out);
         fprintf(out, " }");
         break;
@@ -5149,9 +5150,8 @@ static void emit_expr(Expr *e, FILE *out) {
          * unmentioned .value field zero-fills (C11 designated initializer). */
         Expr *code = e->err_expr.code;
         if (g_const_context || int_value_provably_nonzero(code)) {
-            fprintf(out, "(");
-            emit_type(e->type, out);
-            fprintf(out, "){ .err = ");
+            emit_literal_type(e->type, out);
+            fprintf(out, "{ .err = ");
             emit_expr(code, out);
             fprintf(out, " }");
         } else {
@@ -5249,9 +5249,8 @@ static void emit_expr(Expr *e, FILE *out) {
             fprintf(out, "){ .ptr = _sp%d, .len = _sll%d }; })", tid, tid);
             break;
         }
-        fprintf(out, "(");
-        emit_type(e->type, out);
-        fprintf(out, "){ .ptr = ");
+        emit_literal_type(e->type, out);
+        fprintf(out, "{ .ptr = ");
         /* Cast away const if source pointer is const (FC tracks constness at slice level) */
         if (const_ptr) {
             fprintf(out, "(");
@@ -5282,9 +5281,8 @@ static void emit_expr(Expr *e, FILE *out) {
             fprintf(out, "({ ");
             seq_hoist(tseq.slots, tseq.n, tseq.scratch, tseq.saved, out);
         }
-        fprintf(out, "(");
-        emit_type(e->type, out);
-        fprintf(out, "){");
+        emit_literal_type(e->type, out);
+        fprintf(out, "{");
         if (multiline) { fprintf(out, "\n"); g_indent_level++; }
         else fprintf(out, " ");
         for (int i = 0; i < e->tuple_lit.elem_count; i++) {
@@ -5445,9 +5443,8 @@ static void emit_expr(Expr *e, FILE *out) {
             if (is_null_sentinel(t))
                 fprintf(out, "NULL");
             else {
-                fprintf(out, "(");
-                emit_type(t, out);
-                fprintf(out, "){ .has_value = false }");
+                emit_literal_type(t, out);
+                fprintf(out, "{ .has_value = false }");
             }
             break;
         default: {
@@ -5461,9 +5458,8 @@ static void emit_expr(Expr *e, FILE *out) {
              * at statement level but not nested inside another initializer
              * (e.g. as a union variant payload). */
             int extra = zero_brace_extra(t);
-            fprintf(out, "(");
-            emit_type(t, out);
-            fprintf(out, "){");
+            emit_literal_type(t, out);
+            fprintf(out, "{");
             for (int i = 0; i < extra; i++) fputc('{', out);
             fputc('0', out);
             for (int i = 0; i < extra; i++) fputc('}', out);
@@ -7044,7 +7040,6 @@ static void collect_defines(Decl *d, CDefine **defs, int *count, int *cap) {
 /* ---- Feature detection ---- */
 /* Lightweight AST scan to determine which feature-gated headers are needed */
 static bool g_needs_stdio;
-static bool g_needs_math;
 static bool g_needs_float;
 static bool g_needs_errno;
 /* Set by codegen_emit from the emitted body (scan_body_needs) before the
@@ -7261,13 +7256,13 @@ static const struct { const char *name; const char *text; } STDIO_HELPERS[] = {
 /* The needs of the emitted body, read off its text: every identifier outside
  * string and character literals and comments, and not a member name after `.`
  * or `->`. <stdio.h> for the stdio names the compiler writes and any runtime
- * failure helper (STDIO_HELPERS), <math.h> for NAN and INFINITY, <float.h> for the
- * FLT_ and DBL_ limits, <errno.h> for errno, and the error-name table for
- * fc_error_lookup. Reading what was written keeps the preamble exact with no
- * emitter having to report what it wrote. A name that matches by coincidence
- * (an extern of the same name) only adds a header. */
+ * failure helper (STDIO_HELPERS), <float.h> for the FLT_ and DBL_ limits,
+ * <errno.h> for errno, and the error-name table for fc_error_lookup. Reading
+ * what was written keeps the preamble exact with no emitter having to report
+ * what it wrote. A name that matches by coincidence (an extern of the same
+ * name) only adds a header. */
 typedef struct {
-    bool stdio, math, flt, err_no, error_names;
+    bool stdio, flt, err_no, error_names;
 } BodyNeeds;
 
 static bool ident_is(const char *s, int n, const char *word) {
@@ -7285,8 +7280,7 @@ static void note_ident_need(BodyNeeds *needs, const char *s, int n) {
         if (ident_is(s, n, stdio_names[i])) { needs->stdio = true; return; }
     for (size_t i = 0; i < sizeof STDIO_HELPERS / sizeof STDIO_HELPERS[0]; i++)
         if (ident_is(s, n, STDIO_HELPERS[i].name)) { needs->stdio = true; return; }
-    if (ident_is(s, n, "NAN") || ident_is(s, n, "INFINITY")) needs->math = true;
-    else if (n > 4 && (memcmp(s, "FLT_", 4) == 0 || memcmp(s, "DBL_", 4) == 0)) needs->flt = true;
+    if (n > 4 && (memcmp(s, "FLT_", 4) == 0 || memcmp(s, "DBL_", 4) == 0)) needs->flt = true;
     else if (ident_is(s, n, "errno")) needs->err_no = true;
     else if (ident_is(s, n, "fc_error_lookup")) needs->error_names = true;
 }
@@ -7453,7 +7447,6 @@ static void emit_preamble(FILE *out, CDefine *defines, int define_count,
      * <stdio.h> because the emitted fc_dump_backtrace helper uses fprintf/stderr
      * regardless of whether user code does any I/O. */
     if (g_needs_stdio || g_backtraces) fprintf(out, "#include <stdio.h>\n");
-    if (g_needs_math)  fprintf(out, "#include <math.h>\n");
     if (g_needs_float) fprintf(out, "#include <float.h>\n");
     if (g_needs_errno) fprintf(out, "#include <errno.h>\n");
 
@@ -7467,7 +7460,6 @@ static void emit_preamble(FILE *out, CDefine *defines, int define_count,
             strcmp(from_libs[i], "string.h") == 0)
             continue;
         if (g_needs_stdio && strcmp(from_libs[i], "stdio.h") == 0) continue;
-        if (g_needs_math  && strcmp(from_libs[i], "math.h") == 0) continue;
         if (g_needs_float && strcmp(from_libs[i], "float.h") == 0) continue;
         if (g_needs_errno && strcmp(from_libs[i], "errno.h") == 0) continue;
         fprintf(out, "#include <%s>\n", from_libs[i]);
@@ -8413,7 +8405,6 @@ void codegen_emit(Program *prog, FILE *out, MonoTable *mono,
     rewind(out);
     BodyNeeds needs = scan_body_needs(body, got);
     g_needs_stdio = needs.stdio;
-    g_needs_math = needs.math;
     g_needs_float = needs.flt;
     g_needs_errno = needs.err_no;
     g_uses_error_name = needs.error_names;

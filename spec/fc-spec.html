@@ -4391,7 +4391,7 @@ f64.bits    // 64
 Enum types add one property of their own: **`E.count`**, the number of declared variants as an `i32`. Like the fixed-width integer properties it folds to a literal, so it gives a slice literal its length (`i32[] { len = dir.count, … }`) and takes part in constant arithmetic (see §Enums).
 
 > **Transpilation**
-> Type properties transpile to the appropriate C constants from `<stdint.h>`, `<float.h>`, and `<math.h>`. For example, `i32.max` becomes `INT32_MAX`, `f64.nan` becomes `((double) NAN)`. Because each is a constant expression, type properties may be used in module-level and file-level constant initializers (see §Statements vs. expressions); fixed-width integer properties additionally fold to a literal so they can take part in const division/modulo.
+> Type properties transpile to the appropriate C constants from `<stdint.h>` and `<float.h>`, and a float's `nan`, `inf` and `neg_inf` to the compiler's builtins. For example, `i32.max` becomes `INT32_MAX`, `f64.nan` becomes `__builtin_nan("")`. Because each is a constant expression, type properties may be used in module-level and file-level constant initializers (see §Statements vs. expressions); fixed-width integer properties additionally fold to a literal so they can take part in const division/modulo.
 
 # PART 5 — Generics
 
@@ -5799,7 +5799,6 @@ The compiler emits a small set of C headers in the generated output. These are o
 | Header | Triggered by |
 |--------|-------------|
 | `<stdio.h>` | String interpolation (`"%spec{expr}"`, e.g. `"%d{x}"`), the `stdin`/`stdout`/`stderr` globals, or any run-time check, whose failure prints a message (§Runtime Failures) |
-| `<math.h>` | Float type properties using `NAN`/`INFINITY` (`.nan`, `.inf`, `.neg_inf`) |
 | `<float.h>` | Float type properties using `FLT_*`/`DBL_*` (`.min`, `.max`, `.epsilon`) |
 | `<errno.h>` | An extern with an `errno` protocol (§Extern error protocols) |
 | `<execinfo.h>` | `--backtraces`, on Linux and macOS |

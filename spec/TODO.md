@@ -41,9 +41,9 @@ stays the single primitive knob). Per-target needs and ordering live there.
 
 ## Portability gaps
 
-**`spec/portability-gaps.md`** - found by `make test-dos`: module constants that
-gcc 12 rejects as not constant, and FC callbacks that do not match C's `int`
-where `int32_t` is `long`.
+**`spec/portability-gaps.md`** - an FC callback or integer pointer that does not
+match the C header's type: C's `int` where `int32_t` is `long` (DJGPP), and
+`long long` where `int64_t` is `long` (x86-64 Linux).
 
 Also from the DOS runs, on the tooling side: `stdlib/sys_time_sleep` hangs
 DOSBox in some full sessions and never alone, so `tests/dos/expected_failures.txt`

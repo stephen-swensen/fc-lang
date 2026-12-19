@@ -5,41 +5,17 @@ means to support. Found by `make test-dos` (DJGPP gcc 12.2, DOSBox 0.74) on
 2026-12-16. The tests each gap fails are listed under it in
 `tests/dos/expected_failures.txt`; a fix takes them off that list.
 
-## Module constants are rejected by gcc 12
+## Integer types C spells differently
 
-A global whose initializer nests one compound literal in another does not
-compile: `error: initializer element is not constant`, with or without
-`-Werror`. 13 tests.
+FC's `i32` and `i64` are emitted as `int32_t` and `int64_t`. Which C type each
+of those names is the platform's choice, and C keeps two integer types of one
+size distinct behind a pointer. So where a C header says `int`, `long` or
+`long long`, an FC function passed as a callback, or an `i32*` or `i64*`
+argument, may not match it. A value passed directly converts and is not
+affected.
 
-```fc
-struct box =
-    x: i32[]
-
-module m =
-    let h = box { x = i32[] { 1, 2, 3 } }
-```
-
-emits
-
-```c
-static int32_t _fc_const_backing_0[] = {1, 2, 3};
-fc__box const fc__m__h = (fc__box){ .x = (fc_slice_int32_t){ .ptr = _fc_const_backing_0, .len = 3 } };
-```
-
-gcc 13.3 and clang accept this; DJGPP's gcc 12.2 does not. C11 does not count
-a compound literal as a constant expression, so accepting it is a compiler's
-extension. gcc 12.2 accepts the line when either cast is gone, outer or inner,
-so a static initializer can likely be written as a plain braced list at every
-depth.
-
-Not checked: whether a native Linux gcc 12 (Debian 12, for one) rejects it too.
-Nothing in the DOS port suggests the behaviour is DJGPP's own.
-
-## FC functions passed to C callbacks, where int32_t is long
-
-DJGPP's `int32_t` is `long int`. It has the size of `int` but is a different
-type, so an FC function returning `i32` does not match a C callback returning
-`int`. 9 tests.
+**DJGPP: `int32_t` is `long`.** 9 tests. newlib targets are reported to define
+it the same way; not checked here.
 
 ```fc
 module c from "stdlib.h" =
@@ -48,11 +24,25 @@ module c from "stdlib.h" =
 
 Passing an FC comparison function to it gives `-Wincompatible-pointer-types`: a
 warning under gcc 12, an error under the suite's `-Werror` (and by default from
-gcc 14). The same program builds cleanly where `int32_t` is `int`. FC has no
-type that means C's `int`, so there is no spelling the program can use instead;
-a fix is a design question (what an extern's `i32` promises about the C type),
-not only a codegen change. newlib targets are reported to define `int32_t` the
-same way; not checked here.
+gcc 14).
 
-The same difference makes `printf("%d", x)` with an `i32` warn there (3 tests).
-That one is the calling program's format string.
+**x86-64 Linux: `int64_t` is `long`**, so a header that says `long long` does
+not match an `i64`:
+
+```c
+long long apply_ll(long long (*f)(long long), long long x);
+void fill(long long *p);
+```
+
+Declared with `(i64) -> i64` and `i64*`, the callback is a warning under
+gcc 13 and an error under clang 18 with no flags; the pointer is a warning under
+both. No test covers it.
+
+FC has no type that means C's `int` or `long long`, so there is no spelling the
+program can use instead. The fix is a design question, what an extern's `i32`
+promises about the C type, not only a codegen change: a cast at the boundary
+would silence the mismatch, and with it the C compiler's check of the extern
+declaration against the header.
+
+The same difference makes `printf("%d", x)` with an `i32` warn under DJGPP (3
+tests). That one is the calling program's format string.

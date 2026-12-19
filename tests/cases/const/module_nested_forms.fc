@@ -1,0 +1,91 @@
+// Every aggregate a constant may hold, nested in another. C11 counts no
+// compound literal as a constant expression, and gcc 12 rejects one nested in
+// another, so each is emitted as plain braces at every depth.
+module c from "time.h" =
+    extern struct tm =
+        tm_sec: i32
+        tm_min: i32
+
+struct point =
+    x: i32
+    y: i32
+
+struct grid =
+    cells: i32[4]
+    origin: point
+
+union shape =
+    | dot
+    | at(point)
+
+struct all =
+    name: const str
+    table: i32[]
+    empty: i32[]
+    raw: u8[]
+    pair: {i32, const str}
+    maybe: point?
+    missing: point?
+    bare: shape
+    full: shape
+    good: point!
+    bad: point!
+    call: (i32) -> i32
+    zero: grid
+    ext: c.tm
+
+let twice = (n: i32) -> n * 2
+
+module m =
+    let one = all {
+        name = "one",
+        table = i32[] { 1, 2, 3 },
+        empty = i32[] { len = 0 },
+        raw = u8[] { ptr = (u8*) 0x1000usize, len = 16 },
+        pair = { 7, "seven" },
+        maybe = some(point { x = 1, y = 2 }),
+        missing = none(point),
+        bare = shape.dot,
+        full = shape.at(point { x = 3, y = 4 }),
+        good = ok(point { x = 5, y = 6 }),
+        bad = err(point, 9),
+        call = twice,
+        zero = default(grid),
+        ext = c.tm { tm_sec = 8, tm_min = 1 } }
+    let grids = grid[] { grid { cells = i32[] { 1, 2 }, origin = point { x = 9, y = 8 } } }
+    let calls = { twice, (n: i32) -> n + 1 }
+    let deep = some({ some(one), { "a", some("b") } })
+
+let check = (a: all) ->
+    assert(a.name == "one")
+    assert(a.table.len == 3 && a.table[2] == 3)
+    assert(a.empty.len == 0)
+    assert(a.raw.len == 16 && (usize) a.raw.ptr == 0x1000usize)
+    assert(a.pair[0] == 7 && a.pair[1] == "seven")
+    assert(a.maybe == some(point { x = 1, y = 2 }))
+    assert(a.missing == none(point))
+    assert(a.bare == shape.dot)
+    assert(a.full == shape.at(point { x = 3, y = 4 }))
+    match a.good with
+    | ok(p) -> assert(p.x == 5 && p.y == 6)
+    | err(_) -> assert(false)
+    match a.bad with
+    | ok(_) -> assert(false)
+    | err(code) -> assert(code == 9)
+    assert(a.call(21) == 42)
+    assert(a.zero.cells[3] == 0 && a.zero.origin.y == 0)
+    assert(a.ext.tm_sec == 8 && a.ext.tm_min == 1)
+
+let main = (args: str[]) ->
+    check(m.one)
+    assert(m.grids[0].cells[1] == 2 && m.grids[0].cells[3] == 0)
+    assert(m.grids[0].origin.x == 9)
+    assert(m.calls[0](4) == 8 && m.calls[1](4) == 5)
+    match m.deep with
+    | some(d) ->
+        match d[0] with
+        | some(a) -> check(a)
+        | none -> assert(false)
+        assert(d[1][0] == "a" && d[1][1] == some("b"))
+    | none -> assert(false)
+    0

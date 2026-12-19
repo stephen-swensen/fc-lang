@@ -18,21 +18,6 @@ casts_widening/widen_anchor_sites
 functions/call_arg_forms
 strings/pct_escape_segment
 
-# FC gap: gcc 12 (DJGPP's) rejects the emitted static initializer as not constant; gcc 13 accepts it.
-const/module_let_table_writable
-const/ro_nested_backing
-expressions/eval_order_pointer_targets
-generics/instance_field_generic_module
-memory/module_nested_some_struct
-memory/module_some
-memory/module_variant_carrying_struct
-modules/global_slice_zero_init_frozen
-structs/fixed_array_module_const
-tuples/module_const
-tuples/module_const_slice_elem
-type_properties/type_prop_file_init
-type_properties/type_prop_module_init
-
 # 32-bit: the test assumes a 64-bit size_t, so the count aborts here where it is none there.
 memory/alloc_huge_count_none
 memory/alloc_refused_unused
@@ -110,9 +95,7 @@ stdlib/sys_sleep_interrupted
 volatile/signal_flag
 
 # DOSBox 0.74's FPU compares NaN as ordered, in plain C too.
-bindings/float_locals
 stdlib/text_parse
-type_properties/type_prop_float_nan
 
 # DOSBox 0.74 has no cmpxchg8b, which 64-bit atomics need.
 atomics/rmw_all_types

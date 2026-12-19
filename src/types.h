@@ -272,11 +272,6 @@ const char *type_property_name(int i);
  * numeric type has it (each instance is checked again with its own type). */
 Type *type_property_type(Type *t, const char *prop);
 
-/* The C header a type property's spelling needs beyond <stdint.h>: float.h for
- * a float's min, max and epsilon, math.h for its nan, inf and neg_inf. */
-typedef enum { PROP_HEADER_NONE, PROP_HEADER_FLOAT, PROP_HEADER_MATH } PropHeader;
-PropHeader type_property_header(Type *t, const char *prop);
-
 /* An instantiation spelled the way the user writes it, "uwide<100>", for a
  * diagnostic. `name` may be a mangled C name, reduced to its last component
  * by mangled_source_name. Caller frees. */

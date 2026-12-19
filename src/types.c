@@ -2149,17 +2149,10 @@ const char *type_property_c(Type *t, const char *prop) {
     if (strcmp(prop, "min") == 0) return is_f32 ? "FLT_MIN" : "DBL_MIN";
     if (strcmp(prop, "max") == 0) return is_f32 ? "FLT_MAX" : "DBL_MAX";
     if (strcmp(prop, "epsilon") == 0) return is_f32 ? "FLT_EPSILON" : "DBL_EPSILON";
-    if (strcmp(prop, "nan") == 0) return is_f32 ? "((float)NAN)" : "((double)NAN)";
-    if (strcmp(prop, "inf") == 0) return is_f32 ? "((float)INFINITY)" : "((double)INFINITY)";
-    if (strcmp(prop, "neg_inf") == 0) return is_f32 ? "((float)(-INFINITY))" : "((double)(-INFINITY))";
+    /* The builtins, not <math.h>'s NAN and INFINITY: DJGPP defines those as
+     * variables, which no constant's initializer may read. */
+    if (strcmp(prop, "nan") == 0) return is_f32 ? "__builtin_nanf(\"\")" : "__builtin_nan(\"\")";
+    if (strcmp(prop, "inf") == 0) return is_f32 ? "__builtin_inff()" : "__builtin_inf()";
+    if (strcmp(prop, "neg_inf") == 0) return is_f32 ? "(-__builtin_inff())" : "(-__builtin_inf())";
     return NULL;
-}
-
-PropHeader type_property_header(Type *t, const char *prop) {
-    if (!type_is_float(t)) return PROP_HEADER_NONE;
-    if (strcmp(prop, "nan") == 0 || strcmp(prop, "inf") == 0 || strcmp(prop, "neg_inf") == 0)
-        return PROP_HEADER_MATH;
-    if (strcmp(prop, "min") == 0 || strcmp(prop, "max") == 0 || strcmp(prop, "epsilon") == 0)
-        return PROP_HEADER_FLOAT;
-    return PROP_HEADER_NONE;
 }
