@@ -1,0 +1,42 @@
+// A bare `ok` has no payload, and is a constant like any other result: alone,
+// in every aggregate, and copied from another constant.
+struct step =
+    r: void!
+    n: i32
+
+union event =
+    | idle
+    | done(void!)
+
+let top = ok
+
+module m =
+    let plain = ok
+    let failed = err(void, 7)
+    let copied = plain
+    let one = step { r = ok, n = 1 }
+    let two = { one, ok }
+    let const table = void![] { ok, err(void, 3), plain }
+    let maybe = some(ok)
+    let event_done = event.done(ok)
+    let nested = ok(step { r = ok, n = 2 })
+    let mut latest = ok
+
+let main = (args: str[]) ->
+    assert(top == ok && m.plain == ok && m.copied == ok)
+    assert(m.failed == err(void, 7))
+    assert(m.one.r == ok && m.one.n == 1)
+    assert(m.two[0].r == ok && m.two[1] == ok)
+    assert(m.table[0] == ok && m.table[1] == err(void, 3) && m.table[2] == ok)
+    match m.maybe with
+    | some(r) -> assert(r == ok)
+    | none -> assert(false)
+    match m.event_done with
+    | done(r) -> assert(r == ok)
+    | idle -> assert(false)
+    match m.nested with
+    | ok(s) -> assert(s.r == ok && s.n == 2)
+    | err(_) -> assert(false)
+    m.latest = m.failed
+    assert(m.latest == err(void, 7))
+    0

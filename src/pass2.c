@@ -12767,6 +12767,7 @@ static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
         return n;
     }
     case EXPR_OK: {
+        if (!e->ok_expr.value) return e;   /* bare `ok`, a void! */
         Expr *v = const_fold_expr(ctx, e->ok_expr.value);
         if (!v) return NULL;
         Expr *n = copy_if_changed(ctx, e, v != e->ok_expr.value);
