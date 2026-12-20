@@ -1,0 +1,9 @@
+// Naming the heap is the same mistake.
+let use_mem = (mem: allocator) ->
+    let p = alloc(i32[4], mem)!
+    free(p, heap)
+    void()
+
+let main = (args: str[]) ->
+    use_mem(heap)
+    0

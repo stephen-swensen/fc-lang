@@ -1,0 +1,8 @@
+// A module-level value named `heap` hides the allocator throughout its file.
+let heap = 5
+
+let allocator_count = (allocator: i32) -> allocator + heap
+
+let main = (args: str[]) ->
+    assert(allocator_count(1) == 6)
+    0

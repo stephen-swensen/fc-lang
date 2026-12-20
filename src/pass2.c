@@ -1,3 +1,4 @@
+#include "builtin.h"
 #include "pass2.h"
 #include "diag.h"
 #include "facts.h"
@@ -223,7 +224,13 @@ static Provenance merge_prov(Provenance a, Provenance b) {
         int lb = prov_is_stack(b) ? prov_loop_level(b) : 0;
         return prov_stack_at(la > lb ? la : lb);
     }
-    return PROV_UNKNOWN;
+    return prov_is_alloc(a) && prov_is_alloc(b) ? PROV_ALLOC : PROV_UNKNOWN;
+}
+
+/* The tag of a pointer loaded from storage tagged `p`. Memory that alloc made
+ * may hold pointers from any other alloc, so which one is not known. */
+static Provenance prov_loaded(Provenance p) {
+    return prov_is_alloc(p) ? PROV_ALLOC : p;
 }
 
 /* A value leaving a loop whose surrounding scope is at `outer_level`: stack
@@ -3695,9 +3702,9 @@ static void atomic_operand_fit(CheckCtx *ctx, Expr **slot, Type *vt, Type *cell,
  * stack address may not land in heap or static memory. */
 static void atomic_store_escape(Expr *p, Expr *v, const char *op, SrcLoc loc) {
     if (!prov_is_stack(v->prov) || !type_has_provenance(v->type)) return;
-    if (p->prov == PROV_HEAP || p->prov == PROV_STATIC)
+    if (prov_is_alloc(p->prov) || p->prov == PROV_STATIC)
         diag_error(loc, "%s cannot store stack-allocated %s in %s memory", op,
-                   type_name(v->type), p->prov == PROV_HEAP ? "heap-allocated" : "static");
+                   type_name(v->type), p->prov == PROV_STATIC ? "static" : "heap-allocated");
 }
 
 static Type *check_atomic_rmw(CheckCtx *ctx, Expr *e) {
@@ -5899,6 +5906,7 @@ static Type *check_pointer_field(CheckCtx *ctx, Expr *e, Type *ptr_type) {
                 /* Propagate provenance from the pointed-to struct. */
                 if (type_has_provenance(ft)) {
                     inherit_prov(e, e->field.object);
+                    e->prov = prov_loaded(e->prov);
                 }
             }
             return e->type;
@@ -6837,6 +6845,7 @@ static Type *check_value_field(CheckCtx *ctx, Expr *e, Type *obj_type) {
                    field out of a stack-provenance struct stays tainted. */
                 if (type_has_provenance(ft)) {
                     inherit_prov(e, e->field.object);
+                    e->prov = prov_loaded(e->prov);
                 }
             }
             /* Deep const: a reference read out of read-only storage (through
@@ -7349,8 +7358,43 @@ static bool report_alloc_of_element(CheckCtx *ctx, Expr *e) {
     return true;
 }
 
+/* The built-in `allocator` type, or NULL in a program that never names it. */
+static Type *allocator_type(CheckCtx *ctx) {
+    Symbol *sym = global_lookup_kind(ctx->symtab, intern_cstr(ctx->intern, "allocator"),
+                                     DECL_STRUCT, NULL);
+    return sym ? sym->type : NULL;
+}
+
+/* Check the allocator operand of alloc, alloc_copy or free, `op`. */
+static bool check_allocator(CheckCtx *ctx, Expr *mem, const char *op) {
+    Type *t = check_operand(ctx, mem);
+    if (type_is_error(t)) return false;
+    if (expr_is_type_ref(mem)) {
+        diag_error(mem->loc, "'%s' is a type, not a value", type_name(t));
+        return false;
+    }
+    Type *al = allocator_type(ctx);
+    if (al && type_eq(t, al)) return true;
+    diag_error(mem->loc, "%s's second operand is an allocator, got %s%s", op, type_name(t),
+               type_is_integer(t) && strcmp(op, "alloc") == 0
+                   ? "; a buffer of n elements is alloc(T[n])" : "");
+    return false;
+}
+
+static Type *check_alloc_operand(CheckCtx *ctx, Expr *e);
+
 /* alloc(...), alloca(...) and alloc_copy(...). */
 static Type *check_alloc(CheckCtx *ctx, Expr *e) {
+    Expr *mem = e->alloc_expr.allocator;
+    bool ok = !mem || check_allocator(ctx, mem, e->alloc_expr.copy ? "alloc_copy" : "alloc");
+    Type *t = check_alloc_operand(ctx, e);
+    if (!ok) return poison(e);
+    if (custom_allocator(mem) && e->prov == PROV_HEAP) e->prov = PROV_ALLOCATOR;
+    return t;
+}
+
+/* The operand that says what to allocate. */
+static Type *check_alloc_operand(CheckCtx *ctx, Expr *e) {
     if (e->alloc_expr.copy) return check_alloc_copy(ctx, e);
     /* A module-qualified name in the operand slot (alloc(shapes.point) vs
      * alloc(cfg.origin)) is a type or a value depending on what the name
@@ -8283,6 +8327,15 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
             e->type = type_any_ptr();
             return e->type;
         }
+        /* The heap, as an allocator: the zero value of that type. A name any
+         * declaration hides, like the streams. */
+        Type *al = n == intern_cstr(ctx->intern, "heap") ? allocator_type(ctx) : NULL;
+        if (al) {
+            e->kind = EXPR_DEFAULT;
+            e->default_expr.target = al;
+            e->type = al;
+            return e->type;
+        }
         /* Check if a module or value with this name exists in a different
          * namespace */
         Symbol *other_ns = symtab_lookup_kind(ctx->symtab, e->ident.name, DECL_MODULE);
@@ -8858,7 +8911,7 @@ static Type *check_for(CheckCtx *ctx, Expr *e) {
             Expr *saved_owner = ctx->bind_owner;
             /* Contents are tracked one level deep, so the element takes the
              * container's element tag for what it holds too (as indexing does). */
-            ctx->bind_prov = (ProvPair){ e->for_expr.iter->elem_prov,
+            ctx->bind_prov = (ProvPair){ prov_loaded(e->for_expr.iter->elem_prov),
                                          e->for_expr.iter->elem_prov };
             /* The element reads as indexing reads it: read-only through a
              * read-only slice, where a copy of it is judged like any other
@@ -9196,13 +9249,13 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
              * direct local ident is exempt: its own storage is the frame,
              * and the taint below tracks the binding instead. */
             Provenance dest = lvalue_storage_prov(target);
-            if (dest == PROV_HEAP || dest == PROV_STATIC) {
+            if (prov_is_alloc(dest) || dest == PROV_STATIC) {
                 bool is_field = (target->kind == EXPR_DEREF_FIELD ||
                                  target->kind == EXPR_FIELD);
                 diag_error(e->loc,
                     "cannot store stack-allocated %s in %s %s",
                     type_name(vt),
-                    dest == PROV_HEAP ? "heap-allocated" : "static",
+                    dest == PROV_STATIC ? "static" : "heap-allocated",
                     is_field ? "struct field" : "memory");
             }
         }
@@ -9231,7 +9284,7 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
         prov_loop_level(e->assign.value->prov) > 0 &&
         !(target->kind == EXPR_IDENT && !target->ident.is_local)) {
         Provenance dp = lvalue_storage_prov(target);
-        if (dp != PROV_HEAP && dp != PROV_STATIC) {
+        if (!prov_is_alloc(dp) && dp != PROV_STATIC) {
             int dl = prov_is_stack(dp) ? prov_loop_level(dp) : 0;
             if (prov_loop_level(e->assign.value->prov) > dl)
                 report_iteration_escape(e->loc, e->assign.value, vt);
@@ -9955,7 +10008,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
              * slice kept in a stack slice stays freeable; a stack pointer kept
              * in one stays un-returnable. */
             if (type_has_provenance(e->type)) {
-                e->prov = e->index.object->elem_prov;
+                e->prov = prov_loaded(e->index.object->elem_prov);
                 /* Contents are tracked one level deep, so a container loaded
                  * out of another takes its holder's element tag as its own;
                  * otherwise `outer[0][0]` would lose what `outer[0]` reports. */
@@ -9966,7 +10019,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         if (obj_type->kind == TYPE_POINTER) {
             e->type = obj_type->pointer.pointee;
             if (type_has_provenance(e->type))
-                e->prov = e->index.object->prov;
+                e->prov = prov_loaded(e->index.object->prov);
             return e->type;
         }
         diag_error(e->loc, "indexing requires slice or pointer, got %s", type_name(obj_type));
@@ -10287,7 +10340,9 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
 
     case EXPR_FREE: {
         Type *ot = check_operand(ctx, e->free_expr.operand);
-        if (type_is_error(ot)) {
+        Expr *mem = e->free_expr.allocator;
+        bool mem_ok = !mem || check_allocator(ctx, mem, "free");
+        if (type_is_error(ot) || !mem_ok) {
             e->type = type_void();
             return e->type;
         }
@@ -10305,6 +10360,12 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
                     "not heap-allocated; promote with alloc(lambda) first");
             else
                 diag_error(e->loc, "cannot free stack-allocated memory");
+        } else if (e->free_expr.operand->prov == PROV_ALLOCATOR && !custom_allocator(mem)) {
+            diag_error(e->loc, "this memory came from an allocator, not the heap; give "
+                "it back to the same one with free(p, mem)");
+        } else if (e->free_expr.operand->prov == PROV_HEAP && custom_allocator(mem)) {
+            diag_error(e->loc, "this memory came from the heap, not an allocator; free "
+                "it with free(p)");
         }
         if (ot->is_const) {
             diag_error(e->loc, "cannot free const pointer/slice");
@@ -12648,6 +12709,99 @@ static bool const_fixed_array_init_ok(Expr *lit, const FieldInit *fi, Expr *v) {
  * binding, division by zero, a negative or over-capacity slice-literal len, a
  * fixed-array field initializer that overflows or is not a slice literal, and a
  * some()/err() payload that would need a runtime guard. */
+/* A literal index's value, or false when `ix` does not fold to one. */
+static bool fold_const_index(CheckCtx *ctx, Expr *ix, Expr **lit, int64_t *value) {
+    Expr *v = const_fold_expr(ctx, ix);
+    ConstScalar cs;
+    if (!v || v->kind != EXPR_INT_LIT || !const_read_scalar(v, &cs)) return false;
+    if (!cs.is_signed && cs.val > (uint64_t)INT64_MAX) *value = INT64_MAX;
+    else *value = (int64_t)cs.val;
+    *lit = v;
+    return true;
+}
+
+/* The value at a path into a constant (`cfg.tables[1]`): the constant's folded
+ * initializer, taken apart by fields and elements. NULL when the path leaves
+ * what the initializer spells, after reporting what reads a variable. */
+static Expr *fold_const_path_value(CheckCtx *ctx, Expr *e) {
+    e = (Expr *)skip_guards(e);
+    if (e->kind == EXPR_IDENT || (e->kind == EXPR_FIELD && e->field.resolved_member))
+        return const_fold_expr(ctx, e);
+    if (e->kind == EXPR_FIELD && !e->field.fixed_array_type) {
+        Expr *v = fold_const_path_value(ctx, e->field.object);
+        if (!v || v->kind != EXPR_STRUCT_LIT) return NULL;
+        for (int i = 0; i < v->struct_lit.field_count; i++)
+            if (v->struct_lit.fields[i].name == e->field.name) return v->struct_lit.fields[i].value;
+        return NULL;
+    }
+    if (e->kind == EXPR_INDEX) {
+        Expr *v = fold_const_path_value(ctx, e->index.object);
+        Expr *lit;
+        int64_t i;
+        if (!v || !fold_const_index(ctx, e->index.index, &lit, &i) || i < 0) return NULL;
+        if (v->kind == EXPR_ARRAY_LIT && i < v->array_lit.elem_count) return v->array_lit.elems[i];
+        if (v->kind == EXPR_TUPLE_LIT && i < v->tuple_lit.elem_count) return v->tuple_lit.elems[i];
+    }
+    return NULL;
+}
+
+/* A place in a global, folded to the form const_address accepts, or NULL. An
+ * element of a constant slice becomes an element of that slice's literal, so
+ * the address is in its backing array. */
+static Expr *fold_const_place(CheckCtx *ctx, Expr *place) {
+    Expr *p = (Expr *)skip_guards(place);
+    if (const_place_global(p)) return p;
+    if (p->kind == EXPR_FIELD && !p->field.resolved_member && !p->field.fixed_array_type &&
+        p->field.object->type && p->field.object->type->kind == TYPE_STRUCT) {
+        Expr *o = fold_const_place(ctx, p->field.object);
+        if (!o) return NULL;
+        Expr *n = copy_if_changed(ctx, p, o != p->field.object);
+        n->field.object = o;
+        return n;
+    }
+    if (p->kind != EXPR_INDEX) return NULL;
+    Expr *lit;
+    int64_t i;
+    if (!fold_const_index(ctx, p->index.index, &lit, &i)) return NULL;
+    Expr *obj = (Expr *)skip_guards(p->index.object);
+    Expr *o;
+    if (obj->type && obj->type->kind == TYPE_STRUCT && obj->type->struc.is_tuple) {
+        o = fold_const_place(ctx, obj);
+    } else if (obj->kind == EXPR_FIELD && obj->field.fixed_array_type && !obj->field.resolved_member) {
+        int64_t n = 0;
+        type_fixed_array_size(obj->field.fixed_array_type, &n);
+        if (i < 0 || i >= n) {
+            diag_error(p->index.index->loc, "index %lld is out of range for %s",
+                       (long long)i, type_name(obj->field.fixed_array_type));
+            return NULL;
+        }
+        Expr *inner = fold_const_place(ctx, obj->field.object);
+        if (!inner) return NULL;
+        o = copy_if_changed(ctx, obj, inner != obj->field.object);
+        o->field.object = inner;
+    } else if (obj->type && obj->type->kind == TYPE_SLICE) {
+        /* Which elements a slice reaches is its value: the slice literal of a
+         * constant. */
+        o = fold_const_path_value(ctx, obj);
+        if (!o || o->kind != EXPR_ARRAY_LIT || !o->array_lit.size_expr ||
+            o->array_lit.size_expr->kind != EXPR_INT_LIT)
+            return NULL;
+        int64_t n = (int64_t)o->array_lit.size_expr->int_lit.value;
+        if (i < 0 || i >= n) {
+            diag_error(p->index.index->loc, "index %lld is out of range for a slice of "
+                       "length %lld", (long long)i, (long long)n);
+            return NULL;
+        }
+    } else {
+        return NULL;
+    }
+    if (!o) return NULL;
+    Expr *n = copy_if_changed(ctx, p, true);
+    n->index.object = o;
+    n->index.index = lit;
+    return n;
+}
+
 static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
     if (!e) return e;
     switch (e->kind) {
@@ -12681,6 +12835,16 @@ static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
         return folded ? const_clone_expr(ctx, folded) : NULL;
     }
     case EXPR_UNARY_PREFIX: {
+        /* An address in a global is fixed when the program is built, and its
+         * value is not read. A global that is not a constant expression
+         * reports that at its own declaration. */
+        if (e->unary_prefix.op == TOK_AMP) {
+            Expr *place = fold_const_place(ctx, e->unary_prefix.operand);
+            if (!place) return NULL;
+            Expr *node = copy_if_changed(ctx, e, place != e->unary_prefix.operand);
+            node->unary_prefix.operand = place;
+            return node;
+        }
         Expr *op = const_fold_expr(ctx, e->unary_prefix.operand);
         if (!op) return NULL;
         Expr *node = copy_if_changed(ctx, e, op != e->unary_prefix.operand);
@@ -12889,8 +13053,9 @@ static bool is_const_expr(Expr *e) {
     case EXPR_FUNC:
         return e->func.capture_count == 0;
     case EXPR_UNARY_PREFIX:
-        /* Negation, boolean not and bitwise not; deref (*) and address-of (&)
-         * read storage. */
+        /* Negation, boolean not and bitwise not, and the address of a
+         * constant; deref (*) and any other address-of read storage. */
+        if (const_address(e, NULL, NULL)) return true;
         if (e->unary_prefix.op != TOK_MINUS && e->unary_prefix.op != TOK_BANG &&
             e->unary_prefix.op != TOK_TILDE)
             return false;

@@ -21,7 +21,9 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "A value that already exists is copied with `alloc_copy`, and a number is "
       "`alloc(T)` and a store through the pointer. "
       "Unwrap with `!` once checked, and release with `free` (commonly `defer free(p)`). "
-      "Lowers to C `calloc`/`malloc`." },
+      "Lowers to C `calloc`/`malloc`.\n\n"
+      "An **allocator** as the last operand, `alloc(T, mem)`, says where the memory comes "
+      "from instead; it goes back with `free(p, mem)`." },
 
     { "alloc_copy", "alloc_copy(v: T) -> T*?",
       "Copies a value that **already exists** to the heap, giving what `alloc` gives "
@@ -35,7 +37,8 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "one level deep, and a slice's copy is writable even when the source is "
       "read-only. A pointer is an error (`alloc_copy(*p)` copies what it points at), "
       "and so is a value of type `'a` (`alloc('a)` and a store).\n\n"
-      "Release with `free`." },
+      "Release with `free`. `alloc_copy(v, mem)` takes the memory from the allocator `mem`, "
+      "and `free(p, mem)` gives it back." },
 
     { "alloca", "alloca(T[n]) -> T*",
       "Allocates a buffer, slice or string on the **dynamic stack** (`__builtin_alloca`), "
@@ -57,7 +60,9 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "slice it frees the backing `.ptr`, and for a heap closure its context).\n\n"
       "Only heap pointers may be freed: escape analysis rejects freeing stack (`alloca`, "
       "`&local`), static (string-literal), or `const` memory. After freeing, the pointer is "
-      "dangling — don't read it again. Pairs naturally with `defer free(p)`." },
+      "dangling — don't read it again. Pairs naturally with `defer free(p)`.\n\n"
+      "Memory from an allocator goes back to the same one: `free(p, mem)` after "
+      "`alloc(T, mem)`." },
 
     { "default", "default(T) -> T",
       "Produces the **zero value** of any type `T`, with no initializer to spell out:\n"
@@ -213,6 +218,11 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "volatile and clobbers memory and the flags: it is never removed, and memory is "
       "consistent around it.\n\n"
       "```fc\nlet outb = (port: u16, v: u8) -> asm(\"outb %0, %1\", in(\"a\", v), in(\"Nd\", port))\n```" },
+
+    { "heap", "heap: allocator",
+      "The heap as an allocator: `alloc(T, heap)` is `alloc(T)`. It is the zero value of "
+      "`allocator`, so a struct's `allocator` field left out of a literal is the heap. "
+      "Pass it where a function takes an allocator." },
 
     { "stdin", "stdin: any*",
       "The process's standard input stream as an opaque `any*` (a C `FILE*`). Pass it to extern C "

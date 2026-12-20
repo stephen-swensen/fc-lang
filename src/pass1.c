@@ -1,3 +1,4 @@
+#include "builtin.h"
 #include "pass1.h"
 #include "diag.h"
 #include <stdlib.h>
@@ -337,9 +338,10 @@ static void check_recursion_in_decls(Decl **decls, int count) {
 
 /* True when `name` is a built-in type name (i32, str, any, char, ...). Uses
  * type_from_name, the lookup every type position consults before any user
- * declaration. */
+ * declaration, and the types declared in FC (builtin.h). */
 static bool is_builtin_type_name(const char *name) {
-    return name && type_from_name(name, (int)strlen(name)) != NULL;
+    return name && (type_from_name(name, (int)strlen(name)) != NULL ||
+                    is_builtin_decl_type(name));
 }
 
 /* A built-in type name is resolved before any user declaration in every type
@@ -389,11 +391,31 @@ static void check_builtin_type_name_decls(Decl **decls, int count) {
         case DECL_ERROR:
             break;
         }
-        if (is_builtin_type_name(name))
+        if (is_builtin_type_name(name) && !is_builtin_file(d->loc.filename))
             diag_error(d->loc,
                 "'%s' is a built-in type name and cannot be used as %s name",
                 name, what);
     }
+}
+
+/* Drop the built-in declarations from a program that declares one of their
+ * names itself. check_builtin_type_name_decls reported it, and the clash would
+ * only add errors located in the built-in source. */
+static void drop_clashing_builtins(Program *prog) {
+    bool clash = false;
+    for (int i = 0; i < prog->decl_count && !clash; i++) {
+        Decl *d = prog->decls[i];
+        const char *name = d->kind == DECL_STRUCT ? d->struc.name
+                         : d->kind == DECL_UNION ? d->unio.name
+                         : d->kind == DECL_ENUM ? d->enu.name
+                         : d->kind == DECL_MODULE ? d->module.name : NULL;
+        clash = name && is_builtin_decl_type(name) && !is_builtin_file(d->loc.filename);
+    }
+    if (!clash) return;
+    int n = 0;
+    for (int i = 0; i < prog->decl_count; i++)
+        if (!is_builtin_file(prog->decls[i]->loc.filename)) prog->decls[n++] = prog->decls[i];
+    prog->decl_count = n;
 }
 
 /* A struct's fields and a union's variants are named once each: `x.name` and
@@ -566,6 +588,17 @@ Symbol *symtab_lookup_kind(SymbolTable *t, const char *name, DeclKind kind) {
     return chain_find(t, name, (SymbolFilter){ .kind = kind, .any_ns = true });
 }
 
+/* chain_find in one namespace. The built-in declarations (builtin.h) are
+ * global, and reached from every namespace as the other built-in types are. */
+static Symbol *chain_find_ns(SymbolTable *t, const char *name, SymbolFilter f) {
+    Symbol *s = chain_find(t, name, f);
+    if (!s && f.ns_prefix && is_builtin_decl_type(name)) {
+        f.ns_prefix = NULL;
+        s = chain_find(t, name, f);
+    }
+    return s;
+}
+
 /* Namespace-filtered lookup by name and kind. Returns the entry whose
  * ns_prefix pointer matches (both NULL or same interned ptr). Needed for the
  * global symtab, where top-level types may be registered under the same name
@@ -578,7 +611,7 @@ Symbol *symtab_lookup_kind(SymbolTable *t, const char *name, DeclKind kind) {
  * only from a file with no namespace. */
 Symbol *symtab_lookup_kind_ns(SymbolTable *t, const char *name, DeclKind kind,
                                const char *ns_prefix) {
-    return chain_find(t, name, (SymbolFilter){ .kind = kind,
+    return chain_find_ns(t, name, (SymbolFilter){ .kind = kind,
         .any_ns = is_mangled_root_name(name), .ns_prefix = ns_prefix });
 }
 
@@ -860,8 +893,8 @@ Symbol *symtab_lookup_type(SymbolTable *t, const char *name) {
 /* Find a module symbol by name and namespace prefix (both NULL or the same
  * interned pointer). */
 Symbol *symtab_lookup_module(SymbolTable *t, const char *name, const char *ns_prefix) {
-    return chain_find(t, name, (SymbolFilter){ .kind = DECL_MODULE,
-                                               .ns_prefix = ns_prefix });
+    return chain_find_ns(t, name, (SymbolFilter){ .kind = DECL_MODULE,
+                                                  .ns_prefix = ns_prefix });
 }
 
 /* Build a mangled name: prefix__name
@@ -2438,6 +2471,7 @@ void pass1_collect(Program *prog, SymbolTable *symtab, InternTable *intern,
      * named after a built-in type, and members that share a name. */
     check_recursion_in_decls(prog->decls, prog->decl_count);
     check_builtin_type_name_decls(prog->decls, prog->decl_count);
+    drop_clashing_builtins(prog);
     check_member_names_in_decls(prog->decls, prog->decl_count);
 
     register_modules(prog, symtab, intern);

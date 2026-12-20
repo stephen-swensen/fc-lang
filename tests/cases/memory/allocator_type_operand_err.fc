@@ -1,0 +1,8 @@
+// The type is not a value.
+let use_mem = (mem: allocator) ->
+    let p = alloc(i32, allocator)!
+    void()
+
+let main = (args: str[]) ->
+    use_mem(heap)
+    0

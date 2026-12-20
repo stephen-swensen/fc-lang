@@ -1,0 +1,5 @@
+// allocator is a built-in type name.
+struct allocator =
+    a: i32
+
+let main = (args: str[]) -> 0

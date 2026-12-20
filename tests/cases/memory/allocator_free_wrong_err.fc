@@ -1,0 +1,9 @@
+// Heap memory does not go to an allocator.
+let use_mem = (mem: allocator) ->
+    let p = alloc("x")!
+    free(p, mem)
+    void()
+
+let main = (args: str[]) ->
+    use_mem(heap)
+    0

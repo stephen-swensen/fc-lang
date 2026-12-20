@@ -29,10 +29,11 @@ syn keyword fcConstant none void
 " Built-in type names
 syn keyword fcType i8 i16 i32 i64 u8 u16 u32 u64
 syn keyword fcType isize usize f32 f64 bool char str cstr any
+syn keyword fcType allocator allocator_ops
 syn keyword fcType const
 
 " Built-in globals
-syn keyword fcBuiltinGlobal stdin stdout stderr
+syn keyword fcBuiltinGlobal stdin stdout stderr heap
 
 " Type variables: 'a, 'b, 'elem, etc.
 syn match fcTypeVar "'\a\w*"

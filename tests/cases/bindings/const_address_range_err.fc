@@ -1,0 +1,5 @@
+// An element's index must be in range.
+let xs = i32[] { 1, 2 }
+let p = &xs[2]
+
+let main = (args: str[]) -> 0

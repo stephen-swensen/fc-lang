@@ -1,0 +1,8 @@
+// The stack is not an allocator.
+let use_mem = (mem: allocator) ->
+    let p = alloca(i32[4], mem)
+    void()
+
+let main = (args: str[]) ->
+    use_mem(heap)
+    0

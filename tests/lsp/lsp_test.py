@@ -1126,7 +1126,8 @@ BUILTIN_LINES = [
     "    let c = atomic_exchange(&counter, 0)",         # 23
     "    let e = atomic_compare_exchange(&counter, 0, 1)", # 24
     "    let cp = alloc_copy(cur)",                     # 25
-    "    return x + a + b + c + e",                     # 26
+    "    let mem = heap",                               # 26
+    "    return x + a + b + c + e",                     # 27
 ]
 BUILTINS = "\n".join(BUILTIN_LINES) + "\n"
 biuri = "file://" + os.path.join(bid, "doc.fc")
@@ -1153,6 +1154,7 @@ probes = [
     (38, 23, "atomic_exchange",      "snapshot-and-reset"),
     (39, 24, "atomic_compare_exchange", "exchange happened exactly when"),
     (40, 25, "alloc_copy",           "**already exists**"),
+    (41, 26, "heap",                 "The heap as an allocator"),
 ]
 bm = [
     req(1, "initialize", {"capabilities": {}}),
@@ -3248,6 +3250,34 @@ check("fc/program: an open file with no lsp.rsp builds with the .fc files beside
       r4.get("dir") == os.path.join(fp, "flat") and r4.get("name") == "flat", json.dumps(r4))
 check("fc/program: a script is not a program",
       "interactive session" in (pr.get(5, {}).get("error") or {}).get("message", ""), json.dumps(pr.get(5)))
+
+# The built-in allocator declarations: documented on hover, with no file to open.
+alloc_text = ("let f = (mem: allocator) ->\n"
+              "    let p = allocator.request(mem, 8usize, 8usize)!\n"
+              "    allocator.release(mem, p)\n"
+              "let main = (args: str[]) ->\n"
+              "    f(heap)\n"
+              "    0\n")
+auri = "file://" + os.path.join(tmpdir("fc_lsp_allocator_"), "doc.fc")
+def apos(i, what, l, c): return req(i, "textDocument/" + what,
+    {"textDocument": {"uri": auri}, "position": {"line": l, "character": c}})
+ar = run_session([
+    req(1, "initialize", {"capabilities": {}}), note("initialized", {}),
+    note("textDocument/didOpen", {"textDocument": {"uri": auri, "languageId": "fc",
+         "version": 1, "text": alloc_text}}),
+    apos(2, "hover", 1, 25), apos(3, "definition", 1, 25), apos(4, "hover", 0, 18),
+    apos(5, "definition", 0, 18), apos(6, "hover", 0, 9),
+    req(9, "shutdown", None), note("exit", None)])[0]
+check("hover on allocator.request shows its doc comment",
+      "size bytes" in hover_text(ar, 2), hover_text(ar, 2))
+check("go-to-def on allocator.request has nowhere to go",
+      ar.get(3, {"result": 0}).get("result") is None, str(ar.get(3)))
+check("hover on the type allocator shows its doc comment",
+      "memory comes from" in hover_text(ar, 4), hover_text(ar, 4))
+check("go-to-def on the type allocator has nowhere to go",
+      ar.get(5, {"result": 0}).get("result") is None, str(ar.get(5)))
+check("a parameter of type allocator hovers with it",
+      "mem: allocator" in hover_text(ar, 6), hover_text(ar, 6))
 
 check("no session crashed or reported a sanitizer error",
       not CRASHES, "\n".join(f"session {n}: exit {rc}\n{err}" for n, rc, err in CRASHES))

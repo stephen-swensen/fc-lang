@@ -1,0 +1,5 @@
+// Nor are the elements of a slice over an address.
+let v = u8[] { ptr = (u8*) 0xA0000usize, len = 10 }
+let p = &v[1]
+
+let main = (args: str[]) -> 0

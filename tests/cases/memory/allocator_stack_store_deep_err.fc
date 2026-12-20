@@ -1,0 +1,16 @@
+// So does what it points at.
+struct node =
+    v: i32*
+    next: node*?
+
+let use_mem = (mem: allocator) ->
+    let mut x = 1
+    let p = alloc(node, mem)!
+    p.next = alloc(node, mem)
+    let q = p.next!
+    q.v = &x
+    void()
+
+let main = (args: str[]) ->
+    use_mem(heap)
+    0

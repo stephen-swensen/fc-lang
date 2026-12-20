@@ -1,0 +1,87 @@
+import arena from std::
+
+// Every alloc form from an arena that grows and from one that does not.
+struct node =
+    id: i32
+    next: node*?
+
+union shape =
+    | circle(i32)
+    | empty
+
+let dup = (xs: 'a[], mem: allocator) ->
+    let out = alloc('a[] { len = xs.len }, mem)!
+    for i, x in xs do out[i] = x
+    out
+
+let every = (mem: allocator, n: i32) ->
+    let a = alloc(i32, mem)!
+    assert(*a == 0)
+    let b = alloc(node, mem)!
+    assert(b.id == 0 && b.next.is_none)
+    let c = alloc(node { id = n, next = some(b) }, mem)!
+    assert(c.id == n && c.next! == b)
+    let d = alloc(i32[n], mem)!
+    for i in 0..n do assert(d[i] == 0)
+    let e = alloc(i32[] { len = n }, mem)!
+    assert(e.len == n)
+    for x in e do assert(x == 0)
+    let f = alloc(i64[] { 1i64, 2i64, 3i64 }, mem)!
+    assert(f == i64[] { 1i64, 2i64, 3i64 })
+    let g = alloc("hello", mem)!
+    let h = alloc("n is %d{n}", mem)!
+    assert(g == "hello" && h == "n is %d{n}")
+    let i = alloc(c"hi", mem)!
+    let j = alloc(c"n=%d{n}", mem)!
+    assert(i[2] == 0u8 && j[0] == 'n')
+    let k = alloc({1, "two"}, mem)!
+    assert((*k)[0] == 1 && (*k)[1] == "two")
+    let l = alloc(shape.circle(n), mem)!
+    assert(*l == shape.circle(n))
+    let m = alloc((x: i32) -> x + n, mem)!
+    assert(m(1) == n + 1)
+    let f2 = (x: i32) -> x * n
+    let o = alloc_copy(f2, mem)!
+    assert(o(3) == 3 * n)
+    let q = alloc_copy(e[1..3], mem)!
+    assert(q.len == 2)
+    let r = alloc_copy(*c, mem)!
+    assert(r.id == n)
+    let s = alloc(str[] { len = 0 }, mem)!
+    assert(s.len == 0)
+    let t = alloc(u8[0], mem)!
+    let u = dup(f, mem)
+    assert(u == f)
+    let v = alloc(i32[] { len = 5 }, mem)!
+    assert(v.len == 5 && v[4] == 0)
+    free(v, mem)
+    free(u, mem)
+    free(t, mem)
+    free(s, mem)
+    free(r, mem)
+    free(q, mem)
+    free(o, mem)
+    free(m, mem)
+    free(l, mem)
+    free(k, mem)
+    free(j, mem)
+    free(i, mem)
+    free(h, mem)
+    free(g, mem)
+    free(f, mem)
+    free(e, mem)
+    free(d, mem)
+    free(c, mem)
+    free(b, mem)
+    free(a, mem)
+
+let main = (args: str[]) ->
+    let a = arena.make(256)
+    defer arena.destroy(a)
+    let mem = arena.allocator(a)
+    for i in 0..50 do
+        every(mem, 5 + i)
+        if i % 7 == 0 then arena.reset(a)
+    let o = arena.over(u8[] { len = 4096 })
+    every(arena.allocator(o), 6)
+    0

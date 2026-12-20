@@ -1,0 +1,7 @@
+// The address of a `let` is a read-only pointer.
+let x = 7
+let p = &x
+let main2 = () ->
+    *p = 3
+
+let main = (args: str[]) -> 0

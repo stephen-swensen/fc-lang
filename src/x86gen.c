@@ -38,6 +38,7 @@
 /* mkdtemp(), mkstemp() and st_mtim under -std=c11. Must precede every #include. */
 #define _DEFAULT_SOURCE
 
+#include "builtin.h"
 #include "x86gen.h"
 #include "diag.h"
 
@@ -1812,7 +1813,7 @@ static bool extern_const_value(const char *cname, Type *t, int64_t *iv, double *
 static bool extern_via_shim(const Decl *d);
 static const char *shim_ref(const char *cname);
 static int xp_sym(const char *cname);
-static void gen_interp(Expr *e, Type *alloc_opt);
+static void gen_interp(Expr *e, Type *alloc_opt, int32_t al);
 
 enum { TAIL_VALUE, TAIL_DISCARD, TAIL_RETURN };
 
@@ -4362,7 +4363,34 @@ static void alloca_size_rax(int64_t es, SrcLoc loc) {
     scale_reg(es, RAX);
 }
 
+/* %rax = memory from calloc(%rdi, %rsi), or with `zeroed` false malloc(%rdi),
+ * or NULL. `al` is the frame slot that holds the allocator to ask instead, 0
+ * for the heap, and `align` what the memory is for. */
+static void heap_call(bool zeroed, int32_t al, int64_t align) {
+    if (!al) { call_c(zeroed ? "calloc" : "malloc"); return; }
+    if (g_hold_n) internal_error((SrcLoc){0}, "an allocator called while a value is held in a register");
+    if (zeroed) movq(R(RSI), R(RDX));
+    else movl(IMM(1), R(RDX));
+    movq(R(RDI), R(RSI));
+    leaq(fp(al), R(RDI));
+    movq(IMM(align), R(RCX));
+    movl(IMM(zeroed ? 1 : 0), R(R8));
+    movl(IMM(0), R(R9));
+    call_sym(ALLOCATOR_TAKE);
+}
+
+/* The frame slot holding the allocator `operand` names, 0 for the heap. */
+static int32_t gen_allocator(Expr *operand) {
+    Expr *mem = custom_allocator(operand);
+    if (!mem) return 0;
+    gen_expr(mem);
+    int32_t al = slot_alloc(16, 8);
+    copy_mem(RBP, al, RAX, 0, 16);
+    return al;
+}
+
 static void gen_alloc(Expr *e) {
+    int32_t al = gen_allocator(e->alloc_expr.allocator);
     Expr *init = e->alloc_expr.init_expr;
     Type *at = e->alloc_expr.alloc_type ? conc(e->alloc_expr.alloc_type) : NULL;
     if (e->alloc_expr.is_stack) {
@@ -4380,7 +4408,7 @@ static void gen_alloc(Expr *e) {
             movq(R(RAX), fp(t));
             leaq(fp(t), R(RAX));
         } else if (init && init->kind == EXPR_INTERP_STRING) {
-            gen_interp(init, NULL);
+            gen_interp(init, NULL, 0);
         } else if (init && init->kind == EXPR_ARRAY_LIT) {
             gen_array_lit(init, true);
         } else {
@@ -4401,7 +4429,7 @@ static void gen_alloc(Expr *e) {
         }
         alloc_n_rdi();
         movq(IMM(ty_size(at)), R(RSI));
-        call_c("calloc");
+        heap_call(true, al, ty_align(at));
         if (lnone >= 0) label(lnone);
         return;
     }
@@ -4423,7 +4451,7 @@ static void gen_alloc(Expr *e) {
         }
         alloc_n_rdi();
         movq(IMM(ty_size(at)), R(RSI));
-        call_c("calloc");
+        heap_call(true, al, ty_align(at));
         if (lnone >= 0) label(lnone);
         some_slice_or_none(conc(e->type), ls);
         return;
@@ -4431,7 +4459,7 @@ static void gen_alloc(Expr *e) {
     if (at) {
         movl(IMM(1), R(RDI));
         movq(IMM(ty_size(at)), R(RSI));
-        call_c("calloc");
+        heap_call(true, al, ty_align(at));
         return;
     }
     if (init->kind == EXPR_STRING_LIT) {
@@ -4442,7 +4470,7 @@ static void gen_alloc(Expr *e) {
         int32_t ls = slot_alloc(8, 8);
         movq(IMM(n), fp(ls));
         movl(IMM(n > 0 ? n : 1), R(RDI));
-        call_c("malloc");
+        heap_call(false, al, 1);
         int lnull = new_label();
         testq(R(RAX), R(RAX));
         jcc(CC_E, lnull);
@@ -4460,7 +4488,7 @@ static void gen_alloc(Expr *e) {
         int sl = str_label(b, n);
         free(b);
         movl(IMM(n + 1), R(RDI));
-        call_c("malloc");
+        heap_call(false, al, 1);
         int lnull = new_label();
         testq(R(RAX), R(RAX));
         jcc(CC_E, lnull);
@@ -4471,7 +4499,7 @@ static void gen_alloc(Expr *e) {
         label(lnull);
         return;
     }
-    if (init->kind == EXPR_INTERP_STRING) { gen_interp(init, conc(e->type)); return; }
+    if (init->kind == EXPR_INTERP_STRING) { gen_interp(init, conc(e->type), al); return; }
     if (init->kind == EXPR_ARRAY_LIT) {
         Type *elem = conc(init->array_lit.elem_type);
         int64_t es = ty_size(elem);
@@ -4482,10 +4510,10 @@ static void gen_alloc(Expr *e) {
         if (ec == 0) {
             movq(IMM((N > 0 ? N : 1)), R(RDI));
             movq(IMM(es), R(RSI));
-            call_c("calloc");
+            heap_call(true, al, ty_align(elem));
         } else {
             movq(IMM((N * es > 0 ? N * es : 1)), R(RDI));
-            call_c("malloc");
+            heap_call(false, al, ty_align(elem));
         }
         int32_t p = slot_alloc(8, 8);
         movq(R(RAX), fp(p));
@@ -4506,8 +4534,8 @@ static void gen_alloc(Expr *e) {
     if (init->kind == EXPR_FUNC || e->alloc_expr.closure_src) {
         bool literal = init->kind == EXPR_FUNC;
         Expr *lam = literal ? init : e->alloc_expr.closure_src;
-        int64_t al;
-        int64_t size = ctx_layout(lam, NULL, &al);
+        int64_t ctx_align;
+        int64_t size = ctx_layout(lam, NULL, &ctx_align);
         Type *opt = conc(e->type);
         int32_t src = 0;
         if (!literal) {
@@ -4516,7 +4544,7 @@ static void gen_alloc(Expr *e) {
             copy_mem(RBP, src, RAX, 0, 16);
         }
         movq(IMM((size > 0 ? size : 1)), R(RDI));
-        call_c("malloc");
+        heap_call(false, al, ctx_align);
         int32_t p = slot_alloc(8, 8);
         movq(R(RAX), fp(p));
         int32_t t = temp_alloc(opt);
@@ -4549,7 +4577,7 @@ static void gen_alloc(Expr *e) {
     if (e->alloc_expr.box) {
         int64_t sz = ty_size(it);
         movq(IMM((sz > 0 ? sz : 1)), R(RDI));
-        call_c("malloc");
+        heap_call(false, al, ty_align(it));
         int32_t p = slot_alloc(8, 8);
         movq(R(RAX), fp(p));
         int lnull = new_label();
@@ -4571,7 +4599,7 @@ static void gen_alloc(Expr *e) {
         load_len_to(fp(s + 8), RAX);
         alloc_n_rdi();
         scale_reg(es, RDI);
-        call_c("malloc");
+        heap_call(false, al, ty_align(it->slice.elem));
         int lnull = new_label();
         int32_t p = slot_alloc(8, 8);
         movq(R(RAX), fp(p));
@@ -4596,6 +4624,17 @@ static void gen_free(Expr *e) {
     if (ot->kind == TYPE_SLICE) movq(M(RAX, 0), R(RDI));
     else if (ot->kind == TYPE_FUNC) movq(M(RAX, 8), R(RDI));
     else movq(R(RAX), R(RDI));
+    if (custom_allocator(e->free_expr.allocator)) {
+        int32_t p = slot_alloc(8, 8);
+        movq(R(RDI), fp(p));
+        int32_t al = gen_allocator(e->free_expr.allocator);
+        if (g_hold_n) internal_error(e->loc, "an allocator called while a value is held in a register");
+        leaq(fp(al), R(RDI));
+        movq(fp(p), R(RSI));
+        movl(IMM(0), R(RDX));
+        call_sym(ALLOCATOR_GIVE);
+        return;
+    }
     call_c("free");
 }
 
@@ -4608,7 +4647,9 @@ static void fmt_put_byte(Buf *b, unsigned char c) {
     else buf_put(b, (const char *)&c, 1);
 }
 
-static void gen_interp(Expr *e, Type *alloc_opt) {
+/* `alloc_opt` is the result type under alloc, whose allocator is in the slot `al`
+ * (see heap_call); NULL for a stack buffer. */
+static void gen_interp(Expr *e, Type *alloc_opt, int32_t al) {
     bool heap = alloc_opt != NULL;
     bool is_cstr = e->interp_string.is_cstr;
     int nseg = e->interp_string.segment_count;
@@ -4714,7 +4755,7 @@ static void gen_interp(Expr *e, Type *alloc_opt) {
     if (heap) {
         movq(fp(flen), R(RDI));
         incq(R(RDI));
-        call_c("malloc");
+        heap_call(false, al, 1);
     } else if (fixed) {
         int32_t back = slot_alloc(align_up(bsize + 1, 8), 8);
         leaq(fp(back), R(RAX));
@@ -6213,7 +6254,7 @@ static void gen_expr(Expr *e) {
     case EXPR_LET: gen_let(e); return;
     case EXPR_LET_DESTRUCT: gen_let_destruct(e); return;
     case EXPR_FUNC: gen_func_value(e); return;
-    case EXPR_INTERP_STRING: gen_interp(e, NULL); return;
+    case EXPR_INTERP_STRING: gen_interp(e, NULL, 0); return;
     case EXPR_ERROR:
         internal_error(e->loc, "parse-error node reached codegen");
         return;
@@ -6263,6 +6304,7 @@ static bool frame_escapes(Expr *e) {
         return true;
     case EXPR_ALLOC: {
         if (e->alloc_expr.is_stack) return true;
+        if (frame_escapes(e->alloc_expr.allocator)) return true;
         if (frame_escapes(e->alloc_expr.size_expr)) return true;
         Expr *init = e->alloc_expr.init_expr;
         if (!init) return false;
@@ -7703,6 +7745,51 @@ static int ser_backing(Expr *al, Backings *sec) {
     return b.label;
 }
 
+/* Where a place const_address accepts is: a symbol or label, *target, and an
+ * offset into it, *off. A backing it names is laid out with `sec` if it has
+ * not been yet. */
+static bool const_place_addr(const Expr *p, int *target, int64_t *off, Backings *sec) {
+    p = skip_guards(p);
+    const Symbol *g = const_place_global(p);
+    if (g) {
+        const Decl *d = g->decl;
+        *target = asm_sym(d->let.codegen_name ? d->let.codegen_name : d->let.name);
+        *off = 0;
+        return true;
+    }
+    if (p->kind == EXPR_FIELD) {
+        if (!const_place_addr(p->field.object, target, off, sec)) return false;
+        Layout *L = agg_layout(conc(p->field.object->type));
+        for (int i = 0; i < L->n; i++)
+            if (strcmp(L->fname[i], p->field.name) == 0) { *off += L->off[i]; return true; }
+        return false;
+    }
+    const Expr *o = skip_guards(p->index.object);
+    int64_t i = (int64_t)skip_guards(p->index.index)->int_lit.value;
+    if (o->kind == EXPR_ARRAY_LIT) {
+        Expr *own = o->array_lit.backing_of ? o->array_lit.backing_of : (Expr *)o;
+        int l = backing_label_of(own);
+        if (l < 0) l = ser_backing(own, sec);
+        if (l < 0) return false;
+        *target = l;
+        *off = i * ty_size(conc(own->array_lit.elem_type));
+        return true;
+    }
+    if (o->kind == EXPR_FIELD && o->field.fixed_array_type) {
+        if (!const_place_addr(o->field.object, target, off, sec)) return false;
+        Layout *L = agg_layout(conc(o->field.object->type));
+        for (int f = 0; f < L->n; f++)
+            if (strcmp(L->fname[f], o->field.name) == 0) {
+                *off += L->off[f] + i * ty_size(conc(o->field.fixed_array_type->fixed_array.elem));
+                return true;
+            }
+        return false;
+    }
+    if (!const_place_addr(o, target, off, sec)) return false;
+    *off += agg_layout(conc(o->type))->off[i];
+    return true;
+}
+
 static bool ser(Expr *e, Type *t, DataImg *img, int64_t off, Backings *sec) {
     t = conc(t);
     ValKind k = val_kind(t);
@@ -7732,6 +7819,17 @@ static bool ser(Expr *e, Type *t, DataImg *img, int64_t off, Backings *sec) {
             g_img_has_reloc = true;
             return true;
         }
+        if (k == VK_INT && const_address(e, NULL, NULL)) {
+            int target;
+            int64_t addend;
+            if (!const_place_addr(e->unary_prefix.operand, &target, &addend, sec)) return false;
+            img_reloc(img, off, target, addend);
+            g_img_has_reloc = true;
+            return true;
+        }
+        if (k == VK_INT && e->kind == EXPR_CAST && t->kind == TYPE_POINTER &&
+            conc(e->cast.operand->type)->kind == TYPE_POINTER)
+            return ser(e->cast.operand, conc(e->cast.operand->type), img, off, sec);
         if (k == VK_INT && e->kind == EXPR_STRUCT_LIT && t->kind == TYPE_STRUCT &&
             t->struc.bits_repr) {       /* a bit-layout literal of constants */
             uint64_t word = 0;

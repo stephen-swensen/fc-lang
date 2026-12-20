@@ -1,0 +1,29 @@
+import arena from std::
+
+let main = (args: str[]) ->
+    let a = arena.over(u8[] { len = 512 })
+    let mem = arena.allocator(a)
+    let mut n = 0
+    loop
+        match alloc(i64, mem) with
+        | some(p) ->
+            assert((usize) p % 8usize == 0usize)
+            *p = (i64) n
+            n = n + 1
+        | none -> break
+    assert(n > 40 && n < 64, "%d{n}")
+    assert(alloc(i64, mem).is_none)
+    arena.reset(a)
+    assert(*alloc(i64, mem)! == 0i64)
+    // a buffer that starts off alignment
+    let buf = u8[] { len = 600 }
+    for i in 0..9 do
+        let b = arena.over(buf[i..])
+        let p = alloc(i64, arena.allocator(b))!
+        assert((usize) p % 8usize == 0usize && *p == 0i64)
+    // an arena in memory from another
+    let c = arena.make(2000)
+    defer arena.destroy(c)
+    let d = arena.over(alloc(u8[] { len = 1000 }, arena.allocator(c))!)
+    assert(alloc("in the inner one", arena.allocator(d))! == "in the inner one")
+    0

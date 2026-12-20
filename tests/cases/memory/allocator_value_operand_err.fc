@@ -1,0 +1,9 @@
+// An allocator does not make a value an operand of alloc.
+let use_mem = (mem: allocator) ->
+    let xs = i32[] { 1 }
+    let p = alloc(xs, mem)!
+    void()
+
+let main = (args: str[]) ->
+    use_mem(heap)
+    0

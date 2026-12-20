@@ -57,7 +57,7 @@ Two findings that shrink the problem:
   the guards, so it rides the trap hook (item 1) for free. The only C-`assert` uses
   are the three narrowing helpers, which fold into the same hook.
 
-**Stdlib tiering as it stands:** `data.fc`, `random.fc`, `wideint.fc` are already pure
+**Stdlib tiering as it stands:** `data.fc`, `random.fc`, `wideint.fc`, `arena.fc` are already pure
 FC — zero externs. `math.fc` is a `math.h` wrapper (float-gated by nature). `text.fc`
 is libc-free *except* `strtoll`/`strtod` + errno in its parse functions. `io.fc`,
 `sys.fc`, `net.fc`, `thread.fc` are fully hosted by design. The "core layer" mostly already exists;

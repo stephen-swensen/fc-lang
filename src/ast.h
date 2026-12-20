@@ -8,6 +8,9 @@
 typedef enum {
     PROV_UNKNOWN,   /* default: function params, call returns, extern results */
     PROV_HEAP,      /* heap-allocated: alloc() results */
+    PROV_ALLOCATOR, /* from an allocator: alloc(..., mem) results */
+    PROV_ALLOC,     /* one of those two, not known which: a pointer loaded from
+                     * memory alloc made, or a merge of both */
     PROV_STATIC,    /* static storage: string/cstring literals */
     PROV_STACK,     /* stack-allocated: &local, slice literals, interp strings, cstr casts */
     /* PROV_STACK + n, for n >= 1: stack storage the function reuses on every
@@ -20,6 +23,10 @@ typedef enum {
 } Provenance;
 
 static inline bool prov_is_stack(Provenance p) { return p >= PROV_STACK; }
+/* Memory alloc made, from the heap or an allocator. */
+static inline bool prov_is_alloc(Provenance p) {
+    return p == PROV_HEAP || p == PROV_ALLOCATOR || p == PROV_ALLOC;
+}
 /* The loop depth a stack value's storage is reused at (0: the whole call). */
 static inline int prov_loop_level(Provenance p) {
     return p > PROV_STACK ? (int)(p - PROV_STACK) : 0;
@@ -438,13 +445,18 @@ struct Expr {
                                      new heap object (T*?): alloc of a struct,
                                      tuple or union literal, and alloc_copy of any
                                      value but a slice, string or closure */
+            Expr *allocator;      /* alloc(..., mem): where the memory comes from; NULL for
+                                     the heap. Evaluated before the rest. */
             Expr *closure_src;    /* set by pass2 for alloc_copy(f) where f is a local let bound
                                      to a capturing lambda: the lambda whose context layout
                                      the heap copy uses (init_expr stays the EXPR_IDENT) */
         } alloc_expr;
 
         /* EXPR_FREE */
-        struct { Expr *operand; } free_expr;
+        struct {
+            Expr *operand;
+            Expr *allocator;      /* free(p, mem); NULL for the heap */
+        } free_expr;
 
         /* EXPR_SIZE_OF */
         struct { Type *target; } size_of_expr;

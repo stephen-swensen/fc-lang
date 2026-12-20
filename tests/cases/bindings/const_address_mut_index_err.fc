@@ -1,0 +1,6 @@
+// So is a variable index.
+let xs = i32[] { 1, 2 }
+let mut i = 0
+let p = &xs[i]
+
+let main = (args: str[]) -> 0

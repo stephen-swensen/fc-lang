@@ -1,0 +1,7 @@
+// A constant cannot reach its own address.
+struct node =
+    v: i32
+    next: (const node*)?
+let a = node { v = 1, next = some(&a) }
+
+let main = (args: str[]) -> 0

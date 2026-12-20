@@ -1,0 +1,9 @@
+// Nor has free one.
+let use_mem = (mem: allocator) ->
+    let p = alloc(i32, mem)!
+    free(p, mem, mem)
+    void()
+
+let main = (args: str[]) ->
+    use_mem(heap)
+    0

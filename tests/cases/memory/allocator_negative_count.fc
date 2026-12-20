@@ -1,0 +1,6 @@
+// A negative count is a bug in the program whatever the allocator.
+let main = (args: str[]) ->
+    let n = (i32) args.len - 100
+    let p = alloc(i32[n], heap)
+    let q = alloc(i32[n], default(allocator))
+    1   // not reached

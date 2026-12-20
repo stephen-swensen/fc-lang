@@ -1,0 +1,58 @@
+// An address in a global is a constant: a field, a tuple element, an element
+// of an in-struct fixed array or of a constant slice, and a variable.
+struct inner =
+    a: i32
+    b: i64
+struct grid =
+    tag: u8
+    cells: i32[4]
+    inr: inner
+struct cfg_t =
+    name: const str
+    xs: i32[]
+    pair: {i32, i64}
+
+let g = grid { tag = 1u8, cells = i32[] { 10, 20, 30, 40 }, inr = inner { a = 5, b = 6i64 } }
+let pc = &g.cells[2]
+let pb = &g.inr.b
+let mut counter = 0
+let pcount = &counter
+let mut state = grid { tag = 2u8 }
+let ps = &state.inr.a
+let const table = i32[] { 7, 8, 9 }
+let pt = &table[1]
+let early = &later[2]
+let later = i64[] { 1i64, 2i64, 3i64 }
+let cfg = cfg_t { name = "x", xs = i32[] { 4, 5 }, pair = {1, 2i64} }
+let px = &cfg.xs[1]
+let pp = &cfg.pair[1]
+let nested = (i32[])[] { i32[] { 1 }, i32[] { 2, 3 } }
+let pn = &nested[1][1]
+module m =
+    let k = i32[] { 11, 12 }
+    let pk = &k[0]
+let pm = &m.k[1]
+let both = (const i32*)[] { &table[0], &table[2] }
+let tpl = {1, 2i64}
+let ptpl = &tpl[1]
+let idx = 1
+let pidx = &table[idx + 1]
+
+let zeros = i32[] { len = 4 }
+let pz = &zeros[3]
+
+let main = (args: str[]) ->
+    *pz = 2
+    assert(zeros[3] == 2)
+    assert(*pc == 30 && pc == &g.cells[2])
+    assert(*pb == 6i64)
+    *pcount = 5
+    assert(counter == 5)
+    *ps = 9
+    assert(state.inr.a == 9)
+    assert(*pt == 8 && pt == &table[1])
+    assert(*early == 3i64)
+    assert(*px == 5 && *pp == 2i64)
+    assert(*pn == 3 && *m.pk == 11 && *pm == 12)
+    assert(*both[1] == 9 && *ptpl == 2i64 && *pidx == 9)
+    0

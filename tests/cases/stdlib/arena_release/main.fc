@@ -1,0 +1,23 @@
+import arena from std::
+
+let main = (args: str[]) ->
+    let a = arena.make(1024)
+    defer arena.destroy(a)
+    let mem = arena.allocator(a)
+    // the newest allocation is given back, and only that one
+    let one = alloc(i32, mem)!
+    let two = alloc(i32, mem)!
+    free(two, mem)
+    let three = alloc(i32, mem)!
+    assert(three == two)
+    free(one, mem)
+    let four = alloc(i32, mem)!
+    assert(four != one && four != three)
+    *three = 3
+    *four = 4
+    assert(*three == 3)
+    // freed twice over a release, the second does nothing
+    free(four, mem)
+    free(three, mem)
+    assert(*three == 3)
+    0

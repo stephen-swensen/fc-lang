@@ -1,0 +1,14 @@
+// Memory from an allocator outlives the frame as the heap does.
+struct node =
+    v: i32*
+    next: node*?
+
+let use_mem = (mem: allocator) ->
+    let mut x = 1
+    let p = alloc(node, mem)!
+    p.v = &x
+    void()
+
+let main = (args: str[]) ->
+    use_mem(heap)
+    0

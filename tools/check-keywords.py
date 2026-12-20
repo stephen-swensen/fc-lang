@@ -65,9 +65,10 @@ for w in sorted(spec_words - keywords):
 # Words that editors highlight as something other than a keyword: built-in
 # globals, and contextual words that are keywords only in one position
 # (`define` in a module header, `of` in an enum header).
-NOT_KEYWORDS = {"stdin", "stdout", "stderr", "define", "of"}
+NOT_KEYWORDS = {"stdin", "stdout", "stderr", "heap", "define", "of"}
 TYPE_NAMES = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize",
-              "usize", "f32", "f64", "bool", "char", "str", "cstr", "any"}
+              "usize", "f32", "f64", "bool", "char", "str", "cstr", "any",
+              "allocator", "allocator_ops"}
 
 
 def check_editor(path, words):

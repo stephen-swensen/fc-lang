@@ -1,0 +1,5 @@
+// A string literal's bytes are not a slice literal's backing.
+let s = "abc"
+let p = &s[0]
+
+let main = (args: str[]) -> 0

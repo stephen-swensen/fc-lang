@@ -1,4 +1,5 @@
 #include "parser.h"
+#include "builtin.h"
 #include "diag.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -1954,6 +1955,39 @@ static Expr *skip_alloc_operand(Parser *p, SrcLoc loc) {
     return alloc_expr_error(p, loc);
 }
 
+/* `, mem)`, the allocator and the end of an alloc, alloc_copy or free. NULL
+ * after reporting a third operand, with the rest skipped. */
+static Expr *parse_allocator(Parser *p, const char *op, SrcLoc loc) {
+    advance_p(p);
+    Expr *mem = parse_bracketed_expr(p, PREC_NONE + 1);
+    if (check(p, TOK_COMMA)) {
+        diag_error(loc_from_token(current(p)), "%s takes at most two operands, the "
+                   "second an allocator", op);
+        skip_alloc_operand(p, loc);
+        return NULL;
+    }
+    expect(p, TOK_RPAREN);
+    return mem;
+}
+
+/* The rest of an alloc, alloc_copy or alloca after its operand: an allocator
+ * if one is written, then the closing parenthesis. alloca's memory only ever
+ * comes from the stack. */
+static Expr *finish_alloc(Parser *p, Expr *e, SrcLoc loc) {
+    if (check(p, TOK_COMMA)) {
+        if (e->alloc_expr.is_stack) {
+            diag_error(loc_from_token(current(p)), "alloca takes one operand; a "
+                       "buffer of n elements is alloca(T[n])");
+            return skip_alloc_operand(p, loc);
+        }
+        e->alloc_expr.allocator =
+            parse_allocator(p, e->alloc_expr.copy ? "alloc_copy" : "alloc", loc);
+        return e->alloc_expr.allocator ? e : alloc_expr_error(p, loc);
+    }
+    expect(p, TOK_RPAREN);
+    return e;
+}
+
 /* The brackets of a raw buffer, `alloc(T[n])` or `alloca(T[n])`, whose element
  * type has been parsed: n elements reached through a bare pointer. The count
  * is an ordinary expression, unlike a fixed array's size. */
@@ -1973,19 +2007,18 @@ static Expr *parse_alloc_buffer(Parser *p, Type *elem, bool const_head,
         return skip_alloc_operand(p, loc);
     }
     expect(p, TOK_RBRACKET);
-    if (!check(p, TOK_RPAREN)) {
+    if (!check(p, TOK_RPAREN) && !check(p, TOK_COMMA)) {
         diag_error(loc_from_token(current(p)), "expected ')' after the count of "
                    "%s(T[n]); to copy a value that already exists to the heap "
                    "write alloc_copy(...)", op);
         return skip_alloc_operand(p, loc);
     }
-    advance_p(p);
     Expr *e = alloc_expr(p, EXPR_ALLOC, loc);
     e->alloc_expr.alloc_type = elem;
     e->alloc_expr.size_expr = count;
     e->alloc_expr.alloc_raw = true;
     e->alloc_expr.is_stack = is_stack;
-    return e;
+    return finish_alloc(p, e, loc);
 }
 
 /* alloc(...) or alloca(...): a type, a type with a count, or a literal to
@@ -1999,7 +2032,7 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
      * parsed as the expression it is (alloc_of_operand turns a runtime `len`
      * into a runtime-sized allocation). Built-in types, void, error, const and
      * type variables can only begin a type, as can anything under the brackets
-     * of a raw buffer, `alloc(T[n])`. An unknown identifier followed by ')' is
+     * of a raw buffer, `alloc(T[n])`. An unknown identifier followed by ')' or ',' is
      * parsed as an expression, which pass2 reads as a type name (alloc never
      * copies a value a name holds). One followed by '<', '.' or '*' (a generic,
      * a module path or a pointer type, or else a comparison, a field or a
@@ -2020,19 +2053,17 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
             is_type = true;
         } else {
             Token *next = peek_at(p, 1);
-            if (next->kind == TOK_COMMA) {
-                is_type = true;
-            } else if (next->kind == TOK_DOT) {
+            if (next->kind == TOK_DOT) {
                 /* Module-qualified name: a type (alloc(shapes.point)) or a
                  * value (alloc(cfg.origin)), which only name resolution can
-                 * tell apart. A name followed by ')' stays an expression and
-                 * pass2 decides it against the symbol table; anything else
+                 * tell apart. A name that is the whole operand stays an
+                 * expression and pass2 decides it against the symbol table; anything else
                  * gets the tentative type parse. */
                 int off = 1;
                 while (peek_at(p, off)->kind == TOK_DOT &&
                        peek_at(p, off + 1)->kind == TOK_IDENT)
                     off += 2;
-                if (peek_at(p, off)->kind != TOK_RPAREN) {
+                if (peek_at(p, off)->kind != TOK_RPAREN && peek_at(p, off)->kind != TOK_COMMA) {
                     try_type = true;
                 }
             } else if (next->kind == TOK_LT || next->kind == TOK_STAR) {
@@ -2051,15 +2082,14 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
         if (try_type)
             diag_speculate_end(held, check(p, TOK_RPAREN) || check(p, TOK_LBRACKET) ||
                                      check(p, TOK_COMMA));
-        if (check(p, TOK_RPAREN)) {
+        if (check(p, TOK_RPAREN) || check(p, TOK_COMMA)) {
             /* alloc(T): bare type alloc */
-            advance_p(p);
             Expr *e = alloc_expr(p, EXPR_ALLOC, loc);
             e->alloc_expr.alloc_type = ty;
             e->alloc_expr.size_expr = NULL;
             e->alloc_expr.init_expr = NULL;
             e->alloc_expr.is_stack = is_stack;
-            return e;
+            return finish_alloc(p, e, loc);
         }
         if (check(p, TOK_LBRACKET)) {
             /* alloc(T[n]), or a slice literal over a head the literal scan
@@ -2067,14 +2097,7 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
             if (!at_slice_lit_brackets(p, 0))
                 return parse_alloc_buffer(p, ty, first->kind == TOK_CONST, is_stack, loc);
             Expr *lit = parse_array_lit_body(p, ty, loc, false);
-            expect(p, TOK_RPAREN);
-            return alloc_of_operand(p, lit, is_stack, loc);
-        }
-        if (check(p, TOK_COMMA)) {
-            const char *op = is_stack ? "alloca" : "alloc";
-            diag_error(loc_from_token(current(p)), "%s takes one operand; a "
-                       "buffer of n elements is %s(T[n])", op, op);
-            return skip_alloc_operand(p, loc);
+            return finish_alloc(p, alloc_of_operand(p, lit, is_stack, loc), loc);
         }
         if (try_type) {
             /* No type form follows: backtrack to the expression reading */
@@ -2090,10 +2113,9 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
      * runtime-sized result: the enclosing alloc/alloca gives it a home (heap
      * or dynamic stack). */
     Expr *init = parse_bracketed_expr(p, PREC_NONE + 1);
-    expect(p, TOK_RPAREN);
     if (init->kind == EXPR_INTERP_STRING)
         init->interp_string.wrapped = true;
-    return alloc_of_operand(p, init, is_stack, loc);
+    return finish_alloc(p, alloc_of_operand(p, init, is_stack, loc), loc);
 }
 
 /* alloc_copy(v): the operand is a value that already exists, an ordinary
@@ -2103,11 +2125,10 @@ static Expr *parse_alloc_copy(Parser *p, SrcLoc loc) {
     advance_p(p);
     expect(p, TOK_LPAREN);
     Expr *init = parse_bracketed_expr(p, PREC_NONE + 1);
-    expect(p, TOK_RPAREN);
     Expr *e = alloc_expr(p, EXPR_ALLOC, loc);
     e->alloc_expr.copy = true;
     e->alloc_expr.init_expr = init;
-    return e;
+    return finish_alloc(p, e, loc);
 }
 
 /* Whether a cast target, parsed from parentheses that begin with a name
@@ -2937,10 +2958,13 @@ static Expr *parse_prefix(Parser *p) {
     case TOK_FREE: {
         advance_p(p);
         expect(p, TOK_LPAREN);
-        Expr *operand = parse_bracketed_expr(p, PREC_NONE + 1);
-        expect(p, TOK_RPAREN);
         Expr *e = alloc_expr(p, EXPR_FREE, loc);
-        e->free_expr.operand = operand;
+        e->free_expr.operand = parse_bracketed_expr(p, PREC_NONE + 1);
+        if (check(p, TOK_COMMA)) {
+            e->free_expr.allocator = parse_allocator(p, "free", loc);
+            return e->free_expr.allocator ? e : alloc_expr_error(p, loc);
+        }
+        expect(p, TOK_RPAREN);
         return e;
     }
 
@@ -4918,11 +4942,15 @@ Program *parse_files(Token **tokens, const int *counts, const char **filenames, 
     for (int i = 0; i < n; i++)
         parser_collect_generic_names(tokens[i], counts[i], intern,
                                      &generic_names, &gn_count, &gn_cap);
-    Program **programs = arena_alloc(arena, sizeof(Program *) * (size_t)(n > 0 ? n : 1));
-    for (int i = 0; i < n; i++)
+    Program **programs = arena_alloc(arena, sizeof(Program *) * (size_t)(n + 1));
+    bool builtins = false;
+    for (int i = 0; i < n; i++) {
         programs[i] = parse_file(tokens[i], counts[i], filenames[i], generic_names, gn_count,
                                  arena, intern);
-    Program *prog = program_merge(arena, programs, n);
+        builtins = builtins || builtin_wanted(tokens[i], counts[i]);
+    }
+    if (builtins) programs[n] = builtin_parse(arena, intern);
+    Program *prog = program_merge(arena, programs, builtins ? n + 1 : n);
     prog->generic_names = arena_dup(arena, generic_names, gn_count, sizeof *generic_names);
     prog->generic_name_count = gn_count;
     free(generic_names);

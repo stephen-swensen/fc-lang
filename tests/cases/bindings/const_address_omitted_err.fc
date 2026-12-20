@@ -1,0 +1,7 @@
+// A slice field left out of the literal has no elements.
+struct c =
+    xs: i32[]
+let v = c { }
+let p = &v.xs[0]
+
+let main = (args: str[]) -> 0

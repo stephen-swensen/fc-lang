@@ -115,11 +115,13 @@ bool expr_any_child(Expr *e, ExprPredFn pred, void *ctx) {
         }
         break;
     case EXPR_ALLOC:
+        CHILD(e->alloc_expr.allocator);
         CHILD(e->alloc_expr.size_expr);
         CHILD(e->alloc_expr.init_expr);
         break;
     case EXPR_FREE:
         CHILD(e->free_expr.operand);
+        CHILD(e->free_expr.allocator);
         break;
     case EXPR_BIT_CAST:
         CHILD(e->bit_cast_expr.operand);

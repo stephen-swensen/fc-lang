@@ -27,7 +27,8 @@ void parser_collect_generic_names(Token *tokens, int count, InternTable *intern,
 
 /* Parse every file of one program (its token streams, one per file) and merge
  * them into a single Program: the generic-name pre-pass over all of them, then
- * parse_file for each. The caller checks diag_error_count(). */
+ * parse_file for each. The built-in declarations (builtin.h) join them when a
+ * file uses their names. The caller checks diag_error_count(). */
 Program *parse_files(Token **tokens, const int *counts, const char **filenames, int n,
                        Arena *arena, InternTable *intern);
 

@@ -1,0 +1,5 @@
+// Including a negative one.
+let xs = i32[] { 1, 2 }
+let p = &xs[-1]
+
+let main = (args: str[]) -> 0

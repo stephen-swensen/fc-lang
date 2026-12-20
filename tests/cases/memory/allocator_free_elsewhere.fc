@@ -1,0 +1,54 @@
+// The mismatched-free check speaks only where the source is known: what memory
+// holds may have come from any allocator.
+struct node =
+    v: i32*
+    buf: u8[]
+    next: node*?
+
+let use_mem = (mem: allocator) ->
+    let p = alloc(node, mem)!
+    p.v = alloc(i32)!
+    p.buf = alloc(u8[] { len = 4 })!
+    p.next = alloc(node)
+    free(p.buf)
+    let { v = v, buf = _, next = _ } = *p
+    free(v)
+    match p.next with
+    | some(n) -> free(n)
+    | none -> void()
+    free(p, mem)
+
+    let h = alloc(node)!
+    h.v = alloc(i32, mem)!
+    h.next = alloc(node, mem)
+    free(h.v, mem)
+    free(h.next!, mem)
+    free(h)
+
+    let raw = alloc(i32*[2], mem)!
+    raw[0] = alloc(i32)!
+    free(raw[0])
+    free(raw, mem)
+
+    let xs = alloc(i32*[] { alloc(i32, mem)!, alloc(i32)! }, mem)!
+    free(xs[1])
+    free(xs[0], mem)
+    free(xs, mem)
+
+    let pp = alloc(i32*, mem)!
+    *pp = alloc(i32)!
+    free(*pp)
+    free(pp, mem)
+
+    let mut q = alloc(i32)!
+    free(q)
+    q = alloc(i32, mem)!
+    free(q, mem)
+
+    let t = {alloc(i32, mem)!, alloc(i32)!}
+    free(t[0], mem)
+    free(t[1])
+
+let main = (args: str[]) ->
+    use_mem(heap)
+    0

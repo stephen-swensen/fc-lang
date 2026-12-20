@@ -1,0 +1,12 @@
+// `heap` is a predeclared name, not a keyword: a declaration hides it.
+let twice = (heap: i32) -> heap * 2
+
+let main = (args: str[]) ->
+    let mem = heap
+    let heap = 3
+    assert(twice(heap) == 6)
+    let p = alloc(i32, mem)!
+    *p = heap
+    assert(*p == 3 && mem == default(allocator))
+    free(p, mem)
+    0

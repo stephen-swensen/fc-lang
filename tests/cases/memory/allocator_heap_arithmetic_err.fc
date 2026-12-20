@@ -1,0 +1,8 @@
+// heap is an allocator.
+let use_mem = (mem: allocator) ->
+    let x = heap + 1
+    void()
+
+let main = (args: str[]) ->
+    use_mem(heap)
+    0

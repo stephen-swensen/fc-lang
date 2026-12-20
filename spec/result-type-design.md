@@ -311,10 +311,9 @@ NULL and the caller synthesizes `-ENOMEM`, and C++'s `bad_alloc` carries nothing
 
 So a result-returning function can't write `alloc(...)?`; closing that gap would need the
 invented-code `none → err` conversion rejected above. The site that decides what an allocation
-failure *means* spells it, or unwraps with `!`. **Open:** a genuinely multi-reason allocation
-story (custom allocators: arena exhausted, system OOM, overflow) would arrive as a separate,
-explicitly `T!` allocator surface beside the aborting default (Rust's `try_reserve` pattern),
-not by taxing every `alloc`.
+failure *means* spells it, or unwraps with `!`. Allocators (spec §Allocators) keep the one
+bit: `alloc(T, mem)` is `T*?` too, since a caller does the same thing whether the arena or the
+system ran out. An allocator with more to say offers it through its own module.
 
 ## Stdlib error contract: named conditions at the wrapper boundary
 

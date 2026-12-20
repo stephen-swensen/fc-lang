@@ -1,1 +1,1 @@
-alloc takes one operand; a buffer of n elements is alloc(T[n])
+alloc's second operand is an allocator, got i32; a buffer of n elements is alloc(T[n])

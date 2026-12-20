@@ -1,0 +1,21 @@
+// An allocator with no state of its own is a constant: its table's address is.
+module counted =
+    let mut live = 0
+    private let request = (ctx: any*, size: usize, align: usize) ->
+        live = live + 1
+        allocator.request(heap, size, align)
+    private let release = (ctx: any*, p: any*) ->
+        live = live - 1
+        allocator.release(heap, p)
+    private let const ops = allocator_ops { request = request, release = release }
+    let mem = allocator { ops = some(&ops) }
+
+// A `let const` table could not be read from: an allocator's ctx is writable.
+let pools = allocator[] { heap, counted.mem }
+
+let main = (args: str[]) ->
+    let p = alloc(i32[] { len = 4 }, counted.mem)!
+    assert(counted.live == 1 && counted.mem != heap)
+    free(p, pools[1])
+    assert(counted.live == 0)
+    0

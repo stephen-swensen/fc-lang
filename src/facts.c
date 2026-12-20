@@ -533,3 +533,55 @@ bool expr_has_side_effects(Expr *e) {
     }
     return true;
 }
+
+Expr *custom_allocator(Expr *operand) {
+    return operand && operand->kind != EXPR_DEFAULT ? operand : NULL;
+}
+
+const Expr *skip_guards(const Expr *e) {
+    while (e && e->kind == EXPR_GUARD) e = e->guard.body;
+    return e;
+}
+
+const Symbol *const_place_global(const Expr *p) {
+    p = skip_guards(p);
+    const Symbol *s = p->kind == EXPR_IDENT ? p->ident.resolved_sym
+                    : p->kind == EXPR_FIELD ? p->field.resolved_member : NULL;
+    if (!s || !s->decl || s->decl->kind != DECL_LET || !decl_is_static(s->decl)) return NULL;
+    /* `&f` of a function is its C function pointer, which is not this. */
+    if (decl_is_function(s->decl) || fn_static_target(p)) return NULL;
+    return s;
+}
+
+static bool const_place(const Expr *p, const Symbol **global, const Expr **backing) {
+    p = skip_guards(p);
+    const Symbol *s = const_place_global(p);
+    if (s) {
+        *global = s;
+        return true;
+    }
+    if (p->kind == EXPR_FIELD && !p->field.resolved_member && !p->field.fixed_array_type &&
+        p->field.object->type && p->field.object->type->kind == TYPE_STRUCT)
+        return const_place(p->field.object, global, backing);
+    if (p->kind != EXPR_INDEX || skip_guards(p->index.index)->kind != EXPR_INT_LIT) return false;
+    const Expr *o = skip_guards(p->index.object);
+    if (o->kind == EXPR_ARRAY_LIT) {
+        *backing = o->array_lit.backing_of ? o->array_lit.backing_of : o;
+        return true;
+    }
+    if (o->type && o->type->kind == TYPE_STRUCT && o->type->struc.is_tuple)
+        return const_place(o, global, backing);
+    if (o->kind == EXPR_FIELD && o->field.fixed_array_type && !o->field.resolved_member)
+        return const_place(o->field.object, global, backing);
+    return false;
+}
+
+bool const_address(const Expr *e, const Symbol **global, const Expr **backing) {
+    const Symbol *g = NULL;
+    const Expr *b = NULL;
+    bool ok = e && e->kind == EXPR_UNARY_PREFIX && e->unary_prefix.op == TOK_AMP &&
+              const_place(e->unary_prefix.operand, &g, &b);
+    if (global) *global = ok ? g : NULL;
+    if (backing) *backing = ok ? b : NULL;
+    return ok;
+}

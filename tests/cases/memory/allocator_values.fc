@@ -1,0 +1,22 @@
+// An allocator is an ordinary value: held in structs and tables, compared,
+// captured, passed on and given a default.
+struct holder =
+    mem: allocator
+    n: i32
+
+let const table = allocator[] { heap, heap }
+
+let main = (args: str[]) ->
+    let x = default(holder)
+    assert(x.mem == heap && table[0] == heap && table.len == 2)
+    let p = alloc(i32, x.mem)!
+    free(p, x.mem)
+    let mem = heap
+    let make = (n: i32) -> alloc(i32[n], mem)!
+    let q = make(3)
+    defer free(q, mem)
+    assert(q[2] == 0)
+    assert("%T{mem}" == "allocator")
+    let o = some(mem)
+    assert(o! == heap)
+    0

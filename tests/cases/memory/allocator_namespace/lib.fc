@@ -1,0 +1,19 @@
+// The built-in type, its module and `heap` are reached from any namespace, and
+// beside a member named allocator.
+namespace app::
+
+struct thing =
+    mem: allocator
+    xs: i32[]
+
+module thing =
+    let make = (n: i32, mem: allocator) ->
+        let t = alloc(thing { mem = mem, xs = alloc(i32[] { len = n }, mem)! }, mem)!
+        let raw = allocator.request(mem, 8usize, 8usize)!
+        allocator.release(mem, raw)
+        t
+    let make_heap = (n: i32) -> thing.make(n, heap)
+    let destroy = (t: thing*) ->
+        let mem = t.mem
+        free(t.xs, mem)
+        free(t, mem)

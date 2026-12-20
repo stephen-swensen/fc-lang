@@ -125,6 +125,16 @@ $(GEN_GDB_H): src/gdb_printers.py | $(BUILD_DIR)
 
 $(BUILD_DIR)/x86gen.o: $(GEN_GDB_H)
 
+# Generated header: src/allocator.fc as bytes, the declarations of the language
+# that are written in FC (src/builtin.h).
+GEN_ALLOCATOR_H := $(BUILD_DIR)/allocator_fc.h
+
+$(GEN_ALLOCATOR_H): src/allocator.fc | $(BUILD_DIR)
+	@od -An -v -tu1 src/allocator.fc | sed -e 's/[0-9][0-9]*/&,/g' > $@.tmp
+	@mv $@.tmp $@
+
+$(BUILD_DIR)/builtin.o: $(GEN_ALLOCATOR_H)
+
 $(BUILD_DIR):
 	@mkdir -p $@
 

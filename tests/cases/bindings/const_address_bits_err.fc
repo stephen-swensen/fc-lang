@@ -1,0 +1,7 @@
+// A bit field has no address.
+struct status of u8 =
+    mode: u8 at 4..6
+let f = status { mode = 3u8 }
+let p = &f.mode
+
+let main = (args: str[]) -> 0

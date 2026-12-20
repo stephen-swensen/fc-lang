@@ -1,0 +1,1 @@
+alloca takes one operand; a buffer of n elements is alloca(T[n])

@@ -1,0 +1,5 @@
+// Which buffer a `let mut` slice reaches is read at run time.
+let mut buf = u8[] { len = 4 }
+let p = &buf[0]
+
+let main = (args: str[]) -> 0

@@ -146,3 +146,25 @@ bool interp_const_buffer_size(Expr *e, Type *(*resolve)(Type *), int64_t *out_si
  * unwrap) is not one.  pass2 rejects a statement with no effect by it, and
  * codegen sequences operands by it. */
 bool expr_has_side_effects(Expr *e);
+
+/* The allocator an alloc or free names, or NULL for the heap: no operand, or
+ * the name `heap` itself, which pass2 turned into the type's zero value. */
+Expr *custom_allocator(Expr *operand);
+
+/* Whether `e` is an address fixed when the program is built, and so itself a
+ * constant: `&place` for a place in a global (a `let`, `let const` or `let
+ * mut` outside a function, not a function) reached by fields, tuple elements
+ * and elements of an in-struct fixed array, or an element of a slice
+ * literal's backing array. This is the form pass2 folds such an address to
+ * (an element of a constant slice has that slice's literal as its object, and
+ * every index is a literal in range). Sets *global to the global, or *backing
+ * to the slice literal that owns the backing, and the other to NULL. */
+struct Symbol;
+bool const_address(const Expr *e, const struct Symbol **global, const Expr **backing);
+
+/* The global a place names directly (`name`, `module.name`), when it is one
+ * whose address const_address accepts. */
+const struct Symbol *const_place_global(const Expr *place);
+
+/* `e` without the guards around it. */
+const Expr *skip_guards(const Expr *e);

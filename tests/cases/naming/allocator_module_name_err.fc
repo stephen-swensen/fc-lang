@@ -1,0 +1,5 @@
+// allocator is a built-in type name.
+module allocator =
+    let x = 1
+
+let main = (args: str[]) -> 0

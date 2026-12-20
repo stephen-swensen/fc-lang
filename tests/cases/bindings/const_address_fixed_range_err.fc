@@ -1,0 +1,7 @@
+// The same for a fixed array in a struct.
+struct g =
+    c: i32[2]
+let v = g { }
+let p = &v.c[2]
+
+let main = (args: str[]) -> 0

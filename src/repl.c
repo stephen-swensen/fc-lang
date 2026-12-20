@@ -38,6 +38,7 @@
 /* RTLD_DEFAULT, MAP_NORESERVE and prctl(). Must precede every #include. */
 #define _GNU_SOURCE
 
+#include "builtin.h"
 #include "repl.h"
 
 #if !defined(__linux__) || !defined(__x86_64__)
@@ -1232,7 +1233,6 @@ static bool same_file(const char *a, const char *b) {
  * of the session: their declarations as a file declares them, then their
  * initializers run. Their `main` is an ordinary function. */
 static bool load_files(const char **paths, int n) {
-    if (n == 0) return true;
     diag_reset_counts();
     if (setjmp(g_fatal)) {
         diag_set_abort_jmp(NULL);
@@ -1252,13 +1252,15 @@ static bool load_files(const char **paths, int n) {
         parser_collect_generic_names(tokens[i], counts[i], &S.intern, &S.front.gnames,
                                      &S.front.gn_n, &S.gn_cap);
     }
-    Program **files = arena_alloc(&S.arena, sizeof(Program *) * (size_t)n);
+    Program **files = arena_alloc(&S.arena, sizeof(Program *) * (size_t)(n + 1));
     for (int i = 0; i < n; i++)
         files[i] = parse_file(tokens[i], counts[i], paths[i], S.front.gnames, S.front.gn_n,
                               &S.arena, &S.intern);
     free(counts);
+    /* A later input may be the first to use these names. */
+    files[n] = builtin_parse(&S.arena, &S.intern);
     if (diag_error_count() > 0) { diag_set_abort_jmp(NULL); return false; }
-    Program *prog = program_merge(&S.arena, files, n);
+    Program *prog = program_merge(&S.arena, files, n + 1);
     prog->generic_names = S.front.gnames;
     prog->generic_name_count = S.front.gn_n;
     for (int i = 0; i < prog->decl_count; i++) {

@@ -1,0 +1,5 @@
+// &f of a function is a C function pointer, made at run time.
+let f = (x: i32) -> x
+let p = &f
+
+let main = (args: str[]) -> 0

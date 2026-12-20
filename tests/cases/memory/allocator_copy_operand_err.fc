@@ -1,0 +1,8 @@
+// Only an allocator follows the value.
+let use_mem = (mem: allocator) ->
+    let p = alloc_copy(mem, 4)!
+    void()
+
+let main = (args: str[]) ->
+    use_mem(heap)
+    0

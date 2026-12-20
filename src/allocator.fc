@@ -1,0 +1,66 @@
+// The functions an allocator is made of, shared by every allocator of one
+// kind. Keep the table in a `let const`, and point allocator values at it.
+struct allocator_ops =
+    request: (any*, usize, usize) -> any*?      // (ctx, size, align): that many bytes at that alignment, or none
+    release: (any*, any*) -> void               // (ctx, p): p came from request on the same ctx; may do nothing
+
+// Where memory comes from: the last operand of alloc, alloc_copy and free.
+// The zero value is `heap`, the C library's malloc and free.
+struct allocator =
+    ctx: any*                   // what the functions work on, such as an arena
+    ops: const allocator_ops*?  // none: the heap
+
+// Raw requests to an allocator, for code that implements one on top of
+// another. Other code uses alloc and free.
+module allocator =
+    // size bytes at a multiple of align, or none. They are not zeroed.
+    let request = (a: allocator, size: usize, align: usize) ->
+        match a.ops with
+        | some(ops) -> ops.request(a.ctx, size, align)
+        | none ->
+            match alloc(u8[size]) with
+            | some(p) -> some((any*) p)
+            | none -> none(any*)
+
+    // Gives back what request returned.
+    let release = (a: allocator, p: any*) ->
+        match a.ops with
+        | some(ops) -> ops.release(a.ctx, p)
+        | none -> free(p)
+
+    // What alloc(..., a) calls: n elements of size bytes each, zeroed when
+    // asked. An empty request takes one element, so it has an address.
+    private let take = (a: allocator*, n: i64, size: usize, align: usize, zero: bool) ->
+        let count = if n == 0 then 1u64 else (u64) n
+        // No object is larger than isize.max bytes. Refused here, so an
+        // allocator may add a header to the size without overflow.
+        if count > (u64) isize.max / (u64) size then none(any*)
+        else
+            let bytes = (usize) count * size
+            match allocator.request(*a, bytes, align) with
+            | some(p) ->
+                // The heap's memory is zeroed already.
+                if zero && a.ops.is_some then allocator.clear((u8*) p, bytes)
+                some(p)
+            | none -> none(any*)
+
+    // What free(p, a) calls. As with free(p), a null pointer is nothing to free.
+    private let give = (a: allocator*, p: any*) ->
+        if p != default(any*) then allocator.release(*a, p)
+
+    // Zeroes n bytes, eight at a time where p is aligned for it.
+    private let clear = (p: u8*, n: usize) ->
+        let end = p + n
+        let mut q = p
+        loop
+            if q == end || (usize) q % 8usize == 0usize then break
+            *q = 0u8
+            q = q + 1
+        loop
+            if (usize) end - (usize) q < 8usize then break
+            *((u64*) q) = 0u64
+            q = q + 8
+        loop
+            if q == end then break
+            *q = 0u8
+            q = q + 1

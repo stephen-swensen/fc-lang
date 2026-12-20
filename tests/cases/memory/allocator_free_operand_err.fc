@@ -1,0 +1,9 @@
+// Only an allocator follows the pointer.
+let use_mem = (mem: allocator) ->
+    let p = alloc(i32)!
+    free(p, "x")
+    void()
+
+let main = (args: str[]) ->
+    use_mem(heap)
+    0

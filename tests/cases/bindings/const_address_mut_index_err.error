@@ -1,0 +1,1 @@
+cannot reference mutable binding 'i' in constant expression

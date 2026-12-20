@@ -1,0 +1,7 @@
+import thing from app::
+
+let main = (args: str[]) ->
+    let t = thing.make_heap(4)
+    assert(t.xs.len == 4)
+    thing.destroy(t)
+    0

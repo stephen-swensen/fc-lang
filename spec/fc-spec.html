@@ -710,9 +710,11 @@ The following are **built-in globals** — predefined identifiers typed `any*` t
 
 `stdin`, `stdout`, `stderr`
 
+`heap`, the C library's heap as an `allocator` (§Allocators), is predeclared in the same way. These four are ordinary names that a program's own declarations hide, so `heap` may still name a variable.
+
 The following are **built-in type names**:
 
-`i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `isize`, `usize`, `f32`, `f64`, `bool`, `char`, `any`, `str`, `cstr`
+`i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `isize`, `usize`, `f32`, `f64`, `bool`, `char`, `any`, `str`, `cstr`, `allocator`, `allocator_ops`
 
 Unlike reserved identifiers, these are not enforced keywords, and the rule depends on which namespace the name enters. A **value** — a `let` binding, a function, a parameter, a loop variable, or an import alias that names a value — may carry one of these names: values occupy a namespace distinct from types, so the name never shadows the primitive (a `: i32` annotation still means the built-in `i32`). This is discouraged, since it obscures the built-in type for a reader, but permitted — the standard library relies on it, giving every container an `any` combinator.
 
@@ -1435,7 +1437,7 @@ The copy is one level deep, so each element is what the source hands out: a refe
 
 At the top level of a file, `let`, `let mut`, `let const`, `struct`, `union`, `enum`, `error`, `module`, `import`, and `namespace` are **statements** — they are processed by the first compiler pass, have no type, and produce no value. Inside module bodies, the same applies to all of these but `namespace`, and to `extern` in a module with a `from` clause (§C Interop).
 
-**A global's initializer is a constant expression.** A non-function `let`, `let mut` or `let const` at the top level of a file or in a module body — a *global* — is computed by the compiler, so it must be initialized with a **constant expression** — literals (string and `cstr` literals included), operators on constant scalars, casts of constants, `size_of`, `align_of`, `default`, static type properties (`i32.min`, `f64.nan`, `isize.bits`, …), enum variants and `E.count`, error codes, extern constants, struct and tuple literals with constant members, slice literals (backed and raw-part forms) with constant elements, `some(...)`, `ok(...)` and `err(T, ...)` of a constant, `none(T)`, union variant constructors with constant payloads, and **functions** — the name of a static function, or a non-capturing lambda literal (§Static functions), so a table of functions is a constant. A constant may also **reference other constants by name**; references are resolved using FC's normal lookup rules (same module, imports, parent modules, and the top level), so forward and cross-module references are both fine as long as the target is itself a constant. `let mut` targets and local bindings cannot be referenced. Value cycles (`let a = b`, `let b = a`) are rejected. Function calls, `alloc`, option unwrap (`!`), and string interpolation are not constant expressions. Neither are `if` and `match`, `bit_cast` and `enum_of`, `==` on structs and other compound values, or taking a constant apart: an element of a constant slice, a field of a constant struct, the `.len` of a constant string. This matches C's requirement that file-scope variable initializers be constant expressions; slice literals are lifted to a `static` backing array at file scope, and referenced constants are folded into the initializer at compile time.
+**A global's initializer is a constant expression.** A non-function `let`, `let mut` or `let const` at the top level of a file or in a module body — a *global* — is computed by the compiler, so it must be initialized with a **constant expression** — literals (string and `cstr` literals included), operators on constant scalars, casts of constants, `size_of`, `align_of`, `default`, static type properties (`i32.min`, `f64.nan`, `isize.bits`, …), enum variants and `E.count`, error codes, extern constants, struct and tuple literals with constant members, slice literals (backed and raw-part forms) with constant elements, `some(...)`, `ok(...)` and `err(T, ...)` of a constant, `none(T)`, union variant constructors with constant payloads, and **functions** — the name of a static function, or a non-capturing lambda literal (§Static functions), so a table of functions is a constant. A constant may also **reference other constants by name**; references are resolved using FC's normal lookup rules (same module, imports, parent modules, and the top level), so forward and cross-module references are both fine as long as the target is itself a constant. `let mut` targets and local bindings cannot be referenced. Value cycles (`let a = b`, `let b = a`) are rejected. **An address in a global is a constant** too, as it is in C: the address of a `let`, `let const` or `let mut` outside a function (`&name`, `&module.name`), and of a part of one, reached by fields (`&o.x`), tuple elements (`&t[1]`), elements of a fixed array in a struct (`&g.cells[2]`) and elements of a constant slice (`&table[1]`), which are in its slice literal's backing. The type is what `&` gives anywhere: `const T*` into a `let`'s own bytes or a `let const`, `T*` into a `let mut` or the elements of a plain `let`'s slice (§What a `let` freezes). Each index is a constant expression, and one out of range is a compile error. An address reads no value but the slices its path passes through, so it may name a global declared later, or a `let mut`; a path that reads a variable (an element of a `let mut` slice, a variable index) or follows a pointer (`&p.x`) is not a constant expression, and neither is an address in a string literal's bytes or in a slice over a raw address. A constant that reaches its own address, directly or through others, is rejected as a cycle, and `&f` of a function, which is a C function pointer, is not a constant expression. Function calls, `alloc`, option unwrap (`!`), and string interpolation are not constant expressions. Neither are `if` and `match`, `bit_cast` and `enum_of`, `==` on structs and other compound values, or taking a constant apart: an element of a constant slice, a field of a constant struct, the `.len` of a constant string (though the address of an element or a field is a constant, above). This matches C's requirement that file-scope variable initializers be constant expressions; slice literals are lifted to a `static` backing array at file scope, and referenced constants are folded into the initializer at compile time.
 
 **Nothing runs before `main`.** No initializer outside a function runs code, so the program starts at `main` with every global already in place, and code that must run, such as an allocation, is written in a function, where its order is visible. A global the program fills at run time starts empty and is assigned there:
 
@@ -1505,6 +1507,8 @@ let primes = i32[] { 2, 3, 5 }            // ok — slice literal with constant 
 let answer = some(42)                     // ok — some wrapping a constant
 let flag = color.green                    // ok — no-payload variant constructor
 let tagged = shape.circle(5)              // ok — variant with constant payload
+let first = &primes                       // ok — the address of a constant: const i32[]*
+let third = &primes[2]                    // ok — an element's address, in the literal's backing: i32*
 
 // not constant expressions — code that runs belongs in a function
 let buf = alloc(i32[] { len = 100 })!  // ERROR — alloc and unwrap run code
@@ -1665,6 +1669,7 @@ Within an expression, subexpressions are evaluated **left-to-right**, and each i
 - **Function and method call arguments** — the callee is evaluated first (for an indirect call through a function value), then the arguments in source order.
 - **Indexing** — the indexed value is evaluated before the index: in `s[f()]`, `s` is read before `f()` runs, so an index that reassigns `s` still indexes the slice `s` held. A sub-slice `s[lo..hi]` evaluates `s`, then `lo`, then `hi`.
 - **Assignment** — the target's lvalue subexpressions are evaluated first (e.g. the index in `s[f()] = g()` runs before the value), then the value, then the store. The target's own checks are part of evaluating it: an out-of-range index in the target aborts before the value is evaluated, so the store itself cannot fail.
+- **Allocation** — the allocator of `alloc(v, mem)` and `alloc_copy(v, mem)` is evaluated before anything else in the operation: the element count, the literal's contents or the value copied. `free(p, mem)` evaluates `p`, then `mem`.
 - **Aggregate literals** — struct fields, tuple elements, slice-literal elements, and the `ptr`/`len` of a raw slice literal are evaluated in source order.
 
 A check that can abort the program — an index or sub-slice bound, an integer division by zero, a `checked` operation, an unwrap with `!` — is part of evaluating the operation it guards, and happens in that operation's place in this order. So when an expression holds two checks that would both fail, the one evaluated first aborts and its message is the one reported: in `f(a[i], b[j])` with both indexes out of range, the failure reported is `a[i]`'s.
@@ -5995,6 +6000,8 @@ let mut x = 42
 free(&x)                            // compile error: cannot free stack-allocated memory
 ```
 
+- **Freeing memory to the wrong place** — `free(p)` on memory that came from an allocator, or `free(p, mem)` on memory that came from the heap (§Allocators). Memory from an allocator is otherwise treated as heap memory is.
+
 - **Storing stack pointers in memory that outlives the frame** — placing a stack-derived pointer or slice into a heap-allocated structure, a global, or any location whose storage outlives the current call. This covers both construction (a field value in `alloc(struct_lit)`) and assignment through any lvalue path whose root is heap or static storage — `h.field = &x`, `(*h).field = &x`, `h.buf[i] = &x`, `*hp = &x`, nested paths like `ho.inner.p = &x`, and `global = &x`:
 
 ```fc
@@ -6200,7 +6207,7 @@ let buf = alloc(u8[256])!    // u8* — raw buffer, no length tracking
 
 `alloc(T[n])` transpiles to `calloc(n, sizeof(T))`. Like all alloc forms, the memory is zero-initialized.
 
-`alloc` and `free` use the C library's `calloc`, `malloc` and `free` (see §Platform contract).
+`alloc` and `free` use the C library's `calloc`, `malloc` and `free` (see §Platform contract), unless an allocator is given (§Allocators).
 
 ### Initialized alloc
 
@@ -6273,6 +6280,81 @@ let p = alloc(point3d)!
 
 > **Transpilation**
 > `*p = point3d { x = 2, z = 4 }` transpiles to `*p = (point3d) { .x = 2, .z = 4 }` — a C99 compound literal assigned through a pointer dereference.
+
+### Allocators
+
+An **allocator** is a value that says where memory comes from. `alloc`, `alloc_copy` and `free` take one as an optional last operand:
+
+```fc
+import arena from std::
+
+let load = (n: i32, mem: allocator) ->
+    let cells = alloc(u8[] { len = n }, mem)!      // from mem
+    let name = alloc("level %d{n}", mem)!
+    free(name, mem)                                // back to mem
+    cells
+
+let a = arena.make(65536)
+defer arena.destroy(a)
+let from_arena = load(100, arena.allocator(a))
+let from_heap = load(100, heap)
+free(from_heap)
+```
+
+Every form of `alloc` and `alloc_copy` takes the operand, and gives the same type with it as without: an option, `none` when the allocator has no memory to give. The memory `alloc` zeroes is zeroed whichever allocator it comes from. `alloca` takes no allocator.
+
+**`heap` is the C library's heap.** `alloc(T, heap)` means `alloc(T)`, and `free(p, heap)` means `free(p)`. It is the zero value of `allocator`, so a struct literal that leaves out an `allocator` field gets the heap, and `default(allocator)` is `heap`.
+
+**Memory goes back to the allocator it came from**, with `free(p, mem)`. Nothing in a pointer records its source. Where the compiler can see it, in the function that allocated, a mismatch is a compile error:
+
+```fc
+let p = alloc(i32, mem)!
+free(p)                     // compile error: this memory came from an allocator, not the heap
+let q = alloc(i32)!
+free(q, mem)                // compile error: this memory came from the heap, not an allocator
+```
+
+A pointer that arrives some other way, as a parameter, a call's result or a value loaded from memory that was itself allocated, is not checked, and freeing it to the wrong allocator is undefined. Nor does the compiler tell two allocators apart. A type that keeps memory from an allocator it was given keeps the allocator too.
+
+**Writing an allocator.** Two struct types are built in:
+
+```fc
+struct allocator_ops =
+    request: (any*, usize, usize) -> any*?      // ctx, size, align
+    release: (any*, any*) -> void               // ctx, p
+
+struct allocator =
+    ctx: any*
+    ops: const allocator_ops*?                  // none: the heap
+```
+
+`request` returns `size` bytes aligned to `align`, or `none`. It need not zero them. `size` is at least 1 and no larger than `isize.max`, and `align` is a power of two. `release` takes back a pointer `request` returned; it may do nothing. Both receive the allocator's `ctx`, where its state is. This one counts what it gives out:
+
+```fc
+module counted =
+    private let request = (ctx: any*, size: usize, align: usize) ->
+        let live = (i32*) ctx
+        *live = *live + 1
+        allocator.request(heap, size, align)
+
+    private let release = (ctx: any*, p: any*) ->
+        let live = (i32*) ctx
+        *live = *live - 1
+        allocator.release(heap, p)
+
+    private let const ops = allocator_ops { request = request, release = release }
+
+    let of = (live: i32*) -> allocator { ctx = (any*) live, ops = some(&ops) }
+```
+
+`allocator.request(mem, size, align)` and `allocator.release(mem, p)` ask an allocator for memory directly. They are for allocators built on other allocators, which pass on a size and an alignment rather than a type. The heap aligns for any type of the language, and not beyond.
+
+An allocator with no state of its own is a constant, since the address of its table is one: `let mem = allocator { ops = some(&ops) }` beside `ops`. A `let const` table of allocators cannot be read from, because an allocator's `ctx` is a writable reference (§`let const`), so such a table is a plain `let`.
+
+`release` is not told the size of what it is given, as C's `free` is not; an allocator that needs the size keeps it.
+
+> **Design rationale: an operand, erased**
+> Zig passes an allocator as a value, a context pointer beside a table of functions, and its containers hold one. C++ makes the allocator a type parameter of each container, which costs no indirect call but gives `vector<int, A>` and `vector<int, B>` different types, and C++17 added the erased `std::pmr::memory_resource` beside it. Rust has the parameter form too. Odin passes a default allocator to every call in a hidden context. FC takes Zig's shape: one type, so a function or container that takes an allocator is written once, and the cost, an indirect call per allocation, is paid only where an allocator is named. An operand left out always means the heap, never one chosen elsewhere, so reading the call is enough to know where its memory comes from.
 
 ## Atomics & Memory Model
 
@@ -7346,6 +7428,34 @@ An index outside a list aborts in `update` and `insert` as well. The index given
 
 Pseudo-random number generators with explicit state (no hidden globals). Two generators are provided: `lcg_random` (Knuth LCG, fast and compact) and `pcg_random` (PCG-XSH-RR, higher statistical quality). Both expose `next_u32` / `next_u64`, `next_f32` / `next_f64` in `[0.0, 1.0)`, and a bounded-integer form (`next_bounded_u32`). `pcg_random` additionally supports multiple independent streams via `make_with_channel`. Callers own the generator state and thread it through explicitly.
 
+## std::arena
+
+An arena gives out memory by moving a mark along a block, and takes all of it back at once. It suits things that are done with at the same time, such as a level, a request or a frame. `arena.allocator(a)` is what `alloc`, `alloc_copy` and `free` take (§Allocators).
+
+```fc
+import arena from std::
+
+let a = arena.make(65536)
+defer arena.destroy(a)
+let mem = arena.allocator(a)
+let tiles = alloc(u8[] { len = 64 * 64 }, mem)!
+let title = alloc("level %d{n}", mem)!
+// nothing to free one by one
+```
+
+| Function | Behavior |
+|----------|----------|
+| `make(block_size)` | An arena whose blocks come from the heap. Aborts on out-of-memory. |
+| `make_with_allocator(block_size, backing)` | The same, with blocks from another allocator. |
+| `over(buf)` | An arena in a `u8[]` the caller has. It never grows: `alloc` gives `none` when it is full. Aborts if `buf` is too small for the arena's own state (under 100 bytes). |
+| `allocator(a)` | The allocator that takes memory from `a`. |
+| `reset(a)` | Takes back everything allocated from `a`, and keeps its blocks for what comes next. |
+| `destroy(a)` | Frees `a` and everything allocated from it. Does nothing for an arena from `over`. |
+
+An arena from `make` adds a block when the current one has no room, of `block_size` bytes or as many as the request needs. `free(p, mem)` takes back the newest allocation, and does nothing for an older one.
+
+After `reset` or `destroy`, every pointer into the arena dangles. The compiler does not see this, and it does not see that memory from `arena.over(buf)` is stack memory when `buf` is. An arena is not safe to share between threads without a lock.
+
 ---
 
 # PART 10 — Style Guidelines
@@ -7482,7 +7592,7 @@ The FC compiler and all supporting materials are developed in a single repositor
 
 **`src/`** — The compiler implementation. A C11 program that reads `.fc` source files and emits a self-contained `.c` file. The pipeline is: lexer → parser → pass 1 (declaration collection) → pass 2 (type checking) → monomorphization → code emission: C, or x86-64 machine code under `--native`. The same program is the language server (`--lsp`) and the interactive session (`--interactive`).
 
-**`stdlib/`** — The standard library, written in FC. Modules for I/O (`io.fc`), system operations (`sys.fc`), threads (`thread.fc`), math (`math.fc`), text processing (`text.fc`), networking (`net.fc`), random number generation (`random.fc`), generic data structures (`data.fc`), and wide integers (`wideint.fc`). These are regular FC source files; those that need the platform wrap C functions via `extern`.
+**`stdlib/`** — The standard library, written in FC. Modules for I/O (`io.fc`), system operations (`sys.fc`), threads (`thread.fc`), math (`math.fc`), text processing (`text.fc`), networking (`net.fc`), random number generation (`random.fc`), generic data structures (`data.fc`), wide integers (`wideint.fc`), and an arena allocator (`arena.fc`). These are regular FC source files; those that need the platform wrap C functions via `extern`.
 
 **`tests/`** — Comprehensive test suite organized by feature category. Each test is a `.fc` file (or multi-file subdirectory) with expected exit codes or expected compiler error messages. Tests are compiled and run with both GCC and Clang, and through the native backend.
 

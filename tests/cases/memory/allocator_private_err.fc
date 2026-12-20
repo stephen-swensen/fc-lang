@@ -1,0 +1,9 @@
+// The functions the compiler calls are private.
+let use_mem = (mem: allocator) ->
+    let mut m = mem
+    ignore allocator.take(&m, 1i64, 1usize, 1usize, true)
+    void()
+
+let main = (args: str[]) ->
+    use_mem(heap)
+    0

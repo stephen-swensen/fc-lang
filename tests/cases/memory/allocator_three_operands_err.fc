@@ -1,0 +1,8 @@
+// There is no third operand.
+let use_mem = (mem: allocator) ->
+    let p = alloc(i32, mem, mem)!
+    void()
+
+let main = (args: str[]) ->
+    use_mem(heap)
+    0

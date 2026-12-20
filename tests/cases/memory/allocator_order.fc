@@ -1,0 +1,30 @@
+// The allocator is evaluated before what is allocated; free evaluates the
+// pointer first.
+let main = (args: str[]) ->
+    let mut log = 0
+    let step = (n: i32) ->
+        log = log * 10 + n
+        n
+    let mem = (n: i32) ->
+        let _ = step(n)
+        heap
+    let a = alloc(i32[] { len = step(2) }, mem(1))!
+    assert(log == 12)
+    let b = alloc(i32[step(4)], mem(3))!
+    assert(log == 1234)
+    log = 0
+    let c = alloc(i32[] { step(2), step(3) }, mem(1))!
+    assert(log == 123)
+    log = 0
+    let d = alloc("%d{step(2)}", mem(1))!
+    assert(log == 12 && d == "2")
+    log = 0
+    let pick = (n: i32, p: i32*) ->
+        let _ = step(n)
+        p
+    free(pick(1, b), mem(2))
+    assert(log == 12)
+    free(a, mem(3))
+    free(c, mem(4))
+    free(d, mem(5))
+    0

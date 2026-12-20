@@ -1,0 +1,9 @@
+import answer, limits, tables from lib::
+
+let pa = &answer
+let pl = &limits
+let ps = &tables.sizes
+
+let main = (args: str[]) ->
+    assert(*pa == 42 && (*pl)[1] == 20 && (*ps)[0] == 3)
+    0

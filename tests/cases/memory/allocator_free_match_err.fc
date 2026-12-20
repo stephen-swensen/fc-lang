@@ -1,0 +1,10 @@
+// Seen through the option too.
+let use_mem = (mem: allocator) ->
+    match alloc(i32, mem) with
+    | some(p) -> free(p)
+    | none -> void()
+    void()
+
+let main = (args: str[]) ->
+    use_mem(heap)
+    0

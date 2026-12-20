@@ -1219,6 +1219,59 @@ script("a library that cannot be loaded ends the session", "1\n",
        "No such file or directory\n" % LIBS,
        status=1, args=(DIR, "-lneedy"))
 
+script("an allocator is there from the first entry, and works across entries", """\
+    let mem = heap
+    let p = alloc(i32[] { 1, 2 }, mem)!
+    p
+    free(p, mem)
+    let f = (n: i32, m: allocator) -> alloc("n=%d{n}", m)!
+    f(3, heap)
+    mem == default(allocator)
+    let heap = 4
+    heap + 1
+    """, """\
+    val mem: allocator = allocator { ctx = 0x0, ops = none }
+    val p: i32[] = { 1, 2 }
+    val it: i32[] = { 1, 2 }
+    val f: (i32, allocator) -> str
+    val it: str = "n=3"
+    val it: bool = true
+    val heap: i32 = 4
+    val it: i32 = 5
+    """)
+
+script("a constant may hold the address of one entered before it", """\
+    module k =
+        let y = 9
+        let r = &y
+    module j =
+        let s = some(&k.y)
+    *k.r
+    j.s! == k.r
+    """, """\
+    module k
+    module j
+    val it: i32 = 9
+    val it: bool = true
+    """)
+
+script("an address in an earlier entry's global is a constant", """\
+    module k =
+        let xs = i32[] { 4, 5, 6 }
+        let mut n = 1
+    module j =
+        let px = &k.xs[2]
+        let pn = &k.n
+    *j.px
+    *j.pn = 7
+    k.n
+    """, """\
+    module k
+    module j
+    val it: i32 = 6
+    val it: i32 = 7
+    """)
+
 shutil.rmtree(TMP, ignore_errors=True)
 print()
 if failures:

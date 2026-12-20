@@ -971,6 +971,16 @@ let main = (args: str[]) ->
     free(word_copy)
     free(spot_copy)
 
+    // An allocator as the last operand says where memory comes from, and goes
+    // back to. heap is the C heap; std::arena is one that frees all at once.
+    let squares = (n: i32, mem: allocator) ->
+        let out = alloc(i32[] { len = n }, mem)!
+        for i in 0..n do out[i] = i * i
+        out
+    let sq = squares(4, heap)
+    assert(sq[3] == 9)
+    free(sq)
+
     // defer — schedule cleanup to run at block scope exit (LIFO order)
     let dp = alloc(point { x = 7, y = 8 })!
     defer free(dp)          // free runs when this scope exits

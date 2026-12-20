@@ -1,0 +1,6 @@
+// In a module too.
+module m =
+    struct allocator_ops =
+        a: i32
+
+let main = (args: str[]) -> 0

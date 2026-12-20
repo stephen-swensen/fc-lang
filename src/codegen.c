@@ -1,3 +1,4 @@
+#include "builtin.h"
 #include "codegen.h"
 #include "monomorph.h"
 #include "pass1.h"
@@ -639,6 +640,7 @@ static void collect_hoisted_bindings(Expr *e) {
         /* alloc(T[] {...}) and alloc("...%d") build their init straight into the
          * heap buffer, so the init node itself gets no stack slot; its children
          * may still need theirs. */
+        collect_hoisted_bindings(e->alloc_expr.allocator);
         collect_hoisted_bindings(e->alloc_expr.size_expr);
         if (e->alloc_expr.init_expr) {
             Expr *init = e->alloc_expr.init_expr;
@@ -2425,10 +2427,47 @@ static int shift_mask_for(Type *t) {
 }
 
 
+/* A request for memory, in two halves around the part that says how much:
+ * emit_heap_zeroed(al) <count> emit_heap_zeroed_end(al, elem), for zeroed
+ * elements, or emit_heap_bytes(al) <bytes> emit_heap_bytes_end(al, C type) for
+ * memory about to be written. `al` numbers the temporary that holds the
+ * allocator, or is -1 for the heap. */
+static void emit_heap_zeroed(int al, FILE *out) {
+    if (al < 0) fprintf(out, "fc_heap(calloc(");
+    else fprintf(out, ALLOCATOR_TAKE "(&_al%d, (int64_t)(", al);
+}
+
+static void emit_heap_zeroed_end(int al, Type *elem, void (*emit)(Type *, FILE *), FILE *out) {
+    fprintf(out, al < 0 ? ", sizeof(" : "), sizeof(");
+    emit(elem, out);
+    if (al < 0) { fprintf(out, ")))"); return; }
+    fprintf(out, "), _Alignof(");
+    emit(elem, out);
+    fprintf(out, "), true, NULL)");
+}
+
+static void emit_heap_bytes(int al, FILE *out) {
+    if (al < 0) fprintf(out, "fc_heap(malloc(");
+    else fprintf(out, ALLOCATOR_TAKE "(&_al%d, (int64_t)(", al);
+}
+
+static void emit_heap_bytes_end(int al, const char *c_type, FILE *out) {
+    if (al < 0) fprintf(out, "))");
+    else fprintf(out, "), 1, _Alignof(%s), false, NULL)", c_type);
+}
+
+static void emit_heap_elem_bytes_end(int al, Type *elem, void (*emit)(Type *, FILE *), FILE *out) {
+    if (al < 0) { fprintf(out, "))"); return; }
+    fprintf(out, "), 1, _Alignof(");
+    emit(elem, out);
+    fprintf(out, "), false, NULL)");
+}
+
 /* Emit interpolated string code.
- * alloc_opt_type: NULL for a stack buffer, non-NULL inside alloc() (malloc).
+ * alloc_opt_type: NULL for a stack buffer, non-NULL inside alloc(), whose
+ * allocator is `al` (see emit_heap_bytes).
  * Handles both str and cstr interpolation (e->interp_string.is_cstr). */
-static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type) {
+static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type, int al) {
     bool use_heap = (alloc_opt_type != NULL);
     bool is_cstr = e->interp_string.is_cstr;
     int tid = g_temp_counter++;
@@ -2548,9 +2587,13 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type) {
         emit_loc_args(e->loc, out);
         fprintf(out, ", (long long)_flen%d); ", tid);
     }
-    if (use_heap)
-        fprintf(out, "uint8_t *_fbuf%d = (uint8_t*)fc_heap(malloc(fc_to_size(_flen%d + 1))); ", tid, tid);
-    else if (e->interp_string.codegen_backing_name)
+    if (use_heap) {
+        fprintf(out, "uint8_t *_fbuf%d = (uint8_t*)", tid);
+        emit_heap_bytes(al, out);
+        fprintf(out, "fc_to_size(_flen%d + 1)", tid);
+        emit_heap_bytes_end(al, "uint8_t", out);
+        fprintf(out, "; ");
+    } else if (e->interp_string.codegen_backing_name)
         fprintf(out, "uint8_t *_fbuf%d = %s; ", tid, e->interp_string.codegen_backing_name);
     else
         fprintf(out, "uint8_t *_fbuf%d = (uint8_t*)__builtin_alloca(fc_to_size(_flen%d + 1)); ", tid, tid);
@@ -3205,8 +3248,24 @@ static void emit_alloc_count(Expr *e, CountRisk risk, FILE *out) {
 }
 
 /* alloc(...) and alloca(...) as a statement expression yielding the
- * pointer, slice or option. */
+ * pointer, slice or option. An allocator operand is evaluated first, into
+ * _al<al>; `al` is -1 for the heap. */
+static void emit_alloc_from(Expr *e, int al, FILE *out);
+
 static void emit_alloc(Expr *e, FILE *out) {
+    Expr *mem = custom_allocator(e->alloc_expr.allocator);
+    if (!mem) { emit_alloc_from(e, -1, out); return; }
+    int al = g_temp_counter++;
+    fprintf(out, "({ ");
+    emit_type(mem->type, out);
+    fprintf(out, " _al%d = ", al);
+    emit_expr(mem, out);
+    fprintf(out, "; ");
+    emit_alloc_from(e, al, out);
+    fprintf(out, "; })");
+}
+
+static void emit_alloc_from(Expr *e, int al, FILE *out) {
     CountRisk risk = e->alloc_expr.size_expr
         ? alloc_count_risk(e->alloc_expr.size_expr) : COUNT_OK;
     if (e->alloc_expr.is_stack) {
@@ -3254,7 +3313,7 @@ static void emit_alloc(Expr *e, FILE *out) {
             /* alloca("interp %s{x}") / alloca(c"...") yields str/cstr on the
              * stack. The hoist pass gives it no fixed slot, so the NULL
              * (stack) path emits __builtin_alloca. */
-            emit_interp_string(e->alloc_expr.init_expr, out, NULL);
+            emit_interp_string(e->alloc_expr.init_expr, out, NULL, -1);
         } else if (e->alloc_expr.init_expr &&
                    e->alloc_expr.init_expr->kind == EXPR_ARRAY_LIT) {
             /* alloca(T[] { elems }): reuse the slice-literal stack emission.
@@ -3277,12 +3336,14 @@ static void emit_alloc(Expr *e, FILE *out) {
         }
         fprintf(out, "(");
         emit_type(e->alloc_expr.alloc_type, out);
-        fprintf(out, "*)fc_heap(calloc(fc_alloc_n(");
+        fprintf(out, "*)");
+        emit_heap_zeroed(al, out);
+        fprintf(out, "fc_alloc_n(");
         if (risk == COUNT_UNSIGNED) fprintf(out, "_asz%d", tid);
         else emit_alloc_count(e, risk, out);
-        fprintf(out, "), sizeof(");
-        emit_type(e->alloc_expr.alloc_type, out);
-        fprintf(out, risk == COUNT_UNSIGNED ? "))); })" : ")))");
+        fprintf(out, ")");
+        emit_heap_zeroed_end(al, e->alloc_expr.alloc_type, emit_type, out);
+        if (risk == COUNT_UNSIGNED) fprintf(out, "; })");
     } else if (e->alloc_expr.alloc_type && e->alloc_expr.size_expr) {
         /* alloc(T[] { len = n }) yields T[]?. A count over the stored width (a narrow
          * --len-repr, or past the largest i64) is an allocation that cannot
@@ -3298,9 +3359,11 @@ static void emit_alloc(Expr *e, FILE *out) {
             fprintf(out, "(uint64_t)_asz%d > FC_LEN_MAX ? NULL : ", tid);
         fprintf(out, "(");
         emit_elem_type(e->alloc_expr.alloc_type, out);
-        fprintf(out, "*)fc_heap(calloc(fc_alloc_n(_asz%d), sizeof(", tid);
-        emit_elem_type(e->alloc_expr.alloc_type, out);
-        fprintf(out, "))); _aptr%d ? (", tid);
+        fprintf(out, "*)");
+        emit_heap_zeroed(al, out);
+        fprintf(out, "fc_alloc_n(_asz%d)", tid);
+        emit_heap_zeroed_end(al, e->alloc_expr.alloc_type, emit_elem_type, out);
+        fprintf(out, "; _aptr%d ? (", tid);
         emit_type(e->type, out);
         fprintf(out, "){ .value = (");
         Type *slice_type = e->type->option.inner;
@@ -3312,16 +3375,20 @@ static void emit_alloc(Expr *e, FILE *out) {
         /* alloc(T) yields T*? (bare pointer, calloc returns NULL on failure) */
         fprintf(out, "(");
         emit_type(e->alloc_expr.alloc_type, out);
-        fprintf(out, "*)fc_heap(calloc(1, sizeof(");
-        emit_type(e->alloc_expr.alloc_type, out);
-        fprintf(out, ")))");
+        fprintf(out, "*)");
+        emit_heap_zeroed(al, out);
+        fprintf(out, "1");
+        emit_heap_zeroed_end(al, e->alloc_expr.alloc_type, emit_type, out);
     } else if (e->alloc_expr.init_expr->kind == EXPR_STRING_LIT) {
         /* alloc("literal") yields str? (direct to heap) */
         int tid = g_temp_counter++;
         Expr *ie = e->alloc_expr.init_expr;
         int actual_len = str_lit_len(ie->string_lit.value, ie->string_lit.length);
-        fprintf(out, "({ uint8_t *_ap%d = (uint8_t*)fc_heap(malloc(%d)); ", tid,
-            actual_len > 0 ? actual_len : 1);
+        fprintf(out, "({ uint8_t *_ap%d = (uint8_t*)", tid);
+        emit_heap_bytes(al, out);
+        fprintf(out, "%d", actual_len > 0 ? actual_len : 1);
+        emit_heap_bytes_end(al, "uint8_t", out);
+        fprintf(out, "; ");
         fprintf(out, "_ap%d ? (memcpy(_ap%d, (uint8_t*)\"", tid, tid);
         emit_str_lit_body(ie->string_lit.value, ie->string_lit.length, out);
         fprintf(out, "\", %d), (", actual_len);
@@ -3335,13 +3402,17 @@ static void emit_alloc(Expr *e, FILE *out) {
         int tid = g_temp_counter++;
         Expr *ie = e->alloc_expr.init_expr;
         int actual_len = str_lit_len(ie->cstring_lit.value, ie->cstring_lit.length);
-        fprintf(out, "({ uint8_t *_ap%d = (uint8_t*)fc_heap(malloc(%d + 1)); ", tid, actual_len);
+        fprintf(out, "({ uint8_t *_ap%d = (uint8_t*)", tid);
+        emit_heap_bytes(al, out);
+        fprintf(out, "%d + 1", actual_len);
+        emit_heap_bytes_end(al, "uint8_t", out);
+        fprintf(out, "; ");
         fprintf(out, "if (_ap%d) memcpy(_ap%d, (uint8_t*)\"", tid, tid);
         emit_str_lit_body(ie->cstring_lit.value, ie->cstring_lit.length, out);
         fprintf(out, "\", %d + 1); _ap%d; })", actual_len, tid);
     } else if (e->alloc_expr.init_expr->kind == EXPR_INTERP_STRING) {
         /* alloc("interp %d{x}") or alloc(c"interp %d{x}") yields str?/cstr? */
-        emit_interp_string(e->alloc_expr.init_expr, out, e->type);
+        emit_interp_string(e->alloc_expr.init_expr, out, e->type, al);
     } else if (e->alloc_expr.init_expr->kind == EXPR_ARRAY_LIT) {
         /* alloc(T[] { elems }) yields T[]? (direct to heap) */
         int tid = g_temp_counter++;
@@ -3354,14 +3425,21 @@ static void emit_alloc(Expr *e, FILE *out) {
         if (ec == 0) {
             fprintf(out, " *_ap%d = (", tid);
             emit_elem_type(elem_type, out);
-            fprintf(out, "*)fc_heap(calloc(%d, sizeof(", (int)(size > 0 ? size : 1));
+            fprintf(out, "*)");
+            emit_heap_zeroed(al, out);
+            fprintf(out, "%d", (int)(size > 0 ? size : 1));
+            emit_heap_zeroed_end(al, elem_type, emit_elem_type, out);
         } else {
             fprintf(out, " *_ap%d = (", tid);
             emit_elem_type(elem_type, out);
-            fprintf(out, "*)fc_heap(malloc(%d * sizeof(", (int)size);
+            fprintf(out, "*)");
+            emit_heap_bytes(al, out);
+            fprintf(out, "%d * sizeof(", (int)size);
+            emit_elem_type(elem_type, out);
+            fprintf(out, ")");
+            emit_heap_elem_bytes_end(al, elem_type, emit_elem_type, out);
         }
-        emit_elem_type(elem_type, out);
-        fprintf(out, "))); ");
+        fprintf(out, "; ");
         fprintf(out, "_ap%d ? (", tid);
         for (int i = 0; i < ec; i++) {
             fprintf(out, "_ap%d[%d] = ", tid, i);
@@ -3392,8 +3470,13 @@ static void emit_alloc(Expr *e, FILE *out) {
         bool literal = e->alloc_expr.init_expr->kind == EXPR_FUNC;
         Expr *lam = literal ? e->alloc_expr.init_expr : e->alloc_expr.closure_src;
         const char *ln = lambda_c_name(lam);
-        fprintf(out, "({ _ctx_%s* _cp%d = (_ctx_%s*)fc_heap(malloc(sizeof(_ctx_%s))); ",
-            ln, tid, ln, ln);
+        fprintf(out, "({ _ctx_%s* _cp%d = (_ctx_%s*)", ln, tid, ln);
+        emit_heap_bytes(al, out);
+        fprintf(out, "sizeof(_ctx_%s)", ln);
+        char *ctx_type = str_sprintf("_ctx_%s", ln);
+        emit_heap_bytes_end(al, ctx_type, out);
+        free(ctx_type);
+        fprintf(out, "; ");
         if (literal) {
             fprintf(out, "if (_cp%d) { ", tid);
             for (int i = 0; i < lam->func.capture_count; i++)
@@ -3435,9 +3518,13 @@ static void emit_alloc(Expr *e, FILE *out) {
         emit_type(val_type, out);
         fprintf(out, "* _ap%d = (", tid);
         emit_type(val_type, out);
-        fprintf(out, "*)fc_heap(malloc(sizeof(");
+        fprintf(out, "*)");
+        emit_heap_bytes(al, out);
+        fprintf(out, "sizeof(");
         emit_type(val_type, out);
-        fprintf(out, "))); if (_ap%d) { *_ap%d = ", tid, tid);
+        fprintf(out, ")");
+        emit_heap_elem_bytes_end(al, val_type, emit_type, out);
+        fprintf(out, "; if (_ap%d) { *_ap%d = ", tid, tid);
         emit_expr(e->alloc_expr.init_expr, out);
         fprintf(out, "; } _ap%d; })", tid);
     } else if (e->alloc_expr.init_expr->type &&
@@ -3454,9 +3541,13 @@ static void emit_alloc(Expr *e, FILE *out) {
         emit_type(elem_type, out);
         fprintf(out, " *_ap%d = (", tid);
         emit_type(elem_type, out);
-        fprintf(out, "*)fc_heap(malloc(fc_alloc_n(_as%d.len) * sizeof(", tid);
+        fprintf(out, "*)");
+        emit_heap_bytes(al, out);
+        fprintf(out, "fc_alloc_n(_as%d.len) * sizeof(", tid);
         emit_type(elem_type, out);
-        fprintf(out, "))); ");
+        fprintf(out, ")");
+        emit_heap_elem_bytes_end(al, elem_type, emit_type, out);
+        fprintf(out, "; ");
         /* An empty slice may have a null pointer, which memcpy may not be
          * passed even for no bytes (C11 7.24.1), so the copy is skipped. */
         fprintf(out, "_ap%d ? ((_as%d.len > 0 ? memcpy(_ap%d, _as%d.ptr, fc_to_size(_as%d.len) * sizeof(",
@@ -4689,7 +4780,19 @@ static void emit_array_lit(Expr *e, FILE *out) {
 }
 
 /* A prefix operator: negation, not, bitwise not, dereference or address-of. */
+static void emit_const_place(const Expr *p, FILE *out);
+
 static void emit_unary_prefix(Expr *e, FILE *out) {
+    if (g_const_context && const_address(e, NULL, NULL)) {
+        /* Spelled as slice storage spells a pointer, without const, since
+         * the address may be an element of one (FC enforces const itself). */
+        fprintf(out, "((");
+        emit_elem_type(e->type, out);
+        fprintf(out, ")&");
+        emit_const_place(e->unary_prefix.operand, out);
+        fprintf(out, ")");
+        return;
+    }
     /* Resolve a type-var result type (see emit_binary_op): the negation-wrap,
      * checked-negation, and sub-int NOT decisions need the concrete type. */
     Type *rt = subst_resolve(e->type);
@@ -5472,7 +5575,19 @@ static void emit_expr(Expr *e, FILE *out) {
 
     case EXPR_FREE: {
         Type *ot = e->free_expr.operand->type;
-        if (ot && ot->kind == TYPE_SLICE) {
+        Expr *mem = custom_allocator(e->free_expr.allocator);
+        if (mem) {
+            /* free(p, mem): what free(p) would free, given to the allocator */
+            int tid = g_temp_counter++;
+            fprintf(out, "({ void *_fp%d = (void*)(", tid);
+            emit_expr(e->free_expr.operand, out);
+            fprintf(out, ")%s; ", ot->kind == TYPE_SLICE ? ".ptr"
+                                  : subst_resolve(ot)->kind == TYPE_FUNC ? ".ctx" : "");
+            emit_type(mem->type, out);
+            fprintf(out, " _al%d = ", tid);
+            emit_expr(mem, out);
+            fprintf(out, "; " ALLOCATOR_GIVE "(&_al%d, _fp%d, NULL); })", tid, tid);
+        } else if (ot && ot->kind == TYPE_SLICE) {
             fprintf(out, "free((");
             emit_expr(e->free_expr.operand, out);
             fprintf(out, ").ptr)");
@@ -5670,7 +5785,7 @@ static void emit_expr(Expr *e, FILE *out) {
     }
 
     case EXPR_INTERP_STRING:
-        emit_interp_string(e, out, NULL);
+        emit_interp_string(e, out, NULL, -1);
         break;
 
 
@@ -8056,6 +8171,63 @@ static void emit_init_lambda_protos(Expr *e, void *out) {
     expr_for_each_child(e, emit_init_lambda_protos, out);
 }
 
+typedef struct { Decl **decls; int count, cap; } DeclList;
+
+typedef struct { const Expr **lits; int count, cap; } LitList;
+
+/* What constants' initializers take addresses in, each once: globals, and the
+ * slice literals whose backing arrays. */
+typedef struct { DeclList globals; LitList backings; } Addressed;
+
+static void collect_addressed(Expr *e, void *acc) {
+    if (!e) return;
+    const Symbol *g;
+    const Expr *b;
+    if (const_address(e, &g, &b)) {
+        Addressed *a = acc;
+        if (g) {
+            for (int i = 0; i < a->globals.count; i++)
+                if (a->globals.decls[i] == g->decl) return;
+            DA_APPEND(a->globals.decls, a->globals.count, a->globals.cap, g->decl);
+        } else {
+            for (int i = 0; i < a->backings.count; i++)
+                if (a->backings.lits[i] == b) return;
+            DA_APPEND(a->backings.lits, a->backings.count, a->backings.cap, b);
+        }
+        return;
+    }
+    expr_for_each_child(e, collect_addressed, acc);
+}
+
+static const char *global_c_name(const Decl *d) {
+    return d->let.codegen_name ? d->let.codegen_name : d->let.name;
+}
+
+/* A place const_address accepts, as a C lvalue. */
+static void emit_const_place(const Expr *p, FILE *out) {
+    p = skip_guards(p);
+    const Symbol *g = const_place_global(p);
+    if (g) {
+        fprintf(out, "%s", global_c_name(g->decl));
+    } else if (p->kind == EXPR_FIELD) {
+        emit_const_place(p->field.object, out);
+        fprintf(out, ".%s", c_safe_ident(g_intern, p->field.name));
+    } else {
+        const Expr *o = skip_guards(p->index.object);
+        unsigned long long i = skip_guards(p->index.index)->int_lit.value;
+        if (o->kind == EXPR_ARRAY_LIT) {
+            const Expr *own = o->array_lit.backing_of ? o->array_lit.backing_of : o;
+            fprintf(out, "%s[%llu]", own->array_lit.codegen_backing_name, i);
+        } else if (o->kind == EXPR_FIELD && o->field.fixed_array_type) {
+            emit_const_place(o->field.object, out);
+            fprintf(out, ".%s[%llu]", c_safe_ident(g_intern, o->field.name), i);
+        } else {
+            emit_const_place(o, out);
+            fprintf(out, ".e%llu", i);
+        }
+    }
+}
+
 static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode *code) {
     /* A constant's initializer may name a lambda or an extern used as a
      * value (a function variable's initial value, a table of functions),
@@ -8068,6 +8240,23 @@ static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode
             emit_init_lambda_protos(d->let.init, out);
     }
 
+    /* A constant may hold an address in another global or in a backing
+     * array, which C needs declared before the backings and definitions that
+     * use it. */
+    Addressed addressed = {0};
+    for (int i = 0; i < all_count; i++) {
+        Decl *d = all_decls[i];
+        if (decl_is_static(d) && !is_func_decl(d))
+            collect_addressed(d->let.init, &addressed);
+    }
+    for (int i = 0; i < addressed.globals.count; i++) {
+        Decl *d = addressed.globals.decls[i];
+        fprintf(out, "extern ");
+        emit_type(d->let.resolved_type, out);
+        fprintf(out, "%s %s;\n", d->let.is_mut ? "" : " const", global_c_name(d));
+    }
+    free(addressed.globals.decls);
+
     /* Pre-pass: walk every constant's initializer (a `let` outside a
      * function, decl_is_static) and lift every EXPR_ARRAY_LIT into a static
      * backing array.  Nested array lits inside struct/variant/some
@@ -8079,6 +8268,16 @@ static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode
             d->let.init && d->let.init->kind != EXPR_FUNC)
             collect_const_backings(d->let.init, NULL);
     }
+
+    /* The backings an address names, declared with their size first. */
+    for (int i = 0; i < addressed.backings.count; i++) {
+        const Expr *al = addressed.backings.lits[i];
+        fprintf(out, al->array_lit.codegen_backing_rodata ? "static const " : "static ");
+        emit_elem_type(al->array_lit.elem_type, out);
+        fprintf(out, " %s[%" PRIu64 "];\n", al->array_lit.codegen_backing_name,
+                al->array_lit.size_expr->int_lit.value);
+    }
+    free(addressed.backings.lits);
 
     /* Emit the static backing arrays themselves.  Each is `static T name[] =
      * { e0, e1, ... };`; elements are emitted in const context so nested

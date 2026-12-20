@@ -1,0 +1,42 @@
+// The address of a constant is a constant: it may be taken in another
+// constant's initializer, before or after the constant it names, and through
+// a module.
+struct point =
+    x: i32
+    y: i32
+
+struct node =
+    v: i32
+    next: (const node*)?
+
+let p = &later
+let q = p
+let const later = 42
+
+module m =
+    let origin = point { x = 1, y = 2 }
+    let here = &origin
+let there = &m.origin
+
+let a = 1
+let b = 2
+let const ptrs = (const i32*)[] { &a, &b }
+
+let tail = node { v = 2, next = none(const node*) }
+let head = node { v = 1, next = some(&tail) }
+
+let o = some(some(&a))
+let bytes = (const u8*) &later
+let xs = i32[] { 5, 6 }
+let pxs = &xs
+
+let main = (args: str[]) ->
+    assert(*p == 42 && p == &later && q == p)
+    assert(there == m.here && there.y == 2)
+    assert(*ptrs[1] == 2 && ptrs[0] == &a)
+    match head.next with
+    | some(n) -> assert(n.v == 2 && n == &tail)
+    | none -> assert(false)
+    assert(o!! == &a && bytes == (const u8*) p)
+    assert((*pxs).len == 2 && (*pxs)[1] == 6)
+    0

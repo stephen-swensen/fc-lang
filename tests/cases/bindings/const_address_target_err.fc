@@ -1,0 +1,6 @@
+// A target that is not a constant is reported where it is declared.
+let sq = (n: i32) -> n * n
+let x = sq(3)
+let p = &x
+
+let main = (args: str[]) -> 0

@@ -1,0 +1,8 @@
+// A path through a pointer reads the pointer.
+struct pt =
+    x: i32
+let o = pt { x = 1 }
+let p = &o
+let q = &p.x
+
+let main = (args: str[]) -> 0

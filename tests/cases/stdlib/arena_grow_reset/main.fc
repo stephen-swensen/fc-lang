@@ -1,0 +1,68 @@
+import arena from std::
+
+// An allocator that counts, refuses after `limit` requests, and fills what it
+// hands out, so a form that leaves its memory unzeroed shows.
+module counting =
+    struct state =
+        live: i32
+        requests: i32
+        limit: i32
+    private let request = (ctx: any*, size: usize, align: usize) ->
+        let s = (counting.state*) ctx
+        if s.requests >= s.limit then none(any*)
+        else
+            s.requests = s.requests + 1
+            s.live = s.live + 1
+            let p = (u8*) allocator.request(heap, size + 64usize, align)!
+            for i in 0..((i64) size + 64) do p[i] = 0xa5u8
+            assert(((usize) p + 64usize) % align == 0usize)
+            some((any*) (p + 64))
+    private let release = (ctx: any*, p: any*) ->
+        let s = (counting.state*) ctx
+        s.live = s.live - 1
+        allocator.release(heap, (any*) ((u8*) p - 64))
+    private let const ops = allocator_ops { request = request, release = release }
+    let of = (s: counting.state*) -> allocator { ctx = (any*) s, ops = some(&ops) }
+
+let main = (args: str[]) ->
+    let mut st = counting.state { live = 0, requests = 0, limit = 100 }
+    let a = arena.make_with_allocator(128, counting.of(&st))
+    let mem = arena.allocator(a)
+    assert(st.live == 1)
+    // a request larger than a block gets its own
+    let big = alloc(u8[] { len = 10000 }, mem)!
+    for x in big do assert(x == 0u8)
+    assert(st.live == 2)
+    let kept = alloc(i32, mem)!
+    *kept = 7
+    for i in 0..20 do
+        let p = alloc(i64[8], mem)!
+        for j in 0..8 do
+            assert(p[j] == 0i64)
+            p[j] = -1i64
+    assert(*kept == 7)
+    let blocks = st.live
+    // a reset keeps the blocks, and what they give again is zeroed again
+    for round in 0..5 do
+        arena.reset(a)
+        let _ = alloc(u8[] { len = 10000 }, mem)!
+        for i in 0..20 do
+            let p = alloc(i64[8], mem)!
+            for j in 0..8 do
+                assert(p[j] == 0i64)
+                p[j] = -1i64
+    assert(st.live <= blocks + 1, "%d{st.live} %d{blocks}")
+    arena.destroy(a)
+    assert(st.live == 0)
+    // the allocator behind it refusing is none, and the arena stays usable
+    st.requests = 0
+    st.limit = 1
+    let b = arena.make_with_allocator(64, counting.of(&st))
+    let bm = arena.allocator(b)
+    let one = alloc(i32, bm)!
+    assert(alloc(u8[5000], bm).is_none)
+    let two = alloc(i32, bm)!
+    assert(one != two)
+    arena.destroy(b)
+    assert(st.live == 0)
+    0

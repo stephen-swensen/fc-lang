@@ -1,0 +1,60 @@
+// An allocator that refuses gives none in every form, and a count no object can
+// have never reaches it.
+struct node =
+    id: i32
+    next: node*?
+
+union shape =
+    | circle(i32)
+    | empty
+
+// An allocator that counts, refuses after `limit` requests, and fills what it
+// hands out, so a form that leaves its memory unzeroed shows.
+module counting =
+    struct state =
+        live: i32
+        requests: i32
+        limit: i32
+    private let request = (ctx: any*, size: usize, align: usize) ->
+        let s = (counting.state*) ctx
+        if s.requests >= s.limit then none(any*)
+        else
+            s.requests = s.requests + 1
+            s.live = s.live + 1
+            let p = (u8*) allocator.request(heap, size + 64usize, align)!
+            for i in 0..((i64) size + 64) do p[i] = 0xa5u8
+            assert(((usize) p + 64usize) % align == 0usize)
+            some((any*) (p + 64))
+    private let release = (ctx: any*, p: any*) ->
+        let s = (counting.state*) ctx
+        s.live = s.live - 1
+        allocator.release(heap, (any*) ((u8*) p - 64))
+    private let const ops = allocator_ops { request = request, release = release }
+    let of = (s: counting.state*) -> allocator { ctx = (any*) s, ops = some(&ops) }
+
+let main = (args: str[]) ->
+    let mut st = counting.state { live = 0, requests = 0, limit = 0 }
+    let mem = counting.of(&st)
+    let xs = i32[] { 1, 2 }
+    let n = 3
+    let f = (x: i32) -> x + n
+    let nd = node { id = 1, next = none(node*) }
+    assert(alloc(i32, mem).is_none)
+    assert(alloc(i32[4], mem).is_none)
+    assert(alloc(i32[] { len = 4 }, mem).is_none)
+    assert(alloc(i32[] { 1, 2 }, mem).is_none)
+    assert(alloc("x", mem).is_none)
+    assert(alloc("x%d{n}", mem).is_none)
+    assert(alloc(c"x%d{n}", mem).is_none)
+    assert(alloc(node { id = 1 }, mem).is_none)
+    assert(alloc((x: i32) -> x + n, mem).is_none)
+    assert(alloc_copy(xs, mem).is_none)
+    assert(alloc_copy(nd, mem).is_none)
+    assert(alloc_copy(f, mem).is_none)
+    st.limit = 100
+    let huge = u64.max
+    let wide = (u64) (i64.max / 4i64)
+    assert(alloc(u8[huge], mem).is_none)
+    assert(alloc(i64[wide], mem).is_none)
+    assert(st.requests == 0)
+    0

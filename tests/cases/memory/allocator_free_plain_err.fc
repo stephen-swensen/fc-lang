@@ -1,0 +1,9 @@
+// Memory from an allocator goes back to it.
+let use_mem = (mem: allocator) ->
+    let p = alloc(i32, mem)!
+    free(p)
+    void()
+
+let main = (args: str[]) ->
+    use_mem(heap)
+    0

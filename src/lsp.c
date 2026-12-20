@@ -2,6 +2,7 @@
  * otherwise hide them via __STRICT_ANSI__. Must precede every #include. */
 #define _DEFAULT_SOURCE
 
+#include "builtin.h"
 #include "lsp.h"
 #include "json.h"
 #include "analyze.h"
@@ -2035,6 +2036,7 @@ static const char *doc_file_text(LspServer *S, LspDoc *doc, const char *path,
         *out_len = doc->text_len;
         return doc->text;
     }
+    if (is_builtin_file(path)) return builtin_source(out_len);
     LspDoc *od = store_find_by_path(&S->store, path);
     if (od) { *out_len = od->text_len; return od->text; }
     char *buf = read_file(path, out_len);
@@ -2287,6 +2289,10 @@ static void handle_definition(LspServer *S, JsonValue *id, JsonValue *params) {
         return;
     }
     const char *def_path = dl.filename ? dl.filename : doc->path;
+    if (is_builtin_file(def_path)) {    /* no file to open */
+        lsp_reply(a, id, json_null(a));
+        return;
+    }
     int dline = dl.line > 0 ? dl.line : 1;
     int dcol  = dl.col  > 0 ? dl.col  : 1;
 
