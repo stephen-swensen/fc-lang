@@ -1,0 +1,7 @@
+// The same through a module path.
+module m =
+    let vals = i32[] { 1, 2 }
+
+let main = (args: str[]) ->
+    let p = alloc(m.vals[1])!
+    0

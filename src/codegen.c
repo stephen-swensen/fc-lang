@@ -3213,7 +3213,7 @@ static void emit_alloc(Expr *e, FILE *out) {
         /* alloca(...): dynamic stack, no option wrapper, no failure sentinel.
          * Reclaimed when the enclosing function returns. */
         if (e->alloc_expr.alloc_type && e->alloc_expr.size_expr && e->alloc_expr.alloc_raw) {
-            /* alloca(T, N) yields T* (zero-initialized raw buffer) */
+            /* alloca(T[n]) yields T* (zero-initialized raw buffer) */
             int tid = g_temp_counter++;
             fprintf(out, "({ size_t _asb%d = fc_alloca_size(", tid);
             emit_loc_args(e->loc, out);
@@ -3267,7 +3267,7 @@ static void emit_alloc(Expr *e, FILE *out) {
         return;
     }
     if (e->alloc_expr.alloc_type && e->alloc_expr.size_expr && e->alloc_expr.alloc_raw) {
-        /* alloc(T, N) yields T*? (raw buffer, null sentinel). A count past
+        /* alloc(T[n]) yields T*? (raw buffer, null sentinel). A count past
          * the largest i64 is an allocation that cannot succeed: none. */
         int tid = risk == COUNT_UNSIGNED ? g_temp_counter++ : 0;
         if (risk == COUNT_UNSIGNED) {
@@ -3284,7 +3284,7 @@ static void emit_alloc(Expr *e, FILE *out) {
         emit_type(e->alloc_expr.alloc_type, out);
         fprintf(out, risk == COUNT_UNSIGNED ? "))); })" : ")))");
     } else if (e->alloc_expr.alloc_type && e->alloc_expr.size_expr) {
-        /* alloc(T[N]) yields T[]?. A count over the stored width (a narrow
+        /* alloc(T[] { len = n }) yields T[]?. A count over the stored width (a narrow
          * --len-repr, or past the largest i64) is an allocation that cannot
          * succeed, so it answers through the failure channel (none), not a
          * trap. */
@@ -7191,7 +7191,7 @@ static const struct { const char *name; const char *text; } STDIO_HELPERS[] = {
         "    return (size_t)n;\n"
         "}\n" },
     /* Element/byte count for a heap request that may legitimately be zero
-     * (alloc(T, 0), an empty slice literal, a copy of an empty slice). C
+     * (alloc(T[0]), an empty slice literal, a copy of an empty slice). C
      * leaves a zero-size malloc/calloc implementation-defined: it may return
      * NULL, which FC's option would read as an allocation failure, so the same
      * program would abort on one libc and not another. Ask for one unit

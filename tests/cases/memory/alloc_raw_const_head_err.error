@@ -1,0 +1,1 @@
+alloc(T[n]) creates writable slots; for slots holding read-only views write alloc((const str)[n])

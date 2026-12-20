@@ -1,0 +1,1 @@
+alloc(T[n]) takes a type and a count, and 'm.vals' is a value; to copy its element to the heap write alloc_copy(m.vals[...])

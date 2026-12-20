@@ -103,7 +103,7 @@ const Expr *error_const_literal(const Expr *e);
  * any other run-time length is judged when the program runs. */
 bool length_literal_value(const Expr *len, int64_t *out);
 
-/* What can be wrong with the element count of `alloc(T, n)`, `alloca(T, n)`
+/* What can be wrong with the element count of `alloc(T[n])`, `alloca(T[n])`
  * and the zero-filled slices `alloc(T[] { len = n })` and
  * `alloca(T[] { len = n })`, once converted to the i64 a length is:
  *   COUNT_OK        nothing: a literal (pass2 rejected a negative one) or a

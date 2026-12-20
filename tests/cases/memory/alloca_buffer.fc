@@ -1,10 +1,10 @@
-// alloca(T, n) -> T* (zeroed, unchecked) and alloca(T[] { len = n }) -> T[] (zeroed,
+// alloca(T[n]) -> T* (zeroed, unchecked) and alloca(T[] { len = n }) -> T[] (zeroed,
 // bounds-checked slice), both runtime-sized on the stack with no free.
 let main = (args: str[]) ->
     let n = 8
 
     // raw pointer form
-    let mut p = alloca(u8, n)
+    let mut p = alloca(u8[n])
     p[0] = 65u8
     p[7] = 90u8
     assert(p[0] == 65u8)

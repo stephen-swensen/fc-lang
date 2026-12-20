@@ -1,0 +1,5 @@
+// A count goes in brackets after the type, not after a comma.
+let main = (args: str[]) ->
+    let n = 3
+    let p = alloca(i32, n)
+    0

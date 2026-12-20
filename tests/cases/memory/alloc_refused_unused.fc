@@ -3,5 +3,5 @@
 let main = (args: str[]) ->
     let n = 1152921504606846976i64 * args.len
     assert(alloc(u8[] { len = n }).is_none)
-    assert(alloc(u8, n).is_none)
+    assert(alloc(u8[n]).is_none)
     0

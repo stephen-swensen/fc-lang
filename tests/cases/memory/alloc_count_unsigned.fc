@@ -4,8 +4,8 @@
 let main = (args: str[]) ->
     let huge = 18446744073709551615u64 - (u64) args.len + 1u64
     assert(alloc(i32[] { len = huge }).is_none)
-    assert(alloc(i32, huge).is_none)
-    assert(alloc(u8, 18446744073709551615u64).is_none)
+    assert(alloc(i32[huge]).is_none)
+    assert(alloc(u8[18446744073709551615u64]).is_none)
 
     let n = (u64) args.len + 2u64
     let a = alloc(i32[] { len = n })!
@@ -21,7 +21,7 @@ let main = (args: str[]) ->
     let e = alloc(i32[] { len = z })!
     assert(e.len == 0)
     free(e)
-    let f = alloc(i32, z)!
+    let f = alloc(i32[z])!
     free(f)
     assert(alloca(i32[] { len = z }).len == 0)
     0

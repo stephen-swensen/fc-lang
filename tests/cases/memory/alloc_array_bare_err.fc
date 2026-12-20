@@ -1,4 +1,0 @@
-let main = (args: str[]) ->
-    let buf = alloc(i32[5])!
-    free(buf)
-    0

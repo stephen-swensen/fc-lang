@@ -955,7 +955,7 @@ let main = (args: str[]) ->
     free(hs)
 
     // Raw buffer (pointer, not slice)
-    let rb = alloc(u8, 64usize)!
+    let rb = alloc(u8[64usize])!
     free(rb)
 
     // alloc builds a type or a literal; alloc_copy copies a value that

@@ -1882,6 +1882,69 @@ static Expr *alloc_of_operand(Parser *p, Expr *init, bool is_stack, SrcLoc loc) 
     return e;
 }
 
+/* Is alloc's operand a raw buffer, `T[n]`: a type head (scan_type_head's, or a
+ * parenthesized or tuple type under its suffixes) whose brackets hold a count
+ * and open no slice literal? A value indexed there, `xs[i]`, has the same
+ * shape, and pass2 reports it. */
+static bool at_raw_buffer(Parser *p) {
+    int off = scan_type_head(p);
+    if (check(p, TOK_LPAREN) || check(p, TOK_LBRACE)) {
+        off = check(p, TOK_LPAREN) ? skip_group(p, 0, TOK_LPAREN, TOK_RPAREN)
+                                   : skip_group(p, 0, TOK_LBRACE, TOK_RBRACE);
+        while (peek_at(p, off)->kind == TOK_QUESTION || peek_at(p, off)->kind == TOK_STAR ||
+               peek_at(p, off)->kind == TOK_BANG)
+            off++;
+    }
+    return off >= 0 && peek_at(p, off)->kind == TOK_LBRACKET &&
+           !at_slice_lit_brackets(p, off);
+}
+
+/* Report a malformed operand of alloc or alloca and skip the rest of it. */
+static Expr *skip_alloc_operand(Parser *p, SrcLoc loc) {
+    int depth = 1;
+    while (!at_end_p(p) && !check(p, TOK_NEWLINE)) {
+        if (check(p, TOK_LPAREN)) depth++;
+        else if (check(p, TOK_RPAREN) && --depth == 0) break;
+        advance_p(p);
+    }
+    expect(p, TOK_RPAREN);
+    return alloc_expr_error(p, loc);
+}
+
+/* The brackets of a raw buffer, `alloc(T[n])` or `alloca(T[n])`, whose element
+ * type has been parsed: n elements reached through a bare pointer. The count
+ * is an ordinary expression, unlike a fixed array's size. */
+static Expr *parse_alloc_buffer(Parser *p, Type *elem, bool const_head,
+                                bool is_stack, SrcLoc loc) {
+    const char *op = is_stack ? "alloca" : "alloc";
+    if (const_head && !type_is_error(elem)) {
+        const char *en = type_name(elem);
+        diag_error(loc, "%s(T[n]) creates writable slots; for slots holding "
+                   "read-only views write %s((%s)[n])", op, op, en);
+    }
+    expect(p, TOK_LBRACKET);
+    Expr *count = check(p, TOK_DOTDOT) ? NULL : parse_bracketed_expr(p, PREC_NONE + 1);
+    if (check(p, TOK_DOTDOT)) {
+        diag_error(loc, "%s(T[n]) takes a type and a count, and this is a "
+                   "subslice; to copy it to the heap write alloc_copy(s[a..b])", op);
+        return skip_alloc_operand(p, loc);
+    }
+    expect(p, TOK_RBRACKET);
+    if (!check(p, TOK_RPAREN)) {
+        diag_error(loc_from_token(current(p)), "expected ')' after the count of "
+                   "%s(T[n]); to copy a value that already exists to the heap "
+                   "write alloc_copy(...)", op);
+        return skip_alloc_operand(p, loc);
+    }
+    advance_p(p);
+    Expr *e = alloc_expr(p, EXPR_ALLOC, loc);
+    e->alloc_expr.alloc_type = elem;
+    e->alloc_expr.size_expr = count;
+    e->alloc_expr.alloc_raw = true;
+    e->alloc_expr.is_stack = is_stack;
+    return e;
+}
+
 /* alloc(...) or alloca(...): a type, a type with a count, or a literal to
  * build in the new storage. */
 static Expr *parse_alloc(Parser *p, SrcLoc loc) {
@@ -1891,28 +1954,30 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
 
     /* Decide type vs expression. A slice literal, `alloc(T[] { ... })`, is
      * parsed as the expression it is (alloc_of_operand turns a runtime `len`
-     * into a runtime-sized allocation). Otherwise built-in types, void,
-     * error, const and type variables can only begin a type. An unknown
-     * identifier followed by ',' is a type (alloc(T, n)); a bare one followed
-     * by ')' is parsed as an expression, which pass2 reads as a type name
-     * (alloc never copies a value a name holds). An unknown identifier followed by '<', '.' or '*' (a generic,
+     * into a runtime-sized allocation). Built-in types, void, error, const and
+     * type variables can only begin a type, as can anything under the brackets
+     * of a raw buffer, `alloc(T[n])`. An unknown identifier followed by ')' is
+     * parsed as an expression, which pass2 reads as a type name (alloc never
+     * copies a value a name holds). One followed by '<', '.' or '*' (a generic,
      * a module path or a pointer type, or else a comparison, a field or a
-     * product) gets a tentative type parse that backtracks when no ')', '['
-     * or ',' follows the type. */
+     * product) gets a tentative type parse that backtracks when no ')', '[' or
+     * ',' follows the type. */
     Token *first = current(p);
     bool is_lit = at_slice_literal(p);
     bool is_type = !is_lit &&
                    (first->kind == TOK_VOID || first->kind == TOK_TYPE_VAR ||
                     first->kind == TOK_ERROR_KW || first->kind == TOK_CONST);
-    bool try_type = false;
-    int save = 0;
+    /* A parenthesized or tuple type under the brackets may prove to be a value
+     * in parentheses. */
+    bool try_type = !is_lit && !is_type && first->kind != TOK_IDENT && at_raw_buffer(p);
+    int save = p->pos;
 
     if (!is_lit && !is_type && first->kind == TOK_IDENT) {
-        if (type_from_name(first->start, first->length)) {
+        if (type_from_name(first->start, first->length) || at_raw_buffer(p)) {
             is_type = true;
         } else {
             Token *next = peek_at(p, 1);
-            if (next->kind == TOK_LBRACKET || next->kind == TOK_COMMA) {
+            if (next->kind == TOK_COMMA) {
                 is_type = true;
             } else if (next->kind == TOK_DOT) {
                 /* Module-qualified name: a type (alloc(shapes.point)) or a
@@ -1926,13 +1991,11 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
                     off += 2;
                 if (peek_at(p, off)->kind != TOK_RPAREN) {
                     try_type = true;
-                    save = p->pos;
                 }
             } else if (next->kind == TOK_LT || next->kind == TOK_STAR) {
                 /* Generic type args or a comparison, a pointer type or a
                  * product: try the type first */
                 try_type = true;
-                save = p->pos;
             }
         }
     }
@@ -1956,40 +2019,25 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
             return e;
         }
         if (check(p, TOK_LBRACKET)) {
-            /* A slice literal over a head the literal scan does not cover
-             * (`void!`, `error`): alloc(error[] { len = n }). */
-            if (!at_slice_lit_brackets(p, 0)) {
-                diag_error(loc_from_token(current(p)),
-                           "alloc(T[N]) is not a form; allocate a slice with "
-                           "alloc(T[] { len = n }), and copy an existing one "
-                           "with alloc_copy(s[a..b])");
-                while (!check(p, TOK_RPAREN) && !at_end_p(p) && !check(p, TOK_NEWLINE))
-                    advance_p(p);
-                expect(p, TOK_RPAREN);
-                return alloc_expr_error(p, loc);
-            }
+            /* alloc(T[n]), or a slice literal over a head the literal scan
+             * does not cover (`void!`, `error`): alloc(error[] { len = n }). */
+            if (!at_slice_lit_brackets(p, 0))
+                return parse_alloc_buffer(p, ty, first->kind == TOK_CONST, is_stack, loc);
             Expr *lit = parse_array_lit_body(p, ty, loc, false);
             expect(p, TOK_RPAREN);
             return alloc_of_operand(p, lit, is_stack, loc);
         }
         if (check(p, TOK_COMMA)) {
-            /* alloc(T, N): raw buffer alloc */
-            advance_p(p);
-            Expr *size = parse_bracketed_expr(p, PREC_NONE + 1);
-            expect(p, TOK_RPAREN);
-            Expr *e = alloc_expr(p, EXPR_ALLOC, loc);
-            e->alloc_expr.alloc_type = ty;
-            e->alloc_expr.size_expr = size;
-            e->alloc_expr.init_expr = NULL;
-            e->alloc_expr.alloc_raw = true;
-            e->alloc_expr.is_stack = is_stack;
-            return e;
+            const char *op = is_stack ? "alloca" : "alloc";
+            diag_error(loc_from_token(current(p)), "%s takes one operand; a "
+                       "buffer of n elements is %s(T[n])", op, op);
+            return skip_alloc_operand(p, loc);
         }
         if (try_type) {
             /* No type form follows: backtrack to the expression reading */
             restore_pos(p, save);
         } else {
-            diag_error(loc, "expected ')', '[', or ',' after type in alloc");
+            diag_error(loc, "expected ')' or '[' after type in alloc");
             return alloc_expr_error(p, loc);
         }
     }

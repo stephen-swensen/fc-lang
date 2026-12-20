@@ -32,7 +32,7 @@ let main = (args: str[]) ->
     let z2 = alloc(i32[] { len = tl(3) })!
     check("alloc zero slice len once", 3)
     let _ = z2
-    let z5 = alloca(u8, (usize) t(3))
+    let z5 = alloca(u8[(usize) t(3)])
     check("alloca count", 3)
     let _ = z5
     let _ = get(1)[t(2)]

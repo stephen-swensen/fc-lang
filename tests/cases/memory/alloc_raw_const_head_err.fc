@@ -1,0 +1,5 @@
+// A buffer is writable slots; read-only views go in parentheses.
+let main = (args: str[]) ->
+    let n = 3
+    let p = alloc(const str[n])!
+    0

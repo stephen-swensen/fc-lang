@@ -233,7 +233,7 @@ let samples_ms = (ms: i32) ->
 
 let gen_tone = (freq: i32, duration_ms: i32) ->
     let num_samples = samples_ms(duration_ms)
-    let buf = alloc(i16, (usize) num_samples)!
+    let buf = alloc(i16[(usize) num_samples])!
     let period = 44100 / freq
     let half = period / 2
     for i in 0..num_samples do
@@ -375,14 +375,14 @@ let main = (args: str[]) ->
     let eat_snd = gen_tone(880, 60)
 
     let bonus_n = samples_ms(60) + samples_ms(60) + samples_ms(80)
-    let bonus_mem = alloc(i16, (usize) bonus_n)!
+    let bonus_mem = alloc(i16[(usize) bonus_n])!
     let mut boff = fill_tone(bonus_mem, 0, 587, 60)
     boff = fill_tone(bonus_mem, boff, 784, 60)
     fill_tone(bonus_mem, boff, 1047, 80)
     let bonus_snd = sound { data = (any*) bonus_mem, bytes = (u32) (bonus_n * 2) }
 
     let death_n = samples_ms(120) + samples_ms(120) + samples_ms(150) + samples_ms(250)
-    let death_mem = alloc(i16, (usize) death_n)!
+    let death_mem = alloc(i16[(usize) death_n])!
     let mut doff = fill_tone(death_mem, 0, 440, 120)
     doff = fill_tone(death_mem, doff, 330, 120)
     doff = fill_tone(death_mem, doff, 220, 150)

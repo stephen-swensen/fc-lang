@@ -1,0 +1,70 @@
+// alloc(T[n]) -> T*? and alloca(T[n]) -> T*: a raw buffer of n zeroed elements
+// over every kind of element type, with a count known only at run time. A name
+// in front of the brackets is read as a type, even beside a value of that name.
+struct point =
+    x: i32
+    y: i32
+
+struct box =
+    v: 'a
+
+module shapes =
+    struct dot =
+        r: i32
+
+let grid = (point: point, n: i32) ->
+    let p = alloc(point[n])!
+    assert((p + n - 1).y == 0)
+    *(p + n - 1) = point
+    let r = (p + n - 1).x
+    free(p)
+    r
+
+let bytes = <'a, 'n>() ->
+    let p = alloc('a['n])!
+    free(p)
+    size_of('a) * (i64) 'n
+
+let main = (args: str[]) ->
+    let n = args.len + 2
+    let a = alloc(i32[4])!
+    let b = alloc(i32[n * 2 + 1])!
+    let c = alloc(point*?[n])!
+    let d = alloc(box<i32>[n])!
+    let e = alloc(shapes.dot[n])!
+    let f = alloc((const str)[n])!
+    let g = alloc({i32, i32}[n])!
+    let h = alloc(((i32) -> i32)[n])!
+    let i = alloc(str[
+        n
+    ])!
+    let k = alloc({i32, i32}*?[n])!
+    let l = alloc(error[n])!
+    let m = alloca(shapes.dot*?[n])
+    let o = alloca(u8[n])
+    assert(*(a + 3) == 0 && *(b + n * 2) == 0 && *(l + 2) == 0)
+    assert((*(c + 2)).is_none && (*(k + 2)).is_none && (*(m + 2)).is_none)
+    assert((d + 2).v == 0 && (e + 2).r == 0 && (*(i + 2)).len == 0)
+    *(f + 1) = "hi"
+    assert(*(f + 1) == "hi")
+    *(g + 1) = { 3, 4 }
+    let t = *(g + 1)
+    assert(t[1] == 4)
+    *h = (q: i32) -> q + 1
+    assert((*h)(1) == 2)
+    *(o + 2) = 7u8
+    assert(*(o + 2) == 7u8 && *o == 0u8)
+    assert(grid(point { x = 5, y = 1 }, 3) == 5)
+    assert(bytes<i32, 4>() == 16)
+    free(a)
+    free(b)
+    free(c)
+    free(d)
+    free(e)
+    free(f)
+    free(g)
+    free(h)
+    free(i)
+    free(k)
+    free(l)
+    0

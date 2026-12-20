@@ -1,1 +1,1 @@
-copy an existing one with alloc_copy(s[a..b])
+this is a subslice; to copy it to the heap write alloc_copy(s[a..b])

@@ -1,0 +1,5 @@
+// One count: a fixed array cannot be an element type.
+let main = (args: str[]) ->
+    let n = 3
+    let p = alloc(i32[4][n])!
+    0

@@ -426,9 +426,9 @@ struct Expr {
         /* EXPR_ALLOC */
         struct {
             Type *alloc_type;     /* type to allocate (NULL for init-from-expr form) */
-            Expr *size_expr;      /* array size for alloc(T[N])/alloc(T,N); NULL for single */
+            Expr *size_expr;      /* element count of alloc(T[n]) or alloc(T[] { len = n }); NULL for single */
             Expr *init_expr;      /* init expression for alloc(expr); NULL for type-only */
-            bool alloc_raw;       /* true for alloc(T, N) -> T*?, false for alloc(T[N]) -> T[]? */
+            bool alloc_raw;       /* alloc(T[n]) -> T*?, rather than alloc(T[] { len = n }) -> T[]? */
             bool is_stack;        /* true for alloca(...): dynamic stack, no option, no free */
             bool copy;            /* alloc_copy(v), which copies a value that
                                      already exists, rather than alloc or alloca,

@@ -1,6 +1,6 @@
 let main = (args: str[]) ->
     let _result =
-        let buf = alloc(i32, 4)
+        let buf = alloc(i32[4])
         let mut r = 0
         match buf with
         | some(p) ->

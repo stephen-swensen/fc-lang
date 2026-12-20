@@ -1011,20 +1011,20 @@ let make_sound = (n: i32, buf: i16*) ->
 
 let gen_shoot = () ->
     let n = samples_ms(60)
-    let mem = alloc(i16, (usize) n)!
+    let mem = alloc(i16[(usize) n])!
     fill_tone(mem, 0, 880, 60, 7000)
     make_sound(n, mem)
 
 let gen_hit = () ->
     let n = samples_ms(40) + samples_ms(40)
-    let mem = alloc(i16, (usize) n)!
+    let mem = alloc(i16[(usize) n])!
     let off = fill_tone(mem, 0, 500, 40, 8000)
     fill_tone(mem, off, 380, 40, 7000)
     make_sound(n, mem)
 
 let gen_die = () ->
     let n = samples_ms(120) + samples_ms(120) + samples_ms(150) + samples_ms(220)
-    let mem = alloc(i16, (usize) n)!
+    let mem = alloc(i16[(usize) n])!
     let mut off = fill_tone(mem, 0, 440, 120, 9000)
     off = fill_tone(mem, off, 330, 120, 9000)
     off = fill_tone(mem, off, 220, 150, 9000)
@@ -1033,19 +1033,19 @@ let gen_die = () ->
 
 let gen_step_low = () ->
     let n = samples_ms(80)
-    let mem = alloc(i16, (usize) n)!
+    let mem = alloc(i16[(usize) n])!
     fill_tone(mem, 0, 110, 80, 5500)
     make_sound(n, mem)
 
 let gen_step_high = () ->
     let n = samples_ms(80)
-    let mem = alloc(i16, (usize) n)!
+    let mem = alloc(i16[(usize) n])!
     fill_tone(mem, 0, 160, 80, 5500)
     make_sound(n, mem)
 
 let gen_wave_clear = () ->
     let n = samples_ms(90) + samples_ms(90) + samples_ms(90) + samples_ms(160)
-    let mem = alloc(i16, (usize) n)!
+    let mem = alloc(i16[(usize) n])!
     let mut off = fill_tone(mem, 0, 523, 90, 8000)
     off = fill_tone(mem, off, 659, 90, 8000)
     off = fill_tone(mem, off, 784, 90, 8000)

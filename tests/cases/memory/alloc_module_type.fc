@@ -43,7 +43,7 @@ let main = (args: str[]) ->
     assert(nd.v == 9)
 
     // raw buffer and slice forms over a module-qualified element type
-    let buf = alloc(shapes.point, 4)!
+    let buf = alloc(shapes.point[4])!
     defer free(buf)
     buf[3].x = 7
     assert(buf[3].x == 7)
@@ -55,7 +55,7 @@ let main = (args: str[]) ->
 
     // alloca's runtime-sized forms take module-qualified element types too
     let n = 2
-    let sbuf = alloca(shapes.point, n)
+    let sbuf = alloca(shapes.point[n])
     sbuf[0].x = 1
     assert(sbuf[0].x == 1)
 

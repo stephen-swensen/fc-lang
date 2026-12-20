@@ -1,0 +1,6 @@
+// Parentheses before the brackets may hold a value rather than a type.
+let main = (args: str[]) ->
+    let n = 3
+    let f = (x: i32) -> { x, x }
+    let p = alloc((f(n))[1])!
+    0

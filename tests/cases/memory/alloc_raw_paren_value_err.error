@@ -1,0 +1,1 @@
+this is a value of type i32; to copy it to the heap write alloc_copy(...)

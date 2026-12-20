@@ -4,7 +4,7 @@ error pp_err =
     | oom
 
 let make_cell = (v: i32) ->
-    match alloc(i32, 1) with
+    match alloc(i32[1]) with
     | some(p) ->
         *p = v
         ok(p)

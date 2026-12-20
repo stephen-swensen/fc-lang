@@ -1,5 +1,5 @@
 // As huge_count_alloca_slice, for a raw buffer.
 let main = (args: str[]) ->
     let n = 4611686018427387904i64 * args.len
-    let p = alloca(i32, n)
+    let p = alloca(i32[n])
     if p == p then 1 else 2   // not reached

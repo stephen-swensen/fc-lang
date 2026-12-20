@@ -1,7 +1,7 @@
 // An unsigned runtime len sets len_nonneg (no negative guard), but the
 // capacity guard must still fire: non-negative does not mean representable.
 let main = (args: str[]) ->
-    match alloc(u8, 16) with
+    match alloc(u8[16]) with
     | some(p) ->
         let mut n = 40000u32
         n = n + 0u32

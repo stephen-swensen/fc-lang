@@ -761,26 +761,26 @@ let make_sound = (n: i32, buf: i16*) ->
 
 let gen_shoot = () ->
     let n = samples_ms(50)
-    let mem = alloc(i16, (usize) n)!
+    let mem = alloc(i16[(usize) n])!
     fill_tone(mem, 0, 1100, 50, 5000)
     make_sound(n, mem)
 
 let gen_hit = () ->
     let n = samples_ms(40) + samples_ms(60)
-    let mem = alloc(i16, (usize) n)!
+    let mem = alloc(i16[(usize) n])!
     let off = fill_tone(mem, 0, 200, 40, 8000)
     fill_tone(mem, off, 120, 60, 6000)
     make_sound(n, mem)
 
 let gen_thrust = () ->
     let n = samples_ms(80)
-    let mem = alloc(i16, (usize) n)!
+    let mem = alloc(i16[(usize) n])!
     fill_tone(mem, 0, 70, 80, 3000)
     make_sound(n, mem)
 
 let gen_shield_hit = () ->
     let n = samples_ms(30) + samples_ms(50)
-    let mem = alloc(i16, (usize) n)!
+    let mem = alloc(i16[(usize) n])!
     let off = fill_tone(mem, 0, 1400, 30, 6000)
     fill_tone(mem, off, 900, 50, 4000)
     make_sound(n, mem)
@@ -788,7 +788,7 @@ let gen_shield_hit = () ->
 let gen_die = () ->
     let n = samples_ms(120) + samples_ms(140) + samples_ms(180) +
             samples_ms(240) + samples_ms(300)
-    let mem = alloc(i16, (usize) n)!
+    let mem = alloc(i16[(usize) n])!
     let mut off = fill_tone(mem, 0, 520, 120, 10000)
     off = fill_tone(mem, off, 400, 140, 10000)
     off = fill_tone(mem, off, 280, 180, 9000)
@@ -798,7 +798,7 @@ let gen_die = () ->
 
 let gen_extra_life = () ->
     let n = samples_ms(60) + samples_ms(60) + samples_ms(100)
-    let mem = alloc(i16, (usize) n)!
+    let mem = alloc(i16[(usize) n])!
     let mut off = fill_tone(mem, 0, 660, 60, 7000)
     off = fill_tone(mem, off, 880, 60, 7000)
     fill_tone(mem, off, 1100, 100, 7000)

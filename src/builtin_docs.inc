@@ -15,7 +15,7 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "Forms:\n"
       "- `alloc(T)` → `T*?` — one zeroed `T`\n"
       "- `alloc(T[] { len = n })` → `T[]?` — a slice of `n` zeroed elements\n"
-      "- `alloc(T, n)` → `T*?` — a raw buffer of `n` elements\n"
+      "- `alloc(T[n])` → `T*?` — a raw buffer of `n` elements\n"
       "- `alloc(literal)` — a struct, tuple, union, slice or string literal, or a "
       "capturing lambda, built in place on the heap\n\n"
       "A value that already exists is copied with `alloc_copy`, and a number is "
@@ -37,13 +37,13 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "and so is a value of type `'a` (`alloc('a)` and a store).\n\n"
       "Release with `free`." },
 
-    { "alloca", "alloca(T, n) -> T*",
+    { "alloca", "alloca(T[n]) -> T*",
       "Allocates a buffer, slice or string on the **dynamic stack** (`__builtin_alloca`), "
       "for a size known only at run time. "
       "Unlike `alloc` it cannot fail, returns the value directly (no option), and is "
       "reclaimed automatically when the enclosing function returns — never `free` it.\n\n"
       "Forms:\n"
-      "- `alloca(T, n)` → `T*` — a raw buffer of `n` zeroed elements\n"
+      "- `alloca(T[n])` → `T*` — a raw buffer of `n` zeroed elements\n"
       "- `alloca(T[] { len = n })` → `T[]` — a slice of `n` zeroed elements; a literal that "
       "lists its elements works too\n"
       "- `alloca(\"%s{s}\")` → `str`, `alloca(c\"%s{s}\")` → `cstr` — an interpolated string\n\n"

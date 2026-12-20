@@ -3,7 +3,7 @@
 let main = (args: str[]) ->
     let n = 4611686018427387904i64 * args.len
     assert(alloc(i32[] { len = n }).is_none)
-    assert(alloc(i32, n).is_none)
+    assert(alloc(i32[n]).is_none)
     assert(alloc(i32[] { len = (u64) n }).is_none)
-    assert(alloc(i32, (u64) n).is_none)
+    assert(alloc(i32[(u64) n]).is_none)
     0

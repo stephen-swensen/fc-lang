@@ -3,5 +3,5 @@
 // defeat every later bounds check. With no extra argv, n is -1.
 let main = (args: str[]) ->
     let n = args.len - 2
-    let a = alloc(i32, n)
+    let a = alloc(i32[n])
     if a.is_some then 1 else 2   // not reached

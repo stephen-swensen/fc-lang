@@ -6976,7 +6976,7 @@ static bool check_alloc_count(CheckCtx *ctx, Expr *e, const char *what) {
     return true;
 }
 
-/* alloca(...): a dynamic-stack buffer alloca(T, n) or alloca(T[] { len = n }), or a
+/* alloca(...): a dynamic-stack buffer alloca(T[n]) or alloca(T[] { len = n }), or a
  * stack copy of an interpolated string or slice literal. */
 static Type *check_alloca(CheckCtx *ctx, Expr *e) {
     /* alloca(...): dynamic stack. Same shapes as alloc, but the result is
@@ -6991,7 +6991,7 @@ static Type *check_alloca(CheckCtx *ctx, Expr *e) {
                                    ? "alloca buffer size" : "alloca slice length"))
                 return poison(e);
             e->type = e->alloc_expr.alloc_raw
-                ? type_pointer(ctx->arena, ty)   /* alloca(T, N): T* */
+                ? type_pointer(ctx->arena, ty)   /* alloca(T[n]): T* */
                 : type_slice(ctx->arena, ty);    /* alloca(T[] { len = n }): T[] */
         } else {
             /* alloca(T): a fixed-size stack object, which is what an
@@ -7002,7 +7002,7 @@ static Type *check_alloca(CheckCtx *ctx, Expr *e) {
              * alloca(m.point), alloca('a), alloca(point). */
             diag_error(e->loc,
                 "alloca(%s) has no runtime size; use a plain let binding "
-                "for a fixed-size local, or alloca(T, n) / "
+                "for a fixed-size local, or alloca(T[n]) / "
                 "alloca(T[] { len = n }) for a runtime-sized buffer", type_name(ty));
             return poison(e);
         }
@@ -7033,7 +7033,7 @@ static Type *check_alloca(CheckCtx *ctx, Expr *e) {
     diag_error(e->loc,
         "alloca(expr) requires an interpolated string or a slice literal; "
         "any other operand would be "
-        "aliased rather than copied; use alloca(T, n) or "
+        "aliased rather than copied; use alloca(T[n]) or "
         "alloca(T[] { len = n }) for a zeroed buffer");
     return poison(e);
 }
@@ -7062,7 +7062,7 @@ static void report_alloc_value(Expr *e, Expr *ie, Type *t) {
         diag_error(e->loc, "alloc's operand is a type or a composite literal, and "
             "this is a scalar literal of type %s; for a heap %s write alloc(%s) "
             "and store the value through the pointer%s", tn, tn, tn,
-            type_is_integer(t) ? "; for a buffer of n elements write alloc(T, n) "
+            type_is_integer(t) ? "; for a buffer of n elements write alloc(T[n]) "
                                  "or alloc(T[] { len = n })" : "");
     } else if (ie->kind == EXPR_SLICE_LIT) {
         diag_error(e->loc, "alloc's operand is a type or a literal, and a view "
@@ -7315,6 +7315,30 @@ static Type *check_alloc_build(CheckCtx *ctx, Expr *e) {
     return alloc_box_value(ctx, e, ie, t);
 }
 
+/* The brackets of alloc(T[n]) hold a count when T names a type. Report a name
+ * that is only a value, an element `xs[i]` of which the parser reads the same
+ * way. Returns whether it did. */
+static bool report_alloc_of_element(CheckCtx *ctx, Expr *e) {
+    Type *t = e->alloc_expr.alloc_type;
+    if (t->kind != TYPE_STUB || t->stub.type_arg_count > 0) return false;
+    const char *name = t->stub.name;
+    const char *dot = strchr(name, '.');
+    const char *root = dot ? intern(ctx->intern, name, (int)(dot - name)) : name;
+    Symbol *sym = dot ? resolve_dotted_name(ctx, name) : NULL;
+    if (dot ? sym && sym->kind != DECL_LET
+            : resolve_symbol_kind(ctx, name, DECL_STRUCT) ||
+              resolve_symbol_kind(ctx, name, DECL_UNION) ||
+              resolve_symbol_kind(ctx, name, DECL_ENUM))
+        return false;
+    if (!sym && !scope_lookup_capture(ctx->scope, root, NULL, NULL, NULL, NULL, NULL, NULL) &&
+        !resolve_symbol_kind(ctx, root, DECL_LET))
+        return false;
+    const char *op = e->alloc_expr.is_stack ? "alloca" : "alloc";
+    diag_error(e->loc, "%s(T[n]) takes a type and a count, and '%s' is a value; "
+        "to copy its element to the heap write alloc_copy(%s[...])", op, name, name);
+    return true;
+}
+
 /* alloc(...), alloca(...) and alloc_copy(...). */
 static Type *check_alloc(CheckCtx *ctx, Expr *e) {
     if (e->alloc_expr.copy) return check_alloc_copy(ctx, e);
@@ -7348,6 +7372,8 @@ static Type *check_alloc(CheckCtx *ctx, Expr *e) {
             }
         }
     }
+    if (e->alloc_expr.alloc_raw && report_alloc_of_element(ctx, e))
+        return poison(e);
     if (e->alloc_expr.is_stack)
         return check_alloca(ctx, e);
     if (e->alloc_expr.alloc_type) {
@@ -7355,7 +7381,7 @@ static Type *check_alloc(CheckCtx *ctx, Expr *e) {
         e->alloc_expr.alloc_type = ty;
 
         if (e->alloc_expr.size_expr && e->alloc_expr.alloc_raw) {
-            /* alloc(T, N): T*? (raw buffer) */
+            /* alloc(T[n]): T*? (raw buffer) */
             if (!check_alloc_count(ctx, e, "alloc buffer size")) return poison(e);
             e->type = type_option(ctx->arena, type_pointer(ctx->arena, ty));
             e->prov = PROV_HEAP;

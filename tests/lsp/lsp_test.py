@@ -1111,7 +1111,7 @@ BUILTIN_LINES = [
     "    let d = default(point)",                       # 8
     "    let sz = size_of(point)",                      # 9
     "    let al = align_of(point)",                     # 10
-    "    let buf = alloca(i32, 4)",                     # 11
+    "    let buf = alloca(i32[4])",                     # 11
     "    let mut counter = 0",                          # 12
     "    atomic_store_release(&counter, 1)",            # 13
     "    let cur = atomic_load_acquire(&counter)",      # 14

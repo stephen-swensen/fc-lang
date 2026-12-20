@@ -908,7 +908,7 @@ static void find_in_expr(Expr *e, void *find_ctx) {
             break;
         case EXPR_ALLOC:
             consider_builtin(c, e);   /* the alloc/alloca keyword */
-            if (e->alloc_expr.alloc_type)   /* alloc(T)/alloc(T,N): written type */
+            if (e->alloc_expr.alloc_type)   /* alloc(T)/alloc(T[n]): written type */
                 consider_type_annotation(c, e->alloc_expr.alloc_type,
                                          e->loc.line, e->loc.col);
             break;

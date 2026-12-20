@@ -13,7 +13,7 @@ let main = (args: str[]) ->
     let b = alloc(node*?)!
     let c = alloc(m.leaf*)!
     let d = alloc(node**)!
-    let g = alloc(node*, 2)!
+    let g = alloc(node*[2])!
     assert(*a == default(node*))
     free(a); free(b); free(c); free(d); free(g)
     0

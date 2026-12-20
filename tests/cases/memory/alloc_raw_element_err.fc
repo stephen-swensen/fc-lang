@@ -1,0 +1,5 @@
+// xs[1] has the shape of T[n], but xs is a value: this would be a copy.
+let main = (args: str[]) ->
+    let xs = i32[] { 1, 2 }
+    let p = alloc(xs[1])!
+    0

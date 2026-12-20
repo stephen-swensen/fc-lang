@@ -3976,7 +3976,7 @@ An element list may also state its length, before the elements, as an assertion:
 
 There is no partial-list initialization. If you want all elements to hold a specific non-zero value, use a loop.
 
-`T[N]`, with a length between the brackets, is never a literal head: it is the fixed-array type (§Fixed-Size Inline Arrays), which appears only as a struct field's type and as a `size_of`/`align_of` operand. `T[N] { … }` is a compile error that names the two spellings above.
+`T[N]`, with a length between the brackets, is never a literal head: it is the fixed-array type (§Fixed-Size Inline Arrays), which appears only as a struct field's type, as a `size_of`/`align_of` operand, and as the operand of `alloc` and `alloca`, which allocate its storage (§alloc forms summary). `T[N] { … }` is a compile error that names the two spellings above.
 
 A written `len` must be a compile-time constant — under `alloc` and `alloca` the zero-initialized form's `len` may instead be a runtime value (§Memory Management) — and it must not be negative: `u8[] { len = -4 }` and `u8[] { len = 1 - 5 }` are compile errors, whether the length is written concretely or reached through a const parameter (`u32[] { len = 'n - 4 }` is judged per instantiation). Zero is legal.
 
@@ -4024,7 +4024,7 @@ This is the same trade C's large-file support and the JVM's compressed reference
 
 The payoff is on small targets. At `--len-repr 16` a slice is pointer + 2 bytes instead of pointer + 8, and a bounds check whose index has a narrow static type compiles to a single native-width unsigned compare — the compiler emits the comparison at the width of the index type or the stored length, whichever is wider, which is provably equivalent to the `i64` comparison given the construction invariant. An `i16`-indexed access on an 8086 costs one compare-and-branch; a default-`i32` index costs a two-word compare; only a genuinely `i64`-typed index pays 64-bit comparison. One capacity consequence to note when choosing `16`: the signed stored width caps a slice at 32,767 elements, which is less than a full 64 KB real-mode segment of bytes — programs that slice a whole segment should use `--len-repr 32` (still far cheaper than 64 on a 16-bit machine).
 
-The cost of the *default* `i64` representation on 32-bit and smaller targets is real but acceptable where a narrow representation isn't chosen. To remove the per-access **bounds check** in a tight inner loop while keeping the slice, wrap the hot region in an `unguarded` block (§Unguarded blocks). To additionally escape `i64` **index** arithmetic — iterating with a native-width counter — drop to raw pointer arithmetic or a raw allocation (`alloc(T, n)` yields a `T*`), which FC supports as an explicit escape hatch. The compiler may use narrower types internally in generated C where provably safe — for example, element-iteration counters in `for` transpilation run at the stored length width — but this is an implementation detail that does not affect FC semantics. (Range-form counters like `for i in 0..s.len` bind a user-visible `i64`; the compiler has the same as-if latitude to narrow the emitted counter when every use provably fits.)
+The cost of the *default* `i64` representation on 32-bit and smaller targets is real but acceptable where a narrow representation isn't chosen. To remove the per-access **bounds check** in a tight inner loop while keeping the slice, wrap the hot region in an `unguarded` block (§Unguarded blocks). To additionally escape `i64` **index** arithmetic — iterating with a native-width counter — drop to raw pointer arithmetic or a raw allocation (`alloc(T[n])` yields a `T*?`), which FC supports as an explicit escape hatch. The compiler may use narrower types internally in generated C where provably safe — for example, element-iteration counters in `for` transpilation run at the stored length width — but this is an implementation detail that does not affect FC semantics. (Range-form counters like `for i in 0..s.len` bind a user-visible `i64`; the compiler has the same as-if latitude to narrow the emitted counter when every use provably fits.)
 
 `size_of` a slice type reflects the chosen representation, as it already does pointer width.
 
@@ -4098,10 +4098,10 @@ For C functions that take a pointer and length (e.g. `fwrite`), pass `.ptr` and 
 
 On memory-constrained embedded targets, the default slice fat pointer — a pointer plus 8 bytes of stored length — may be undesirable, and 64-bit comparisons are expensive on 8-bit and 16-bit hardware. The first remedy is `--len-repr` (§Length representation), which shrinks the stored length and the guards to a native width while preserving semantics exactly. Beyond that, bounds checking itself adds overhead that may be unacceptable in the tightest loops.
 
-The `alloc(T, N)` form allocates a raw buffer directly without constructing a slice:
+The `alloc(T[n])` form allocates a raw buffer directly without constructing a slice:
 
 ```fc
-let buf = alloc(u8, 128)!        // u8* — raw buffer, no slice overhead
+let buf = alloc(u8[128])!        // u8* — raw buffer, no slice overhead
 ```
 
 Alternatively, `alloc(T[] { len = N })` creates a slice which the programmer can narrow to a raw pointer:
@@ -4211,8 +4211,8 @@ module m =
 
 ### Restrictions
 
-- `N` must be a positive compile-time constant: an integer literal or a constant expression, including one over const parameters in a generic definition (§Const Parameters).
-- `T[N]` is valid only in struct field declarations (including extern structs) and as a `size_of`/`align_of` operand. It cannot appear as a function parameter type, return type, binding type, or cast target.
+- `N` must be a positive compile-time constant: an integer literal or a constant expression, including one over const parameters in a generic definition (§Const Parameters). Only the count in `alloc(T[n])` and `alloca(T[n])` may be a runtime value.
+- `T[N]` is valid only in struct field declarations (including extern structs), as a `size_of`/`align_of` operand, and as the operand of `alloc` and `alloca` (§alloc forms summary). It cannot appear as a function parameter type, return type, binding type, or cast target.
 - A fixed array must be the **outermost** type of the field it declares: `T[N]` cannot be the element, pointee, or payload of another type constructor. `u8[2][3]`, `u8[2][]`, `u8[2]*`, `u8[2]?` and `u8[2]!` are all compile errors. The element type is unrestricted, so a fixed array *of* a composite (`i32[][3]`, `i32*[2]`, `i32?[2]`) is fine — it is the fixed array that may not be nested, not the element that must be scalar. For a multi-dimensional buffer, declare the inner array as its own struct and make a fixed array of that.
 - `&s.data` is a compile error — use `s.data.ptr` for the raw pointer.
 - A fixed array that lies in a packed struct must have elements of alignment 1, since its slice view's pointer may be unaligned (§Packed structs).
@@ -5820,10 +5820,10 @@ Eight built-in compile-time operators handle memory and runtime checking operati
 | `alloc(T)` | Heap-allocate and zero-initialize a value of type `T`, returning `T*?`. |
 | `alloc(T[] { len = N })` | Heap-allocate a zero-initialized slice of `N` elements, returning `T[]?`. `N` may be a runtime value. |
 | `alloc(T[] { elems })` | Heap-allocate a slice initialized with provided elements (an optional `len = N` assertion first must be a compile-time constant). |
-| `alloc(T, N)` | Heap-allocate a raw buffer of `N` elements of type `T`, returning `T*?`. No length tracking — caller must manage size manually. |
+| `alloc(T[n])` | Heap-allocate a raw buffer of `n` elements of type `T`, returning `T*?`. No length tracking — caller must manage size manually. |
 | `alloc(literal)` | Build a literal in new heap storage: a struct or tuple literal or a union constructor returns `T*?`; a string or `cstr` literal or an interpolation keeps its type (`str?`, `cstr?`); a capturing lambda returns `F?`, a heap closure that may outlive its creator (§Closures & Capture). Any other value is a compile error (§Heap Allocation). |
 | `alloc_copy(v)` | Copy a value that already exists to the heap, giving what `alloc` gives for a literal of its type: a slice or string keeps its type with its elements copied (`T[]?`, `str?`); a closure bound by a `let` to a capturing lambda keeps its type with its context copied (`F?`); any other value is copied into a new heap object (`T*?`). The copy is one level deep. A pointer and a value of a type variable's type are compile errors (§Heap Allocation). |
-| `alloca(T, n)` and its other forms | Allocate on the stack a buffer, slice or string whose size is known only at run time (§Stack Allocation). |
+| `alloca(T[n])` and its other forms | Allocate on the stack a buffer, slice or string whose size is known only at run time (§Stack Allocation). |
 | `free(ptr)` | Free a heap-allocated pointer, slice, or heap closure. When passed a slice, compiler emits `free(slice.ptr)`; when passed a function value, `free(f.ctx)`. |
 | `default(T)` | Produce the default (zero-initialized) value of type `T` on the stack. |
 | `size_of(T)` | Return the size in bytes of type `T` as an `i64`. |
@@ -5949,12 +5949,12 @@ Stack slices are backed by a compiler-generated C array. The slice binding is th
 
 #### Dynamic stack (`alloca`)
 
-When a stack temporary's size is only known at runtime, the `alloca` operator allocates it on the current frame explicitly. It is the stack counterpart of `alloc` for what a plain local cannot hold, a size known only at run time: it takes a raw buffer (`alloca(T, n)`, zeroed as `alloc(T, n)` is), a slice literal, or an interpolated string. It yields the value **directly** (no option, no failure sentinel) and there is **no `free`** — the memory is reclaimed automatically when the enclosing function returns. Any other operand is a compile error: a `let` already puts a single value, such as a struct, on the stack.
+When a stack temporary's size is only known at runtime, the `alloca` operator allocates it on the current frame explicitly. It is the stack counterpart of `alloc` for what a plain local cannot hold, a size known only at run time: it takes a raw buffer (`alloca(T[n])`, zeroed as `alloc(T[n])` is), a slice literal, or an interpolated string. It yields the value **directly** (no option, no failure sentinel) and there is **no `free`** — the memory is reclaimed automatically when the enclosing function returns. Any other operand is a compile error: a `let` already puts a single value, such as a struct, on the stack.
 
 ```fc
 let n = parse(arg)                   // runtime length
 
-let buf = alloca(u8, n)              // u8*  — zeroed raw buffer (unchecked)
+let buf = alloca(u8[n])              // u8*  — zeroed raw buffer (unchecked)
 let sl  = alloca(u8[] { len = n })   // u8[] — zeroed, bounds-checked slice
 let msg = alloca("status: %s{name}") // str  — unbounded interpolation on the stack
 let cs  = alloca(c"%s{path}")        // cstr — runtime str→cstr copy on the stack
@@ -6098,18 +6098,18 @@ let make_slice = () ->
 let n = alloc(node)              // returns node*? — may fail
 let n = alloc(node)!             // unwrap — crash on failure
 let buf = alloc(node[] { len = 128 }) // heap-allocated slice of 128 nodes, returns node[]?
-let raw = alloc(u8, 256)      // raw buffer of 256 bytes, returns u8*?
+let raw = alloc(u8[256])      // raw buffer of 256 bytes, returns u8*?
 let copy = alloc_copy(name)!     // a heap copy of a string's bytes
 let saved = alloc_copy(origin)!  // a heap copy of a struct value, point*
 free(ptr)                        // free a heap-allocated pointer
 free(buf)                        // free a heap-allocated slice — compiler emits free(buf.ptr)
 ```
 
-`alloc(T)` transpiles to `calloc(1, sizeof(T))`. `alloc(T[] { len = N })` transpiles to `calloc(N, sizeof(T))` and wraps the result in a slice with `len = N`. `alloc(T, N)` transpiles to `calloc(N, sizeof(T))` and returns the raw pointer without wrapping it in a slice — the caller is responsible for tracking the buffer size. Memory is always zero-initialized. `free` on a slice transpiles to `free(slice.ptr)`.
+`alloc(T)` transpiles to `calloc(1, sizeof(T))`. `alloc(T[] { len = N })` transpiles to `calloc(N, sizeof(T))` and wraps the result in a slice with `len = N`. `alloc(T[n])` transpiles to `calloc(n, sizeof(T))` and returns the raw pointer without wrapping it in a slice — the caller is responsible for tracking the buffer size. Memory is always zero-initialized. `free` on a slice transpiles to `free(slice.ptr)`.
 
 **The answer is the allocator's.** Every `alloc` and `alloc_copy` calls the allocator, and `some` or `none` reports what it returned, even when the program never uses the memory. A C compiler may otherwise delete such a call and take it to have succeeded, so the emitted C passes each result through an empty `__asm__` that keeps the call. How large a request succeeds still depends on the platform.
 
-**A zero-size request is not a failure.** `alloc(T, 0)`, `alloc(T[] { })`, and `alloc_copy` of an empty slice all succeed and yield a `some` — a unique, freeable pointer whose FC-level length is `0`, so nothing may be read through it. C leaves a zero-size `malloc`/`calloc` implementation-defined (it may return null, which would be indistinguishable from exhaustion), so FC requests one unit in that case rather than letting the same program abort on one libc and succeed on another. The cost is a single comparison beside the allocator call, and it folds away entirely when the count is a compile-time constant.
+**A zero-size request is not a failure.** `alloc(T[0])`, `alloc(T[] { })`, and `alloc_copy` of an empty slice all succeed and yield a `some` — a unique, freeable pointer whose FC-level length is `0`, so nothing may be read through it. C leaves a zero-size `malloc`/`calloc` implementation-defined (it may return null, which would be indistinguishable from exhaustion), so FC requests one unit in that case rather than letting the same program abort on one libc and succeed on another. The cost is a single comparison beside the allocator call, and it folds away entirely when the count is a compile-time constant.
 
 **Why `alloc` is an option, not a result.** Allocation failure is one bit — the allocator returned null — with no discriminable reason to branch on (C11 does not even guarantee `errno` is set on failure). That is exactly `T?`'s contract under the signature-legibility rule (§Result Types): `v?` says absence, one bit; `handle!` says failure has a *reason*. Typing `alloc` as `T!` would promise a reason and deliver a lone constant — at strictly higher cost, since `T*?` is the zero-overhead null-sentinel representation while `T*!` is a two-field struct, paid on `alloc(...)!`, the most common idiom in the language. Every serious precedent agrees the failure carries no menu: Rust's `AllocError` is a zero-field unit struct, Zig's is the single-member `error{OutOfMemory}`, kernel C returns NULL and the *caller* synthesizes `-ENOMEM`. One consequence is deliberate: a function returning a result cannot write `alloc(...)?` — option propagation into a result-returning function is a compile error, because converting `none` into some invented error code is exactly the hidden conversion FC refuses (§Propagation). The site that decides what an allocation failure *means* spells it — `match alloc(...) with | some(p) -> ... | none -> err(T, code)` — or unwraps with `!` to abort.
 
@@ -6131,7 +6131,7 @@ The `alloc` forms in full:
 | `alloc(T)` | `T*?` | Zero-initialized single value |
 | `alloc(T[] { len = N })` | `T[]?` | Zero-initialized array of `N` elements; `N` may be runtime |
 | `alloc(T[] { elems })` | `T[]?` | Heap array initialized with provided elements; a `len = N` assertion must be a compile-time constant |
-| `alloc(T, N)` | `T*?` | Raw buffer of `N` elements, zero-initialized (no length tracking) |
+| `alloc(T[n])` | `T*?` | Raw buffer of `n` elements, zero-initialized (no length tracking); `n` may be runtime |
 | `alloc(point { x = 1 })`, `alloc({ a, b })` | `T*?` | Struct or tuple literal built on the heap |
 | `alloc(shape.circle(r))`, `alloc(some(v))` | `T*?` | Union variant, option or result built on the heap |
 | `alloc("literal")` | `str?` | Heap copy of string literal |
@@ -6140,7 +6140,7 @@ The `alloc` forms in full:
 | `alloc(c"...%d{x}...")` | `cstr?` | Interpolated cstr written directly to heap |
 | `alloc((x: i32) -> x + n)` | `F?` | Capturing lambda with its context on the heap (§Heap closures) |
 
-**`alloc` builds.** Its operand is a type, or a literal that spells what it builds: a struct or tuple literal, a union constructor (options and results included), a slice literal, a string or `cstr` literal or interpolation, or a capturing lambda. A literal is built in place, in the new storage, as C++'s `new T{...}` and Go's `&T{...}` build one. A name in the operand, bare or module-qualified, is read as a type, even where a value of the same name is in scope (§Types and values with one name). A value that already exists — a variable, a field, a call's result, `*p` — is a compile error whose message names `alloc_copy`. So is a scalar literal (a number, `true`, a character): `alloc(256)` reads like C's `malloc(256)` but would hold one `i32`, so a buffer is `alloc(T, n)` or `alloc(T[] { len = n })`, and a heap number is `alloc(i32)` and a store through the pointer. `default(T)` and `none(T)` are values as well; `alloc(T)` is already zeroed, and the zero option is `none`. A view literal (`T[] { ptr = p, len = n }`) makes no storage of its own, so it is not built either.
+**`alloc` builds.** Its operand is a type, or a literal that spells what it builds: a struct or tuple literal, a union constructor (options and results included), a slice literal, a string or `cstr` literal or interpolation, or a capturing lambda. A literal is built in place, in the new storage, as C++'s `new T{...}` and Go's `&T{...}` build one. A name in the operand, bare or module-qualified, is read as a type, even where a value of the same name is in scope (§Types and values with one name). A value that already exists — a variable, a field, a call's result, `*p` — is a compile error whose message names `alloc_copy`. So is a scalar literal (a number, `true`, a character): `alloc(256)` reads like C's `malloc(256)` but would hold one `i32`, so a buffer is `alloc(T[n])` or `alloc(T[] { len = n })`, and a heap number is `alloc(i32)` and a store through the pointer. `default(T)` and `none(T)` are values as well; `alloc(T)` is already zeroed, and the zero option is `none`. A view literal (`T[] { ptr = p, len = n }`) makes no storage of its own, so it is not built either.
 
 **`alloc_copy` copies.** Its operand is a value that already exists, however it is written — a name, a field, a subslice `s[a..b]`, an element, a call's result, `*p` — and the result is what `alloc` gives for a literal of its type:
 
@@ -6153,9 +6153,11 @@ A literal is not an operand of `alloc_copy`: it does not exist until something m
 - **A pointer, or an option of one**, does not say how many values it points at. `alloc_copy(*p)` copies the one it points at. A `cstr` is a `u8*` with no length to copy by, so a C string is copied with `alloc(c"%s{s}")`, which finds its length at the NUL.
 - **A value whose type is a type variable** would be copied one way for a slice instance and another way for any other, so generic code writes `alloc('a)` and a store through the pointer. A type that only contains a type variable, such as `'a[]`, `'a?` or `gbox<'a>`, has one heap form and is copied as any other.
 
-`alloc(T[N])` is not a form: `T[N]` is the fixed-array type, and a slice is allocated from a slice literal. For runtime-sized allocation, the zero-initialized form's `len` may be any integer expression (`alloc(T[] { len = n })`); an element list's `len` assertion must still be a compile-time constant.
+**`alloc(T[n])` is storage for `n` elements, reached through a bare pointer**, and `alloca(T[n])` is the same on the stack. `T[N]` is the fixed-array type (§Fixed-Size Inline Arrays), so the operand names the storage, `size_of(T[n])` bytes of it, and the result points at its first element, as `new T[n]` gives a `T*` in C++. Here `n` may be any integer expression, as a slice literal's `len` may be under `alloc`. The pointer carries no length and indexing through it is unchecked: `alloc(T[] { len = n })` is the form that yields a slice. The element type is read as a type, so `alloc(xs[1])` for a slice `xs` is a compile error whose message names `alloc_copy(xs[...])`. An element type that begins with `const` takes parentheses, `alloc((const str)[n])`, as it does at the head of a slice literal, and it cannot itself be a fixed array.
 
-**The element count** in `alloc(T[] { len = n })`, `alloc(T, n)`, `alloca(T[] { len = n })` and `alloca(T, n)` may have any integer type. A negative count is a bug in the program, not a failure to allocate, so it is never `none`: a negative literal is a compile error, and any other negative count aborts, as a negative slice length does (§Slice construction from raw pointer). A `u64` or `usize` count past the largest `i64` asks for an object that cannot exist, and `alloc` yields `none`. `alloca` has no failure result, so it aborts when its elements together would be larger than any object on the target can be. A smaller `alloca` that the stack has no room for is a stack overflow, as in C.
+In the zero-initialized slice form, `len` may be any integer expression (`alloc(T[] { len = n })`); an element list's `len` assertion must still be a compile-time constant.
+
+**The element count** in `alloc(T[] { len = n })`, `alloc(T[n])`, `alloca(T[] { len = n })` and `alloca(T[n])` may have any integer type. A negative count is a bug in the program, not a failure to allocate, so it is never `none`: a negative literal is a compile error, and any other negative count aborts, as a negative slice length does (§Slice construction from raw pointer). A `u64` or `usize` count past the largest `i64` asks for an object that cannot exist, and `alloc` yields `none`. `alloca` has no failure result, so it aborts when its elements together would be larger than any object on the target can be. A smaller `alloca` that the stack has no room for is a stack overflow, as in C.
 
 > **Design rationale: build, or copy**
 > C++ and Go build a value in new storage from a literal, with `new T{...}` and `&T{...}`. Copying a value that already exists is a separate operation: Odin's `new_clone(v)` and Go's `new(v)` copy a value into a new heap object, and C's `strdup`, Zig's `dupe` and Go's `slices.Clone` copy what a slice or string refers to. FC gives building and copying one operator each, and lets the type give the result in both, as it does for any value: a slice is a reference that already carries its pointer and length, so its heap copy is a slice, while a struct needs a pointer to reach it. How the operand is written picks the operator and its type picks the result, so each heap operation has exactly one spelling. The two values with no copy are the ones where the type does not settle what a copy means: a pointer, which may point at one value or many, and a value of a type variable's type, which is a slice in one instance and a struct in another.
@@ -6188,13 +6190,13 @@ let c = alloc(c"hello")!        // cstr — heap copy with null terminator
 
 #### Raw buffer allocation
 
-`alloc(T, N)` allocates a raw buffer of `N` elements of type `T`, returning `T*?`. Unlike `alloc(T[] { len = N })`, it does not wrap the result in a slice — the caller must track the buffer size manually. This is useful for manual buffer construction (cstr buffers, C interop) and cases where slice overhead is unwanted.
+`alloc(T[n])` allocates a raw buffer of `n` elements of type `T`, returning `T*?`. Unlike `alloc(T[] { len = N })`, it does not wrap the result in a slice — the caller must track the buffer size manually. This is useful for manual buffer construction (cstr buffers, C interop) and cases where slice overhead is unwanted.
 
 ```fc
-let buf = alloc(u8, 256)!    // u8* — raw buffer, no length tracking
+let buf = alloc(u8[256])!    // u8* — raw buffer, no length tracking
 ```
 
-`alloc(T, N)` transpiles to `calloc(N, sizeof(T))`. Like all alloc forms, the memory is zero-initialized.
+`alloc(T[n])` transpiles to `calloc(n, sizeof(T))`. Like all alloc forms, the memory is zero-initialized.
 
 `alloc` and `free` use the C library's `calloc`, `malloc` and `free` (see §Platform contract).
 
@@ -6242,7 +6244,7 @@ let r = alloc_copy(*src)!           // what src points at
 The return type follows from the literal's type — `T*?` for a struct, tuple or union literal, as for `alloc_copy` of a struct value; `T[]?` for a slice literal.
 
 > **Transpilation**
-> `alloc(point3d { x = 2, z = 4 })` transpiles to `malloc(sizeof(point3d))` followed by a compound literal assignment `*_p = (point3d) { .x = 2, .z = 4 }`. `alloc(i32[] { 1, 2, 3, 4 })` transpiles to `malloc(4 * sizeof(int32_t))` followed by element assignments. (`malloc` rather than `calloc`, since the initializer overwrites every byte; the bare-type form `alloc(T)`, the raw-buffer form `alloc(T, N)`, and the zero-initialized slice-literal form `alloc(i32[] { len = 4 })` use `calloc` instead.) All are conditional on the allocation succeeding: a struct, tuple or union literal, and a value `alloc_copy` copies into a new heap object, is evaluated only once its heap object exists, so a literal is built in place, as C++'s `new T(...)` builds it; a slice or string that `alloc_copy` copies is evaluated first, since its length sizes the allocation.
+> `alloc(point3d { x = 2, z = 4 })` transpiles to `malloc(sizeof(point3d))` followed by a compound literal assignment `*_p = (point3d) { .x = 2, .z = 4 }`. `alloc(i32[] { 1, 2, 3, 4 })` transpiles to `malloc(4 * sizeof(int32_t))` followed by element assignments. (`malloc` rather than `calloc`, since the initializer overwrites every byte; the bare-type form `alloc(T)`, the raw-buffer form `alloc(T[n])`, and the zero-initialized slice-literal form `alloc(i32[] { len = 4 })` use `calloc` instead.) All are conditional on the allocation succeeding: a struct, tuple or union literal, and a value `alloc_copy` copies into a new heap object, is evaluated only once its heap object exists, so a literal is built in place, as C++'s `new T(...)` builds it; a slice or string that `alloc_copy` copies is evaluated first, since its length sizes the allocation.
 
 ### Initialization after alloc
 
