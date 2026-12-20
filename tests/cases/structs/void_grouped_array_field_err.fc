@@ -1,0 +1,6 @@
+// Grouping does not change the type under the suffix.
+struct s =
+    a: (void)[4]
+
+let main = (args: str[]) ->
+    0

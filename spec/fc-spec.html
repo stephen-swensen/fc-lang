@@ -740,7 +740,7 @@ A **type or module** may **not** be named after a built-in type. A `struct`, `un
 | f64 | 64-bit IEEE 754 float (default float) | double |
 | bool | Boolean — true or false | bool (stdbool.h) |
 | char | Alias for `u8`. Represents a single ASCII/UTF-8 byte. Supports character literal syntax. | uint8_t |
-| void | Non-instantiable type. Used by the compiler for type inference and control flow analysis. May appear in function type signatures (`() -> void`) but never as a value in expression positions — `void` cannot be assigned to a let binding, passed as an argument, used as a `match` subject, or bound to a generic type parameter. | void |
+| void | Non-instantiable type. Used by the compiler for type inference and control flow analysis. As a written type it has three places: a function's return type (`() -> void`), under `!` (`void!`) and the type in `err(void, code)`. Anywhere else a type is written, it is a compile error: a parameter, a field, a tuple element, a variant payload, a pointer, option or slice of it, or the operand of `size_of`, `align_of`, `default`, `none`, `alloc` or `alloca`. C's `void*` is `any*`, and a function type with no parameters is `() -> T`. It is never a value in expression positions — `void` cannot be assigned to a let binding, passed as an argument, compared with `==`, used as a `match` subject, or bound to a generic type parameter. | void |
 | any* | Opaque pointer — a raw address with no associated type. Cannot be dereferenced. Used for C interop — wrapping opaque C handles (file handles, database connections, etc.) and pointer casts. See §any* — opaque pointers. | void* |
 | str | Alias for `u8[]`. An FC string — fat pointer with length. | — |
 | cstr | Alias for `u8*`. A null-terminated C string pointer. Use for C interop only. | char* |
@@ -2053,6 +2053,8 @@ Because a diverging expression carries no value, binding one directly is an erro
 ```fc
 let x = if c then return 1 else return 2   // error: every path returns
 ```
+
+The same holds wherever a value is needed: a function argument, the payload of `some` or `ok`, a field of a struct literal, an operand, or a `match` subject.
 
 | Expression | Value in enclosing block | Determines type of |
 |------------|---------------------------|-------------------|

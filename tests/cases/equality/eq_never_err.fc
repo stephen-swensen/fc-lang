@@ -1,0 +1,2 @@
+let main = (args: str[]) ->
+    if (return 1) == (return 2) then 1 else 0

@@ -1,0 +1,5 @@
+// Neither call produces a value to compare.
+let f = () -> void()
+
+let main = (args: str[]) ->
+    if f() == f() then 1 else 0

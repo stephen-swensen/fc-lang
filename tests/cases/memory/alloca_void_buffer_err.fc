@@ -1,0 +1,5 @@
+// The stack form. The native backend divided by the element's zero size.
+let main = (args: str[]) ->
+    let p = alloca(void[4])
+    ignore p
+    0

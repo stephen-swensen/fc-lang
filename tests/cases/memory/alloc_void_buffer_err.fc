@@ -1,0 +1,5 @@
+// A buffer of void: void is not an element type.
+let main = (args: str[]) ->
+    let p = alloc(void[4])!
+    free(p)
+    0

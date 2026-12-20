@@ -1,0 +1,4 @@
+let f = (x: 'a) -> 1
+
+let main = (args: str[]) ->
+    f(if args.len > 0 then return 1 else return 2)

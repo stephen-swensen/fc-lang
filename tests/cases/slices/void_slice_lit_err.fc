@@ -1,0 +1,4 @@
+let main = (args: str[]) ->
+    let xs = void[] { len = 4 }
+    ignore xs.len
+    0

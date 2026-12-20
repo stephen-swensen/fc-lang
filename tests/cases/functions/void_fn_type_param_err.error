@@ -1,0 +1,1 @@
+a parameter cannot be void; a function type with no parameters is () -> T

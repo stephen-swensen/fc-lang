@@ -1,0 +1,5 @@
+// void has no size, so there is nothing to allocate.
+let main = (args: str[]) ->
+    let p = alloc(void)!
+    free(p)
+    0

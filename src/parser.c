@@ -544,6 +544,7 @@ static Expr *block_or_single(Parser *p, Expr **stmts, int count, SrcLoc loc) {
 /* ---- Type parsing ---- */
 
 static Type *parse_type(Parser *p);
+static Type *parse_type_or_void(Parser *p);
 static Type *parse_type_arg(Parser *p);
 static Type **parse_type_arg_list(Parser *p, int *count);
 static bool parse_static_assert_line(Parser *p, Expr **out_cond, const char **out_msg, SrcLoc *out_loc);
@@ -718,7 +719,24 @@ static int64_t parse_size_literal(Token *t) {
 }
 
 static Type *parse_type_suffix(Parser *p, Type *base) {
-    /* T*, T[], T[N], T?, applied left to right */
+    /* T*, T[], T[N], T?, T!, applied left to right */
+    if (base->kind == TYPE_VOID) {
+        /* `void` takes one suffix only, `!`: void! is the payload-less result
+         * (represented by the i32 tag alone), and further suffixes compose on
+         * that result as usual (void!?). */
+        SrcLoc loc = loc_from_token(current(p));
+        const char *err = NULL;
+        if (check(p, TOK_STAR))
+            err = "there is no void pointer type; an untyped pointer is any*";
+        else if (check(p, TOK_QUESTION))
+            err = "there is no void option type; void is not a value type";
+        else if (check(p, TOK_LBRACKET))
+            err = "void cannot be an element type; it is not a value type";
+        if (err) {
+            diag_error(loc, "%s", err);
+            base = type_error();   /* and read the suffixes, so nothing cascades */
+        }
+    }
     for (;;) {
         /* A fixed array is a field's storage, not a general type: C spells it
          * as an inside-out declarator (`uint8_t m[3][2]`) that no other type
@@ -806,6 +824,7 @@ static bool const_applies(const Type *t) {
 }
 
 static Type *apply_const(Arena *a, Type *inner, SrcLoc loc) {
+    if (type_is_error(inner)) return inner;   /* already reported */
     if (!const_applies(inner)) {
         diag_error(loc, "'const' can only modify pointer (*) or slice ([]) types, got %s",
                    type_name(inner));
@@ -819,7 +838,25 @@ static Type *apply_const(Arena *a, Type *inner, SrcLoc loc) {
     return type_make_const(a, inner);
 }
 
+/* Poison for a bare `void` where a value type is required, with a diagnostic;
+ * any other type as it is. */
+static Type *reject_void_type(Type *t, SrcLoc loc) {
+    if (t->kind != TYPE_VOID) return t;
+    diag_error(loc, "void is not a value type; it can only be a function's return "
+               "type, or the type in err(void, code)");
+    return type_error();
+}
+
+/* A type whose values exist: any but a bare `void`, which is reported here. */
 static Type *parse_type(Parser *p) {
+    SrcLoc loc = loc_from_token(current(p));
+    return reject_void_type(parse_type_or_void(p), loc);
+}
+
+/* A type or `void`, for the positions that admit it: a function's return type
+ * and err's target. The other callers judge it themselves: a type argument in
+ * pass2, an extern's type in pass1. */
+static Type *parse_type_or_void(Parser *p) {
     Token *t = current(p);
 
     if (t->kind == TOK_CONST) {
@@ -831,15 +868,7 @@ static Type *parse_type(Parser *p) {
 
     if (t->kind == TOK_VOID) {
         advance_p(p);
-        /* `void` takes one suffix only, `!`. void! is the payload-less
-         * result (represented by the i32 tag alone); further suffixes compose
-         * on the result as usual (void!?). An option, pointer or slice of
-         * bare void is illegal, since void is not a value type. */
-        if (check(p, TOK_BANG)) {
-            advance_p(p);
-            return parse_type_suffix(p, type_result(p->arena, type_void()));
-        }
-        return type_void();
+        return parse_type_suffix(p, type_void());
     }
 
     if (t->kind == TOK_ERROR_KW) {
@@ -942,6 +971,8 @@ static Type *parse_type(Parser *p) {
         Type **params = NULL;
         int pcount = 0, pcap = 0;
         bool is_variadic = false;
+        SrcLoc void_loc = {0};   /* a `void` in the list */
+        bool has_void = false;
         if (!check(p, TOK_RPAREN)) {
             if (check(p, TOK_ELLIPSIS)) {
                 /* (...) -> T */
@@ -949,7 +980,12 @@ static Type *parse_type(Parser *p) {
                 is_variadic = true;
             } else {
                 do {
-                    Type *pt = parse_type(p);
+                    SrcLoc pt_loc = loc_from_token(current(p));
+                    Type *pt = parse_type_or_void(p);
+                    if (pt->kind == TYPE_VOID && !has_void) {
+                        has_void = true;
+                        void_loc = pt_loc;
+                    }
                     DA_APPEND(params, pcount, pcap, pt);
                     if (!check(p, TOK_COMMA)) break;
                     advance_p(p);
@@ -980,7 +1016,14 @@ static Type *parse_type(Parser *p) {
             return parse_type_suffix(p, grouped);
         }
         advance_p(p); /* consume -> */
-        Type *ret = parse_type(p);
+        if (has_void)
+            diag_error(void_loc, "a parameter cannot be void; a function type "
+                       "with no parameters is () -> T");
+        Type *ret = parse_type_or_void(p);
+        if (has_void) {
+            free(params);
+            return type_error();
+        }
 
         Type *ft = arena_alloc(p->arena, sizeof(Type));
         ft->kind = TYPE_FUNC;
@@ -1317,7 +1360,7 @@ static Type *parse_type_arg(Parser *p) {
     }
 
     if (!is_const_expr)
-        return parse_type(p);
+        return parse_type_or_void(p);
 
     Expr *expr = parse_const_arith(p, 1);
     if (expr->kind == EXPR_INT_LIT) {
@@ -2730,7 +2773,7 @@ static Expr *parse_prefix(Parser *p) {
             return alloc_expr_error(p, loc);
         }
         advance_p(p); /* ( */
-        Type *ty = parse_type(p);
+        Type *ty = parse_type_or_void(p);
         expect(p, TOK_COMMA);
         Expr *code = parse_bracketed_expr(p, PREC_NONE + 1);
         expect(p, TOK_RPAREN);
@@ -2786,6 +2829,9 @@ static Expr *parse_prefix(Parser *p) {
             advance_p(p); /* ! */
             return parse_array_lit_body(p, type_result(p->arena, type_void()), loc, false);
         }
+        /* void[] {...}: reported as the element type it is */
+        if (at_slice_lit_brackets(p, 1))
+            return parse_array_lit_body(p, parse_type(p), loc, false);
         /* `void()` is the void-typed expression. `void` alone is valid only
          * in type position, so the parentheses are required here, with a
          * targeted diagnostic when they are missing. */
@@ -4736,7 +4782,7 @@ static Decl *parse_extern_decl(Parser *p) {
             "names; give it an alias: `extern %s as <name>: ...`", name, name);
     }
     expect(p, TOK_COLON);
-    Type *type = parse_type(p);
+    Type *type = parse_type_or_void(p);
     /* Optional error-protocol tail, required (checked in pass1) if and only
      * if the declared return type is a result. */
     ExternProtocol proto = EXT_PROTO_NONE;

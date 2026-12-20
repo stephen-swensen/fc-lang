@@ -5103,6 +5103,10 @@ static char *binary_operand_error(TokenKind op, Type *lt, Type *rt) {
         return mismatch ? str_sprintf("type mismatch: %s vs %s", type_name(lt), type_name(rt))
                         : NULL;
     }
+    if ((op == TOK_EQEQ || op == TOK_BANGEQ) &&
+        (lt->kind == TYPE_VOID || lt->kind == TYPE_NEVER) && lt->kind == rt->kind)
+        return str_sprintf("cannot compare expressions that have no value (type %s)",
+                           type_name(lt));
     if (op == TOK_EQEQ || op == TOK_BANGEQ)
         return mismatch ? str_sprintf("comparison type mismatch: %s vs %s",
                                       type_name(lt), type_name(rt))
@@ -6288,6 +6292,12 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
             diag_error(e->call.args[i]->loc,
                 "argument %d is a void expression; void cannot be "
                 "passed as an argument", i + 1);
+            arg_err = true;
+            continue;
+        }
+        if (at->kind == TYPE_NEVER) {
+            diag_error(e->call.args[i]->loc, "argument %d has no value (type never): "
+                "every path through it diverges", i + 1);
             arg_err = true;
             continue;
         }
@@ -8452,6 +8462,11 @@ static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
                     "field '%s': void cannot be a generic type argument", fi->name);
                 return poison(e);
             }
+            if (fi->value->type && fi->value->type->kind == TYPE_NEVER) {
+                diag_error(fi->value->loc, "field '%s' has no value (type never): every "
+                    "path through it diverges", fi->name);
+                return poison(e);
+            }
         }
         Type **bindings = arena_alloc(ctx->arena, sizeof(Type*) * (size_t)ntp);
         memset(bindings, 0, sizeof(Type*) * (size_t)ntp);
@@ -10070,6 +10085,11 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
                 "there is no void option type");
             return poison(e);
         }
+        if (inner->kind == TYPE_NEVER) {
+            diag_error(e->loc, "some() payload has no value (type never): every "
+                "path through it diverges");
+            return poison(e);
+        }
         e->type = type_option(ctx->arena, inner);
         inherit_prov(e, e->some_expr.value);
         /* Null-sentinel options (T*?, any*?, cstr?) represent none as a null
@@ -10098,6 +10118,11 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         if (inner->kind == TYPE_VOID) {
             diag_error(e->loc, "ok() payload is a void expression; a void! "
                 "result is constructed with bare `ok` (no parens)");
+            return poison(e);
+        }
+        if (inner->kind == TYPE_NEVER) {
+            diag_error(e->loc, "ok() payload has no value (type never): every "
+                "path through it diverges");
             return poison(e);
         }
         e->type = type_result(ctx->arena, inner);
@@ -12048,6 +12073,11 @@ static Type *check_match(CheckCtx *ctx, Expr *e) {
     if (subj_type->kind == TYPE_VOID) {
         diag_error(e->match_expr.subject->loc,
             "cannot match on a void expression");
+        return poison(e);
+    }
+    if (subj_type->kind == TYPE_NEVER) {
+        diag_error(e->match_expr.subject->loc, "cannot match on an expression that "
+            "has no value (type never): every path through it diverges");
         return poison(e);
     }
 

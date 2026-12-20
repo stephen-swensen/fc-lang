@@ -1,0 +1,6 @@
+union u =
+    | a(void)
+    | b
+
+let main = (args: str[]) ->
+    0

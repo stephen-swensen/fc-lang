@@ -1,0 +1,5 @@
+// C's spelling of an empty parameter list; FC's is ().
+let f = (g: (void) -> i32) -> 1
+
+let main = (args: str[]) ->
+    0

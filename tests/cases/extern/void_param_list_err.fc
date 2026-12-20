@@ -1,0 +1,5 @@
+module c from "stdlib.h" =
+    extern abort: (void) -> void
+
+let main = (args: str[]) ->
+    0

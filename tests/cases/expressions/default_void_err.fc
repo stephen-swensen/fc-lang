@@ -1,0 +1,3 @@
+let main = (args: str[]) ->
+    default(void)
+    0

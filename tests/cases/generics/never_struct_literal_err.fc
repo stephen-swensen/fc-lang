@@ -1,0 +1,6 @@
+struct box =
+    value: 'a
+
+let main = (args: str[]) ->
+    let b = box { value = (if args.len > 0 then return 1 else return 2) }
+    0

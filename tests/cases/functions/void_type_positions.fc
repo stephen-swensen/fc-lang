@@ -1,0 +1,36 @@
+// Where void is a type: a function's return type, err's target and under `!`.
+// Parentheses around it group, as around any type.
+struct job =
+    run: () -> void
+    check: (i32) -> void!
+
+let apply = (f: (i32) -> void, n: i32) -> f(n)
+let apply_grouped = (f: (i32) -> (void), n: i32) -> f(n)
+
+let positive = (n: i32) -> if n > 0 then ok else err(void, 7)
+let grouped = (n: i32) -> if n > 0 then ok else err((void), 7)
+let code = (r: (void)!) ->
+    match r with
+    | ok -> 0
+    | err(e) -> e
+
+let main = (args: str[]) ->
+    let mut sum = 0
+    apply((n: i32) -> sum = sum + n, 2)
+    apply_grouped((n: i32) -> sum = sum + n, 3)
+    assert(sum == 5)
+
+    let j = job { run = () -> void(), check = positive }
+    j.run()
+    assert(code(j.check(1)) == 0)
+    assert(code(grouped(-1)) == 7)
+
+    let checks = void![] { ok, positive(-1) }
+    assert(code(checks[1]) == 7)
+    let more = alloc(void![3])!
+    assert(code(more[2]) == 0)
+    free(more)
+
+    let fs = alloc((() -> void)[2])!
+    free(fs)
+    0

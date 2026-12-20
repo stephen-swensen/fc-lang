@@ -1,0 +1,3 @@
+let main = (args: str[]) ->
+    ignore none(void)
+    0

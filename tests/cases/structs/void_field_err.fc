@@ -1,0 +1,5 @@
+struct s =
+    a: void
+
+let main = (args: str[]) ->
+    0

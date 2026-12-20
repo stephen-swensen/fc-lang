@@ -1,0 +1,5 @@
+// C's void* is any*.
+let f = (p: void*) -> 1
+
+let main = (args: str[]) ->
+    0
