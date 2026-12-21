@@ -18,8 +18,8 @@ namespace std::
 // and join return a heap-allocated string, and split returns a
 // heap-allocated array whose elements are subslices of the input (the array
 // is the caller's to free; the parts are views, not copies). Each of the four
-// has a _with_allocator version that takes the memory from an allocator
-// instead. Case conversion and the case helpers are ASCII-only — they leave every other byte alone,
+// takes the memory from an allocator instead when given one, as its last
+// argument, mem. Case conversion and the case helpers are ASCII-only — they leave every other byte alone,
 // which keeps them safe on UTF-8 data but is not Unicode case folding.
 module text =
     // Named parse failure conditions. Parse errors are FC-judged (the
@@ -243,13 +243,9 @@ module text =
         if b >= 65u8 && b <= 90u8 then b + 32u8
         else b
 
-    // Returns a heap-allocated copy with ASCII lowercase converted to uppercase.
+    // Returns a new copy with ASCII lowercase converted to uppercase.
     // Caller must free the returned string.
-    let to_upper = (s: const str) ->
-        to_upper_with_allocator(s, heap)
-
-    // As to_upper, with the copy from mem.
-    let to_upper_with_allocator = (s: const str, mem: allocator) ->
+    let to_upper = (s: const str, mem: allocator = heap) ->
         let result = alloc(u8[] { len = s.len }, mem)!
         let mut i = 0i64
         loop
@@ -258,13 +254,9 @@ module text =
             i = i + 1i64
         result
 
-    // Returns a heap-allocated copy with ASCII uppercase converted to lowercase.
+    // Returns a new copy with ASCII uppercase converted to lowercase.
     // Caller must free the returned string.
-    let to_lower = (s: const str) ->
-        to_lower_with_allocator(s, heap)
-
-    // As to_lower, with the copy from mem.
-    let to_lower_with_allocator = (s: const str, mem: allocator) ->
+    let to_lower = (s: const str, mem: allocator = heap) ->
         let result = alloc(u8[] { len = s.len }, mem)!
         let mut i = 0i64
         loop
@@ -273,13 +265,9 @@ module text =
             i = i + 1i64
         result
 
-    // Splits a string by a delimiter. Returns a heap-allocated array of subslices of s.
+    // Splits a string by a delimiter. Returns a new array of subslices of s.
     // Caller must free the returned array. The individual strings are views into s (not copies).
-    let split = (s: const str, delim: const str) ->
-        split_with_allocator(s, delim, heap)
-
-    // As split, with the array from mem.
-    let split_with_allocator = (s: const str, delim: const str, mem: allocator) ->
+    let split = (s: const str, delim: const str, mem: allocator = heap) ->
         let mut count = 1i64
         if delim.len > 0i64 then
             let mut i = 0i64
@@ -307,13 +295,9 @@ module text =
             parts[idx] = (str) s[start..s.len]
         parts
 
-    // Joins an array of strings with a delimiter. Returns a heap-allocated string.
+    // Joins an array of strings with a delimiter. Returns a new string.
     // Caller must free the returned string.
-    let join = (parts: const str[], delim: const str) ->
-        join_with_allocator(parts, delim, heap)
-
-    // As join, with the string from mem.
-    let join_with_allocator = (parts: const str[], delim: const str, mem: allocator) ->
+    let join = (parts: const str[], delim: const str, mem: allocator = heap) ->
         let mut total = 0i64
         let mut pi = 0i64
         loop

@@ -209,6 +209,26 @@ script("let _ makes no name _", "let _ = 5\n_\n", """\
     stdin:2:1: error: '_' binds nothing, so it cannot be read; give the value a name to use it
     """, status=1)
 
+script("a parameter default is filled in by later inputs' calls", """\
+    let add = (x: i32, by: i32 = 5) -> x + by
+    add(1)
+    add(1, 1)
+    let run = (x: i32, f: (i32) -> i32 = (n: i32) -> add(n)) -> f(x)
+    run(2)
+    run(3)
+    let first = (xs: 'a[], x: 'a = default('a)) -> if xs.len > 0 then xs[0] else x
+    first(f64[] {})
+    """, """\
+    val add: (i32, i32) -> i32
+    val it: i32 = 6
+    val it: i32 = 2
+    val run: (i32, (i32) -> i32) -> i32
+    val it: i32 = 7
+    val it: i32 = 8
+    val first: ('a[], 'a) -> 'a
+    val it: f64 = 0.0
+    """)
+
 script("a name declared again shadows; what used the old one keeps it", """\
     let x = 10
     let getx = () -> x
@@ -920,6 +940,18 @@ t.expect("a destructured pointer points where it was taken from", [
     "val x: i32 = 5",
     "val n: i32 = 1",
     "val it: i32 = 9",
+])
+
+t = Term()
+t.send("let run = (x: i32, f: (i32) -> i32 = (n: i32) -> n * 2, k: i32 = 1) -> f(x) + k\n")
+t.send("run(3)\n")
+t.send("let use = (x: 'a) -> run((i32) size_of('a))\n")
+t.send("use(1u8) + use(1i64)\n")
+t.send("\x04")
+t.finish()
+t.expect("a default given at one prompt serves calls at the next ones", [
+    "val it: i32 = 7",
+    "val it: i32 = 20",
 ])
 
 t = Term()

@@ -16,10 +16,10 @@ let expect = (t: const tracking*, live: i64) ->
 
 let lists = (t: tracking*) ->
     let mem = tracking.as_allocator(t)
-    let l = array_list.make_with_allocator<i32>(mem)
+    let l = array_list.make<i32>(8, mem)
     for i in 0..100 do array_list.add(l, i)
     expect(t, 2)
-    let sized = array_list.make_with_capacity_and_allocator<i32>(50, mem)
+    let sized = array_list.make<i32>(50, mem)
     let made = t.total
     for i in 0..50 do array_list.add(sized, i)
     assert(t.total == made, "a sized list grew")
@@ -46,7 +46,7 @@ let lists = (t: tracking*) ->
     expect(t, 0)
 
 let links = (t: tracking*) ->
-    let l = linked_list.make_with_allocator<i32>(tracking.as_allocator(t))
+    let l = linked_list.make<i32>(tracking.as_allocator(t))
     for i in 0..10 do linked_list.append(l, i)
     linked_list.prepend(l, 100)
     linked_list.insert(l, 5, 200)
@@ -77,19 +77,19 @@ let links = (t: tracking*) ->
 
 let hashes = (t: tracking*) ->
     let mem = tracking.as_allocator(t)
-    let d = hash_dict.make_with_allocator<i32>(hash, eq, mem)
+    let d = hash_dict.make<i32>(hash, eq, 16, mem)
     for i in 0..100 do hash_dict.put(d, i, i * i)
     expect(t, 2)
     let dcopy = hash_dict.copy(d)
     for i in 100..300 do hash_dict.put(dcopy, i, i)
     expect(t, 4)
     assert(hash_dict.get(dcopy, 9) == 81 && hash_dict.len(d) == 100)
-    let dsized = hash_dict.make_with_capacity_and_allocator<i32>(hash, eq, 200, mem)
-    let s = hash_set.make_with_allocator(hash, eq, mem)
+    let dsized = hash_dict.make<i32>(hash, eq, 200, mem)
+    let s = hash_set.make(hash, eq, 16, mem)
     for i in 0..100 do hash_set.add(s, i)
     let scopy = hash_set.copy(s)
     let kept = hash_set.filter(s, even)
-    let ssized = hash_set.make_with_capacity_and_allocator(hash, eq, 200, mem)
+    let ssized = hash_set.make(hash, eq, 200, mem)
     expect(t, 14)
     assert(hash_set.len(kept) == 50 && hash_set.has(scopy, 99))
     hash_dict.destroy(d)
@@ -102,7 +102,7 @@ let hashes = (t: tracking*) ->
     expect(t, 0)
 
 let main = (args: str[]) ->
-    let mut t = tracking.make(heap)
+    let mut t = tracking.make()
     lists(&t)
     links(&t)
     hashes(&t)
@@ -111,9 +111,9 @@ let main = (args: str[]) ->
     // From an arena, nothing needs destroy but the arena.
     let a = arena.make(1024)
     let mem = arena.as_allocator(a)
-    let l = array_list.make_with_allocator<i32>(mem)
-    let d = hash_dict.make_with_allocator<i32>(hash, eq, mem)
-    let k = linked_list.make_with_allocator<i32>(mem)
+    let l = array_list.make<i32>(8, mem)
+    let d = hash_dict.make<i32>(hash, eq, 16, mem)
+    let k = linked_list.make<i32>(mem)
     for i in 0..1000 do
         array_list.add(l, i)
         hash_dict.put(d, i, i)

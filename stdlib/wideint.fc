@@ -491,22 +491,14 @@ module wideint =
             limbs_parse(r.limbs, s, 16u32)?
             ok(r)
 
-        // Heap-allocated decimal text of a (caller must free).
-        let to_str = (a: uwide<'n>) ->
-            uwide.to_str_with_allocator(a, heap)
-
-        // As to_str, with the text from mem.
-        let to_str_with_allocator = (a: uwide<'n>, mem: allocator) ->
+        // Newly allocated decimal text of a (caller must free).
+        let to_str = (a: uwide<'n>, mem: allocator = heap) ->
             let mut work = a
             let scratch = u8[] { len = 'n * 5 / 16 }
             copy_from(limbs_format(scratch, work.limbs, 10u32), mem)
 
-        // Heap-allocated lowercase hex text of a (caller must free).
-        let to_hex = (a: uwide<'n>) ->
-            uwide.to_hex_with_allocator(a, heap)
-
-        // As to_hex, with the text from mem.
-        let to_hex_with_allocator = (a: uwide<'n>, mem: allocator) ->
+        // Newly allocated lowercase hex text of a (caller must free).
+        let to_hex = (a: uwide<'n>, mem: allocator = heap) ->
             let mut work = a
             let scratch = u8[] { len = 'n * 5 / 16 }
             copy_from(limbs_format(scratch, work.limbs, 16u32), mem)
@@ -740,12 +732,8 @@ module wideint =
             limbs_parse(r.limbs, s, 16u32)?
             ok(r)
 
-        // Heap-allocated decimal text of a, leading '-' if negative (free it).
-        let to_str = (a: iwide<'n>) ->
-            iwide.to_str_with_allocator(a, heap)
-
-        // As to_str, with the text from mem.
-        let to_str_with_allocator = (a: iwide<'n>, mem: allocator) ->
+        // Newly allocated decimal text of a, leading '-' if negative (free it).
+        let to_str = (a: iwide<'n>, mem: allocator = heap) ->
             let scratch = u8[] { len = 'n * 5 / 16 }
             if limbs_sign(a.limbs) == 1u32 then
                 let mag = iwide.neg(a)
@@ -755,12 +743,8 @@ module wideint =
                 let mut work = a
                 copy_from(limbs_format(scratch, work.limbs, 10u32), mem)
 
-        // Heap-allocated raw two's-complement hex text (caller must free).
-        let to_hex = (a: iwide<'n>) ->
-            iwide.to_hex_with_allocator(a, heap)
-
-        // As to_hex, with the text from mem.
-        let to_hex_with_allocator = (a: iwide<'n>, mem: allocator) ->
+        // Newly allocated raw two's-complement hex text (caller must free).
+        let to_hex = (a: iwide<'n>, mem: allocator = heap) ->
             let mut work = a
             let scratch = u8[] { len = 'n * 5 / 16 }
             copy_from(limbs_format(scratch, work.limbs, 16u32), mem)

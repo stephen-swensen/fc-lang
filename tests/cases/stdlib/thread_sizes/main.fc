@@ -1,6 +1,6 @@
 // thread.mutex and thread.cond reserve storage for the platform's lock and
 // condition variable: at least their size and alignment. So does
-// spawn_with_options, in a u64[8], for the thread attributes a stack size
+// spawn, in a u64[8], for the thread attributes a stack size
 // goes in.
 
 import thread from std::

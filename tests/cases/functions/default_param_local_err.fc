@@ -1,0 +1,4 @@
+let main = (args: str[]) ->
+    let n = 3
+    let f = (a: i32 = n) -> a
+    f()

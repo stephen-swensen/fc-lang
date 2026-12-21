@@ -1,0 +1,2 @@
+let f = (x: 'a = default('a)) -> x
+let main = (args: str[]) -> f()

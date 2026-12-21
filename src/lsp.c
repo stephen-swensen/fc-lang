@@ -472,6 +472,43 @@ static const char *dup_type_name(Arena *a, Type *t) {
     return arena_sprintf(a, "%s", tn ? tn : "?");
 }
 
+/* The lambda whose `let` declares `sym`, when it is a function. */
+static const Expr *sym_fn(const Symbol *sym) {
+    return sym && sym->decl && decl_is_function(sym->decl) ? sym->decl->let.init : NULL;
+}
+
+/* The type `t` of a function as its declaration `fn` writes it, with each
+ * parameter's name and default: `(cap: i64 = 8, mem: allocator = heap) -> ...`.
+ * Any other value (`fn` NULL) shows its type alone, which has neither. */
+static const char *decl_type_name(Arena *a, Type *t, const Expr *fn) {
+    if (!fn || !t || t->kind != TYPE_FUNC || t->func.param_count != fn->func.param_count)
+        return dup_type_name(a, t);
+    char *buf = str_sprintf("");
+    for (int i = 0; i < fn->func.explicit_type_var_count; i++)
+        buf = str_appendf(buf, "%s%s", i ? ", " : "<", fn->func.explicit_type_vars[i]);
+    buf = str_appendf(buf, "%s(", fn->func.explicit_type_var_count ? ">" : "");
+    for (int i = 0; i < t->func.param_count; i++) {
+        const Param *p = &fn->func.params[i];
+        buf = str_appendf(buf, "%s%s: %s", i ? ", " : "", p->name,
+                          type_name(t->func.param_types[i]));
+        if (p->default_value && p->default_text_len > 0) {
+            buf = str_appendf(buf, " = ");
+            for (int k = 0; k < p->default_text_len; k++) {
+                char c = p->default_text[k];
+                if (c == '\n' || c == '\r') {    /* a default over several lines */
+                    while (k + 1 < p->default_text_len && isspace((unsigned char)p->default_text[k + 1]))
+                        k++;
+                    c = ' ';
+                }
+                buf = str_appendf(buf, "%c", c);
+            }
+        }
+    }
+    const char *out = arena_sprintf(a, "%s) -> %s", buf, type_name(t->func.return_type));
+    free(buf);
+    return out;
+}
+
 /* ======================================================================== */
 /* Built-in intrinsic hover documentation                                   */
 /* ======================================================================== */
@@ -530,6 +567,9 @@ typedef struct {
                                        own. Set for function parameters, whose line above
                                        holds the function decl, not the param's doc.
                                        Cleared by every consider() win. */
+    const Expr *fn;                 /* the function a hit with no sym names (a local `let` of a
+                                       lambda, or a declaration site), whose parameter names and
+                                       defaults hover shows. Cleared by every consider() win. */
     const BuiltinDoc *builtin;      /* set when the winning node is a built-in intrinsic
                                        (alloc/some/.../stdin); hover renders its doc instead
                                        of a `name: type` line. Cleared by every consider() win. */
@@ -592,6 +632,7 @@ static bool consider(FindCtx *c, int line, int col, int span, Type *type,
     c->doc_is_field = doc_is_field;
     c->no_doc = false;   /* post-set by the EXPR_IDENT winner for parameters */
     c->builtin = NULL;   /* a plain node wins; consider_builtin re-sets this when it wins */
+    c->fn = NULL;             /* post-set by the EXPR_IDENT and `let` winners */
     c->type_ref_sym = NULL;   /* post-set by the EXPR_IDENT/EXPR_FIELD/decl-site winners */
     c->companion = NULL;
     c->decl_site = NULL;
@@ -842,6 +883,7 @@ static void find_in_expr(Expr *e, void *find_ctx) {
              * it hover as name: type. Go-to-def still uses resolved_local_loc. */
             if (e->ident.resolved_local_is_param)
                 c->no_doc = true;
+            c->fn = e->ident.local_fn;
             /* Type/module reference: render a declaration-form hover header, and
              * carry the companion module so both docs merge into one hover. */
             if (is_type_or_module_sym(e->ident.resolved_sym)) {
@@ -944,9 +986,11 @@ static void find_in_expr(Expr *e, void *find_ctx) {
             break;
         case EXPR_LET: {
             int col = let_name_col(c->idx, c->src, e->loc.line, e->loc.col);
-            consider(c, e->loc.line, col, (int)strlen(e->let_expr.let_name),
-                     e->let_expr.let_type, e->let_expr.let_name, NULL,
-                     NO_LOC, e->let_expr.let_name_loc, false);
+            if (consider(c, e->loc.line, col, (int)strlen(e->let_expr.let_name),
+                         e->let_expr.let_type, e->let_expr.let_name, NULL,
+                         NO_LOC, e->let_expr.let_name_loc, false) &&
+                e->let_expr.let_init && e->let_expr.let_init->kind == EXPR_FUNC)
+                c->fn = e->let_expr.let_init;
             break;
         }
         /* Nothing of their own to hover (literals, operators, control flow),
@@ -961,7 +1005,7 @@ static void find_in_expr(Expr *e, void *find_ctx) {
         case EXPR_IGNORE: case EXPR_GUARD: case EXPR_ERROR:
             break;
     }
-    expr_for_each_child(e, find_in_expr, c);
+    expr_for_each_written_child(e, find_in_expr, c);
 }
 
 static void find_in_decls(Decl **decls, int n, FindCtx *c);
@@ -1045,8 +1089,10 @@ static void find_in_decl(Decl *d, FindCtx *c) {
         case DECL_LET:
             if (d->let.name) {
                 int col = let_name_col(c->idx, c->src, d->loc.line, d->loc.col);
-                consider(c, d->loc.line, col, (int)strlen(d->let.name),
-                         d->let.resolved_type, d->let.name, NULL, NO_LOC, d->loc, false);
+                if (consider(c, d->loc.line, col, (int)strlen(d->let.name),
+                             d->let.resolved_type, d->let.name, NULL, NO_LOC, d->loc, false) &&
+                    decl_is_function(d))
+                    c->fn = d->let.init;
             }
             find_in_expr(d->let.init, c);
             break;
@@ -2240,7 +2286,7 @@ static void handle_hover(LspServer *S, JsonValue *id, JsonValue *params) {
                             : arena_sprintf(a, "```fc\n%s\n```", header);
             }
         } else {
-            const char *tn = dup_type_name(a, hit.type);
+            const char *tn = decl_type_name(a, hit.type, hit.fn ? hit.fn : sym_fn(hit.sym));
             md = doc_md ? arena_sprintf(a, "```fc\n%s: %s\n```\n\n%s", nm, tn, doc_md)
                         : arena_sprintf(a, "```fc\n%s: %s\n```", nm, tn);
         }
@@ -2402,7 +2448,7 @@ static void lens_expr(Expr *e, void *lens_ctx) {
     if (e->kind == EXPR_LET)
         lens_emit(lens_ctx, e->loc.line, e->loc.col, e->let_expr.let_type,
                   e->let_expr.let_init && e->let_expr.let_init->kind == EXPR_FUNC);
-    expr_for_each_child(e, lens_expr, lens_ctx);
+    expr_for_each_written_child(e, lens_expr, lens_ctx);
 }
 
 static void lens_decls(Decl **decls, int n, LensCtx *lc) {
@@ -2525,7 +2571,7 @@ static void emit_module_members(Arena *a, JsonValue *arr, Symbol *mod) {
         if (m->symbols[i].is_private) continue;
         if (symbol_is_mangled_type_twin(&m->symbols[i])) continue;
         const char *detail = m->symbols[i].type
-            ? dup_type_name(a, m->symbols[i].type) : NULL;
+            ? decl_type_name(a, m->symbols[i].type, sym_fn(&m->symbols[i])) : NULL;
         add_item(a, arr, m->symbols[i].name, sym_kind_to_cik(&m->symbols[i]), detail);
     }
 }
@@ -2594,7 +2640,7 @@ static void harvest_expr(Expr *e, void *list) {
     default:
         break;
     }
-    expr_for_each_child(e, harvest_expr, list);
+    expr_for_each_written_child(e, harvest_expr, list);
 }
 
 /* Synthetic, type-level properties of a primitive numeric type name accessed
@@ -2805,8 +2851,9 @@ static void complete_scope(Arena *a, JsonValue *items, NameSet *seen,
                 if (!nameset_add(seen, m->symbols[i].name)) continue;
                 add_item(a, items, m->symbols[i].name,
                          sym_kind_to_cik(&m->symbols[i]),
-                         m->symbols[i].type ? dup_type_name(a, m->symbols[i].type)
-                                            : NULL);
+                         m->symbols[i].type
+                             ? decl_type_name(a, m->symbols[i].type, sym_fn(&m->symbols[i]))
+                             : NULL);
             }
         }
         emit_imports(a, items, seen, ms->imports);
@@ -3085,7 +3132,7 @@ static void emit_module_import_names(Arena *a, JsonValue *items, TextSet *used,
         if (symbol_is_mangled_type_twin(s)) continue;
         if (!tset_add(used, tr_of(s->name))) continue;
         add_item(a, items, s->name, sym_kind_to_cik(s),
-                 s->type ? dup_type_name(a, s->type) : NULL);
+                 s->type ? decl_type_name(a, s->type, sym_fn(s)) : NULL);
     }
 }
 
@@ -3362,13 +3409,27 @@ static void handle_completion(LspServer *S, JsonValue *id, JsonValue *params) {
         for (SymbolTable *st = globals; st; st = st->outer) {
             for (int i = 0; i < st->count; i++) {
                 Symbol *sym = &st->symbols[i];
-                if (!sym->name || !ns_eq(sym->ns_prefix, file_ns)) continue;
+                /* The built-in declarations are seen from every namespace. */
+                bool builtin = sym->decl && is_builtin_file(sym->decl->loc.filename);
+                if (!sym->name || !(builtin || ns_eq(sym->ns_prefix, file_ns))) continue;
                 if (symbol_is_mangled_type_twin(sym)) continue;
                 if (strcmp(sym->name, SESSION_DESTRUCTURED) == 0) continue;
                 if (!nameset_add(&seen, sym->name)) continue;
                 add_item(a, items, sym->name, sym_kind_to_cik(sym),
-                         sym->type ? dup_type_name(a, sym->type) : NULL);
+                         sym->type ? decl_type_name(a, sym->type, sym_fn(sym)) : NULL);
             }
+        }
+        /* The predeclared values, unless the program's own name hides one. */
+        static const struct { const char *name, *type; } PREDECLARED[] = {
+            { "heap", "allocator" }, { "stdin", "any*" },
+            { "stdout", "any*" }, { "stderr", "any*" },
+        };
+        for (size_t i = 0; i < sizeof PREDECLARED / sizeof PREDECLARED[0]; i++) {
+            bool hidden = false;
+            for (int k = 0; k < seen.n && !hidden; k++)
+                hidden = strcmp(seen.names[k], PREDECLARED[i].name) == 0;
+            if (!hidden)
+                add_item(a, items, PREDECLARED[i].name, CIK_VARIABLE, PREDECLARED[i].type);
         }
         free(seen.names);
     }

@@ -43,7 +43,7 @@ struct player =
 let neighbours = () ->
     for n in 1..33 do
         for align in usize[] { 1usize, 2usize, 4usize, 8usize, 16usize } do
-            let a = arena.make_with_allocator(256, moving.mem)
+            let a = arena.make(256, moving.mem)
             let mem = arena.as_allocator(a)
             ignore allocator.request(mem, 1000usize, 1usize)!      // a block of its own
             let small = (u8*) allocator.request(mem, (usize) n, 1usize)!
@@ -57,7 +57,7 @@ let neighbours = () ->
 // A block that a neighbour was freed from, or that a reset emptied, holds only
 // what came after.
 let emptied = () ->
-    let a = arena.make_with_allocator(256, moving.mem)
+    let a = arena.make(256, moving.mem)
     let mem = arena.as_allocator(a)
     for round in 0..3 do
         ignore allocator.request(mem, 1000usize, 1usize)!
@@ -77,9 +77,9 @@ let main = (args: str[]) ->
     emptied()
 
     // A list that outgrows the block it shares with a struct.
-    let a = arena.make_with_allocator(4096, moving.mem)
+    let a = arena.make(4096, moving.mem)
     let mem = arena.as_allocator(a)
-    let hits = array_list.make_with_allocator<i32>(mem)
+    let hits = array_list.make<i32>(8, mem)
     ignore alloc(u8[] { len = 4096 }, mem)!
     let p = alloc(player { hp = 100 }, mem)!
     for i in 0..10000 do array_list.add(hits, i)

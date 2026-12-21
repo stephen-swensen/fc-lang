@@ -1,9 +1,8 @@
 namespace std::
 
-// Threads: starting them and joining or detaching them (spawn,
-// spawn_with_options, join, detach), a mutex and a condition
-// variable for threads that must wait for each other (lock, try_lock, unlock,
-// wait, signal, broadcast), and the processor count and a yield for sizing and
+// Threads: starting them and joining or detaching them (spawn, join, detach),
+// a mutex and a condition variable for threads that must wait for each other
+// (lock, try_lock, unlock, wait, signal, broadcast), and the processor count and a yield for sizing and
 // spinning (cpu_count, yield). Memory the threads share is read and written
 // with the atomic builtins or under a mutex; see the spec's §Atomics &
 // Memory Model.
@@ -18,12 +17,11 @@ namespace std::
 // state a thread needs goes in arg instead. Every spawned thread is joined
 // or detached, exactly once.
 //
-// spawn_with_options starts a thread the same way, with a thread.options
-// after arg, whose zero value is what spawn uses, so a literal names only
-// what it changes:
+// A thread.options after arg says how the thread starts. Its zero value is
+// what spawn uses without one, so a literal names only what it changes:
 //
 // ```fc
-// let h = thread.spawn_with_options(decode, job, thread.options { stack_size = 4194304, name = "decoder" })!
+// let h = thread.spawn(decode, job, thread.options { stack_size = 4194304, name = "decoder" })!
 // ```
 //
 // A thread's stack is the platform's default size unless stack_size asks
@@ -70,8 +68,8 @@ module thread =
     struct handle =
         id: usize       // the pthread_t (an integer, or a pointer on macOS) or the Win32 thread HANDLE
 
-    // How spawn_with_options starts a thread. Each field's zero value is the
-    // platform's default, and default(thread.options) is what spawn uses.
+    // How spawn starts a thread. Each field's zero value is the platform's
+    // default.
     struct options =
         stack_size: i64     // at least this many bytes of stack; 0 or less: the platform's default
         name: const str     // the thread's name, cut to the platform's limit; empty: unnamed
@@ -254,23 +252,15 @@ module thread =
         (usize) ((want + page - 1i64) / page * page)
 #end
 
-    // Starts a thread running f(arg), as spawn_with_options does with
-    // default(thread.options).
+    // Starts a thread running f(arg).
     // f: ('a) -> void — the thread's work, normally a declared function.
     // arg: 'a — copied for the thread; a pointer must stay valid until join.
+    // opts: options — its stack size and name; zero fields keep the platform's
+    //   defaults.
     // returns: handle! — ok(handle) to pass to join; err(code) with the
     //   platform's code (EAGAIN when out of threads or memory) if no thread
     //   started.
-    let spawn = (f: ('a) -> void, arg: 'a) ->
-        spawn_with_options(f, arg, default(options))
-
-    // Starts a thread running f(arg), with the stack size and name opts asks
-    // for.
-    // f: ('a) -> void — the thread's work, normally a declared function.
-    // arg: 'a — copied for the thread; a pointer must stay valid until join.
-    // opts: options — zero fields keep the platform's defaults.
-    // returns: handle! — as spawn.
-    let spawn_with_options = (f: ('a) -> void, arg: 'a, opts: options) ->
+    let spawn = (f: ('a) -> void, arg: 'a, opts: options = default(options)) ->
         match alloc(start<'a>) with
         | none -> err(handle, ec.enomem)
         | some(s) ->

@@ -1,0 +1,3 @@
+let g = () -> 3
+let f = (a: i32 = g()) -> a
+let main = (args: str[]) -> f()

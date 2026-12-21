@@ -234,11 +234,7 @@ module io =
     // standard whitespace trim (space/tab/LF/CR) won't strip. Binary mode
     // keeps the buffer length and read length aligned; callers that care
     // about line endings can normalise CR/LF themselves.
-    let read_all = (path: const str) ->
-        read_all_with_allocator(path, heap)
-
-    // As read_all, with the buffer from mem.
-    let read_all_with_allocator = (path: const str, mem: allocator) ->
+    let read_all = (path: const str, mem: allocator = heap) ->
         let handle = open(path, "rb")?
         defer close(handle)
         seek(handle, 0i64, seek_end)?
@@ -317,10 +313,10 @@ module io =
     // List the entries in a directory, excluding "." and "..".
     // path: const str — directory path to list.
     // returns: str[]! — ok(names) on success, err if the directory cannot
-    //   be opened. The outer array and each name are heap-allocated; the
-    //   caller frees each name, then the array.
-    let list_dir = (path: const str) ->
-        list_dir_with_allocator(path, heap)
+    //   be opened. The outer array and each name are allocated from mem (as
+    //   is scratch space); the caller frees each name, then the array.
+    let list_dir = (path: const str, mem: allocator = heap) ->
+        read_names(path, mem)
 
 #if os == "windows"
     // WIN32_FIND_DATAA layout (windows.h). We only read cFileName; the
@@ -357,8 +353,8 @@ module io =
         else if e == win.error_access_denied then file.denied
         else e
 
-    // As list_dir, with the array, the names and scratch space from mem.
-    let list_dir_with_allocator = (path: const str, mem: allocator) ->
+    // list_dir on this platform.
+    private let read_names = (path: const str, mem: allocator) ->
         // FindFirstFileA wants a search pattern, not a directory path.
         // Build "<path>\*" as a NUL-terminated buffer.
         let plen = path.len
@@ -428,8 +424,8 @@ module io =
         extern readdir: (any*) -> dirent*?
         extern closedir: (any*) -> i32
 
-    // As list_dir, with the array, the names and scratch space from mem.
-    let list_dir_with_allocator = (path: const str, mem: allocator) ->
+    // list_dir on this platform.
+    private let read_names = (path: const str, mem: allocator) ->
         match dir.opendir(alloca(c"%s{path}")) with
         | err(e) -> err(str[], map_err(e))
         | ok(d) ->

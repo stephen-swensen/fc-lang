@@ -12,14 +12,14 @@ let expect = (t: const tracking*, live: i64) ->
     assert(t.live == live, "%d{t.live} live, not %d{live}")
 
 let main = (args: str[]) ->
-    let mut t = tracking.make(heap)
+    let mut t = tracking.make()
     let mem = tracking.as_allocator(&t)
     let xs = i32[] { 3, 1, 2, 4 }
 
-    let sums = slice.scan_with_allocator(xs, 0, (a: i32, x: i32) -> a + x, mem)
-    let twice = slice.map_with_allocator(xs, (x: i32) -> x * 2, mem)
-    let plus = slice.mapi_with_allocator(xs, (i: i64, x: i32) -> i + (i64) x, mem)
-    let even = slice.filter_with_allocator(xs, (x: i32) -> x % 2 == 0, mem)
+    let sums = slice.scan(xs, 0, (a: i32, x: i32) -> a + x, mem)
+    let twice = slice.map(xs, (x: i32) -> x * 2, mem)
+    let plus = slice.mapi(xs, (i: i64, x: i32) -> i + (i64) x, mem)
+    let even = slice.filter(xs, (x: i32) -> x % 2 == 0, mem)
     expect(&t, 4)
     assert(sums == i32[] { 0, 3, 4, 6, 10 } && twice == i32[] { 6, 2, 4, 8 })
     assert(plus == i64[] { 3i64, 2i64, 4i64, 7i64 } && even == i32[] { 2, 4 })
@@ -36,11 +36,11 @@ let main = (args: str[]) ->
         linked_list.append(l, x)
         hash_dict.put(d, x, x * 10)
         hash_set.add(s, x)
-    let ls = linked_list.scan_with_allocator(l, 0, (a: i32, x: i32) -> a + x, mem)
-    let lt = linked_list.to_slice_with_allocator(l, mem)
-    let ks = hash_dict.keys_with_allocator(d, mem)
-    let vs = hash_dict.values_with_allocator(d, mem)
-    let st = hash_set.to_slice_with_allocator(s, mem)
+    let ls = linked_list.scan(l, 0, (a: i32, x: i32) -> a + x, mem)
+    let lt = linked_list.to_slice(l, mem)
+    let ks = hash_dict.keys(d, mem)
+    let vs = hash_dict.values(d, mem)
+    let st = hash_set.to_slice(s, mem)
     expect(&t, 5)
     assert(ls[4] == 10 && lt == xs && ks == i32[] { 1, 2, 3, 4 })
     assert(vs == i32[] { 10, 20, 30, 40 } && st == ks)
@@ -53,10 +53,10 @@ let main = (args: str[]) ->
     hash_dict.destroy(d)
     hash_set.destroy(s)
 
-    let up = text.to_upper_with_allocator("abc", mem)
-    let low = text.to_lower_with_allocator("ABC", mem)
-    let parts = text.split_with_allocator("a,b,c", ",", mem)
-    let joined = text.join_with_allocator(parts, "--", mem)
+    let up = text.to_upper("abc", mem)
+    let low = text.to_lower("ABC", mem)
+    let parts = text.split("a,b,c", ",", mem)
+    let joined = text.join(parts, "--", mem)
     expect(&t, 4)
     assert(up == "ABC" && low == "abc" && parts.len == 3 && joined == "a--b--c")
     free(up, mem)
@@ -66,8 +66,8 @@ let main = (args: str[]) ->
 
     let u = uwide<128>.from_u64(255u64)
     let n = iwide<128>.from_i64(-42i64)
-    let texts = str[] { uwide.to_str_with_allocator(u, mem), uwide.to_hex_with_allocator(u, mem),
-                        iwide.to_str_with_allocator(n, mem), iwide.to_hex_with_allocator(n, mem) }
+    let texts = str[] { uwide.to_str(u, mem), uwide.to_hex(u, mem),
+                        iwide.to_str(n, mem), iwide.to_hex(n, mem) }
     expect(&t, 4)
     assert(texts[0] == "255" && texts[1] == "ff" && texts[2] == "-42")
     assert(texts[3] == "ffffffffffffffffffffffffffffffd6")
@@ -75,17 +75,17 @@ let main = (args: str[]) ->
 
     // list_dir's array of names is all that is left beside the names, and a
     // failure leaves nothing.
-    let names = io.list_dir_with_allocator("stdlib", mem)!
+    let names = io.list_dir("stdlib", mem)!
     assert(names.len > 5)
     expect(&t, names.len + 1)
     let path = alloca("stdlib/%s{names[0]}")
-    let body = io.read_all_with_allocator(path, mem)!
+    let body = io.read_all(path, mem)!
     assert(body.len > 0)
     expect(&t, names.len + 2)
     free(body, mem)
     for x in names do free(x, mem)
     free(names, mem)
-    assert(io.read_all_with_allocator("no/such/file", mem).is_err)
-    assert(io.list_dir_with_allocator("no/such/dir", mem).is_err)
+    assert(io.read_all("no/such/file", mem).is_err)
+    assert(io.list_dir("no/such/dir", mem).is_err)
     assert(t.live == 0 && t.live_bytes == 0)
     0

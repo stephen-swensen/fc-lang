@@ -110,6 +110,12 @@ struct Param {
     const char *codegen_name;  /* unique C name minted by pass2 (see local_c_name) */
     Type *type;         /* parsed type annotation */
     SrcLoc loc;
+    Expr *default_value;       /* `= expr` as written (pass2 checks it in place), or NULL */
+    const char *default_text;  /* its source text, for the editor and diagnostics */
+    int default_text_len;
+    Expr *default_arg;         /* set by pass2 once the default is checked: what a call that
+                                  leaves the argument out gets a copy of (default_arg_copy) */
+    bool default_bad;          /* the default was wrong, which its declaration reported */
 };
 
 typedef struct Capture {
@@ -238,6 +244,8 @@ struct Expr {
             struct Symbol *companion_module;   /* non-NULL when resolved_sym is a struct/union with a companion module */
             SrcLoc resolved_local_loc;         /* def loc of a resolved block-local binding (param, let, for-var,
                                                   match pattern) for editor go-to-def; {0} if global/unresolved */
+            Expr *local_fn;                    /* the function a resolved block-local name declares
+                                                  (a `let` of a lambda), else NULL */
             bool resolved_local_is_param;      /* the block-local is a function parameter; hover shows name: type
                                                   only (a param has no doc comment of its own to scan for) */
             bool is_std_stream;                /* the built-in stdin, stdout or stderr (not a binding
@@ -278,6 +286,8 @@ struct Expr {
             Expr *func;
             Expr **args;
             int arg_count;
+            int default_count;    /* how many of the last args pass2 filled in from the
+                                     callee's parameter defaults; the source has none of them */
             Type **type_args;
             int type_arg_count;
             bool is_indirect;     /* callee is a function value (fat pointer) */
@@ -669,6 +679,13 @@ struct MatchArm {
  * kinds it treats specially and passes every other node here. */
 typedef void (*ExprVisitFn)(Expr *child, void *ctx);
 void expr_for_each_child(Expr *e, ExprVisitFn fn, void *ctx);
+
+/* The direct subexpressions the source has at e, for a walk that reads the
+ * source (editor queries, which module names which): a function's parameter
+ * defaults are among them, and the arguments pass2 filled in from them at a
+ * call are not. Every other walk uses expr_for_each_child, which sees the
+ * program as it runs: a default is evaluated by the calls that use it. */
+void expr_for_each_written_child(Expr *e, ExprVisitFn fn, void *ctx);
 
 /* The same children, for a search: true as soon as pred(child, ctx) is true
  * for one of them, false if it holds for none. */

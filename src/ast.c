@@ -207,6 +207,19 @@ void expr_for_each_child(Expr *e, ExprVisitFn fn, void *ctx) {
     expr_any_child(e, visit_and_continue, &f);
 }
 
+void expr_for_each_written_child(Expr *e, ExprVisitFn fn, void *ctx) {
+    if (e->kind == EXPR_FUNC)
+        for (int i = 0; i < e->func.param_count; i++)
+            if (e->func.params[i].default_value) fn(e->func.params[i].default_value, ctx);
+    if (e->kind == EXPR_CALL && e->call.default_count > 0) {
+        fn(e->call.func, ctx);
+        for (int i = 0; i < e->call.arg_count - e->call.default_count; i++)
+            fn(e->call.args[i], ctx);
+        return;
+    }
+    expr_for_each_child(e, fn, ctx);
+}
+
 static void visit_pattern(Pattern *child, PatternVisitFn fn, void *ctx) {
     if (child) fn(child, ctx);
 }

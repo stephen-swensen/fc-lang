@@ -1,0 +1,5 @@
+let f = (x: 'a, hi: 'a = 'a.max) -> hi
+let via = (x: 'b) -> f(x)
+let main = (args: str[]) ->
+    let b = via(true)
+    0

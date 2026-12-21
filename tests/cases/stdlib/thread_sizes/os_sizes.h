@@ -1,6 +1,6 @@
 /* The platform's own lock and condition-variable types, which
  * thread.mutex and thread.cond must have room for, and the thread attributes
- * spawn_with_options keeps in 8 u64s (Windows has none). */
+ * spawn keeps in 8 u64s (Windows has none). */
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN 1
 #include <windows.h>

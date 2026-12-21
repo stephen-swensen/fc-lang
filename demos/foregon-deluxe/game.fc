@@ -433,7 +433,7 @@ module game =
 
     // One day passes. `moving`: the wagon travels. `resting`: nobody works.
     // Returns the miles covered.
-    let pass_day = (w: world*, moving: bool, resting: bool) ->
+    let pass_day = (w: world*, moving: bool, resting: bool = false) ->
         roll_weather(w)
         let had_food = w.food > 0.0
         let starving = eat(w)
@@ -484,14 +484,14 @@ module game =
             let skill = if w.profession == 1 then 0.7 else 0.35
             if rnd(w) < skill then
                 say(w, "A wagon %.6s{part_names[part]} breaks. You lose a day, but you mend it.")
-                ignore pass_day(w, false, false)
+                ignore pass_day(w, false)
             else
                 say(w, "A wagon %.6s{part_names[part]} breaks, and it can't be mended. You go on at half speed until you find a spare.")
                 w.broken = part
         sound(w, snd.sfx_bad)
 
     private let lose_days = (w: world*, n: i32) ->
-        for i in 0..n do ignore pass_day(w, false, false)
+        for i in 0..n do ignore pass_day(w, false)
 
     // At most one event a day, and none most days.
     private let events = (w: world*) ->
@@ -619,7 +619,7 @@ module game =
     // One day of travel, from the travel screen.
     private let travel_day = (w: world*) ->
         let before = w.leg_len - w.leg_left
-        ignore pass_day(w, true, false)
+        ignore pass_day(w, true)
         if w.oxen == 0 then
             say(w, "You have no oxen to pull the wagon. You'll have to trade for some.")
             then_go(w, screen.menu)
@@ -928,7 +928,7 @@ module game =
             say(w, "You bring %d{h.meat} pounds of meat back to the wagon.")
         w.food = w.food + carried
         w.scarcity = w.scarcity + 1.0
-        ignore pass_day(w, false, false)
+        ignore pass_day(w, false)
         if !check_death(w) then then_go(w, screen.menu)
         if w.nmsgs == 0 && w.ending == ending.on_trail then w.screen = screen.menu
 
@@ -1183,7 +1183,7 @@ module game =
             w.screen = screen.rest
         else if k == 7 then
             new_offer(w)
-            ignore pass_day(w, false, false)
+            ignore pass_day(w, false)
             if !check_death(w) then w.screen = screen.trade
         else if k == 8 then
             if w.bullets <= 0 then

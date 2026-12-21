@@ -24,13 +24,13 @@ namespace std::
 // try_ name returns an option, none when there is nothing to hand back; the
 // bare name aborts then (try_find and find, try_pop and pop, try_get and get).
 //
-// Memory comes from the heap, or from the allocator given to
-// make_with_allocator. The container keeps that allocator and takes everything
-// from it: the header, the storage and any scratch space. A container built
-// from another (copy, map, filter, scan) has the same allocator. A function
-// that returns a plain slice (to_slice, keys, linked_list.scan and those of
-// the slice module) takes it from the heap, for the caller to free, and its
-// _with_allocator version takes it from an allocator.
+// Memory comes from the heap, or from the allocator given to make as its last
+// argument. The container keeps that allocator and takes everything from it:
+// the header, the storage and any scratch space. A container built from
+// another (copy, map, filter, scan) has the same allocator. A function that
+// returns a plain slice (to_slice, keys, linked_list.scan and those of the
+// slice module) takes it from the heap too, for the caller to free, or from
+// the allocator given as its last argument, mem.
 //
 // Internal allocations are unwrapped with alloc(...)!, so a container aborts
 // when the heap or its allocator has no memory to give, rather than reporting
@@ -62,20 +62,9 @@ module data =
             let p = allocator.resize(l.mem, (any*) l.data.ptr, old, old * 2usize, (usize) align_of('a))!
             l.data = 'a[] { ptr = ('a*) p, len = l.data.len * 2 }
 
-        // Creates an empty array_list with default capacity 8. Caller must destroy.
-        let make = <'a>() ->
-            array_list.make_with_allocator<'a>(heap)
-
-        // As make, with everything the list allocates from mem.
-        let make_with_allocator = <'a>(mem: allocator) ->
-            array_list.make_with_capacity_and_allocator<'a>(8, mem)
-
-        // Creates an empty array_list with given capacity. Caller must destroy.
-        let make_with_capacity = <'a>(cap: i64) ->
-            array_list.make_with_capacity_and_allocator<'a>(cap, heap)
-
-        // As make_with_capacity, with everything the list allocates from mem.
-        let make_with_capacity_and_allocator = <'a>(cap: i64, mem: allocator) ->
+        // Creates an empty array_list with room for cap elements before it grows,
+        // all its memory from mem. Caller must destroy.
+        let make = <'a>(cap: i64 = 8, mem: allocator = heap) ->
             let actual = if cap < 1i64 then 1i64 else cap
             alloc(array_list { data = alloc('a[] { len = actual }, mem)!, len = 0, mem = mem }, mem)!
 
@@ -220,7 +209,7 @@ module data =
         // Like fold, returns all intermediate accumulator values.
         // Result has length(l) + 1 elements. Caller must destroy.
         let scan = (l: array_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
-            let result = array_list.make_with_capacity_and_allocator<'b>(l.len + 1, l.mem)
+            let result = array_list.make<'b>(l.len + 1, l.mem)
             let mut acc = init
             array_list.add(result, acc)
             for e in l.data[0..l.len] do
@@ -230,21 +219,21 @@ module data =
 
         // Transforms each element. Returns new array_list. Caller must destroy.
         let map = (l: array_list<'a>*, f: ('a) -> 'b) ->
-            let result = array_list.make_with_capacity_and_allocator<'b>(l.len, l.mem)
+            let result = array_list.make<'b>(l.len, l.mem)
             for e in l.data[0..l.len] do
                 array_list.add(result, f(e))
             result
 
         // Transforms each element with index. Caller must destroy.
         let mapi = (l: array_list<'a>*, f: (i64, 'a) -> 'b) ->
-            let result = array_list.make_with_capacity_and_allocator<'b>(l.len, l.mem)
+            let result = array_list.make<'b>(l.len, l.mem)
             for i, e in l.data[0..l.len] do
                 array_list.add(result, f(i, e))
             result
 
         // Returns new array_list with matching elements. Caller must destroy.
         let filter = (l: array_list<'a>*, pred: ('a) -> bool) ->
-            let result = array_list.make_with_allocator<'a>(l.mem)
+            let result = array_list.make<'a>(8, l.mem)
             for e in l.data[0..l.len] do
                 if pred(e) then array_list.add(result, e)
             result
@@ -358,11 +347,7 @@ module data =
             slice.try_reduce(s, f)!
 
         // Like fold, returns all intermediate values. Caller must free.
-        let scan = (s: const 'a[], init: 'b, f: ('b, 'a) -> 'b) ->
-            slice.scan_with_allocator(s, init, f, heap)
-
-        // As scan, with the slice from mem.
-        let scan_with_allocator = (s: const 'a[], init: 'b, f: ('b, 'a) -> 'b, mem: allocator) ->
+        let scan = (s: const 'a[], init: 'b, f: ('b, 'a) -> 'b, mem: allocator = heap) ->
             let result = alloc('b[] { len = s.len + 1 }, mem)!
             let mut acc = init
             result[0] = acc
@@ -374,33 +359,21 @@ module data =
             result
 
         // Transforms each element. Caller must free.
-        let map = (s: const 'a[], f: ('a) -> 'b) ->
-            slice.map_with_allocator(s, f, heap)
-
-        // As map, with the slice from mem.
-        let map_with_allocator = (s: const 'a[], f: ('a) -> 'b, mem: allocator) ->
+        let map = (s: const 'a[], f: ('a) -> 'b, mem: allocator = heap) ->
             let result = alloc('b[] { len = s.len }, mem)!
             for i, e in s do
                 result[i] = f(e)
             result
 
         // Transforms each element with index. Caller must free.
-        let mapi = (s: const 'a[], f: (i64, 'a) -> 'b) ->
-            slice.mapi_with_allocator(s, f, heap)
-
-        // As mapi, with the slice from mem.
-        let mapi_with_allocator = (s: const 'a[], f: (i64, 'a) -> 'b, mem: allocator) ->
+        let mapi = (s: const 'a[], f: (i64, 'a) -> 'b, mem: allocator = heap) ->
             let result = alloc('b[] { len = s.len }, mem)!
             for i, e in s do
                 result[i] = f(i, e)
             result
 
         // Returns elements matching predicate. Caller must free.
-        let filter = (s: const 'a[], pred: ('a) -> bool) ->
-            slice.filter_with_allocator(s, pred, heap)
-
-        // As filter, with the slice from mem.
-        let filter_with_allocator = (s: const 'a[], pred: ('a) -> bool, mem: allocator) ->
+        let filter = (s: const 'a[], pred: ('a) -> bool, mem: allocator = heap) ->
             let mut n = 0i64
             for e in s do
                 if pred(e) then n = n + 1
@@ -551,12 +524,9 @@ module data =
     // returns a linked_list<'a>*; every operation takes that pointer.
     module linked_list =
 
-        // Creates an empty linked_list. Caller must destroy.
-        let make = <'a>() ->
-            linked_list.make_with_allocator<'a>(heap)
-
-        // As make, with everything the list allocates from mem.
-        let make_with_allocator = <'a>(mem: allocator) ->
+        // Creates an empty linked_list, all its memory from mem. Caller must
+        // destroy.
+        let make = <'a>(mem: allocator = heap) ->
             alloc(linked_list { head = default(dl_node<'a>*?), tail = default(dl_node<'a>*?), len = 0, mem = mem }, mem)!
 
         // Frees all nodes and the header. Does not free element values.
@@ -649,7 +619,7 @@ module data =
 
         // Returns a deep copy. Caller must destroy.
         let copy = (l: linked_list<'a>*) ->
-            let result = linked_list.make_with_allocator<'a>(l.mem)
+            let result = linked_list.make<'a>(l.mem)
             let mut cur = l.head
             loop
                 match cur with
@@ -749,11 +719,7 @@ module data =
             linked_list.try_reduce(l, f)!
 
         // Like fold, returns all intermediate values. Caller must free.
-        let scan = (l: linked_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
-            linked_list.scan_with_allocator(l, init, f, heap)
-
-        // As scan, with the slice from mem.
-        let scan_with_allocator = (l: linked_list<'a>*, init: 'b, f: ('b, 'a) -> 'b, mem: allocator) ->
+        let scan = (l: linked_list<'a>*, init: 'b, f: ('b, 'a) -> 'b, mem: allocator = heap) ->
             let result = alloc('b[] { len = l.len + 1 }, mem)!
             let mut acc = init
             result[0] = acc
@@ -770,7 +736,7 @@ module data =
 
         // Transforms each element. Returns new linked_list. Caller must destroy.
         let map = (l: linked_list<'a>*, f: ('a) -> 'b) ->
-            let result = linked_list.make_with_allocator<'b>(l.mem)
+            let result = linked_list.make<'b>(l.mem)
             let mut cur = l.head
             loop
                 match cur with
@@ -781,7 +747,7 @@ module data =
 
         // Transforms each element with index. Returns new linked_list. Caller must destroy.
         let mapi = (l: linked_list<'a>*, f: (i64, 'a) -> 'b) ->
-            let result = linked_list.make_with_allocator<'b>(l.mem)
+            let result = linked_list.make<'b>(l.mem)
             let mut cur = l.head
             let mut idx = 0i64
             loop
@@ -794,7 +760,7 @@ module data =
 
         // Returns new linked_list with matching elements. Caller must destroy.
         let filter = (l: linked_list<'a>*, pred: ('a) -> bool) ->
-            let result = linked_list.make_with_allocator<'a>(l.mem)
+            let result = linked_list.make<'a>(l.mem)
             let mut cur = l.head
             loop
                 match cur with
@@ -870,12 +836,8 @@ module data =
                     if pred(ptr.value) then n = n + 1
                     cur = ptr.next
 
-        // Converts to a heap-allocated slice. Caller must free.
-        let to_slice = (l: linked_list<'a>*) ->
-            linked_list.to_slice_with_allocator(l, heap)
-
-        // As to_slice, with the slice from mem.
-        let to_slice_with_allocator = (l: linked_list<'a>*, mem: allocator) ->
+        // Copies the elements to a new slice. Caller must free.
+        let to_slice = (l: linked_list<'a>*, mem: allocator = heap) ->
             let result = alloc('a[] { len = l.len }, mem)!
             let mut cur = l.head
             let mut j = 0i64
@@ -891,7 +853,7 @@ module data =
         // cmp(a, b) returns negative if a < b, 0 if equal, positive if a > b.
         let sort = (l: linked_list<'a>*, cmp: ('a, 'a) -> i32) ->
             if l.len <= 1 then return
-            let s = linked_list.to_slice_with_allocator(l, l.mem)
+            let s = linked_list.to_slice(l, l.mem)
             slice.sort(s, cmp)
             let mut cur = l.head
             let mut j = 0i64
@@ -990,21 +952,10 @@ module data =
     // returns a hash_dict<'a, 'b>*; every operation takes that pointer.
     module hash_dict =
 
-        // Creates empty hash_dict with default capacity 16. Caller must destroy.
-        // 'b must be explicitly provided; 'a is inferred from hash/eq.
-        let make = <'b>(hash: ('a) -> i64, eq: ('a, 'a) -> bool) ->
-            hash_dict.make_with_allocator<'b>(hash, eq, heap)
-
-        // As make, with everything the dict allocates from mem.
-        let make_with_allocator = <'b>(hash: ('a) -> i64, eq: ('a, 'a) -> bool, mem: allocator) ->
-            hash_dict.make_with_capacity_and_allocator<'b>(hash, eq, 16, mem)
-
-        // Creates empty hash_dict with given capacity. Caller must destroy.
-        let make_with_capacity = <'b>(hash: ('a) -> i64, eq: ('a, 'a) -> bool, cap: i64) ->
-            hash_dict.make_with_capacity_and_allocator<'b>(hash, eq, cap, heap)
-
-        // As make_with_capacity, with everything the dict allocates from mem.
-        let make_with_capacity_and_allocator = <'b>(hash: ('a) -> i64, eq: ('a, 'a) -> bool, cap: i64, mem: allocator) ->
+        // Creates an empty hash_dict of cap buckets, all its memory from mem.
+        // Caller must destroy. 'b must be explicitly provided; 'a is inferred from
+        // hash/eq.
+        let make = <'b>(hash: ('a) -> i64, eq: ('a, 'a) -> bool, cap: i64 = 16, mem: allocator = heap) ->
             let actual = if cap < 4i64 then 4i64 else cap
             alloc(hash_dict { buckets = alloc(hd_entry<'a, 'b>[] { len = actual }, mem)!, len = 0, hash = hash, eq = eq, mem = mem }, mem)!
 
@@ -1135,12 +1086,8 @@ module data =
                 if entry.state == 1 then
                     f(entry.key, entry.value)
 
-        // Returns all keys as heap-allocated slice. Caller must free.
-        let keys = (d: hash_dict<'a, 'b>*) ->
-            hash_dict.keys_with_allocator(d, heap)
-
-        // As keys, with the slice from mem.
-        let keys_with_allocator = (d: hash_dict<'a, 'b>*, mem: allocator) ->
+        // Returns all keys as a new slice. Caller must free.
+        let keys = (d: hash_dict<'a, 'b>*, mem: allocator = heap) ->
             let result = alloc('a[] { len = d.len }, mem)!
             let mut j = 0i64
             for i in 0..d.buckets.len do
@@ -1150,12 +1097,8 @@ module data =
                     j = j + 1
             result
 
-        // Returns all values as heap-allocated slice. Caller must free.
-        let values = (d: hash_dict<'a, 'b>*) ->
-            hash_dict.values_with_allocator(d, heap)
-
-        // As values, with the slice from mem.
-        let values_with_allocator = (d: hash_dict<'a, 'b>*, mem: allocator) ->
+        // Returns all values as a new slice. Caller must free.
+        let values = (d: hash_dict<'a, 'b>*, mem: allocator = heap) ->
             let result = alloc('b[] { len = d.len }, mem)!
             let mut j = 0i64
             for i in 0..d.buckets.len do
@@ -1218,20 +1161,9 @@ module data =
     // returns a hash_set<'a>*; every operation takes that pointer.
     module hash_set =
 
-        // Creates empty hash_set with default capacity 16. Caller must destroy.
-        let make = (hash: ('a) -> i64, eq: ('a, 'a) -> bool) ->
-            hash_set.make_with_allocator(hash, eq, heap)
-
-        // As make, with everything the set allocates from mem.
-        let make_with_allocator = (hash: ('a) -> i64, eq: ('a, 'a) -> bool, mem: allocator) ->
-            hash_set.make_with_capacity_and_allocator(hash, eq, 16, mem)
-
-        // Creates empty hash_set with given capacity. Caller must destroy.
-        let make_with_capacity = (hash: ('a) -> i64, eq: ('a, 'a) -> bool, cap: i64) ->
-            hash_set.make_with_capacity_and_allocator(hash, eq, cap, heap)
-
-        // As make_with_capacity, with everything the set allocates from mem.
-        let make_with_capacity_and_allocator = (hash: ('a) -> i64, eq: ('a, 'a) -> bool, cap: i64, mem: allocator) ->
+        // Creates an empty hash_set of cap buckets, all its memory from mem.
+        // Caller must destroy.
+        let make = (hash: ('a) -> i64, eq: ('a, 'a) -> bool, cap: i64 = 16, mem: allocator = heap) ->
             let actual = if cap < 4i64 then 4i64 else cap
             alloc(hash_set { buckets = alloc(hs_entry<'a>[] { len = actual }, mem)!, len = 0, hash = hash, eq = eq, mem = mem }, mem)!
 
@@ -1354,19 +1286,15 @@ module data =
 
         // Returns new hash_set with matching elements. Caller must destroy.
         let filter = (s: hash_set<'a>*, pred: ('a) -> bool) ->
-            let result = hash_set.make_with_allocator(s.hash, s.eq, s.mem)
+            let result = hash_set.make(s.hash, s.eq, 16, s.mem)
             for i in 0..s.buckets.len do
                 let entry = s.buckets[i]
                 if entry.state == 1 && pred(entry.key) then
                     hash_set.add(result, entry.key)
             result
 
-        // Returns all elements as heap-allocated slice. Caller must free.
-        let to_slice = (s: hash_set<'a>*) ->
-            hash_set.to_slice_with_allocator(s, heap)
-
-        // As to_slice, with the slice from mem.
-        let to_slice_with_allocator = (s: hash_set<'a>*, mem: allocator) ->
+        // Returns all elements as a new slice. Caller must free.
+        let to_slice = (s: hash_set<'a>*, mem: allocator = heap) ->
             let result = alloc('a[] { len = s.len }, mem)!
             let mut j = 0i64
             for i in 0..s.buckets.len do

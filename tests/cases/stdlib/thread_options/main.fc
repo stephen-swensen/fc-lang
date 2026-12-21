@@ -1,4 +1,4 @@
-// spawn_with_options: a stack_size gives the thread at least that much stack
+// spawn with options: a stack_size gives the thread at least that much stack
 // (this one uses more than the macOS and Windows defaults), a tiny one is
 // rounded up to one that works, and a name is what the thread reads back as
 // its own, cut to the platform's limit at a whole UTF-8 character. Windows
@@ -53,7 +53,7 @@ let read_own_name = (j: name_job*) ->
 // Spawns a thread named name and returns the name it read back.
 let name_seen = (name: const str, j: name_job*) ->
     j.got[0] = 0u8
-    thread.join(thread.spawn_with_options(read_own_name, j, thread.options { name = name })!)
+    thread.join(thread.spawn(read_own_name, j, thread.options { name = name })!)
     let mut n = 0i64
     loop
         if n >= j.got.len || j.got[n] == 0u8 then break
@@ -64,18 +64,18 @@ let nothing = (x: i32) -> return
 
 let main = (args: str[]) ->
     // The zero value is spawn's.
-    thread.join(thread.spawn_with_options(nothing, 0, default(thread.options))!)
+    thread.join(thread.spawn(nothing, 0, default(thread.options))!)
 
     // Enough stack for the blob, whatever the platform's default.
     let mut sum = 0i64
     let opts = thread.options { stack_size = 8i64 * 1024i64 * 1024i64 }
-    thread.join(thread.spawn_with_options(use_stack, stack_job { seed = 3i64, out = &sum }, opts)!)
+    thread.join(thread.spawn(use_stack, stack_job { seed = 3i64, out = &sum }, opts)!)
     let mut want = 0i64
     for i in 0..1000 do want = want + (((i * 7919i64 + 3i64) % 2097152i64 + 3i64) & 255i64)
     assert(sum == want)
 
     // A stack too small to run on is rounded up to one that is not.
-    thread.join(thread.spawn_with_options(nothing, 0, thread.options { stack_size = 1i64 })!)
+    thread.join(thread.spawn(nothing, 0, thread.options { stack_size = 1i64 })!)
 
     // Names, read back by the thread itself.
     let j = alloc(name_job)!

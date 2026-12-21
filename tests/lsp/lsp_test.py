@@ -1179,8 +1179,8 @@ for (rid, ln, kw, phrase) in probes:
 # The generic signature appears in the fence, and the concrete result type of the
 # occurrence is appended for non-void builtins (here alloc(point) -> point*?).
 av = bval(20)
-check("builtin hover 'alloc' shows the generic signature 'alloc(T) -> T*?'",
-      "alloc(T) -> T*?" in av, av)
+check("builtin hover 'alloc' shows the generic signature, allocator included",
+      "alloc(T, mem: allocator = heap) -> T*?" in av, av)
 check("builtin hover 'alloc' appends the concrete result type 'point*?'",
       "point*?" in av and "Result type" in av, av)
 # void builtins (free) omit the result-type line.
@@ -2350,11 +2350,11 @@ check("imports: go-to-definition on that module lands on its declaration",
 check("imports: a namespace path segment offers nothing",
       imp_hov(13) == "" and imp_def(13) is None, repr((imp_hov(13), imp_def(13))))
 check("imports: the source name of an aliased import hovers as that symbol",
-      "double: (i32) -> i32" in imp_hov(14) and "Doubles n." in imp_hov(14), imp_hov(14))
+      "double: (n: i32) -> i32" in imp_hov(14) and "Doubles n." in imp_hov(14), imp_hov(14))
 # The alias is only another spelling of the same symbol, so it reports the same
 # thing — under the SOURCE name, which is what the reader came to look up.
 check("imports: the `as` alias hovers as the symbol it aliases",
-      "double: (i32) -> i32" in imp_hov(15) and "Doubles n." in imp_hov(15), imp_hov(15))
+      "double: (n: i32) -> i32" in imp_hov(15) and "Doubles n." in imp_hov(15), imp_hov(15))
 check("imports: hovering the alias highlights the alias token, not the source name",
       (impresp.get(15, {}).get("result") or {}).get("range", {})
         == {"start": {"line": 2, "character": IL[2].index("dbl")},
@@ -2365,7 +2365,7 @@ check("imports: go-to-definition on the alias lands on the aliased definition",
 # Each name in `a, b from m` is its own decl sharing one `from` clause: the
 # second item must resolve to ITS symbol, not the first's.
 check("imports: the 2nd name of a comma list resolves to its own symbol",
-      "triple: (i32) -> i32" in imp_hov(16) and "Triples n." in imp_hov(16), imp_hov(16))
+      "triple: (n: i32) -> i32" in imp_hov(16) and "Triples n." in imp_hov(16), imp_hov(16))
 check("imports: go-to-definition on the 2nd name lands on its own `let`",
       imp_def(16) == ("lib.fc", 13, 4), str(imp_def(16)))
 check("imports: the `from` module hovers as a module with its doc",
@@ -2385,7 +2385,7 @@ check("imports: a module-body import completes as the kind of what it imports",
       imp_item_kinds(60).get("bump") == 3 and imp_item_kinds(60).get("inner") == 9,
       repr({n: imp_item_kinds(60).get(n) for n in ("bump", "inner")}))
 check("imports: an import inside a module body resolves its name",
-      "bump: (i32) -> i32" in imp_hov(21) and "Adds one." in imp_hov(21)
+      "bump: (n: i32) -> i32" in imp_hov(21) and "Adds one." in imp_hov(21)
       and imp_def(21) == ("lib.fc", 5, 8), repr((imp_hov(21), imp_def(21))))
 check("imports: an import inside a module body resolves its `from` module",
       "module inner" in imp_hov(22) and imp_def(22) == ("lib.fc", 3, 4),
@@ -3278,6 +3278,82 @@ check("go-to-def on the type allocator has nowhere to go",
       ar.get(5, {"result": 0}).get("result") is None, str(ar.get(5)))
 check("a parameter of type allocator hovers with it",
       "mem: allocator" in hover_text(ar, 6), hover_text(ar, 6))
+
+# Parameter defaults: hover and completion show a function's declaration, names
+# and defaults included; what is written in a default hovers and jumps like any
+# other expression; the arguments a call leaves out are at no position of its
+# file.
+def_lib = ("module lib =\n"                                                   # 0
+           "    let base = 40\n"                                             # 1
+           "    // Adds.\n"                                                  # 2
+           "    let add = (x: i32, by: i32 = base,\n"                        # 3
+           "               s: const (const str)[] = (const str)[] {\n"       # 4
+           "                   \"a\" }, mem: allocator = heap) -> x + by\n" # 5
+           "    let make = <'a>(cap: i64 = 8, mem: allocator = heap) -> alloc('a[cap], mem)\n") # 6
+def_text = ("let main = (args: str[]) ->\n"
+            "    let a = lib.add(1)\n"                         # 1
+            "    let m = lib.make<i32>()\n"                    # 2
+            "    let step = (n: i32, d: i32 = 2) -> n + d\n"   # 3
+            "    let b = step(3)\n"                            # 4
+            "    let f = step\n"                               # 5
+            "    let c = f(1, 2)\n"                            # 6
+            "    free(m!)\n"                                   # 7
+            "    a + b + c\n")                                 # 8
+defdir = tmpdir("fc_lsp_defaults_")
+open(os.path.join(defdir, "lib.fc"), "w").write(def_lib)
+open(os.path.join(defdir, "main.fc"), "w").write(def_text)
+dluri, dmuri = ("file://" + os.path.join(defdir, n) for n in ("lib.fc", "main.fc"))
+def dat(i, what, uri, l, c): return req(i, "textDocument/" + what,
+    {"textDocument": {"uri": uri}, "position": {"line": l, "character": c}})
+def_lines = def_lib.split("\n")
+dr, dd, _, _, _ = run_session([
+    req(1, "initialize", {"capabilities": {}}), note("initialized", {}),
+    note("textDocument/didOpen", {"textDocument": {"uri": dluri, "languageId": "fc",
+         "version": 1, "text": def_lib}}),
+    note("textDocument/didOpen", {"textDocument": {"uri": dmuri, "languageId": "fc",
+         "version": 1, "text": def_text}}),
+    dat(2, "hover", dmuri, 1, 17), dat(3, "hover", dmuri, 2, 17),
+    dat(4, "hover", dmuri, 3, 9), dat(5, "hover", dmuri, 4, 13), dat(6, "hover", dmuri, 5, 8),
+    dat(7, "hover", dluri, 3, 9), dat(8, "hover", dluri, 3, def_lines[3].index("= base") + 3),
+    dat(9, "definition", dluri, 3, def_lines[3].index("= base") + 3),
+    dat(10, "hover", dluri, 5, def_lines[5].index("heap") + 1),
+    dat(11, "hover", dluri, 5, def_lines[5].index("allocator") + 1),
+    dat(12, "completion", dmuri, 1, 16), dat(13, "completion", dmuri, 8, 4),
+    dat(14, "hover", dmuri, 1, 20),
+    req(99, "shutdown", None), note("exit", None)])
+check("a program using parameter defaults has no diagnostics",
+      not any(dd), json.dumps(dd)[:300])
+check("hover on a call shows the function's parameter names and defaults",
+      "add: (x: i32, by: i32 = base, s: const str[] = (const str)[] { \"a\" }, "
+      "mem: allocator = heap) -> i32" in hover_text(dr, 2) and "Adds." in hover_text(dr, 2),
+      hover_text(dr, 2))
+check("hover on a generic function shows its type parameters and defaults",
+      "make: <'a>(cap: i64 = 8, mem: allocator = heap) -> 'a*?" in hover_text(dr, 3),
+      hover_text(dr, 3))
+check("hover on a local function shows its defaults, declared and called",
+      "step: (n: i32, d: i32 = 2) -> i32" in hover_text(dr, 4) and
+      "step: (n: i32, d: i32 = 2) -> i32" in hover_text(dr, 5),
+      hover_text(dr, 4) + " | " + hover_text(dr, 5))
+check("a value of a function hovers with its type, which has no defaults",
+      "f: (i32, i32) -> i32" in hover_text(dr, 6), hover_text(dr, 6))
+check("hover on the declaration itself shows the defaults",
+      "by: i32 = base" in hover_text(dr, 7), hover_text(dr, 7))
+check("hover on a name in a default", "base: i32" in hover_text(dr, 8), hover_text(dr, 8))
+check("go-to-def on a name in a default",
+      ((dr.get(9, {}).get("result") or {}).get("range") or {}).get("start", {}).get("line") == 1,
+      json.dumps(dr.get(9)))
+check("hover on heap in a default", "The heap as an allocator" in hover_text(dr, 10),
+      hover_text(dr, 10))
+check("hover on allocator in a parameter list", "struct allocator" in hover_text(dr, 11),
+      hover_text(dr, 11))
+def dcomp(i): return {it["label"]: it.get("detail") for it in
+    ((dr.get(i, {}).get("result") or {}).get("items") if isinstance(dr.get(i, {}).get("result"), dict)
+     else dr.get(i, {}).get("result")) or []}
+check("completion shows a member's parameter names and defaults",
+      "= heap" in (dcomp(12).get("make") or ""), json.dumps(dcomp(12)))
+check("completion offers heap and allocator",
+      dcomp(13).get("heap") == "allocator" and "allocator" in dcomp(13),
+      str(sorted(dcomp(13))[:20]))
 
 check("no session crashed or reported a sanitizer error",
       not CRASHES, "\n".join(f"session {n}: exit {rc}\n{err}" for n, rc, err in CRASHES))

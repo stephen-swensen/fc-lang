@@ -1,0 +1,46 @@
+// Defaults on generic functions: the arguments a call writes decide the type
+// variables, and a default takes the types they give.
+struct pair =
+    a: 'a
+    n: i32
+
+let first_or = (xs: 'a[], x: 'a = default('a), size: i64 = size_of('a)) ->
+    { if xs.len > 0 then xs[0] else x, size }
+let cap_at = (x: 'a, hi: 'a = 'a.max) -> if x > hi then hi else x
+let make = <'a>(cap: i64 = 8, mem: allocator = heap) -> alloc('a[cap], mem)
+let mk = (x: 'a, p: pair<'a>? = none(pair<'a>), k: const str = "abc") ->
+    match p with
+    | some(q) -> q
+    | none -> pair { a = x, n = (i32) k.len }
+let count = (x: 'a, more: 'a[] = 'a[] {}) -> more.len + 1
+let rows = <'n>(x: i32, w: i32 = 3) -> 'n * w + x
+
+// A generic caller passes its own type variable on.
+let through = (x: 'b) ->
+    let v = first_or('b[] {})
+    let w = cap_at(x)
+    if count(x) == 1 then { w, v[1] } else v
+let nested = (x: 'b) -> first_or(('b?)[] {})[0].is_none && mk(x).n == 3
+let local = (x: 'a) ->
+    let f = (y: 'a, d: 'a = default('a), n: i32 = 7) -> n
+    f(x) + f(x, x) + f(x, x, 1)
+
+// One lambda serves every caller, generic or not.
+let apply = (x: i32, f: (i32) -> i32 = (y: i32) -> y * 3) -> f(x)
+let by_size = (x: 'a) -> apply((i32) size_of('a))
+
+let main = (args: str[]) ->
+    assert(first_or(f64[] {}) == {0.0, 8i64} && first_or(i32[] {}, 9) == {9, 4i64})
+    assert(cap_at(300) == 300 && cap_at(3u8) == 3u8 && cap_at(9, 5) == 5)
+    let m = make<i32>()!
+    m[7] = 1
+    free(m)
+    let b = make<u8>(3)!
+    free(b)
+    assert(mk(1.5) == pair { a = 1.5, n = 3 } && mk("s", none(pair<const str>)).n == 3)
+    assert(count(1u8) == 1 && rows<4>(1) == 13 && rows<4>(1, 1) == 5)
+    assert(through(7u16) == {7u16, 2i64} && through(7i64) == {7i64, 8i64})
+    assert(nested(1) && nested("s"))
+    assert(local(1.0) == 15 && local("s") == 15)
+    assert(apply(2) == 6 && by_size(1u8) == 3 && by_size(1i64) == 24)
+    0

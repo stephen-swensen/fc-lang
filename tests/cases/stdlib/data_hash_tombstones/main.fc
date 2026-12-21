@@ -10,7 +10,7 @@ let main = (args: str[]) ->
     let s = hash_set.make(hash, eq)
     let d = hash_dict.make<i32>(hash, eq)
     // the smallest table
-    let tiny = hash_set.make_with_capacity(hash, eq, 1)
+    let tiny = hash_set.make(hash, eq, 1)
     for i in 0..1000 do
         hash_set.add(s, i)
         hash_dict.put(d, i, i)

@@ -3,7 +3,7 @@ import arena, pool, tracking from std::memory
 // tracking counts what goes through it, over the heap or over another
 // allocator, and shows what a pool takes from behind it.
 let main = (args: str[]) ->
-    let mut t = tracking.make(heap)
+    let mut t = tracking.make()
     let mem = tracking.as_allocator(&t)
     let xs = alloc(i64[] { len = 10 }, mem)!
     let n = 12
@@ -26,8 +26,8 @@ let main = (args: str[]) ->
 
     // A pool of 2 slots a block takes 5 blocks for 9 slots, and gives them
     // all back.
-    let mut tp = tracking.make(heap)
-    let p = pool.make_with_allocator(24, 2, tracking.as_allocator(&tp))
+    let mut tp = tracking.make()
+    let p = pool.make(24, 2, tracking.as_allocator(&tp))
     for i in 0..9 do ignore alloc(u8[24], pool.as_allocator(p))
     assert(tp.live == 5, "%d{tp.live} blocks")
     pool.destroy(p)

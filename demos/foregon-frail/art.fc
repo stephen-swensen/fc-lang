@@ -139,7 +139,7 @@ module art =
     private let parchment = rgb { r = 222u8, g = 208u8, b = 176u8 }
     private let red_ink   = rgb { r = 150u8, g = 40u8, b = 34u8 }
 
-    private let fillc = (x: i32, y: i32, w: i32, h: i32, c: rgb, a: u8) ->
+    private let fillc = (x: i32, y: i32, w: i32, h: i32, c: rgb, a: u8 = 255u8) ->
         gfx.fill(x, y, w, h, c.r, c.g, c.b, a)
 
     private let mix = (a: rgb, b: rgb, t: f64) ->
@@ -270,22 +270,22 @@ module art =
             let hide = if k == 0 then rgb { r = 120u8, g = 84u8, b = 56u8 }
                        else rgb { r = 150u8, g = 112u8, b = 76u8 }
             let lift = if (step + k) % 2 == 0 then 0 else 2
-            fillc(ox, y - 22, 26, 12, hide, 255u8)                 // body
-            fillc(ox - 7, y - 24, 8, 8, hide, 255u8)               // head
+            fillc(ox, y - 22, 26, 12, hide)                        // body
+            fillc(ox - 7, y - 24, 8, 8, hide)                      // head
             gfx.fill(ox - 8, y - 26, 3, 3, 236u8, 228u8, 208u8, 255u8)   // horns
             gfx.fill(ox - 1, y - 26, 3, 3, 236u8, 228u8, 208u8, 255u8)
-            fillc(ox + 1, y - 10, 3, 10 - lift, hide, 255u8)       // legs
-            fillc(ox + 7, y - 10, 3, 10 - (2 - lift), hide, 255u8)
-            fillc(ox + 16, y - 10, 3, 10 - lift, hide, 255u8)
-            fillc(ox + 22, y - 10, 3, 10 - (2 - lift), hide, 255u8)
+            fillc(ox + 1, y - 10, 3, 10 - lift, hide)              // legs
+            fillc(ox + 7, y - 10, 3, 10 - (2 - lift), hide)
+            fillc(ox + 16, y - 10, 3, 10 - lift, hide)
+            fillc(ox + 22, y - 10, 3, 10 - (2 - lift), hide)
         // The tongue and yoke.
         gfx.fill(cx - 60, y - 17, 36, 2, 70u8, 50u8, 34u8, 255u8)
         // The bed.
-        fillc(cx - 26, y - 26, 58, 12, wood_hi, 255u8)
-        fillc(cx - 26, y - 16, 58, 2, wood, 255u8)
+        fillc(cx - 26, y - 26, 58, 12, wood_hi)
+        fillc(cx - 26, y - 16, 58, 2, wood)
         // The bonnet: canvas over hoops, rounded at the top.
         let canvas = rgb { r = 238u8, g = 232u8, b = 212u8 }
-        fillc(cx - 22, y - 50, 50, 25, canvas, 255u8)
+        fillc(cx - 22, y - 50, 50, 25, canvas)
         gfx.disc(cx - 14, y - 46, 9, canvas.r, canvas.g, canvas.b, 255u8)
         gfx.disc(cx + 3, y - 49, 9, canvas.r, canvas.g, canvas.b, 255u8)
         gfx.disc(cx + 20, y - 46, 9, canvas.r, canvas.g, canvas.b, 255u8)
@@ -311,37 +311,37 @@ module art =
     private let draw_rider = (x: i32, coat: rgb, horse: rgb, step: i32) ->
         let y = track_y
         let lift = if step % 2 == 0 then 0 else 2
-        fillc(x - 12, y - 24, 26, 11, horse, 255u8)                // barrel
-        fillc(x + 12, y - 32, 7, 12, horse, 255u8)                 // neck
-        fillc(x + 14, y - 34, 10, 6, horse, 255u8)                 // head
-        fillc(x - 16, y - 24, 5, 10, horse, 255u8)                 // tail
-        fillc(x - 10, y - 13, 3, 13 - lift, horse, 255u8)          // legs
-        fillc(x - 4, y - 13, 3, 13 - (2 - lift), horse, 255u8)
-        fillc(x + 6, y - 13, 3, 13 - lift, horse, 255u8)
-        fillc(x + 11, y - 13, 3, 13 - (2 - lift), horse, 255u8)
-        fillc(x - 3, y - 40, 8, 17, coat, 255u8)                   // rider
+        fillc(x - 12, y - 24, 26, 11, horse)                       // barrel
+        fillc(x + 12, y - 32, 7, 12, horse)                        // neck
+        fillc(x + 14, y - 34, 10, 6, horse)                        // head
+        fillc(x - 16, y - 24, 5, 10, horse)                        // tail
+        fillc(x - 10, y - 13, 3, 13 - lift, horse)                 // legs
+        fillc(x - 4, y - 13, 3, 13 - (2 - lift), horse)
+        fillc(x + 6, y - 13, 3, 13 - lift, horse)
+        fillc(x + 11, y - 13, 3, 13 - (2 - lift), horse)
+        fillc(x - 3, y - 40, 8, 17, coat)                          // rider
         gfx.disc(x + 1, y - 44, 4, 176u8, 128u8, 96u8, 255u8)
-        fillc(x - 4, y - 50, 11, 4, coat, 255u8)                   // hat
+        fillc(x - 4, y - 50, 11, 4, coat)                          // hat
 
     private let draw_wolf = (x: i32, step: i32) ->
         let y = track_y
         let fur = rgb { r = 104u8, g = 104u8, b = 110u8 }
         let lift = if step % 2 == 0 then 0 else 2
-        fillc(x - 12, y - 14, 22, 8, fur, 255u8)
-        fillc(x + 8, y - 17, 8, 7, fur, 255u8)
+        fillc(x - 12, y - 14, 22, 8, fur)
+        fillc(x + 8, y - 17, 8, 7, fur)
         gfx.tri(x + 10, y - 17, x + 13, y - 17, x + 11, y - 21, fur.r, fur.g, fur.b, 255u8)
         gfx.tri(x + 16, y - 14, x + 16, y - 11, x + 20, y - 12, fur.r, fur.g, fur.b, 255u8)
         gfx.tri(x - 12, y - 13, x - 12, y - 9, x - 20, y - 8, fur.r, fur.g, fur.b, 255u8)
-        fillc(x - 10, y - 6, 2, 6 - lift, fur, 255u8)
-        fillc(x - 4, y - 6, 2, 6 - (2 - lift), fur, 255u8)
-        fillc(x + 3, y - 6, 2, 6 - lift, fur, 255u8)
-        fillc(x + 8, y - 6, 2, 6 - (2 - lift), fur, 255u8)
+        fillc(x - 10, y - 6, 2, 6 - lift, fur)
+        fillc(x - 4, y - 6, 2, 6 - (2 - lift), fur)
+        fillc(x + 3, y - 6, 2, 6 - lift, fur)
+        fillc(x + 8, y - 6, 2, 6 - (2 - lift), fur)
 
     private let draw_walker = (x: i32, coat: rgb) ->
         let y = track_y
-        fillc(x - 4, y - 24, 9, 16, coat, 255u8)
-        fillc(x - 3, y - 8, 3, 8, rgb { r = 70u8, g = 54u8, b = 40u8 }, 255u8)
-        fillc(x + 1, y - 8, 3, 8, rgb { r = 70u8, g = 54u8, b = 40u8 }, 255u8)
+        fillc(x - 4, y - 24, 9, 16, coat)
+        fillc(x - 3, y - 8, 3, 8, rgb { r = 70u8, g = 54u8, b = 40u8 })
+        fillc(x + 1, y - 8, 3, 8, rgb { r = 70u8, g = 54u8, b = 40u8 })
         gfx.disc(x, y - 28, 4, 176u8, 128u8, 96u8, 255u8)
         gfx.fill(x - 4, y - 33, 9, 3, 30u8, 24u8, 20u8, 255u8)
 
@@ -415,7 +415,7 @@ module art =
         "OREGON CITY" }
 
     private let draw_ruler = (shown_miles: f64) ->
-        fillc(0, ruler_y, logical_w, ruler_h, wood, 255u8)
+        fillc(0, ruler_y, logical_w, ruler_h, wood)
         gfx.fill(0, ruler_y, logical_w, 2, 30u8, 20u8, 14u8, 255u8)
         let label = rgb { r = 226u8, g = 212u8, b = 180u8 }
         let passed = rgb { r = 150u8, g = 128u8, b = 100u8 }
@@ -438,13 +438,13 @@ module art =
 
     private let draw_paper = (p: const printout*, frame: i32) ->
         // The platen and the roll.
-        fillc(paper_x - 8, paper_y - 8, paper_w + 16, paper_h + 16, wood, 255u8)
-        fillc(paper_x, paper_y, paper_w, paper_h, paper, 255u8)
+        fillc(paper_x - 8, paper_y - 8, paper_w + 16, paper_h + 16, wood)
+        fillc(paper_x, paper_y, paper_w, paper_h, paper)
         // Faint rules every other line, like the fan-fold of the day.
         let visible = paper_h / line_h
         for i in 0..visible do
             if i % 2 == 1 then
-                fillc(paper_x, paper_y + i * line_h + 2, paper_w, line_h, paper_rule, 255u8)
+                fillc(paper_x, paper_y + i * line_h + 2, paper_w, line_h, paper_rule)
         // Tractor-feed holes down both edges.
         for i in 0..(paper_h / 24) do
             gfx.disc(paper_x + 7, paper_y + 12 + i * 24, 3, 200u8, 190u8, 170u8, 255u8)
@@ -474,7 +474,7 @@ module art =
                 draw_text(tty.answer(p), ax, y, 2, red_ink, 255u8)
                 if (frame / 20) % 2 == 0 then
                     let cx = ax + (i32) tty.answer(p).len * advance(2)
-                    fillc(cx, y + 15, 10, 2, red_ink, 255u8)
+                    fillc(cx, y + 15, 10, 2, red_ink)
             else if tty.printing(p) then
                 let cx = tx + (i32) p.head_col * advance(2)
                 gfx.fill(cx - 1, y - 3, 12, 20, 70u8, 70u8, 78u8, 110u8)
@@ -486,7 +486,7 @@ module art =
     private let bar = (x: i32, y: i32, w: i32, frac: f64, c: rgb) ->
         let f = if frac < 0.0 then 0.0 else if frac > 1.0 then 1.0 else frac
         gfx.fill(x, y, w, 8, 0u8, 0u8, 0u8, 50u8)
-        fillc(x, y, (i32) (w * f), 8, c, 255u8)
+        fillc(x, y, (i32) (w * f), 8, c)
 
     private let ledger_row = (label: const str, value: i64, x: i32, y: i32, frac: f64, c: rgb) ->
         draw_text(label, x, y, 2, ink, 255u8)
@@ -497,8 +497,8 @@ module art =
     private let draw_ledger = (g: const trail*, day: i32, shown_miles: f64) ->
         let x = ledger_x
         let y = paper_y
-        fillc(x - 8, y - 8, ledger_w + 16, paper_h + 16, wood, 255u8)
-        fillc(x, y, ledger_w, paper_h, parchment, 255u8)
+        fillc(x - 8, y - 8, ledger_w + 16, paper_h + 16, wood)
+        fillc(x, y, ledger_w, paper_h, parchment)
         let lx = x + 18
 
         draw_text("THE LEDGER", lx, y + 16, 3, ink, 255u8)

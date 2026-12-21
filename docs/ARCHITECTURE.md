@@ -255,6 +255,14 @@ Besides typing, pass2 does:
   have is rejected there (`type_not_in_c`), as it is in an extern struct's
   fields. A type that fails is poisoned, so the uses of the field or extern
   don't report it again.
+- **Default arguments.** `check_param_defaults` checks a function's defaults
+  before its body, in the scope the function is declared in, and keeps what a
+  call copies on the `Param` (`default_arg`). `add_default_args` appends a copy
+  of each argument a call leaves out (`const_clone_expr` with an `ArgCopy`,
+  which substitutes the call's type arguments), so every later pass sees a call
+  with all its arguments. `call.default_count` says how many the source does
+  not have. The function a call names is `named_fn`: a function's type, and so
+  a function value, has no defaults.
 - **Generics.** A generic body is checked once, with type variables abstract.
   Each instantiation is registered with the mono table, and the checks that
   depend on the concrete types (operator operands, sizes, const arguments) are
@@ -647,6 +655,12 @@ explicit case that reports an internal error. A `switch` with a `default`
 answers a question about a few kinds; CONTRIBUTING.md lists the ones a new
 expression kind usually has to be added to.
 
+A walk that reads the program as written (the language server's, and the
+module-reference walk) uses `expr_for_each_written_child`: it visits the
+defaults of a function's parameters, and skips the arguments pass2 copied from
+them into a call, whose locations are the call's. `expr_for_each_child` is the
+program as it runs, and does the opposite.
+
 The type walkers recurse into a struct's fields and a union's payloads with
 no record of where they have been, so a `Type` graph never has a cycle. A
 field type or payload names another struct, union or enum by a `TYPE_STUB`
@@ -813,7 +827,9 @@ stored. Completion is scope-aware (`complete_scope`), handles member access
 (`complete_import`). In a script, the top-level names in scope at a position
 are those of the units whose items begin before it (`analysis_scope_at`):
 completion walks that table's chain, newest first, so a name declared again
-is offered with its newest type. Built-in intrinsics have no declaration to read, so their
+is offered with its newest type. A function shows its parameters' names and
+defaults, read from its declaration (`decl_type_name`); its type has neither.
+Built-in intrinsics have no declaration to read, so their
 hover text comes from `builtin_docs.inc`.
 
 The AST records a location for each node but not for every token in it, so

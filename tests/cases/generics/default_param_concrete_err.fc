@@ -1,0 +1,2 @@
+let f = (x: 'a, y: 'a = 5) -> y
+let main = (args: str[]) -> f(1)

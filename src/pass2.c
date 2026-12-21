@@ -26,6 +26,8 @@ typedef struct {
                                    layout through the binding */
     Expr *static_fn;            /* an immutable binding to a static function
                                    (fn_static_target): the expression naming it */
+    Expr *named_fn;             /* the function this name declares (a `let` of a lambda),
+                                   whose parameter defaults a call by the name may use */
     int decl_level;             /* loop depth (within its function) of the scope
                                    that declared it */
     uint8_t kind;               /* BindingKind */
@@ -977,6 +979,21 @@ static Type *check_expr(CheckCtx *ctx, Expr *e);
 static Type *check_expr_inner(CheckCtx *ctx, Expr *e);
 static void check_decl_let(CheckCtx *ctx, Decl *d);
 static Expr *const_fold_expr(CheckCtx *ctx, Expr *e);
+static bool is_const_expr(Expr *e);
+static Type *check_let_init(CheckCtx *ctx, Expr *init);
+
+/* A copy of a parameter's default made for one call, as the argument the call
+ * leaves out: at the call's location and loop depth, with the callee's type
+ * variables replaced by the call's type arguments. */
+typedef struct {
+    SrcLoc loc;
+    int loop_level;
+    const char **vars;      /* the callee's type parameters, none for a call that is not generic */
+    Type **bindings;
+    int count;
+} ArgCopy;
+
+static Expr *const_clone_expr(CheckCtx *ctx, Expr *src, const ArgCopy *as);
 
 /* ---- Recursive return-type inference: checking order ----
  * A recursive function's return type is inferred from its base cases. The base
@@ -6244,6 +6261,124 @@ static Type *check_variant_call(CheckCtx *ctx, Expr *e, Type *ft) {
     return poison(e);
 }
 
+static const Expr *static_fn_of(CheckCtx *ctx, Expr *e);
+
+/* The function a callee names: the lambda of the `let` that declares it (`sym`
+ * is the callee's symbol), or NULL for a function value or an extern. A call
+ * may leave out the arguments whose parameters have defaults there. */
+static Expr *named_fn(Expr *callee, const Symbol *sym) {
+    if (callee->kind == EXPR_IDENT && callee->ident.is_local) return callee->ident.local_fn;
+    return sym && sym->decl && decl_is_function(sym->decl) ? sym->decl->let.init : NULL;
+}
+
+/* How many arguments a call that names `fn` must write. */
+static int required_params(const Expr *fn) {
+    int n = fn->func.param_count;
+    while (n > 0 && fn->func.params[n - 1].default_value) n--;
+    return n;
+}
+
+/* The function `e`, a function value, is known to be, if that function has
+ * defaults: a value of it takes every argument. */
+static Expr *defaults_dropped_by(CheckCtx *ctx, Expr *e) {
+    const Expr *t = static_fn_of(ctx, e);
+    if (!t) return NULL;
+    Expr *fn = t->kind == EXPR_FUNC ? (Expr *)t : named_fn((Expr *)t, expr_symbol((Expr *)t));
+    return fn && required_params(fn) < fn->func.param_count ? fn : NULL;
+}
+
+/* Judge the number of arguments the call `e` writes against `ft`, given the
+ * function it names (named_fn). */
+static bool check_arg_count(CheckCtx *ctx, Expr *e, Type *ft, Expr *fn) {
+    int most = ft->func.param_count, least = fn ? required_params(fn) : most;
+    int got = e->call.arg_count;
+    if (got >= least && got <= most) return true;
+    if (least < most) {
+        diag_error(e->loc, "expected %d to %d arguments, got %d", least, most, got);
+    } else if (!fn && got < most && defaults_dropped_by(ctx, e->call.func)) {
+        diag_error(e->loc, "expected %d arguments, got %d: this calls a function value, "
+            "whose type has no defaults; call the function by its own name to leave "
+            "arguments out", most, got);
+    } else {
+        diag_error(e->loc, "expected %d arguments, got %d", most, got);
+    }
+    return false;
+}
+
+/* For argument `arg`, which does not fit the function type `want`: when it
+ * names a function whose defaults would make it fit, how to say so (malloc'd),
+ * else NULL. */
+static char *defaults_hint(CheckCtx *ctx, Expr *arg, Type *want) {
+    if (want->kind != TYPE_FUNC || arg->kind == EXPR_FUNC || !arg->type || arg->type->kind != TYPE_FUNC) return NULL;
+    Expr *fn = defaults_dropped_by(ctx, arg);
+    int n = want->func.param_count;
+    if (!fn || n < required_params(fn) || n >= fn->func.param_count) return NULL;
+    char *params = str_sprintf(""), *args = str_sprintf("");
+    for (int i = 0; i < n; i++) {
+        Param *p = &fn->func.params[i];
+        params = str_appendf(params, "%s%s: %s", i ? ", " : "", p->name, type_name(p->type));
+        args = str_appendf(args, "%s%s", i ? ", " : "", p->name);
+    }
+    char *hint = str_sprintf("; a function passed as a value takes all its arguments, so "
+        "its defaults need a lambda: (%s) -> %s(%s)", params,
+        value_ref_display(ctx->arena, arg), args);
+    free(params);
+    free(args);
+    return hint;
+}
+
+/* A default that names a type variable is judged by the types the call gives
+ * it, as the function's body is. */
+static bool check_default_instance(CheckCtx *ctx, Expr *e, Expr *def, Symbol *sym,
+                                   Type **bindings) {
+    GenGraph *g = ctx->gen_graph;
+    int ntp = sym->type_param_count;
+    int node = gen_node(g, sym, arena_dup(ctx->arena, bindings, ntp, sizeof(Type *)),
+                        sym->type);
+    InstFrame frame = { e->loc, NULL, g, node };
+    GenRun run = { .g = g, .ok = true };
+    GenericCheck gc = { ctx->arena, sym->type_params, bindings, ntp, &frame, true, &run,
+                        0, node, false };
+    validate_generic_expr(def, &gc);
+    return gc.ok;
+}
+
+/* Give the call `e` the arguments it leaves out: a copy of each one's default,
+ * from the function it names. For a generic function `sym`, `bindings` are the
+ * call's type arguments. The caller has checked the count. */
+static bool add_default_args(CheckCtx *ctx, Expr *e, Expr *fn, Symbol *sym, Type **bindings) {
+    int written = e->call.arg_count;
+    if (!fn || written == fn->func.param_count) return true;
+    ArgCopy as = { .loc = e->loc, .loop_level = ctx->scope->loop_level };
+    if (sym) {
+        as.vars = sym->type_params;
+        as.bindings = bindings;
+        as.count = sym->type_param_count;
+    }
+    int count = fn->func.param_count;
+    Expr **args = arena_alloc(ctx->arena, sizeof(Expr *) * (size_t)count);
+    for (int i = 0; i < written; i++) args[i] = e->call.args[i];
+    for (int i = written; i < count; i++) {
+        Param *p = &fn->func.params[i];
+        if (p->default_bad) return false;
+        if (!p->default_arg) {
+            /* Its declaration is still being checked: the default itself leads
+             * here, through a function it names. */
+            diag_error(e->loc, "circular dependency: the default of parameter '%s' depends "
+                "on this call, which leaves the argument out; pass it here", p->name);
+            return false;
+        }
+        if (sym && !bindings_contain_type_vars(bindings, as.count) &&
+            !check_default_instance(ctx, e, p->default_arg, sym, bindings))
+            return false;
+        args[i] = const_clone_expr(ctx, p->default_arg, &as);
+    }
+    e->call.args = args;
+    e->call.arg_count = count;
+    e->call.default_count = count - written;
+    return true;
+}
+
 /* A call of a generic function: its type arguments, written or inferred
  * from the arguments, the instance checked against its body under them,
  * and the concrete return type. */
@@ -6281,12 +6416,8 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
         for (int i = 0; i < n_explicit; i++) bindings[i] = explicit_args[i];
     }
 
-    /* Check arg count */
-    if (e->call.arg_count != ft->func.param_count) {
-        diag_error(e->loc, "expected %d arguments, got %d",
-            ft->func.param_count, e->call.arg_count);
-        return poison(e);
-    }
+    Expr *fn = named_fn(e->call.func, callee_sym);
+    if (!check_arg_count(ctx, e, ft, fn)) return poison(e);
 
     /* Type-check args and unify */
     bool arg_err = false;
@@ -6341,9 +6472,11 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
                         if (s && !type_is_error(s)) shown = s;
                     }
                 }
+                char *hint = defaults_hint(ctx, e->call.args[i], shown);
                 diag_error(e->call.args[i]->loc,
-                    "argument %d: expected %s, got %s", i + 1,
-                    type_name(shown), type_name(at));
+                    "argument %d: expected %s, got %s%s", i + 1,
+                    type_name(shown), type_name(at), hint ? hint : "");
+                free(hint);
                 arg_err = true;
             }
         }
@@ -6361,6 +6494,8 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
             return poison(e);
         }
     }
+
+    if (!add_default_args(ctx, e, fn, callee_sym, bindings)) return poison(e);
 
     /* Validate generic body with concrete types. Skip it if the template
      * itself has errors (its last body expression is TYPE_ERROR), to avoid
@@ -6524,9 +6659,7 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
                 ft->func.param_count, e->call.arg_count);
             return poison(e);
         }
-    } else if (e->call.arg_count != ft->func.param_count) {
-        diag_error(e->loc, "expected %d arguments, got %d",
-            ft->func.param_count, e->call.arg_count);
+    } else if (!check_arg_count(ctx, e, ft, named_fn(e->call.func, callee_sym))) {
         return poison(e);
     }
     bool arg_err = false;
@@ -6555,13 +6688,19 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
             if (type_can_widen(at, ft->func.param_types[i])) {
                 e->call.args[i] = wrap_widen(ctx->arena, e->call.args[i], ft->func.param_types[i]);
             } else {
-                diag_error(e->call.args[i]->loc, "argument %d: expected %s, got %s",
-                    i + 1, type_name(ft->func.param_types[i]), type_name(at));
+                char *hint = defaults_hint(ctx, e->call.args[i], ft->func.param_types[i]);
+                diag_error(e->call.args[i]->loc, "argument %d: expected %s, got %s%s",
+                    i + 1, type_name(ft->func.param_types[i]), type_name(at),
+                    hint ? hint : "");
+                free(hint);
                 arg_err = true;
             }
         }
     }
     if (arg_err) { return poison(e); }
+    if (e->call.arg_count < ft->func.param_count &&
+        !add_default_args(ctx, e, named_fn(e->call.func, callee_sym), NULL, NULL))
+        return poison(e);
 
     /* Determine call mode: direct vs indirect */
     e->call.is_indirect = true;  /* default to indirect for function-type callees */
@@ -7625,6 +7764,81 @@ static Type *body_spelled_return(CheckCtx *ctx, Expr **stmts, int count) {
     return t;
 }
 
+/* Whether `e`, a constant, holds a lambda literal that uses a type variable. A
+ * default's lambda is one function for every instance, so it may not. */
+static bool lambda_uses_type_var(Expr *e, void *in_lambda) {
+    bool inside = *(bool *)in_lambda || e->kind == EXPR_FUNC;
+    if (inside) {
+        const Type *target = e->kind == EXPR_SIZE_OF  ? e->size_of_expr.target
+                           : e->kind == EXPR_ALIGN_OF ? e->align_of_expr.target
+                           : e->kind == EXPR_ALLOC    ? e->alloc_expr.alloc_type : NULL;
+        if (e->kind == EXPR_TYPE_VAR_REF || (e->type && type_contains_type_var(e->type)) ||
+            (target && type_contains_type_var((Type *)target)))
+            return true;
+        if (e->kind == EXPR_CALL)
+            for (int i = 0; i < e->call.type_arg_count; i++)
+                if (type_contains_type_var(e->call.type_args[i])) return true;
+    }
+    return expr_any_child(e, lambda_uses_type_var, &inside);
+}
+
+/* Check the default of parameter `p`, whose type is resolved, in the scope the
+ * function is declared in: a constant expression of the parameter's type.
+ * Returns what a call that leaves the argument out copies, or NULL after
+ * reporting. */
+static Expr *check_param_default(CheckCtx *ctx, Param *p) {
+    int errs = diag_error_count();
+    Type *t = check_let_init(ctx, p->default_value);
+    if (type_is_error(t) || type_is_error(p->type)) return NULL;
+    Expr *v = p->default_value;
+    if (!type_eq(t, p->type)) {
+        if (!type_can_widen(t, p->type)) {
+            diag_error(v->loc, "the default of parameter '%s': expected %s, got %s",
+                p->name, type_name(p->type), type_name(t));
+            return NULL;
+        }
+        v = wrap_widen(ctx->arena, v, p->type);
+    }
+    Expr *folded = const_fold_expr(ctx, v);
+    bool constant = folded && is_const_expr(folded);
+    if (diag_error_count() > errs) return NULL;
+    if (!constant) {
+        diag_error(v->loc, "the default of parameter '%s' must be a constant expression",
+            p->name);
+        return NULL;
+    }
+    bool in_lambda = false;
+    if (lambda_uses_type_var(v, &in_lambda)) {
+        diag_error(v->loc, "the default of parameter '%s' is a lambda that uses a type "
+            "variable: a default function is the same one for every type", p->name);
+        return NULL;
+    }
+    /* A number is its value; anything else is evaluated as written, so a
+     * constant's storage stays the constant's. */
+    ConstScalar scalar;
+    return const_read_scalar(folded, &scalar) ? folded : v;
+}
+
+/* Check the parameter defaults of `fn`, before its body, which may call it.
+ * `named`: a `let` declares it, so calls reach it by name. A function's type
+ * does not carry its defaults, so one that is only a value has no use for
+ * them. */
+static void check_param_defaults(CheckCtx *ctx, Expr *fn, bool named) {
+    for (int i = 0; i < fn->func.param_count; i++) {
+        Param *p = &fn->func.params[i];
+        if (!p->default_value) continue;
+        if (!named) {
+            diag_error(p->default_value->loc, "parameter '%s' cannot have a default: this "
+                "function is a value, and a default is used only by a call that names the "
+                "function a `let` declares", p->name);
+            for (; i < fn->func.param_count; i++) fn->func.params[i].default_bad = true;
+            return;
+        }
+        p->default_arg = check_param_default(ctx, p);
+        p->default_bad = !p->default_arg;
+    }
+}
+
 /* A function or lambda: its parameters, its body in a fresh scope with
  * capture tracking, and its return type, derived from the body and every
  * return. */
@@ -7744,7 +7958,8 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     const char *self_name = handoff.self_name;
     const char *self_cg = handoff.self_codegen;
     if (self_name)
-        scope_add(inner, self_name, self_cg, handoff.self_type, false, handoff.self_loc);
+        scope_add(inner, self_name, self_cg, handoff.self_type, false,
+                  handoff.self_loc)->named_fn = e;
     Type *my_recursive_ret = handoff.recursive_ret;
     const char *my_recursive_self = handoff.recursive_self;
 
@@ -7774,8 +7989,9 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
         ctx->active_type_var_count = atvc;
         /* The decl's own init; a nested lambda keeps the enclosing set. */
         ctx->active_fn_sym = handoff.fn_sym;
-
     }
+
+    check_param_defaults(ctx, e, is_top || self_name);
 
     /* Type-check body in inner scope. recursive_ret/self_name are scoped to
        this body (see the hand-off above): NULL for an ordinary lambda, the
@@ -8250,6 +8466,8 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
                 (lb && !is_global_binding && boundary_crossings == 0) ? lb->decl_level : 0;
             e->ident.binding_kind = !lb ? BIND_LET : lb->is_param ? BIND_PARAM : lb->kind;
             e->ident.binding_is_const = lb && lb->is_const;
+            lb = is_global_binding ? NULL : scope_find(ctx->scope, e->ident.name, true);
+            e->ident.local_fn = lb ? lb->named_fn : NULL;
         }
         /* Record the binding's definition site for editor go-to-definition.
          * Only for block-locals (params, lets, for-vars, match bindings);
@@ -8830,6 +9048,7 @@ static Type *check_let(CheckCtx *ctx, Expr *e) {
     if (init->kind == EXPR_FUNC) {
         b->is_capturing = init->func.capture_count > 0;
         b->lambda_init = init;
+        if (!e->let_expr.let_is_mut) b->named_fn = init;
     }
     /* An immutable binding to a static function stands for that function. */
     if (!e->let_expr.let_is_mut && t->kind == TYPE_FUNC)
@@ -12287,8 +12506,6 @@ enum {
     CONST_FOLD_FAILED    = 3,
 };
 
-static bool is_const_expr(Expr *e);
-static Expr *const_fold_expr(CheckCtx *ctx, Expr *e);
 
 /* Mark the backings of the slice literals a constant writes itself
  * read-only when it is a `let const`. A copy of another constant's literal
@@ -12336,13 +12553,93 @@ static Expr *fold_static_let(CheckCtx *ctx, Decl *d) {
     return folded;
 }
 
+static Type *arg_copy_type(CheckCtx *ctx, Type *t, const ArgCopy *as) {
+    if (!t || as->count == 0 || !type_contains_type_var(t)) return t;
+    Type *s = type_substitute(ctx->arena, t, as->vars, as->bindings, as->count);
+    return type_contains_type_var(s) ? s : resolve_generic_types_in_ret(ctx, s);
+}
+
+static Type **arg_copy_types(CheckCtx *ctx, Type **types, int count, const ArgCopy *as) {
+    Type **out = arena_dup(ctx->arena, types, count, sizeof *types);
+    for (int i = 0; i < count; i++) out[i] = arg_copy_type(ctx, types[i], as);
+    return out;
+}
+
+static Expr *arg_copy_node(CheckCtx *ctx, Expr *src, const ArgCopy *as) {
+    Expr *n = arena_alloc(ctx->arena, sizeof(Expr));
+    *n = *src;
+    n->loc = as->loc;
+    if (prov_is_stack(n->prov)) n->prov = prov_stack_at(as->loop_level);
+    if (prov_is_stack(n->elem_prov)) n->elem_prov = prov_stack_at(as->loop_level);
+    n->type = arg_copy_type(ctx, src->type, as);
+    switch (src->kind) {
+    case EXPR_CAST:      n->cast.target = arg_copy_type(ctx, src->cast.target, as); break;
+    case EXPR_DEFAULT:
+        n->default_expr.target = arg_copy_type(ctx, src->default_expr.target, as);
+        break;
+    case EXPR_SIZE_OF:
+        n->size_of_expr.target = arg_copy_type(ctx, src->size_of_expr.target, as);
+        break;
+    case EXPR_ALIGN_OF:
+        n->align_of_expr.target = arg_copy_type(ctx, src->align_of_expr.target, as);
+        break;
+    case EXPR_ERR:       n->err_expr.target = arg_copy_type(ctx, src->err_expr.target, as); break;
+    case EXPR_ARRAY_LIT:
+        n->array_lit.elem_type = arg_copy_type(ctx, src->array_lit.elem_type, as);
+        break;
+    case EXPR_SLICE_LIT:
+        n->slice_lit.elem_type = arg_copy_type(ctx, src->slice_lit.elem_type, as);
+        break;
+    case EXPR_FIELD:
+        n->field.type_args = arg_copy_types(ctx, src->field.type_args,
+                                            src->field.type_arg_count, as);
+        break;
+    case EXPR_CALL:
+        n->call.type_args = arg_copy_types(ctx, src->call.type_args,
+                                           src->call.type_arg_count, as);
+        break;
+    default: break;
+    }
+    return n;
+}
+
+/* A property of the callee's type variable (`'a.max`) is one of the type it
+ * stands for at the call, or of the caller's own type variable. */
+static void arg_copy_type_property(CheckCtx *ctx, Expr *n, const ArgCopy *as) {
+    Expr *var = n->field.object;
+    for (int i = 0; i < as->count; i++) {
+        if (as->vars[i] != var->type_var_ref.name) continue;
+        Expr *o = arena_alloc(ctx->arena, sizeof(Expr));
+        *o = *var;
+        o->loc = as->loc;
+        Type *t = as->bindings[i];
+        if (t->kind == TYPE_TYPE_VAR) {
+            o->type_var_ref.name = t->type_var.name;
+        } else {
+            memset(&o->ident, 0, sizeof o->ident);
+            o->kind = EXPR_IDENT;
+            o->ident.name = arena_sprintf(ctx->arena, "%s", type_name(t));
+            n->field.codegen_name = type_property_c(t, n->field.name);
+            n->field.is_type_property = true;
+        }
+        n->field.object = o;
+        return;
+    }
+}
+
+static Expr *clone_node(CheckCtx *ctx, Expr *src, const ArgCopy *as) {
+    return as ? arg_copy_node(ctx, src, as) : copy_if_changed(ctx, src, true);
+}
+
 /* Clone an Expr subtree for const-expr substitution.  Aggregate nodes are
  * freshly allocated so mutable per-node codegen state is not aliased across
  * substitution sites. A slice literal is the exception in what it names: the
  * copy is the same slice as the constant it came from, so it shares that
  * literal's backing (backing_of) instead of getting one of its own, and a
- * write through either is seen through both. */
-static Expr *const_clone_expr(CheckCtx *ctx, Expr *src) {
+ * write through either is seen through both. With `as`, the copy is an
+ * argument for one call (ArgCopy), which is an expression written there: every
+ * node is its own, slice literals and their backing included. */
+static Expr *const_clone_expr(CheckCtx *ctx, Expr *src, const ArgCopy *as) {
     if (!src) return NULL;
     switch (src->kind) {
     case EXPR_INT_LIT:
@@ -12355,95 +12652,104 @@ static Expr *const_clone_expr(CheckCtx *ctx, Expr *src) {
     case EXPR_SIZE_OF:
     case EXPR_ALIGN_OF:
     case EXPR_DEFAULT:
-    case EXPR_FIELD:  /* extern-const, no-payload variant ctor, static function */
-    case EXPR_IDENT:  /* static function: a constant name for its code */
+        return as ? arg_copy_node(ctx, src, as) : src;
+    case EXPR_FIELD: {  /* extern-const, no-payload variant ctor, static function */
+        if (!as) return src;
+        Expr *n = arg_copy_node(ctx, src, as);
+        if (src->field.object->kind == EXPR_TYPE_VAR_REF)
+            arg_copy_type_property(ctx, n, as);
+        return n;
+    }
+    case EXPR_IDENT:    /* static function: a constant name for its code */
+        if (!as) return src;
+        /* A local name for a function is one only where it is in scope. */
+        if (src->ident.is_local && src->ident.static_fn)
+            return const_clone_expr(ctx, src->ident.static_fn, as);
+        return arg_copy_node(ctx, src, as);
     case EXPR_FUNC:   /* non-capturing lambda: one function, however often named */
         return src;
     case EXPR_UNARY_PREFIX: {
-        Expr *n = arena_alloc(ctx->arena, sizeof(Expr));
-        *n = *src;
-        n->unary_prefix.operand = const_clone_expr(ctx, src->unary_prefix.operand);
+        Expr *n = clone_node(ctx, src, as);
+        n->unary_prefix.operand = const_clone_expr(ctx, src->unary_prefix.operand, as);
         return n;
     }
     case EXPR_BINARY: {
-        Expr *n = arena_alloc(ctx->arena, sizeof(Expr));
-        *n = *src;
-        n->binary.left  = const_clone_expr(ctx, src->binary.left);
-        n->binary.right = const_clone_expr(ctx, src->binary.right);
+        Expr *n = clone_node(ctx, src, as);
+        n->binary.left  = const_clone_expr(ctx, src->binary.left, as);
+        n->binary.right = const_clone_expr(ctx, src->binary.right, as);
         return n;
     }
     case EXPR_CAST: {
-        Expr *n = arena_alloc(ctx->arena, sizeof(Expr));
-        *n = *src;
-        n->cast.operand = const_clone_expr(ctx, src->cast.operand);
+        Expr *n = clone_node(ctx, src, as);
+        n->cast.operand = const_clone_expr(ctx, src->cast.operand, as);
         return n;
     }
     case EXPR_STRUCT_LIT: {
-        Expr *n = arena_alloc(ctx->arena, sizeof(Expr));
-        *n = *src;
+        Expr *n = clone_node(ctx, src, as);
         int fc = src->struct_lit.field_count;
         if (fc > 0) {
             FieldInit *fields = arena_alloc(ctx->arena, sizeof(FieldInit) * (size_t)fc);
             for (int i = 0; i < fc; i++) {
                 fields[i] = src->struct_lit.fields[i];
-                fields[i].value = const_clone_expr(ctx, src->struct_lit.fields[i].value);
+                fields[i].value = const_clone_expr(ctx, src->struct_lit.fields[i].value, as);
             }
             n->struct_lit.fields = fields;
         }
         return n;
     }
     case EXPR_TUPLE_LIT: {
-        Expr *n = arena_alloc(ctx->arena, sizeof(Expr));
-        *n = *src;
+        Expr *n = clone_node(ctx, src, as);
         int ec = src->tuple_lit.elem_count;
         if (ec > 0) {
             Expr **elems = arena_alloc(ctx->arena, sizeof(Expr*) * (size_t)ec);
             for (int i = 0; i < ec; i++)
-                elems[i] = const_clone_expr(ctx, src->tuple_lit.elems[i]);
+                elems[i] = const_clone_expr(ctx, src->tuple_lit.elems[i], as);
             n->tuple_lit.elems = elems;
         }
         return n;
     }
     case EXPR_ARRAY_LIT: {
-        Expr *n = arena_alloc(ctx->arena, sizeof(Expr));
-        *n = *src;
+        Expr *n = clone_node(ctx, src, as);
         n->array_lit.codegen_backing_name = NULL;
+        if (as) {   /* an argument's literal is one of its own */
+            n->array_lit.size_expr = const_clone_expr(ctx, src->array_lit.size_expr, as);
+            int ec = src->array_lit.elem_count;
+            n->array_lit.elems = arena_dup(ctx->arena, src->array_lit.elems, ec, sizeof(Expr *));
+            for (int i = 0; i < ec; i++)
+                n->array_lit.elems[i] = const_clone_expr(ctx, src->array_lit.elems[i], as);
+            return n;
+        }
         n->array_lit.backing_of = src->array_lit.backing_of ? src->array_lit.backing_of : src;
         return n;
     }
     case EXPR_SLICE_LIT: {
-        Expr *n = arena_alloc(ctx->arena, sizeof(Expr));
-        *n = *src;
-        n->slice_lit.ptr_expr = const_clone_expr(ctx, src->slice_lit.ptr_expr);
-        n->slice_lit.len_expr = const_clone_expr(ctx, src->slice_lit.len_expr);
+        Expr *n = clone_node(ctx, src, as);
+        n->slice_lit.ptr_expr = const_clone_expr(ctx, src->slice_lit.ptr_expr, as);
+        n->slice_lit.len_expr = const_clone_expr(ctx, src->slice_lit.len_expr, as);
         return n;
     }
     case EXPR_SOME: {
-        Expr *n = arena_alloc(ctx->arena, sizeof(Expr));
-        *n = *src;
-        n->some_expr.value = const_clone_expr(ctx, src->some_expr.value);
+        Expr *n = clone_node(ctx, src, as);
+        n->some_expr.value = const_clone_expr(ctx, src->some_expr.value, as);
         return n;
     }
     case EXPR_OK: {
-        Expr *n = arena_alloc(ctx->arena, sizeof(Expr));
-        *n = *src;
-        n->ok_expr.value = const_clone_expr(ctx, src->ok_expr.value);
+        Expr *n = clone_node(ctx, src, as);
+        n->ok_expr.value = const_clone_expr(ctx, src->ok_expr.value, as);
         return n;
     }
     case EXPR_ERR: {
-        Expr *n = arena_alloc(ctx->arena, sizeof(Expr));
-        *n = *src;
-        n->err_expr.code = const_clone_expr(ctx, src->err_expr.code);
+        Expr *n = clone_node(ctx, src, as);
+        n->err_expr.code = const_clone_expr(ctx, src->err_expr.code, as);
         return n;
     }
     case EXPR_CALL: {
-        Expr *n = arena_alloc(ctx->arena, sizeof(Expr));
-        *n = *src;
+        Expr *n = clone_node(ctx, src, as);
         int ac = src->call.arg_count;
         if (ac > 0) {
             Expr **args = arena_alloc(ctx->arena, sizeof(Expr*) * (size_t)ac);
             for (int i = 0; i < ac; i++)
-                args[i] = const_clone_expr(ctx, src->call.args[i]);
+                args[i] = const_clone_expr(ctx, src->call.args[i], as);
             n->call.args = args;
         }
         return n;
@@ -12832,7 +13138,7 @@ static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
             return NULL;
         }
         Expr *folded = fold_static_let(ctx, s->decl);
-        return folded ? const_clone_expr(ctx, folded) : NULL;
+        return folded ? const_clone_expr(ctx, folded, NULL) : NULL;
     }
     case EXPR_UNARY_PREFIX: {
         /* An address in a global is fixed when the program is built, and its
@@ -12876,7 +13182,7 @@ static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
             return v ? v : e;  /* a literal if host-foldable, else the macro node */
         }
         if (e->field.is_extern_const || e->field.is_variant_constructor ||
-            fn_static_target(e))
+            e->field.object->kind == EXPR_TYPE_VAR_REF || fn_static_target(e))
             return e;
         /* A declared error constant (group.member) folds to its assigned code;
          * pass1 already patched the member's literal, so a copy is enough. */
@@ -13086,6 +13392,7 @@ static bool is_const_expr(Expr *e) {
          * type properties (i32.min, f64.nan, ...) and declared error codes. */
         return e->field.is_extern_const || e->field.is_variant_constructor ||
                e->field.is_type_property || error_const_literal(e) != NULL ||
+               e->field.object->kind == EXPR_TYPE_VAR_REF ||    /* 'a.max */
                fn_static_target(e) != NULL;
     case EXPR_STRUCT_LIT:
         for (int i = 0; i < e->struct_lit.field_count; i++)
@@ -13965,7 +14272,7 @@ static void note_expr_refs(Expr *e, void *graph) {
     case EXPR_SLICE_LIT:    note_type_refs(g, e->slice_lit.elem_type); break;
     default: break;
     }
-    expr_for_each_child(e, note_expr_refs, graph);
+    expr_for_each_written_child(e, note_expr_refs, graph);
 }
 
 static void note_static_assert_refs(ModuleGraph *g, StaticAssert *sa, int count) {
@@ -14232,7 +14539,7 @@ static void collect_fn_refs(Expr *e, void *wv) {
     const char *name = e->kind == EXPR_IDENT ? e->ident.name :
                        e->kind == EXPR_FIELD ? e->field.name : NULL;
     if (name && fn_graph_has_fn_name(w->g, name)) fn_graph_ref(w->g, w->node, e, w->fn);
-    expr_for_each_child(e, collect_fn_refs, w);
+    expr_for_each_written_child(e, collect_fn_refs, w);
 }
 
 /* Each function name, for the reference filters. */
@@ -14290,7 +14597,7 @@ static void fn_graph_add(FnGraph *g, Decl *d) {
         }
     } else {
         FnRefWalk w = { g, n, fn };
-        for (int i = 0; i < fn->func.body_count; i++) collect_fn_refs(fn->func.body[i], &w);
+        expr_for_each_written_child(fn, collect_fn_refs, &w);
     }
     for (int i = 0; i < n->ref_count; i++)
         if (n->refs[i] == d) d->let.is_recursive = true;

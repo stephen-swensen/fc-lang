@@ -162,32 +162,20 @@ in the spec. Left out, each to be added when a program needs it:
   carry the result type, and a `void` instantiation to work.
 - **Timed waits, thread-local storage** — neither has had a use yet.
 
-## To consider: function overloading by arity
+## To consider: named arguments
 
-Not decided, and not designed. One name could have several functions that take different
-numbers of arguments, and a call would pick by counting its own:
+Not decided, and not designed. A call that leaves out trailing arguments (§Default arguments)
+must repeat the default of any it skips on the way to one it gives:
 
 ```fc
-text.join(parts, ",")           // from the heap
-text.join(parts, ",", mem)      // from mem; join_with_allocator today
+let l = array_list.make<i32>(8, mem)        // 8 is the default
 ```
 
-The allocator work raised it: the stdlib has some two dozen `_with_allocator` names whose
-only difference is one more argument at the end. The spec rules overloading out because
-choosing by argument type would work against directional inference (§Type inference as a
-design theorem, §Defining Functions). Counting arguments looks at no types, so that reason
-does not cover it; the other half of the rule, that a name is exactly one function, would
-change. Erlang and Elixir work this way: `f/1` and `f/2` are different functions.
-
-To settle:
-- A name used as a value (`slice.map(xs, f)`, `let g = f`, `&f`) has no arguments to count.
-- Arity does not separate every case. `array_list.make_with_capacity(cap)` and
-  `make_with_allocator(mem)` both take one argument, so those would keep their names.
-- Whether the functions of one name must be declared together, and what a second declaration
-  of the same arity means: an error, or a redefinition in the interactive session.
-- C names: each arity needs its own, and `extern` functions have only one.
-- The alternative of a default for a trailing parameter (`mem: allocator = heap`), which
-  covers the allocator case with one function in place of two, and leaves a name one function.
+A call could name the argument instead, `make<i32>(mem = mem)`. Parameter names would become
+part of a function's interface: renaming one would break its callers, which it does not now.
+Look for calls that repeat a default in real programs before designing it. Function
+overloading by arity was considered for the same calls, and dropped: a default covers them, and
+a name stays one function.
 
 ## To consider: interfaces, satisfied implicitly
 

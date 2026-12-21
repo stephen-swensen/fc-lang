@@ -9,7 +9,7 @@
 #define HOVER_RULE "────────────────────────────────"
 
 static const BuiltinDoc BUILTIN_DOCS[] = {
-    { "alloc", "alloc(T) -> T*?",
+    { "alloc", "alloc(T, mem: allocator = heap) -> T*?",
       "Allocates `T` on the **heap**, zero-initialized, and returns an option that is "
       "`none` when the OS allocation fails — so a successful pointer is checked, not assumed.\n\n"
       "Forms:\n"
@@ -25,7 +25,7 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "An **allocator** as the last operand, `alloc(T, mem)`, says where the memory comes "
       "from instead; it goes back with `free(p, mem)`." },
 
-    { "alloc_copy", "alloc_copy(v: T) -> T*?",
+    { "alloc_copy", "alloc_copy(v: T, mem: allocator = heap) -> T*?",
       "Copies a value that **already exists** to the heap, giving what `alloc` gives "
       "for a literal of its type, or `none` when the allocation fails:\n\n"
       "- a slice or string keeps its type (`T[]?`, `str?`), its elements copied\n"
@@ -55,7 +55,7 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "in heap/static memory. **Beware loops** — each iteration grows the frame; promote a "
       "buffer that must persist or repeat to the heap with `alloc(...)`." },
 
-    { "free", "free(p: T*) -> void",
+    { "free", "free(p: T*, mem: allocator = heap) -> void",
       "Releases heap memory obtained from `alloc` or `alloc_copy` (lowers to C `free`; for a "
       "slice it frees the backing `.ptr`, and for a heap closure its context).\n\n"
       "Only heap pointers may be freed: escape analysis rejects freeing stack (`alloca`, "

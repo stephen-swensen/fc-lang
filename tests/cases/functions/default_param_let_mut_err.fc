@@ -1,0 +1,3 @@
+let main = (args: str[]) ->
+    let mut f = (a: i32 = 2) -> a
+    f(1)

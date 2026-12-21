@@ -115,14 +115,10 @@ module memory =
     module arena =
         private let state = (usize) (size_of(block) + size_of(arena))
 
-        // Makes an arena whose blocks come from the heap, block_size bytes
-        // each or more where one allocation needs it. Aborts on out-of-memory.
+        // Makes an arena whose blocks come from backing, block_size bytes each
+        // or more where one allocation needs it. Aborts on out-of-memory.
         // Caller must destroy.
-        let make = (block_size: i64) ->
-            arena.make_with_allocator(block_size, heap)
-
-        // As make, with blocks from backing.
-        let make_with_allocator = (block_size: i64, backing: allocator) ->
+        let make = (block_size: i64, backing: allocator = heap) ->
             assert(block_size > 0, "arena.make: block_size must be positive")
             let size = (usize) block_size + arena.state
             let p = allocator.request(backing, size, max_align)!
@@ -262,14 +258,10 @@ module memory =
                     else (usize) slot_size
             s + padding(s, max_align)
 
-        // Makes a pool of slots of slot_size bytes whose blocks come from the
-        // heap, slots_per_block slots each. Aborts on out-of-memory. Caller
+        // Makes a pool of slots of slot_size bytes whose blocks come from
+        // backing, slots_per_block slots each. Aborts on out-of-memory. Caller
         // must destroy.
-        let make = (slot_size: i64, slots_per_block: i64) ->
-            pool.make_with_allocator(slot_size, slots_per_block, heap)
-
-        // As make, with blocks from backing.
-        let make_with_allocator = (slot_size: i64, slots_per_block: i64, backing: allocator) ->
+        let make = (slot_size: i64, slots_per_block: i64, backing: allocator = heap) ->
             assert(slots_per_block > 0, "pool.make: slots_per_block must be positive")
             let slot = pool.slot_bytes(slot_size)
             let size = slot * (usize) slots_per_block + max_align + pool.state
@@ -365,7 +357,7 @@ module memory =
 
     module tracking =
         // Counts what goes through to backing, from zero.
-        let make = (backing: allocator) -> tracking { backing = backing }
+        let make = (backing: allocator = heap) -> tracking { backing = backing }
 
         // The allocator that counts in t. Valid while t is.
         let as_allocator = (t: tracking*) ->

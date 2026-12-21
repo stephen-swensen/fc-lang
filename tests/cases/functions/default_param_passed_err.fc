@@ -1,0 +1,4 @@
+module m =
+    let size = (s: const str, more: i64 = 0) -> s.len + more
+let use = (f: (const str) -> i64) -> f("a")
+let main = (args: str[]) -> (i32) use(m.size)

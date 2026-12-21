@@ -371,7 +371,7 @@ let enemy_color = (kind: i32) ->
     // with if-else.
     kind
 
-let draw_enemy = (r: any*, kind: i32, px: i32, py: i32, frame: i32) ->
+let draw_enemy = (r: any*, kind: i32, px: i32, py: i32, frame: i32 = 0) ->
     // Pixel size: 4 for smaller rows, tuned so grids stay crisp.
     let ps = 4
     // Per-row color
@@ -1126,18 +1126,18 @@ let draw_splash = (r: any*) ->
 
     // Decorative row of enemies
     let demo_y = 340
-    draw_enemy(r, 2, logical_w / 2 - 320, demo_y, 0)
-    draw_enemy(r, 1, logical_w / 2 - 160, demo_y, 0)
-    draw_enemy(r, 0, logical_w / 2,       demo_y, 0)
-    draw_enemy(r, 1, logical_w / 2 + 160, demo_y, 0)
-    draw_enemy(r, 2, logical_w / 2 + 280, demo_y, 0)
+    draw_enemy(r, 2, logical_w / 2 - 320, demo_y)
+    draw_enemy(r, 1, logical_w / 2 - 160, demo_y)
+    draw_enemy(r, 0, logical_w / 2,       demo_y)
+    draw_enemy(r, 1, logical_w / 2 + 160, demo_y)
+    draw_enemy(r, 2, logical_w / 2 + 280, demo_y)
 
     // Scoring legend
-    draw_enemy(r, 2, logical_w / 2 - 240, 430, 0)
+    draw_enemy(r, 2, logical_w / 2 - 240, 430)
     draw_text(r, "30 PTS", logical_w / 2 - 160, 450, 4, 255u8, 255u8, 255u8)
-    draw_enemy(r, 1, logical_w / 2 - 20,  430, 0)
+    draw_enemy(r, 1, logical_w / 2 - 20,  430)
     draw_text(r, "20 PTS", logical_w / 2 + 60, 450, 4, 255u8, 255u8, 255u8)
-    draw_enemy(r, 0, logical_w / 2 + 200, 430, 0)
+    draw_enemy(r, 0, logical_w / 2 + 200, 430)
     draw_text(r, "10 PTS", logical_w / 2 + 280, 450, 4, 255u8, 255u8, 255u8)
 
     // Controls

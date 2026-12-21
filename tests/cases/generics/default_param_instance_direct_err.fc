@@ -1,0 +1,4 @@
+let f = (x: 'a, hi: 'a = 'a.max) -> hi
+let main = (args: str[]) ->
+    let b = f(true)
+    0

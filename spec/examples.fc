@@ -973,11 +973,13 @@ let main = (args: str[]) ->
 
     // An allocator as the last operand says where memory comes from, and goes
     // back to. heap is the C heap; std::memory has arenas, pools and others.
-    let squares = (n: i32, mem: allocator) ->
+    // A trailing parameter may have a constant default, which a call that
+    // names the function may leave out.
+    let squares = (n: i32, mem: allocator = heap) ->
         let out = alloc(i32[] { len = n }, mem)!
         for i in 0..n do out[i] = i * i
         out
-    let sq = squares(4, heap)
+    let sq = squares(4)              // squares(4, heap)
     assert(sq[3] == 9)
     free(sq)
 

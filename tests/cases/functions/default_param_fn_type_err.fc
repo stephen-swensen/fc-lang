@@ -1,0 +1,2 @@
+let run = (f: (i32 = 1) -> i32) -> f(1)
+let main = (args: str[]) -> 0

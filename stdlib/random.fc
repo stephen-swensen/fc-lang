@@ -6,7 +6,7 @@ namespace std::
 // Two are provided, each a struct paired with a companion module of the same
 // name: lcg_random (Knuth's linear congruential generator — fast, one 64-bit
 // word of state, period 2^64) and pcg_random (PCG-XSH-RR — better statistical
-// quality, and independent streams through make_with_channel). Both offer
+// quality, and independent streams, one per channel). Both offer
 // next_u32, next_u64, next_f32 and next_f64 in [0.0, 1.0), and
 // next_bounded_u32 for a uniform value below a bound (rejection-sampled, so
 // no modulo bias). Neither is cryptographically secure.
@@ -115,7 +115,7 @@ module random =
     //
     // ```fc
     // let mut rng = pcg_random.make(seed)
-    // let mut rng = pcg_random.make_with_channel(seed, channel)
+    // let mut other = pcg_random.make(seed, 7u64)     // its own stream
     // let x = pcg_random.next_u32(&rng)
     // ```
     module pcg_random =
@@ -128,16 +128,12 @@ module random =
         private let step = (r: pcg_random*) ->
             r.state = r.state * multiplier + r.inc
 
-        // Creates a PCG with the given seed, using default channel 1.
-        let make = (seed: u64) ->
-            pcg_random.make_with_channel(seed, 1u64)
-
         // Creates a PCG with given seed and channel.
         // The channel selects the LCG stream: inc = channel * 2 + 1 (always odd).
         // Seeding follows the reference PCG procedure: zero state, set increment,
         // step once, mix in seed, step again. This ensures well-distributed
         // initial state even for simple seeds like 0 or 1.
-        let make_with_channel = (seed: u64, channel: u64) ->
+        let make = (seed: u64, channel: u64 = 1u64) ->
             let mut r = pcg_random { state = 0u64, inc = (channel << 1) | 1u64 }
             pcg_random.step(&r)
             r.state = r.state + seed

@@ -1,0 +1,94 @@
+// Trailing parameters with defaults: a call by name leaves them out, from the
+// end, and gets each one's constant.
+import sum_to as total from cfg
+
+module cfg =
+    let base = 40
+    let table = i32[] { 1, 2, 3 }
+    struct opt =
+        a: i32
+        b: const str
+    union shape =
+        | empty
+        | dot(i32)
+    enum mode =
+        | fast
+        | slow
+
+    let twice = (x: i32) -> x * 2
+    private let hidden = 11
+    private let slot = 77
+
+    // One default of every shape, private names among them.
+    let all = (n: i32, a: i64 = base + 2, s: const str = "hey", o: i32? = none(i32),
+               m: mode = mode.slow, u: shape = shape.dot(hidden),
+               f: (i32) -> i32 = twice, t: {i32, i32} = {1, 2},
+               p: opt = opt { a = 5, b = "zz" }) ->
+        let k = match u with
+            | dot(v) -> v
+            | empty -> 0
+        let z = match o with
+            | some(v) -> v
+            | none -> 100
+        (i64) (n + z + k + f(3) + t[0] + t[1] + p.a) + a + s.len + p.b.len
+            + (if m == mode.slow then 1000i64 else 0i64)
+
+    // The constant's own storage, and a slice made for the call.
+    let shared = (xs: i32[] = table) -> xs
+    let fresh = (xs: i32[] = i32[] { 4, 5, 6 }) -> xs
+
+    let pointed = (p: const i32* = &slot) -> *p
+    let sums = (n: i32, base: i32! = ok(4)) -> ok(base? + n)
+    let scalars = (x: u64 = 18446744073709551615u64, y: f32 = 1.5f32, c: char = 'q', z: f64 = 3) ->
+        x == u64.max && y == 1.5f32 && c == 'q' && z == 3.0
+    let maybe = (f: ((i32) -> i32)? = none((i32) -> i32)) ->
+        match f with
+        | some(g) -> g(1)
+        | none -> 0
+    let everything = (a: i32 = 1, b: i32 = 2) -> a * 10 + b
+
+    // Calls of the function from its own body, and between two.
+    let sum_to = (n: i32, acc: i32 = 0) ->
+        if n == 0 then acc else sum_to(n - 1, acc + n)
+    let odd_down = (n: i32, d: i32 = 1) ->
+        if n <= 0 then 0 else 1 + even_down(n - d)
+    let even_down = (n: i32, d: i32 = 1) ->
+        if n <= 0 then 0 else 1 + odd_down(n - d)
+
+let apply = (x: i32, f: (i32) -> i32 = (y: i32) -> y + 1) -> f(x)
+
+let main = (args: str[]) ->
+    assert(cfg.all(1) == 1 + 100 + 11 + 6 + 3 + 5 + 42 + 3 + 2 + 1000)
+    assert(cfg.all(1, 0, "") == 1 + 100 + 11 + 6 + 3 + 5 + 2 + 1000)
+    assert(cfg.all(1, 0, "", some(0), cfg.mode.fast, cfg.shape.empty) == 1 + 6 + 3 + 5 + 2)
+
+    assert(cfg.shared().ptr == cfg.table.ptr)
+    let one = cfg.fresh()
+    let two = cfg.fresh()
+    one[0] = 9
+    assert(two[0] == 4 && one.ptr != two.ptr)
+    for i in 0..3 do
+        let xs = cfg.fresh()
+        assert(xs[0] == 4)
+        xs[0] = i
+
+    assert(cfg.pointed() == 77 && cfg.sums(1)! == 5 && cfg.scalars() && cfg.maybe() == 0)
+    assert(cfg.everything() == 12 && cfg.everything(3) == 32 && cfg.everything(3, 4) == 34)
+    assert(cfg.sum_to(4) == 10 && cfg.sum_to(4, 5) == 15 && total(4) == 10)
+    assert(cfg.odd_down(5) == 5)
+    assert(apply(4) == 5 && apply(4, cfg.twice) == 8)
+
+    // Local functions, called from inside a closure and from their own bodies.
+    let step = (x: i32, by: i32 = cfg.base) -> x + by
+    let g = () -> step(1)
+    assert(step(2) == 42 && step(2, 1) == 3 && g() == 41)
+    let rec = (n: i32, by: i32 = 1) -> if n <= 0 then 0 else 1 + rec(n - by)
+    assert(rec(4) == 4)
+    let grab = args.len
+    let shifted = (x: i64, by: i64 = 2) -> x + by + grab
+    assert(shifted(1) == 3 + grab)
+
+    // A value of the function has its type, and takes every argument.
+    let all_args = cfg.everything
+    assert(all_args(1, 1) == 11)
+    0

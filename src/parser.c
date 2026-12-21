@@ -1501,6 +1501,18 @@ static Expr *parse_func_literal(Parser *p) {
             expect(p, TOK_COLON);
             Type *type = parse_type(p);
             Param param = { .name = name, .type = type, .loc = ploc };
+            if (check(p, TOK_EQ)) {
+                advance_p(p);
+                const Token *from = current(p);
+                int errs_before = diag_error_count();
+                param.default_value = parse_bracketed_expr(p, PREC_NONE + 1);
+                param.default_text = source_text(p, from, current(p), errs_before,
+                                                 &param.default_text_len);
+            } else if (pcount > 0 && params[pcount - 1].default_value) {
+                diag_error(ploc, "parameter '%s' needs a default, since '%s' before it "
+                    "has one: a call leaves out arguments only from the end", name,
+                    params[pcount - 1].name);
+            }
             DA_APPEND(params, pcount, pcap, param);
             if (!check(p, TOK_COMMA)) break;
             advance_p(p);

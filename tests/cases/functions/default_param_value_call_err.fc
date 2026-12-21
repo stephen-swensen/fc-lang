@@ -1,0 +1,4 @@
+let f = (a: i32, b: i32 = 2) -> a + b
+let main = (args: str[]) ->
+    let g = f
+    g(1)

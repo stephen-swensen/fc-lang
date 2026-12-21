@@ -81,7 +81,7 @@ module art =
 
     // A menu line: the key in yellow, the words in white (or dim if the
     // choice is not open).
-    private let option = (k: i32, s: const str, x: i32, y: i32, open: bool) ->
+    private let option = (k: i32, s: const str, x: i32, y: i32, open: bool = true) ->
         text("%d{k}.", x, y, if open then yellow else dim)
         text(s, x + 18, y, if open then white else dim)
 
@@ -277,11 +277,11 @@ module art =
         font.centered("FOREGON", w / 2, 6, 3, white)
         font.centered("DELUXE", w / 2, 34, 2, yellow)
         let y = 100
-        option(1, "Travel the trail", 88, y, true)
-        option(2, "Learn about the trail", 88, y + 12, true)
-        option(3, "See the Oregon Top Ten", 88, y + 24, true)
-        option(4, if g.sound_on then "Turn sound off" else "Turn sound on", 88, y + 36, true)
-        option(5, "End", 88, y + 48, true)
+        option(1, "Travel the trail", 88, y)
+        option(2, "Learn about the trail", 88, y + 12)
+        option(3, "See the Oregon Top Ten", 88, y + 24)
+        option(4, if g.sound_on then "Turn sound off" else "Turn sound on", 88, y + 36)
+        option(5, "End", 88, y + 48)
         prompt("Press a number")
 
     private let draw_learn = (g: const world*) ->
@@ -305,10 +305,10 @@ module art =
 
     private let draw_profession = () ->
         centered("Who are you, setting out for Oregon?", 20, yellow)
-        option(1, "A banker from Boston ($1600)", 40, 50, true)
-        option(2, "A carpenter from Ohio ($800)", 40, 64, true)
-        option(3, "A farmer from Illinois ($400)", 40, 78, true)
-        option(4, "Which should I be?", 40, 100, true)
+        option(1, "A banker from Boston ($1600)", 40, 50)
+        option(2, "A carpenter from Ohio ($800)", 40, 64)
+        option(3, "A farmer from Illinois ($400)", 40, 78)
+        option(4, "Which should I be?", 40, 100)
         prompt("Press a number")
 
     private let draw_profession_info = () ->
@@ -345,9 +345,9 @@ module art =
         centered("When will you leave Independence?", 20, yellow)
         let mut y = 44
         for i in 0..5 do
-            option(i + 1, lore.months[lore.depart_months[i]], 110, y, true)
+            option(i + 1, lore.months[lore.depart_months[i]], 110, y)
             y = y + 12
-        option(6, "Which month is best?", 110, y + 8, true)
+        option(6, "Which month is best?", 110, y + 8)
         prompt("Press a number")
 
     private let draw_month_info = () ->
@@ -367,7 +367,7 @@ module art =
         for i in 0..7 do
             let y = 44 + i * 12
             let sel = g.screen == screen.store_qty && g.sel == i
-            option(i + 1, game.item_names[i], 14, y, true)
+            option(i + 1, game.item_names[i], 14, y)
             let cost = game.item_cost(g, i)
             font.right("$%.2f{cost}", 214, y, 1, if sel then yellow else white)
             font.right("%d{game.item_have(g, i)}", 260, y, 1, white)
@@ -432,14 +432,14 @@ module art =
         font.right("Rations: %.10s{game.rations_word(g.rations)}", 312, 36, 1, white)
         let x = 60
         let mut y = 52
-        option(1, "Continue on the trail", x, y, true)
-        option(2, "Check the supplies", x, y + 10, true)
-        option(3, "Look at the map", x, y + 20, true)
-        option(4, "Change the pace", x, y + 30, true)
-        option(5, "Change the rations", x, y + 40, true)
-        option(6, "Stop to rest", x, y + 50, true)
-        option(7, "Try to trade", x, y + 60, true)
-        option(8, "Go hunting", x, y + 70, true)
+        option(1, "Continue on the trail", x, y)
+        option(2, "Check the supplies", x, y + 10)
+        option(3, "Look at the map", x, y + 20)
+        option(4, "Change the pace", x, y + 30)
+        option(5, "Change the rations", x, y + 40)
+        option(6, "Stop to rest", x, y + 50)
+        option(7, "Try to trade", x, y + 60)
+        option(8, "Go hunting", x, y + 70)
         option(9, "Talk to people", x, y + 80, g.at_landmark)
         let shop = g.at_landmark && (pl.kind == place_kind.fort || pl.kind == place_kind.town)
         option(0, "Buy supplies", x, y + 90, shop)
@@ -514,9 +514,9 @@ module art =
     private let draw_choice3 = (title: const str, a: const str, b: const str, c: const str,
                                 note: const str, cur: i32) ->
         centered(title, 20, yellow)
-        option(1, a, 50, 50, true)
-        option(2, b, 50, 64, true)
-        option(3, c, 50, 78, true)
+        option(1, a, 50, 50)
+        option(2, b, 50, 64)
+        option(3, c, 50, 78)
         ignore font.draw_wrapped(note, 30, 104, 44, dim)
         text("Now: %.12s{if cur == 1 then a else if cur == 2 then b else c}", 50, 150, cyan)
         prompt("Press a number, or ESC")
@@ -557,12 +557,12 @@ module art =
         wagon(250, 52, t, false)
         font.centered(pl.name, w / 2, 74, 1, yellow)
         font.centered("%d{g.width} feet across, %.1f{g.depth} feet deep in the middle.", w / 2, 86, 1, white)
-        option(1, "Ford it: drive the wagon across", 30, 100, true)
-        option(2, "Caulk the wagon and float it", 30, 110, true)
+        option(1, "Ford it: drive the wagon across", 30, 100)
+        option(2, "Caulk the wagon and float it", 30, 110)
         option(3, if pl.ferry > 0 then (const str) "Take the ferry ($%d{pl.ferry})" else "Take a ferry (none here)", 30, 120, pl.ferry > 0)
         option(4, if pl.guide then "Hire a Shoshone guide (3 sets of clothing)" else "Hire a guide (none here)", 30, 130, pl.guide)
-        option(5, "Wait a day and see", 30, 140, true)
-        option(6, "Learn about crossing", 30, 150, true)
+        option(5, "Wait a day and see", 30, 140)
+        option(6, "Learn about crossing", 30, 150)
         prompt("How will you cross?")
 
     private let draw_river_info = () ->
@@ -584,9 +584,9 @@ module art =
     private let draw_fork = (g: const world*) ->
         let pl = lore.places[g.place]
         centered("The trail divides at %.20s{lore.short_names[g.place]}.", 30, yellow)
-        option(1, "Head for %.20s{lore.short_names[pl.next]} (%d{pl.dist} miles)", 40, 60, true)
-        option(2, "Head for %.20s{lore.short_names[pl.alt]} (%d{pl.alt_dist} miles)", 40, 74, true)
-        option(3, "Look at the map", 40, 88, true)
+        option(1, "Head for %.20s{lore.short_names[pl.next]} (%d{pl.dist} miles)", 40, 60)
+        option(2, "Head for %.20s{lore.short_names[pl.alt]} (%d{pl.alt_dist} miles)", 40, 74)
+        option(3, "Look at the map", 40, 88)
         prompt("Which way?")
 
     private let draw_dalles = (g: const world*) ->
@@ -594,7 +594,7 @@ module art =
         pic_bluffs(70, 60)
         centered("The Dalles", 68, yellow)
         ignore font.draw_wrapped("The road ends at the Columbia. From here you may lash the wagon to a raft and ride the river down through the gorge, or pay Sam Barlow's toll and take his road around the south side of Mount Hood.", 20, 82, 46, white)
-        option(1, "Float down the Columbia", 50, 136, true)
+        option(1, "Float down the Columbia", 50, 136)
         option(2, "Take the Barlow Road ($%.2f{game.barlow_toll(g)})", 50, 148, g.cash >= game.barlow_toll(g))
         prompt("Which will it be?")
 

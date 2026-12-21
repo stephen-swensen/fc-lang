@@ -1,0 +1,12 @@
+namespace app::
+
+module lib =
+    module limits =
+        let most = 7
+        private let least = 2
+        let clamp = (x: i32, lo: i32 = least, hi: i32 = most) ->
+            if x < lo then lo else if x > hi then hi else x
+
+    private let secret = "lib"
+    let named = (n: i32, by: const str = secret, mem: allocator = heap) ->
+        alloc("%d{n} by %s{by}", mem)!

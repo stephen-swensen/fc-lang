@@ -1,0 +1,15 @@
+// A default's names are the ones its function's declaration sees: private
+// members of its module, and not the caller's names.
+import lib from app::
+import clamp from app::lib.limits
+
+let most = 100
+let secret = "main"
+let heap = 5
+
+let main = (args: str[]) ->
+    assert(clamp(50) == 7 && clamp(-50) == 2 && lib.limits.clamp(50, 0, most) == 50)
+    let s = lib.named(3)
+    assert(s == "3 by lib")
+    free(s)
+    heap - 5

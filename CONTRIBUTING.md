@@ -335,10 +335,10 @@ per module, all in `namespace std::`. Conventions:
 - Failures return results (`T!`). A module names the failure conditions a
   caller can act on in an `error` group (`io.file.not_found`) and passes
   other platform codes through raw.
-- A variant that adds a setting to a function is named `f_with_x` and takes
-  `f`'s arguments in `f`'s order, then `x`, so the name and the call grow
-  the same way: `make(hash, eq)` and `make_with_capacity(hash, eq, cap)`,
-  `spawn(f, arg)` and `spawn_with_options(f, arg, opts)`.
+- A setting most calls don't need is a trailing parameter with a default, not
+  a second function: `make(hash, eq, cap = 16, mem = heap)`,
+  `spawn(f, arg, opts = default(options))`. A function that returns
+  allocated memory takes `mem: allocator = heap` as its last parameter.
 - Tests go under `tests/cases/stdlib/`, as multi-file tests whose `deps` file
   lists the stdlib files they use.
 - A module that wraps the operating system presents one FC signature over
