@@ -27,23 +27,16 @@ namespace std::
 // Memory comes from the heap, or from the allocator given to make as its last
 // argument. The container keeps that allocator and takes everything from it:
 // the header, the storage and any scratch space. A container built from
-// another (copy, map, filter, scan) has the same allocator, and copy can be
-// given a different one: copy(l, some(heap)) outlives the arena l is in. A
-// function that returns a plain slice (to_slice, keys and those of the slice
-// module) takes it from the heap too, for the caller to free, or from the
-// allocator given as its last argument, mem.
+// another by map, filter or scan has the same allocator. copy is always told
+// which: copy(l, heap) outlives the arena l is in, and copy(l, l.mem) stays
+// where l is. A function that returns a plain slice (to_slice, keys and those
+// of the slice module) takes it from the heap too, for the caller to free, or
+// from the allocator given as its last argument, mem.
 //
 // Internal allocations are unwrapped with alloc(...)!, so a container aborts
 // when the heap or its allocator has no memory to give, rather than reporting
 // it — an operation never fails for want of memory.
 module data =
-
-    // Where a copy's memory comes from: mem if it was given, or own, the
-    // original's allocator.
-    private let copy_source = (mem: allocator?, own: allocator) ->
-        match mem with
-        | some(m) -> m
-        | none -> own
 
     // =========================================================================
     //   array_list
@@ -81,15 +74,14 @@ module data =
             free(l.data, l.mem)
             free(l, l.mem)
 
-        // Returns a copy with its own storage, from mem or else from l's
-        // allocator. Elements are copied as they are, so heap data they point to
+        // Returns a copy whose memory all comes from mem (l.mem for l's own
+        // allocator). Elements are copied as they are, so heap data they point to
         // is shared. Caller must destroy.
-        let copy = (l: array_list<'a>*, mem: allocator? = none(allocator)) ->
-            let to = copy_source(mem, l.mem)
-            let new_data = alloc('a[] { len = l.data.len }, to)!
+        let copy = (l: array_list<'a>*, mem: allocator) ->
+            let new_data = alloc('a[] { len = l.data.len }, mem)!
             for i, e in l.data[0..l.len] do
                 new_data[i] = e
-            alloc(array_list { data = new_data, len = l.len, mem = to }, to)!
+            alloc(array_list { data = new_data, len = l.len, mem = mem }, mem)!
 
         // Returns element at index as option, or none if index is out of range.
         let try_get = (l: array_list<'a>*, index: i64) ->
@@ -628,11 +620,11 @@ module data =
                         i = i + 1
                         cur = at.next
 
-        // Returns a copy with its own nodes, from mem or else from l's allocator.
-        // Elements are copied as they are, so heap data they point to is shared.
-        // Caller must destroy.
-        let copy = (l: linked_list<'a>*, mem: allocator? = none(allocator)) ->
-            let result = linked_list.make<'a>(copy_source(mem, l.mem))
+        // Returns a copy whose memory all comes from mem (l.mem for l's own
+        // allocator). Elements are copied as they are, so heap data they point to
+        // is shared. Caller must destroy.
+        let copy = (l: linked_list<'a>*, mem: allocator) ->
+            let result = linked_list.make<'a>(mem)
             let mut cur = l.head
             loop
                 match cur with
@@ -976,12 +968,11 @@ module data =
             free(d.buckets, d.mem)
             free(d, d.mem)
 
-        // Returns a copy with its own buckets, from mem or else from d's
-        // allocator, and the same hash and eq. Keys and values are copied as they
+        // Returns a copy with the same hash and eq, whose memory all comes from
+        // mem (d.mem for d's own allocator). Keys and values are copied as they
         // are, so heap data they point to is shared. Caller must destroy.
-        let copy = (d: hash_dict<'a, 'b>*, mem: allocator? = none(allocator)) ->
-            let to = copy_source(mem, d.mem)
-            alloc(hash_dict { buckets = alloc_copy(d.buckets, to)!, len = d.len, used = d.used, hash = d.hash, eq = d.eq, mem = to }, to)!
+        let copy = (d: hash_dict<'a, 'b>*, mem: allocator) ->
+            alloc(hash_dict { buckets = alloc_copy(d.buckets, mem)!, len = d.len, used = d.used, hash = d.hash, eq = d.eq, mem = mem }, mem)!
 
         // Moves the live entries to fresh buckets without the tombstones: twice as
         // many, or the same number when over half of those in use are tombstones.
@@ -1185,12 +1176,11 @@ module data =
             free(s.buckets, s.mem)
             free(s, s.mem)
 
-        // Returns a copy with its own buckets, from mem or else from s's
-        // allocator, and the same hash and eq. Elements are copied as they are, so
+        // Returns a copy with the same hash and eq, whose memory all comes from
+        // mem (s.mem for s's own allocator). Elements are copied as they are, so
         // heap data they point to is shared. Caller must destroy.
-        let copy = (s: hash_set<'a>*, mem: allocator? = none(allocator)) ->
-            let to = copy_source(mem, s.mem)
-            alloc(hash_set { buckets = alloc_copy(s.buckets, to)!, len = s.len, used = s.used, hash = s.hash, eq = s.eq, mem = to }, to)!
+        let copy = (s: hash_set<'a>*, mem: allocator) ->
+            alloc(hash_set { buckets = alloc_copy(s.buckets, mem)!, len = s.len, used = s.used, hash = s.hash, eq = s.eq, mem = mem }, mem)!
 
         // Moves the live entries to fresh buckets without the tombstones: twice as
         // many, or the same number when over half of those in use are tombstones.

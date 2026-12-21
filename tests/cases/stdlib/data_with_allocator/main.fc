@@ -23,7 +23,7 @@ let lists = (t: tracking*) ->
     let made = t.total
     for i in 0..50 do array_list.add(sized, i)
     assert(t.total == made, "a sized list grew")
-    let copied = array_list.copy(l)
+    let copied = array_list.copy(l, mem)
     let mapped = array_list.map(l, twice)
     let indexed = array_list.mapi(l, (i: i64, x: i32) -> i + (i64) x)
     let kept = array_list.filter(l, even)
@@ -51,7 +51,7 @@ let links = (t: tracking*) ->
     linked_list.prepend(l, 100)
     linked_list.insert(l, 5, 200)
     expect(t, 13)
-    let copied = linked_list.copy(l)
+    let copied = linked_list.copy(l, l.mem)
     let mapped = linked_list.map(l, twice)
     let indexed = linked_list.mapi(l, (i: i64, x: i32) -> i + (i64) x)
     let kept = linked_list.filter(l, even)
@@ -83,14 +83,14 @@ let hashes = (t: tracking*) ->
     let d = hash_dict.make<i32>(hash, eq, 16, mem)
     for i in 0..100 do hash_dict.put(d, i, i * i)
     expect(t, 2)
-    let dcopy = hash_dict.copy(d)
+    let dcopy = hash_dict.copy(d, d.mem)
     for i in 100..300 do hash_dict.put(dcopy, i, i)
     expect(t, 4)
     assert(hash_dict.get(dcopy, 9) == 81 && hash_dict.len(d) == 100)
     let dsized = hash_dict.make<i32>(hash, eq, 200, mem)
     let s = hash_set.make(hash, eq, 16, mem)
     for i in 0..100 do hash_set.add(s, i)
-    let scopy = hash_set.copy(s)
+    let scopy = hash_set.copy(s, s.mem)
     let kept = hash_set.filter(s, even)
     let ssized = hash_set.make(hash, eq, 200, mem)
     expect(t, 14)
@@ -104,13 +104,12 @@ let hashes = (t: tracking*) ->
     hash_set.destroy(ssized)
     expect(t, 0)
 
-// copy keeps the container's allocator unless it is given another, which the
-// copy then takes everything from, what it grows by included. The original can
-// go first.
+// A copy takes everything from the allocator copy is given, what it grows by
+// included. The original can go first.
 let moves = (src: tracking*, dst: tracking*) ->
     let a = arena.make(1024, tracking.as_allocator(src))
     let mem = arena.as_allocator(a)
-    let dest = some(tracking.as_allocator(dst))
+    let dest = tracking.as_allocator(dst)
     let l = array_list.make<i32>(4, mem)
     let k = linked_list.make<i32>(mem)
     let d = hash_dict.make<i32>(hash, eq, 16, mem)
@@ -125,7 +124,7 @@ let moves = (src: tracking*, dst: tracking*) ->
     let k2 = linked_list.copy(k, dest)
     let d2 = hash_dict.copy(d, dest)
     let s2 = hash_set.copy(s, dest)
-    let h = array_list.copy(l, some(heap))
+    let h = array_list.copy(l, heap)
     expect(dst, 2 + 11 + 2 + 2)
     arena.destroy(a)
     expect(src, 0)

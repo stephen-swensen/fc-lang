@@ -7511,12 +7511,12 @@ let doubled = array_list.map(hits, (x: i32) -> x * 2)      // from the arena too
 | `hash_dict.make<'b>(hash, eq, cap, mem)` | `cap` 16 |
 | `hash_set.make(hash, eq, cap, mem)` | `cap` 16 |
 
-`cap` is how many elements a list holds before it first grows, and how many buckets a hash container starts with; `mem` is the heap by default. The container keeps the allocator and takes everything from it: the header, the storage and any scratch space. A container built from another by `copy`, `map`, `mapi`, `filter` or `scan` has the same allocator, unless `copy` is given one of its own (below). `destroy` gives everything back; for a container in an arena it may be left out, since the arena takes back everything at once. A container aborts when its allocator has no memory to give, as it does when the heap has none. A container that outgrows its storage in an arena may leave the old storage there until the arena is reset, so give it a capacity when the size is known: a `hash_dict` or `hash_set` always leaves it, and an `array_list` does unless its storage is the arena's newest allocation (§std::memory).
+`cap` is how many elements a list holds before it first grows, and how many buckets a hash container starts with; `mem` is the heap by default. The container keeps the allocator and takes everything from it: the header, the storage and any scratch space. A container built from another by `map`, `mapi`, `filter` or `scan` has the same allocator. `destroy` gives everything back; for a container in an arena it may be left out, since the arena takes back everything at once. A container aborts when its allocator has no memory to give, as it does when the heap has none. A container that outgrows its storage in an arena may leave the old storage there until the arena is reset, so give it a capacity when the size is known: a `hash_dict` or `hash_set` always leaves it, and an `array_list` does unless its storage is the arena's newest allocation (§std::memory).
 
-`copy(c, mem: allocator? = none(allocator))` makes the copy with `mem` where one is given, and the copy keeps it. So a container built in an arena can outlive it:
+`copy(c, mem)` has no default for `mem`: where the copy lives is often the reason to make one, so the call says it. The copy keeps that allocator, so a container built in an arena can outlive it:
 
 ```fc
-let kept = array_list.copy(hits, some(heap))
+let kept = array_list.copy(hits, heap)              // hits.mem would keep it in the arena
 arena.reset(a)                                      // hits is gone, kept is not
 ```
 

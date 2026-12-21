@@ -96,7 +96,7 @@ let main = (args: str[]) ->
     assert(linked_list.last(l) == 3)
 
     // copy
-    let l2 = linked_list.copy(l)
+    let l2 = linked_list.copy(l, heap)
     assert(linked_list.len(l2) == 2)
     assert(linked_list.first(l2) == 2)
     linked_list.destroy(l2)

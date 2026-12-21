@@ -68,7 +68,7 @@ let main = (args: str[]) ->
     assert(s[0i64] == 10)
 
     // copy
-    let l2 = array_list.copy(l)
+    let l2 = array_list.copy(l, heap)
     assert(array_list.len(l2) == 2)
     assert(array_list.get(l2, 0i64) == 10)
     array_list.destroy(l2)

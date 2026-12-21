@@ -24,8 +24,8 @@ let main = (args: str[]) ->
     for i in 0..5 do
         hash_set.add(s, i)
         hash_dict.put(d, i, i * 10)
-    let sc = hash_set.copy(s)
-    let dc = hash_dict.copy(d)
+    let sc = hash_set.copy(s, heap)
+    let dc = hash_dict.copy(d, heap)
     for i in 100..600 do
         hash_set.add(sc, i)
         hash_dict.put(dc, i, i)

@@ -80,7 +80,7 @@ let main = (args: str[]) ->
     for i in 0..10 do
         hash_set.add(src, i)
     let _ = hash_set.remove(src, 5)
-    let dup = hash_set.copy(src)
+    let dup = hash_set.copy(src, heap)
     assert(hash_set.len(dup) == 9 && !hash_set.has(dup, 5) && hash_set.has(dup, 9))
     hash_set.add(dup, 50)
     let _ = hash_set.remove(dup, 0)

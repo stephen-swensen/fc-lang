@@ -79,7 +79,7 @@ let main = (args: str[]) ->
     for i in 0..10 do
         hash_dict.put(src, i, i * 10)
     let _ = hash_dict.remove(src, 5)
-    let dup = hash_dict.copy(src)
+    let dup = hash_dict.copy(src, heap)
     assert(hash_dict.len(dup) == 9 && !hash_dict.has(dup, 5))
     assert(hash_dict.get(dup, 9) == 90)
     hash_dict.put(dup, 3, 333)
