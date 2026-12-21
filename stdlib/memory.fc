@@ -1,0 +1,353 @@
+namespace std::
+
+// Allocators to pass where alloc, alloc_copy and free take one:
+//
+// - arena: memory for things that are all done with at once, such as a level,
+//   a request or a frame, freed or reset together.
+// - pool: slots of one size, each freed and reused on its own.
+// - tracking: counts what goes through to another allocator, so a test can
+//   check that nothing leaked, or a program learn how much it needs.
+//
+// Each gives its allocator with allocator(x), valid while x is:
+//
+// ```fc
+// import arena from std::memory
+//
+// let a = arena.make(65536)
+// defer arena.destroy(a)
+// let mem = arena.allocator(a)
+// let tiles = alloc(u8[] { len = w * h }, mem)!
+// ```
+//
+// None of them is safe to share between threads without a lock.
+module memory =
+    // The start of each piece of memory an arena or a pool owns.
+    struct block =
+        next: block*?
+        size: usize             // of the whole block
+        used: usize             // from its start, this header included
+
+    // What the language's types are aligned to at most, and so the heap.
+    private let max_align = 16usize
+
+    // Within each module below, `allocator` names its own function, so the
+    // requests to the allocator behind it are made from here.
+    private let request_from = (mem: allocator, size: usize, align: usize) ->
+        allocator.request(mem, size, align)
+
+    private let release_to = (mem: allocator, p: any*) ->
+        allocator.release(mem, p)
+
+    // Bytes from at to the next multiple of align.
+    private let padding = (at: usize, align: usize) ->
+        (align - at % align) % align
+
+    // size bytes at a multiple of align from what is left of b, or none.
+    private let place = (b: block*, size: usize, align: usize) ->
+        let pad = padding((usize) b + b.used, align)
+        let left = b.size - b.used
+        if pad > left || size > left - pad then none(any*)
+        else
+            let p = (u8*) b + b.used + pad
+            b.used = b.used + pad + size
+            some((any*) p)
+
+    // A block after `current` with room for size bytes at align: the next one
+    // if a reset left one big enough, or a new one from backing, of block_size
+    // bytes or as many as the request needs, linked in after it.
+    private let next_block = (backing: allocator, current: block*, block_size: usize,
+                              size: usize, align: usize) ->
+        let extra = (usize) size_of(block) + align
+        if size > usize.max - extra then none(block*)
+        else
+            let need = size + extra
+            let kept = match current.next with
+                | some(b) -> b.size >= need
+                | none -> false
+            if kept then
+                let b = current.next!
+                b.used = (usize) size_of(block)
+                some(b)
+            else
+                let total = if need > block_size then need else block_size
+                match request_from(backing, total, max_align) with
+                | some(p) ->
+                    let b = (block*) p
+                    *b = block { next = current.next, size = total, used = (usize) size_of(block) }
+                    current.next = some(b)
+                    some(b)
+                | none -> none(block*)
+
+    // Gives back first and the blocks after it, first last, since the state
+    // that leads to them lives in it.
+    private let release_blocks = (backing: allocator, first: block*) ->
+        let mut rest = first.next
+        loop
+            match rest with
+            | some(b) ->
+                rest = b.next
+                release_to(backing, (any*) b)
+            | none -> break
+        release_to(backing, (any*) first)
+
+    // A first block of size bytes at p, holding `header` bytes of state after
+    // its block header.
+    private let first_block = (p: any*, size: usize, header: usize) ->
+        let b = (block*) p
+        *b = block { next = none(block*), size = size, used = (usize) size_of(block) + header }
+        b
+
+    // ========================================================================
+    // arena
+    // ========================================================================
+
+    // An arena's state, kept in its first block. Held by pointer, from
+    // arena.make to arena.destroy.
+    //
+    // An arena gives out memory by moving a mark along a block, so an
+    // allocation costs little. Nothing allocated from one needs free:
+    // free(p, mem) takes back the newest allocation and does nothing for an
+    // older one, whose memory waits for reset or destroy, so a buffer that
+    // grows by doubling leaves its smaller copies behind. After either call,
+    // every pointer into the arena dangles.
+    struct arena =
+        backing: allocator          // where blocks come from
+        grows: bool                 // false: over a caller's buffer
+        block_size: usize           // of each further block, unless a request needs more
+        first: block*
+        current: block*             // the block being filled; those after it are empty
+        newest: any*                // the last allocation, or null once it is freed
+
+    module arena =
+        private let state = (usize) (size_of(block) + size_of(arena))
+
+        // Makes an arena whose blocks come from the heap, block_size bytes
+        // each or more where one allocation needs it. Aborts on out-of-memory.
+        // Caller must destroy.
+        let make = (block_size: i64) ->
+            arena.make_with_allocator(block_size, heap)
+
+        // As make, with blocks from backing.
+        let make_with_allocator = (block_size: i64, backing: allocator) ->
+            assert(block_size > 0, "arena.make: block_size must be positive")
+            let size = (usize) block_size + arena.state
+            let p = request_from(backing, size, max_align)!
+            arena.start(p, size, backing, true)
+
+        // Makes an arena in buf, which must hold its state (under 100 bytes),
+        // and gives the rest. It never grows: alloc gives none when it is
+        // full. There is nothing to destroy. buf may be on the stack, and then
+        // what the arena gives out is too, which the compiler cannot see: none
+        // of it may outlive buf.
+        let over = (buf: u8[]) ->
+            let skip = padding((usize) buf.ptr, max_align)
+            assert((u64) buf.len >= (u64) (skip + arena.state), "arena.over: the buffer is too small")
+            arena.start((any*) (buf.ptr + skip), (usize) buf.len - skip, heap, false)
+
+        private let start = (p: any*, size: usize, backing: allocator, grows: bool) ->
+            let b = first_block(p, size, (usize) size_of(arena))
+            let a = (arena*) (b + 1)
+            *a = arena {
+                backing = backing,
+                grows = grows,
+                block_size = size - arena.state + (usize) size_of(block),
+                first = b,
+                current = b,
+                newest = default(any*)
+            }
+            a
+
+        // The allocator that takes its memory from a. Valid until destroy.
+        let allocator = (a: arena*) ->
+            allocator { ctx = (any*) a, ops = some(&arena.ops) }
+
+        // Takes back everything allocated from a and keeps its blocks for
+        // what comes next.
+        let reset = (a: arena*) ->
+            a.first.used = arena.state
+            a.current = a.first
+            a.newest = default(any*)
+
+        // Frees a and everything allocated from it.
+        let destroy = (a: arena*) ->
+            if a.grows then release_blocks(a.backing, a.first)
+
+        private let request = (ctx: any*, size: usize, align: usize) ->
+            let a = (arena*) ctx
+            let mut got = place(a.current, size, align)
+            if got.is_none && a.grows then
+                match next_block(a.backing, a.current, a.block_size, size, align) with
+                | some(b) ->
+                    a.current = b
+                    got = place(b, size, align)
+                | none -> void()
+            match got with
+            | some(p) -> a.newest = p
+            | none -> void()
+            got
+
+        private let release = (ctx: any*, p: any*) ->
+            let a = (arena*) ctx
+            if p == a.newest then
+                a.current.used = (usize) p - (usize) a.current
+                a.newest = default(any*)
+
+        private let const ops = allocator_ops { request = arena.request, release = arena.release }
+
+    // ========================================================================
+    // pool
+    // ========================================================================
+
+    // A pool's state, kept in its first block. Held by pointer, from pool.make
+    // to pool.destroy.
+    //
+    // A pool gives out slots of one size, aligned for any type, and free(p,
+    // mem) puts a slot back for the next allocation, so a pool of n live
+    // objects never holds more than n slots' worth of blocks. A request larger
+    // than a slot gets none.
+    struct pool =
+        backing: allocator          // where blocks come from
+        grows: bool                 // false: over a caller's buffer
+        slot: usize                 // bytes per slot, a multiple of the alignment
+        block_size: usize           // of each further block
+        spare: any*?                // the slots given back, each holding the next
+        first: block*
+        current: block*             // the block slots are carved from; those after it are empty
+
+    module pool =
+        private let state = (usize) (size_of(block) + size_of(pool))
+
+        // A slot is a multiple of the alignment, and holds the link to the
+        // next free one.
+        private let slot_bytes = (slot_size: i64) ->
+            assert(slot_size > 0, "pool: slot_size must be positive")
+            let s = if (usize) slot_size < (usize) size_of(any*) then (usize) size_of(any*)
+                    else (usize) slot_size
+            s + padding(s, max_align)
+
+        // Makes a pool of slots of slot_size bytes whose blocks come from the
+        // heap, slots_per_block slots each. Aborts on out-of-memory. Caller
+        // must destroy.
+        let make = (slot_size: i64, slots_per_block: i64) ->
+            pool.make_with_allocator(slot_size, slots_per_block, heap)
+
+        // As make, with blocks from backing.
+        let make_with_allocator = (slot_size: i64, slots_per_block: i64, backing: allocator) ->
+            assert(slots_per_block > 0, "pool.make: slots_per_block must be positive")
+            let slot = pool.slot_bytes(slot_size)
+            let size = slot * (usize) slots_per_block + max_align + pool.state
+            let p = request_from(backing, size, max_align)!
+            pool.start(p, size, slot, backing, true)
+
+        // Makes a pool of slots of slot_size bytes in buf, which must hold its
+        // state (under 100 bytes) and gives the rest. It never grows: alloc
+        // gives none when every slot is taken. There is nothing to destroy, and
+        // as with arena.over, none of what it gives out may outlive buf.
+        let over = (buf: u8[], slot_size: i64) ->
+            let slot = pool.slot_bytes(slot_size)
+            let skip = padding((usize) buf.ptr, max_align)
+            assert((u64) buf.len >= (u64) (skip + pool.state), "pool.over: the buffer is too small")
+            pool.start((any*) (buf.ptr + skip), (usize) buf.len - skip, slot, heap, false)
+
+        private let start = (p: any*, size: usize, slot: usize, backing: allocator, grows: bool) ->
+            let b = first_block(p, size, (usize) size_of(pool))
+            let pl = (pool*) (b + 1)
+            *pl = pool {
+                backing = backing,
+                grows = grows,
+                slot = slot,
+                block_size = size - pool.state + (usize) size_of(block),
+                spare = none(any*),
+                first = b,
+                current = b
+            }
+            pl
+
+        // The allocator that takes its memory from p. Valid until destroy.
+        let allocator = (p: pool*) ->
+            allocator { ctx = (any*) p, ops = some(&pool.ops) }
+
+        // Takes back every slot of p and keeps its blocks for what comes next.
+        let reset = (p: pool*) ->
+            p.first.used = pool.state
+            p.current = p.first
+            p.spare = none(any*)
+
+        // Frees p and every slot it gave out.
+        let destroy = (p: pool*) ->
+            if p.grows then release_blocks(p.backing, p.first)
+
+        private let request = (ctx: any*, size: usize, align: usize) ->
+            let p = (pool*) ctx
+            if size > p.slot || align > max_align then none(any*)
+            else
+                match p.spare with
+                | some(s) ->
+                    p.spare = *(any*?*) s
+                    some(s)
+                | none ->
+                    let mut got = place(p.current, p.slot, max_align)
+                    if got.is_none && p.grows then
+                        match next_block(p.backing, p.current, p.block_size, p.slot, max_align) with
+                        | some(b) ->
+                            p.current = b
+                            got = place(b, p.slot, max_align)
+                        | none -> void()
+                    got
+
+        private let release = (ctx: any*, s: any*) ->
+            let p = (pool*) ctx
+            *(any*?*) s = p.spare
+            p.spare = some(s)
+
+        private let const ops = allocator_ops { request = pool.request, release = pool.release }
+
+    // ========================================================================
+    // tracking
+    // ========================================================================
+
+    // Counts what goes through to another allocator. The caller keeps it, and
+    // reads the counts as fields: a test that ends with live == 0 freed what
+    // it allocated. Each allocation carries 16 bytes of its own, more where it
+    // is aligned beyond that, to remember its size.
+    struct tracking =
+        backing: allocator          // where the memory comes from
+        live: i64                   // allocations not yet freed
+        live_bytes: i64             // their bytes
+        peak_bytes: i64             // the most live_bytes has been
+        total: i64                  // allocations made
+
+    module tracking =
+        // Counts what goes through to backing, from zero.
+        let make = (backing: allocator) -> tracking { backing = backing }
+
+        // The allocator that counts in t. Valid while t is.
+        let allocator = (t: tracking*) ->
+            allocator { ctx = (any*) t, ops = some(&tracking.ops) }
+
+        private let request = (ctx: any*, size: usize, align: usize) ->
+            let t = (tracking*) ctx
+            let pad = if align > max_align then align else max_align
+            if size > usize.max - pad then none(any*)
+            else
+                match request_from(t.backing, size + pad, align) with
+                | some(raw) ->
+                    let p = (u8*) raw + pad
+                    let h = (usize*) p - 2
+                    h[0] = size
+                    h[1] = pad
+                    t.live = t.live + 1
+                    t.total = t.total + 1
+                    t.live_bytes = t.live_bytes + (i64) size
+                    if t.live_bytes > t.peak_bytes then t.peak_bytes = t.live_bytes
+                    some((any*) p)
+                | none -> none(any*)
+
+        private let release = (ctx: any*, p: any*) ->
+            let t = (tracking*) ctx
+            let h = (usize*) p - 2
+            t.live = t.live - 1
+            t.live_bytes = t.live_bytes - (i64) h[0]
+            release_to(t.backing, (any*) ((u8*) p - h[1]))
+
+        private let const ops = allocator_ops { request = tracking.request, release = tracking.release }

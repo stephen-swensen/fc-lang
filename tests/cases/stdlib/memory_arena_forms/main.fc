@@ -1,4 +1,4 @@
-import arena from std::
+import arena from std::memory
 
 // Every alloc form from an arena that grows and from one that does not.
 struct node =

@@ -1,1 +1,1 @@
-alloc_copy copies a value that already exists, and this is a literal; build it on the heap with alloc(...)
+alloc_copy copies a value that already exists, and this is a literal; build it with alloc(...) instead

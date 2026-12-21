@@ -1,0 +1,20 @@
+import pool from std::memory
+
+// A pool over a buffer gives out slots until it is full, and a freed slot
+// can be had again.
+let main = (args: str[]) ->
+    let buf = u8[] { len = 400 }
+    let p = pool.over(buf, 20)
+    let mem = pool.allocator(p)
+    let mut n = 0
+    let mut one = default(u8*)
+    loop
+        match alloc(u8[20], mem) with
+        | some(s) ->
+            one = s
+            n = n + 1
+        | none -> break
+    assert(n >= 8 && n <= 10, "%d{n} slots")
+    free(one, mem)
+    assert(alloc(u8[20], mem)! == one)
+    0

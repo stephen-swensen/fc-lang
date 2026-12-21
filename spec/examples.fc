@@ -972,7 +972,7 @@ let main = (args: str[]) ->
     free(spot_copy)
 
     // An allocator as the last operand says where memory comes from, and goes
-    // back to. heap is the C heap; std::arena is one that frees all at once.
+    // back to. heap is the C heap; std::memory has arenas, pools and others.
     let squares = (n: i32, mem: allocator) ->
         let out = alloc(i32[] { len = n }, mem)!
         for i in 0..n do out[i] = i * i

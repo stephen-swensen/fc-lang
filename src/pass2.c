@@ -7152,7 +7152,7 @@ static void report_alloc_copy_literal(Expr *e, Expr *ie, Type *t) {
             "this is a view literal; bind it with let and write alloc_copy(name)");
     else
         diag_error(e->loc, "alloc_copy copies a value that already exists, and "
-            "this is a literal; build it on the heap with alloc(...)");
+            "this is a literal; build it with alloc(...) instead");
 }
 
 /* A heap closure from a lambda whose context layout is in view: alloc of the

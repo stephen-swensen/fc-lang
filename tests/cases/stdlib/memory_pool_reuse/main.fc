@@ -1,0 +1,33 @@
+import pool from std::memory
+
+// A pool gives out zeroed slots aligned for any type, reuses a freed one,
+// grows by blocks, and refuses what does not fit a slot.
+struct thing =
+    id: i32
+    pos: f64[3]
+
+let main = (args: str[]) ->
+    let p = pool.make(size_of(thing), 4)
+    defer pool.destroy(p)
+    let mem = pool.allocator(p)
+    let mut got = (thing*)[] { len = 20 }
+    for i in 0..20 do
+        let t = alloc(thing, mem)!
+        assert((usize) t % 16usize == 0usize && t.id == 0)
+        t.id = i + 1
+        got[i] = t
+    for i in 0..20 do assert(got[i].id == i + 1)
+    let last = got[19]
+    free(last, mem)
+    let again = alloc(thing, mem)!
+    assert(again == last && again.id == 0)
+    free(got[3], mem)
+    free(got[7], mem)
+    assert(alloc(thing, mem)! == got[7] && alloc(thing, mem)! == got[3])
+    match alloc(u8[100], mem) with
+    | some(_) -> assert(false, "a request larger than a slot")
+    | none -> void()
+    pool.reset(p)
+    let fresh = alloc(thing, mem)!
+    assert(fresh.id == 0)
+    0

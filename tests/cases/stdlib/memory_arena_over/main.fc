@@ -1,4 +1,4 @@
-import arena from std::
+import arena from std::memory
 
 let main = (args: str[]) ->
     let a = arena.over(u8[] { len = 512 })

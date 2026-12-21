@@ -1,0 +1,6 @@
+import pool from std::memory
+
+let main = (args: str[]) ->
+    let buf = u8[] { len = 8 }
+    let p = pool.over(buf, 16)
+    0

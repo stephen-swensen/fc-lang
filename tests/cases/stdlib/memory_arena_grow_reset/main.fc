@@ -1,4 +1,4 @@
-import arena from std::
+import arena from std::memory
 
 // An allocator that counts, refuses after `limit` requests, and fills what it
 // hands out, so a form that leaves its memory unzeroed shows.
