@@ -162,6 +162,63 @@ in the spec. Left out, each to be added when a program needs it:
   carry the result type, and a `void` instantiation to work.
 - **Timed waits, thread-local storage** — neither has had a use yet.
 
+## To consider: function overloading by arity
+
+Not decided, and not designed. One name could have several functions that take different
+numbers of arguments, and a call would pick by counting its own:
+
+```fc
+text.join(parts, ",")           // from the heap
+text.join(parts, ",", mem)      // from mem; join_with_allocator today
+```
+
+The allocator work raised it: the stdlib has some two dozen `_with_allocator` names whose
+only difference is one more argument at the end. The spec rules overloading out because
+choosing by argument type would work against directional inference (§Type inference as a
+design theorem, §Defining Functions). Counting arguments looks at no types, so that reason
+does not cover it; the other half of the rule, that a name is exactly one function, would
+change. Erlang and Elixir work this way: `f/1` and `f/2` are different functions.
+
+To settle:
+- A name used as a value (`slice.map(xs, f)`, `let g = f`, `&f`) has no arguments to count.
+- Arity does not separate every case. `array_list.make_with_capacity(cap)` and
+  `make_with_allocator(mem)` both take one argument, so those would keep their names.
+- Whether the functions of one name must be declared together, and what a second declaration
+  of the same arity means: an error, or a redefinition in the interactive session.
+- C names: each arity needs its own, and `extern` functions have only one.
+- The alternative of a default for a trailing parameter (`mem: allocator = heap`), which
+  covers the allocator case with one function in place of two, and leaves a name one function.
+
+## To consider: interfaces, satisfied implicitly
+
+Not decided, and not designed. An interface would name a set of functions, and a struct would
+satisfy it by having them, with nothing declared on the struct, as in Go. The check would be
+made where a value is passed to something that names the interface.
+
+`allocator` is an interface written by hand, and shows what the feature would replace: a
+struct of functions, a context as `any*`, a cast back at the top of each function, a constant
+table, and an `allocator(x)` function on each of `arena`, `pool`, `tracking` and
+`locked_allocator` to pair the two. The call could take `&a` and build the pair itself.
+
+This would reverse a decision. The spec says FC has none and why a closed union serves instead
+(§Unions instead of subtypes), and `spec/generics-constraint-model.md` argues that generics
+need none. Both reasons hold for closed sets and for constraints; allocators are an open set
+chosen at run time, which neither covers. One case may not be enough: look for a second one
+in real programs before building it.
+
+To settle:
+- What counts as having a function. FC has no methods; the natural reading is a function of
+  the type's companion module whose first parameter is a pointer to the type.
+- Whether the conversion at a call is explicit enough. It makes a two-word value and points it
+  at the argument, which must outlive it, so escape analysis has to follow it.
+- Whether an interface is a type for values, with a call through a table, or also a constraint
+  on a type variable, resolved at instantiation with no table. They are separate features.
+- Optional functions, which `resize` in `allocator_ops` is.
+- `private` functions: an allocator's `request` and `release` are private to its module today.
+- The zero value. `allocator`'s is the heap, which a general interface would not have.
+- Errors: a mismatch is found at the call and should name the missing function and the
+  signature it needs.
+
 ## Diagnostics: known cascades and gaps
 
 Pre-existing, found while working on other things (2026-09-30). Each is one mistake that

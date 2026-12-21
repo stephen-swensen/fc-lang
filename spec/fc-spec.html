@@ -7397,6 +7397,17 @@ thread.unlock(&q.m)
 
 Memory that threads share is read and written either under a mutex or with the atomic builtins (§Atomics & Memory Model); unlocking a mutex is a release and locking it an acquire, so everything written before an unlock is visible to the next thread that locks. A data race is undefined behavior.
 
+**Sharing an allocator.** The heap may be used from any thread. An `arena`, `pool` or `tracking` (§std::memory) has no lock, so it serves one thread at a time, and two threads that take memory from one race even where each has a container of its own. The compiler does not see this. An arena for each thread needs no lock and is the fastest. Where threads must share one, `thread.locked_allocator` puts a mutex around each request to it:
+
+```fc
+let mut shared = thread.locked_allocator.make(arena.allocator(a))
+let mem = thread.locked_allocator.allocator(&shared)      // give this to the threads
+```
+
+It works over any allocator, which nothing else may use meanwhile. Its lock covers `alloc`, `free` and `allocator.resize`, not the memory itself or a container in it, which need a lock of their own when threads share them. Nor does it cover resetting or destroying the arena: join the threads first. The `locked_allocator` value holds a mutex, so it may not be copied once in use.
+
+Every request waits its turn at that one mutex, so threads that allocate often run far slower than on the heap, whose C library is usually built to serve many threads at once. Use it where the memory must come from one place, such as a fixed buffer, and requests are few.
+
 ## std::math
 
 Common mathematical functions wrapping C11 `math.h`, all operating on `f64` (on Linux, link with `-lm`). Includes constants, arithmetic, rounding, trigonometry, exponential/logarithmic, and floating-point classification.
@@ -7472,7 +7483,7 @@ Pseudo-random number generators with explicit state (no hidden globals). Two gen
 
 ## std::memory
 
-Allocators to pass where `alloc`, `alloc_copy` and `free` take one (§Allocators). Lives in the `std::` namespace under `module memory`; import the ones a program uses with `import arena, pool from std::memory`. Each gives its allocator with `allocator(x)`, valid while `x` is. None is safe to share between threads without a lock.
+Allocators to pass where `alloc`, `alloc_copy` and `free` take one (§Allocators). Lives in the `std::` namespace under `module memory`; import the ones a program uses with `import arena, pool from std::memory`. Each gives its allocator with `allocator(x)`, valid while `x` is. None is safe to share between threads without a lock, even by containers that are not themselves shared; `thread.locked_allocator` adds one (§std::thread).
 
 ### arena
 

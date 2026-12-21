@@ -19,7 +19,9 @@ namespace std::
 // let tiles = alloc(u8[] { len = w * h }, mem)!
 // ```
 //
-// None of them is safe to share between threads without a lock.
+// None of them is safe to share between threads without a lock, which
+// thread.locked_allocator in std::thread adds. An arena for each thread
+// needs none.
 module memory =
     // The start of each piece of memory an arena or a pool owns.
     struct block =
