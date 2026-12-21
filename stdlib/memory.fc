@@ -31,9 +31,9 @@ module memory =
     // What the language's types are aligned to at most, and so the heap.
     private let max_align = 16usize
 
-    // Bytes from at to the next multiple of align.
+    // Bytes from at to the next multiple of align, a power of two.
     private let padding = (at: usize, align: usize) ->
-        (align - at % align) % align
+        (0usize - at) & (align - 1usize)
 
     // size bytes at a multiple of align from what is left of b, or none.
     private let place = (b: block*, size: usize, align: usize) ->
@@ -365,10 +365,11 @@ module memory =
 
         private let request = (ctx: any*, size: usize, align: usize) ->
             let t = (tracking*) ctx
+            // The header needs an alignment of its own, whatever the caller's.
             let pad = if align > max_align then align else max_align
             if size > usize.max - pad then none(any*)
             else
-                match allocator.request(t.backing, size + pad, align) with
+                match allocator.request(t.backing, size + pad, pad) with
                 | some(raw) ->
                     let p = (u8*) raw + pad
                     let h = (usize*) p - 2
@@ -394,7 +395,7 @@ module memory =
             let pad = *((usize*) p - 1)
             if size > usize.max - pad then none(any*)
             else
-                match allocator.resize(t.backing, (any*) ((u8*) p - pad), old + pad, size + pad, align) with
+                match allocator.resize(t.backing, (any*) ((u8*) p - pad), old + pad, size + pad, pad) with
                 | some(raw) ->
                     let q = (u8*) raw + pad
                     let h = (usize*) q - 2

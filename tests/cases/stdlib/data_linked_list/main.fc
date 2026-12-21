@@ -79,10 +79,10 @@ let main = (args: str[]) ->
 
     // scan
     let scanned = linked_list.scan(l, 0, (acc: i32, x: i32) -> acc + x)
-    assert(scanned.len == 5i64)
-    assert(scanned[0i64] == 0)
-    assert(scanned[4i64] == 10)
-    free(scanned)
+    assert(linked_list.len(scanned) == 5)
+    assert(linked_list.first(scanned) == 0)
+    assert(linked_list.last(scanned) == 10)
+    linked_list.destroy(scanned)
 
     // pop_first / pop_last, as options and unwrapped
     assert(linked_list.try_pop_first(l) == some(1))

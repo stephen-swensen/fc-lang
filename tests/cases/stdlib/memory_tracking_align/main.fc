@@ -1,0 +1,43 @@
+import arena, tracking from std::memory
+
+// tracking keeps a header of usize fields before each allocation, so it asks
+// its backing for memory aligned for them even where the caller needs less. An
+// arena gives just the alignment it is asked for.
+let aligned = (p: any*, n: usize) -> (usize) p % n == 0usize
+
+let main = (args: str[]) ->
+    let a = arena.make(4096)
+    let below = arena.as_allocator(a)
+    let mut t = tracking.make(below)
+    let mem = tracking.as_allocator(&t)
+    for i in 1..20 do
+        ignore alloc(u8, below)!                    // leaves the arena's mark odd
+        let n = (usize) i
+        let p = allocator.request(mem, n, 1usize)!
+        assert(aligned(p, 16usize), "request")
+        assert(t.live == 1 && t.live_bytes == (i64) i)
+        // in place, as the arena's newest allocation
+        let q = allocator.resize(mem, p, n, n + 3usize, 1usize)!
+        assert(aligned(q, 16usize) && t.live_bytes == (i64) i + 3)
+        // moved, since it no longer is
+        ignore alloc(u8, below)!
+        let r = allocator.resize(mem, q, n + 3usize, n + 50usize, 1usize)!
+        assert(r != q && aligned(r, 16usize), "resize")
+        assert(t.live == 1 && t.live_bytes == (i64) i + 50)
+        allocator.release(mem, r)
+        assert(t.live == 0 && t.live_bytes == 0)
+    // An alignment beyond the header's is kept.
+    let w = allocator.request(mem, 10usize, 64usize)!
+    assert(aligned(w, 64usize))
+    let v = allocator.resize(mem, w, 10usize, 9000usize, 64usize)!
+    assert(aligned(v, 64usize) && t.live_bytes == 9000)
+    arena.destroy(a)
+
+    // What an arena gives is aligned as asked, whatever came before it.
+    let b = arena.make(100000)
+    let bm = arena.as_allocator(b)
+    for i in 0..200 do
+        let align = 1usize << (i % 8)
+        assert(aligned(allocator.request(bm, (usize) (i % 13 + 1), align)!, align))
+    arena.destroy(b)
+    0

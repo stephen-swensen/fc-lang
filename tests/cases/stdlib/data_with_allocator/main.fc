@@ -55,7 +55,10 @@ let links = (t: tracking*) ->
     let mapped = linked_list.map(l, twice)
     let indexed = linked_list.mapi(l, (i: i64, x: i32) -> i + (i64) x)
     let kept = linked_list.filter(l, even)
-    expect(t, 13 * 3 + 1 + linked_list.len(kept) + 13)
+    let sums = linked_list.scan(l, 0i64, (acc: i64, x: i32) -> acc + (i64) x)
+    assert(linked_list.len(sums) == 13 && linked_list.last(sums) == 345i64)
+    expect(t, 13 * 3 + 1 + linked_list.len(kept) + 14 + 13)
+    linked_list.destroy(sums)
     linked_list.destroy(copied)
     linked_list.destroy(mapped)
     linked_list.destroy(indexed)
@@ -101,11 +104,58 @@ let hashes = (t: tracking*) ->
     hash_set.destroy(ssized)
     expect(t, 0)
 
+// copy keeps the container's allocator unless it is given another, which the
+// copy then takes everything from, what it grows by included. The original can
+// go first.
+let moves = (src: tracking*, dst: tracking*) ->
+    let a = arena.make(1024, tracking.as_allocator(src))
+    let mem = arena.as_allocator(a)
+    let dest = some(tracking.as_allocator(dst))
+    let l = array_list.make<i32>(4, mem)
+    let k = linked_list.make<i32>(mem)
+    let d = hash_dict.make<i32>(hash, eq, 16, mem)
+    let s = hash_set.make(hash, eq, 16, mem)
+    for i in 0..10 do
+        array_list.add(l, i)
+        linked_list.append(k, i)
+        hash_dict.put(d, i, i * i)
+        hash_set.add(s, i)
+    ignore hash_dict.try_remove(d, 3)
+    let l2 = array_list.copy(l, dest)
+    let k2 = linked_list.copy(k, dest)
+    let d2 = hash_dict.copy(d, dest)
+    let s2 = hash_set.copy(s, dest)
+    let h = array_list.copy(l, some(heap))
+    expect(dst, 2 + 11 + 2 + 2)
+    arena.destroy(a)
+    expect(src, 0)
+    for i in 10..100 do
+        array_list.add(l2, i)
+        linked_list.append(k2, i)
+        hash_dict.put(d2, i, i * i)
+        hash_set.add(s2, i)
+        array_list.add(h, i)
+    expect(dst, 2 + 101 + 2 + 2)
+    expect(src, 0)
+    for i in 0..100 do
+        assert(array_list.get(l2, (i64) i) == i && array_list.get(h, (i64) i) == i)
+        assert(hash_set.has(s2, i))
+        if i != 3 then assert(hash_dict.get(d2, i) == i * i)
+    assert(!hash_dict.has(d2, 3) && linked_list.last(k2) == 99)
+    array_list.destroy(l2)
+    linked_list.destroy(k2)
+    hash_dict.destroy(d2)
+    hash_set.destroy(s2)
+    array_list.destroy(h)
+    expect(dst, 0)
+
 let main = (args: str[]) ->
     let mut t = tracking.make()
     lists(&t)
     links(&t)
     hashes(&t)
+    let mut t2 = tracking.make()
+    moves(&t, &t2)
     assert(t.live_bytes == 0)
 
     // From an arena, nothing needs destroy but the arena.

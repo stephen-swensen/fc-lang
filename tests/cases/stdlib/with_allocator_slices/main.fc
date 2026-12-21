@@ -3,8 +3,8 @@ import tracking from std::memory
 import io, text from std::
 import uwide, iwide from std::wideint
 
-// Each function that returns a slice has a version that takes it, and any
-// scratch space, from an allocator.
+// Each function that returns a slice takes it, and any scratch space, from the
+// allocator it is given.
 let hash = (x: i32) -> (i64) x
 let eq = (a: i32, b: i32) -> a == b
 
@@ -36,15 +36,13 @@ let main = (args: str[]) ->
         linked_list.append(l, x)
         hash_dict.put(d, x, x * 10)
         hash_set.add(s, x)
-    let ls = linked_list.scan(l, 0, (a: i32, x: i32) -> a + x, mem)
     let lt = linked_list.to_slice(l, mem)
     let ks = hash_dict.keys(d, mem)
     let vs = hash_dict.values(d, mem)
     let st = hash_set.to_slice(s, mem)
-    expect(&t, 5)
-    assert(ls[4] == 10 && lt == xs && ks == i32[] { 1, 2, 3, 4 })
+    expect(&t, 4)
+    assert(lt == xs && ks == i32[] { 1, 2, 3, 4 })
     assert(vs == i32[] { 10, 20, 30, 40 } && st == ks)
-    free(ls, mem)
     free(lt, mem)
     free(ks, mem)
     free(vs, mem)
