@@ -529,7 +529,7 @@ FC requires a **GCC-compatible C11 compiler**. Supported toolchains:
 
 #### Runtime requirements
 
-FC requires a **libc providing `malloc`, `calloc`, `free`, `abort`, `memcmp`, `memcpy`, `memset`, `strlen`, `snprintf`, and `fprintf`** (to `stderr`, for a runtime failure's message) — that's the whole runtime contract; `--backtraces` adds `strcmp`, `strncmp`, `strcspn`, `qsort` and the platform's `backtrace()` and `backtrace_symbols()` (§Backtraces). Whether the C implementation is technically *hosted* or *freestanding* in the C11 sense doesn't matter; what matters is that those symbols are linkable. This covers desktop, server, and mobile (iOS, Android NDK), as well as embedded platforms that link against a libc — Raspberry Pi, ESP32 with ESP-IDF, Arduino with avr-libc, and ARM Cortex-M / RISC-V with newlib or picolibc. The last group is nominally freestanding in C11 terms, but the libc layer is present and that is what FC cares about.
+FC requires a **libc providing `malloc`, `calloc`, `free`, `abort`, `memcmp`, `memcpy`, `memset`, `strlen`, `snprintf`, and `fprintf`** (to `stderr`, for a runtime failure's message) — that's the whole runtime contract; a program that resizes heap memory (§Allocators) adds `realloc`, and `--backtraces` adds `strcmp`, `strncmp`, `strcspn`, `qsort` and the platform's `backtrace()` and `backtrace_symbols()` (§Backtraces). Whether the C implementation is technically *hosted* or *freestanding* in the C11 sense doesn't matter; what matters is that those symbols are linkable. This covers desktop, server, and mobile (iOS, Android NDK), as well as embedded platforms that link against a libc — Raspberry Pi, ESP32 with ESP-IDF, Arduino with avr-libc, and ARM Cortex-M / RISC-V with newlib or picolibc. The last group is nominally freestanding in C11 terms, but the libc layer is present and that is what FC cares about.
 
 **Not supported:** no-libc bare metal (nothing providing `malloc`/`abort`/`snprintf`), static-memory-only environments where heap allocation is forbidden, and custom allocator-only environments where libc's `malloc` cannot be used. FC's core language features — heap allocation (`alloc`/`free`), string interpolation, bounds-check traps (`abort`) — depend on those runtime symbols being available. Platforms without them are better served by C directly.
 
@@ -5798,7 +5798,7 @@ The compiler emits a small set of C headers in the generated output. These are o
 | `<stdint.h>` | Fixed-width integer types (`int8_t`, `uint64_t`, etc.) and their limits (`INT64_MAX`, `SIZE_MAX`) |
 | `<stddef.h>` | `ptrdiff_t`, `size_t`, `NULL` |
 | `<stdbool.h>` | `bool` |
-| `<stdlib.h>` | `malloc`, `calloc`, `free`, `abort` |
+| `<stdlib.h>` | `malloc`, `calloc`, `realloc`, `free`, `abort` |
 | `<string.h>` | `memcmp`, `memcpy`, `memset`, `strlen` |
 
 **Feature-gated headers** — emitted only when the program uses the corresponding feature:
@@ -6324,13 +6324,14 @@ A pointer that arrives some other way, as a parameter, a call's result or a valu
 struct allocator_ops =
     request: (any*, usize, usize) -> any*?      // ctx, size, align
     release: (any*, any*) -> void               // ctx, p
+    resize: ((any*, any*, usize, usize, usize) -> any*?)?      // ctx, p, old, size, align
 
 struct allocator =
     ctx: any*
     ops: const allocator_ops*?                  // none: the heap
 ```
 
-`request` returns `size` bytes aligned to `align`, or `none`. It need not zero them. `size` is at least 1 and no larger than `isize.max`, and `align` is a power of two. `release` takes back a pointer `request` returned; it may do nothing. Both receive the allocator's `ctx`, where its state is. This one counts what it gives out:
+`request` returns `size` bytes aligned to `align`, or `none`. It need not zero them. `size` is at least 1 and no larger than `isize.max`, and `align` is a power of two. `release` takes back a pointer `request` returned; it may do nothing. Both receive the allocator's `ctx`, where its state is. `resize` is optional (below). This one counts what it gives out:
 
 ```fc
 module counted =
@@ -6350,6 +6351,14 @@ module counted =
 ```
 
 `allocator.request(mem, size, align)` and `allocator.release(mem, p)` ask an allocator for memory directly. They are for allocators built on other allocators, which pass on a size and an alignment rather than a type. The heap aligns for any type of the language, and not beyond.
+
+**Resizing.** `allocator.resize(mem, p, old, size, align)` makes the `old` bytes at `p` into `size` bytes, for a container that has outgrown its storage. `p` comes from `mem`, with that `align`. The contents are kept, up to the smaller of the two sizes, and bytes added are not zeroed. The result is where the memory is now: if that is not `p`, `p` is gone. It is `none` when there is no memory for the new size, and then `p` is as it was. Shrinking always succeeds.
+
+```fc
+let grown = allocator.resize(mem, (any*) xs.ptr, old, old * 2usize, (usize) align_of(item))!
+```
+
+On the heap this is C's `realloc`. An allocator's own `resize` function takes the same arguments after its `ctx`, and returns `none` whenever it can do no better than a new request: `allocator.resize` then requests the new size, copies the contents and releases `p`, or leaves `p` where it is if the size shrinks. An allocator without the function gets that every time.
 
 An allocator with no state of its own is a constant, since the address of its table is one: `let mem = allocator { ops = some(&ops) }` beside `ops`. A `let const` table of allocators cannot be read from, because an allocator's `ctx` is a writable reference (§`let const`), so such a table is a plain `let`.
 
@@ -7447,7 +7456,7 @@ array_list.add(hits, 5)
 let doubled = array_list.map(hits, (x: i32) -> x * 2)      // from the arena too
 ```
 
-The container keeps the allocator and takes everything from it: the header, the storage and any scratch space. A container built from another by `copy`, `map`, `mapi`, `filter` or `scan` has the same allocator. `destroy` gives everything back; for a container in an arena it may be left out, since the arena takes back everything at once. A container aborts when its allocator has no memory to give, as it does when the heap has none. An `array_list`, `hash_dict` or `hash_set` that outgrows its storage in an arena leaves the old storage there until the arena is reset, so give it a capacity when the size is known.
+The container keeps the allocator and takes everything from it: the header, the storage and any scratch space. A container built from another by `copy`, `map`, `mapi`, `filter` or `scan` has the same allocator. `destroy` gives everything back; for a container in an arena it may be left out, since the arena takes back everything at once. A container aborts when its allocator has no memory to give, as it does when the heap has none. A container that outgrows its storage in an arena may leave the old storage there until the arena is reset, so give it a capacity when the size is known: a `hash_dict` or `hash_set` always leaves it, and an `array_list` does unless its storage is the arena's newest allocation (§std::memory).
 
 A function that returns a plain slice (`to_slice`, `keys`, `values`, `linked_list.scan` and those of the `slice` module) takes it from the heap, whichever allocator the container has, and the caller frees it. Its `_with_allocator` version takes it from the allocator given.
 
@@ -7489,7 +7498,7 @@ let title = alloc("level %d{n}", mem)!
 | `reset(a)` | Takes back everything allocated from `a`, and keeps its blocks for what comes next. |
 | `destroy(a)` | Frees `a` and everything allocated from it. Does nothing for an arena from `over`. |
 
-An arena from `make` adds a block when the current one has no room, of `block_size` bytes or as many as the request needs. `free(p, mem)` takes back the newest allocation, and does nothing for an older one.
+An arena from `make` adds a block when the current one has no room, of `block_size` bytes or as many as the request needs. `free(p, mem)` takes back the newest allocation, and does nothing for an older one. The newest allocation also grows where it is while its block has room, and with its block when it is alone there; an older one is copied (§Allocators, Resizing).
 
 After `reset` or `destroy`, every pointer into the arena dangles. The compiler does not see this, and it does not see that memory from `over(buf)` is stack memory when `buf` is.
 

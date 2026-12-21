@@ -3,6 +3,10 @@
 struct allocator_ops =
     request: (any*, usize, usize) -> any*?      // (ctx, size, align): that many bytes at that alignment, or none
     release: (any*, any*) -> void               // (ctx, p): p came from request on the same ctx; may do nothing
+    // (ctx, p, old, size, align): p's old bytes made size bytes, there or
+    // moved, or none where that is no better than request, copy and release.
+    // May be left out.
+    resize: ((any*, any*, usize, usize, usize) -> any*?)?
 
 // Where memory comes from: the last operand of alloc, alloc_copy and free.
 // The zero value is `heap`, the C library's malloc and free.
@@ -11,8 +15,12 @@ struct allocator =
     ops: const allocator_ops*?  // none: the heap
 
 // Raw requests to an allocator, for code that implements one on top of
-// another. Other code uses alloc and free.
+// another, and for a container that resizes its storage. Other code uses
+// alloc and free.
 module allocator =
+    private module c from "stdlib.h" =
+        extern realloc: (any*, usize) -> any*?
+
     // size bytes at a multiple of align, or none. They are not zeroed.
     let request = (a: allocator, size: usize, align: usize) ->
         match a.ops with
@@ -27,6 +35,31 @@ module allocator =
         match a.ops with
         | some(ops) -> ops.release(a.ctx, p)
         | none -> free(p)
+
+    // Makes the old bytes at p, from request with the same align, size bytes.
+    // What they held is kept, up to the smaller of the two; bytes added are
+    // not zeroed. Returns where they are now, and p is gone if that is
+    // elsewhere; or none if there is no memory, and p is as it was. Shrinking
+    // always succeeds.
+    let resize = (a: allocator, p: any*, old: usize, size: usize, align: usize) ->
+        if size > (usize) isize.max then none(any*)
+        else
+            let done = match a.ops with
+                | some(ops) ->
+                    match ops.resize with
+                    | some(f) -> f(a.ctx, p, old, size, align)
+                    | none -> none(any*)
+                | none -> c.realloc(p, size)
+            if done.is_some then done
+            else if size <= old then some(p)
+            else if a.ops.is_none then none(any*)
+            else
+                match allocator.request(a, size, align) with
+                | some(q) ->
+                    allocator.copy((u8*) q, (const u8*) p, old)
+                    allocator.release(a, p)
+                    some(q)
+                | none -> none(any*)
 
     // What alloc(..., a) calls: n elements of size bytes each, zeroed when
     // asked. An empty request takes one element, so it has an address.
@@ -64,3 +97,16 @@ module allocator =
             if q == end then break
             *q = 0u8
             q = q + 1
+
+    // Copies n bytes, eight at a time where both are aligned for it.
+    private let copy = (dst: u8*, src: const u8*, n: usize) ->
+        let mut i = 0usize
+        if ((usize) dst | (usize) src) % 8usize == 0usize then
+            loop
+                if n - i < 8usize then break
+                *((u64*) (dst + i)) = *((const u64*) (src + i))
+                i = i + 8usize
+        loop
+            if i == n then break
+            *(dst + i) = *(src + i)
+            i = i + 1usize

@@ -41,6 +41,7 @@ option unwrap, `--backtraces`, and any narrow `--len-repr`), `math.h` / `float.h
 | Narrowing helpers `fc_to_size` / `fc_to_int` / `fc_alloc_n` | C `assert` — the only real `assert.h` use |
 | All runtime guards (bounds, unwrap, div-zero, len caps, negative counts, oversized `alloca`, null-some, zero-err, bit-field fit) **and FC `assert`** | `fprintf(stderr)` + `abort()` via `FC_ABORT` |
 | `alloc` / `free` / `alloc_copy(s)!` | `calloc` / `malloc` / `free` |
+| `allocator.resize` on the heap | `realloc` |
 | Slice copies, aggregate equality, cstr casts | `memcpy` / `memset` / `memcmp` / `strlen` |
 | String interpolation | `snprintf` — the one hard stdio dependency |
 | Atomics | `__atomic_*` builtins + lock-free `_Static_assert` (no libc) |

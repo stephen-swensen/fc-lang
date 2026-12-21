@@ -38,6 +38,9 @@ module memory =
     private let release_to = (mem: allocator, p: any*) ->
         allocator.release(mem, p)
 
+    private let resize_from = (mem: allocator, p: any*, old: usize, size: usize, align: usize) ->
+        allocator.resize(mem, p, old, size, align)
+
     // Bytes from at to the next multiple of align.
     private let padding = (at: usize, align: usize) ->
         (align - at % align) % align
@@ -192,7 +195,46 @@ module memory =
                 a.current.used = (usize) p - (usize) a.current
                 a.newest = default(any*)
 
-        private let const ops = allocator_ops { request = arena.request, release = arena.release }
+        // The newest allocation grows or shrinks where it is while its block
+        // has room, and beyond that takes the block with it if it has the
+        // block to itself.
+        private let resize = (ctx: any*, p: any*, old: usize, size: usize, align: usize) ->
+            let a = (arena*) ctx
+            let b = a.current
+            let at = (usize) p - (usize) b
+            if p != a.newest then none(any*)
+            else if size <= b.size - at then
+                b.used = at + size
+                some(p)
+            else if at - (usize) size_of(block) >= max_align then none(any*)
+            else arena.resize_block(a, at, size, align)
+
+        // Resizes current, whose only allocation is at `at`, to hold size bytes
+        // there. The first block stays, since a is in it.
+        private let resize_block = (a: arena*, at: usize, size: usize, align: usize) ->
+            let b = a.current
+            if b == a.first || align > max_align || size > usize.max - at then none(any*)
+            else
+                let mut before = a.first
+                loop
+                    if before.next! == b then break
+                    before = before.next!
+                match resize_from(a.backing, (any*) b, b.size, at + size, max_align) with
+                | some(moved) ->
+                    let n = (block*) moved
+                    n.size = at + size
+                    n.used = at + size
+                    before.next = some(n)
+                    a.current = n
+                    a.newest = (any*) ((u8*) n + at)
+                    some(a.newest)
+                | none -> none(any*)
+
+        private let const ops = allocator_ops {
+            request = arena.request,
+            release = arena.release,
+            resize = some(arena.resize)
+        }
 
     // ========================================================================
     // pool
@@ -300,7 +342,16 @@ module memory =
             *(any*?*) s = p.spare
             p.spare = some(s)
 
-        private let const ops = allocator_ops { request = pool.request, release = pool.release }
+        // Whatever fits a slot stays in its slot.
+        private let resize = (ctx: any*, s: any*, old: usize, size: usize, align: usize) ->
+            let p = (pool*) ctx
+            if size > p.slot then none(any*) else some(s)
+
+        private let const ops = allocator_ops {
+            request = pool.request,
+            release = pool.release,
+            resize = some(pool.resize)
+        }
 
     // ========================================================================
     // tracking
@@ -350,4 +401,24 @@ module memory =
             t.live_bytes = t.live_bytes - (i64) h[0]
             release_to(t.backing, (any*) ((u8*) p - h[1]))
 
-        private let const ops = allocator_ops { request = tracking.request, release = tracking.release }
+        // Still one allocation, of another size.
+        private let resize = (ctx: any*, p: any*, old: usize, size: usize, align: usize) ->
+            let t = (tracking*) ctx
+            let pad = *((usize*) p - 1)
+            if size > usize.max - pad then none(any*)
+            else
+                match resize_from(t.backing, (any*) ((u8*) p - pad), old + pad, size + pad, align) with
+                | some(raw) ->
+                    let q = (u8*) raw + pad
+                    let h = (usize*) q - 2
+                    t.live_bytes = t.live_bytes - (i64) h[0] + (i64) size
+                    if t.live_bytes > t.peak_bytes then t.peak_bytes = t.live_bytes
+                    h[0] = size
+                    some((any*) q)
+                | none -> none(any*)
+
+        private let const ops = allocator_ops {
+            request = tracking.request,
+            release = tracking.release,
+            resize = some(tracking.resize)
+        }

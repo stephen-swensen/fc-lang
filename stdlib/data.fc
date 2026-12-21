@@ -56,13 +56,11 @@ module data =
     // returns an array_list<'a>*; every operation takes that pointer.
     module array_list =
 
+        // Doubles the storage, in place where the allocator can.
         private let grow = (l: array_list<'a>*) ->
-            let new_cap = l.data.len * 2
-            let mut new_data = alloc('a[] { len = new_cap }, l.mem)!
-            for i, e in l.data[0..l.len] do
-                new_data[i] = e
-            free(l.data, l.mem)
-            l.data = new_data
+            let old = (usize) l.data.len * (usize) size_of('a)
+            let p = allocator.resize(l.mem, (any*) l.data.ptr, old, old * 2usize, (usize) align_of('a))!
+            l.data = 'a[] { ptr = ('a*) p, len = l.data.len * 2 }
 
         // Creates an empty array_list with default capacity 8. Caller must destroy.
         let make = <'a>() ->

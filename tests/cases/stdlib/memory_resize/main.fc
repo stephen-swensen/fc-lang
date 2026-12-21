@@ -1,0 +1,158 @@
+import array_list, linked_list from std::data
+import arena, pool, tracking from std::memory
+
+// allocator.resize keeps what the memory held, and does better than a fresh
+// copy where the allocator can.
+
+// An allocator without a resize function, which may refuse requests.
+struct plain_state =
+    requests: i32
+    limit: i32
+
+module plain =
+    private let request = (ctx: any*, size: usize, align: usize) ->
+        let s = (plain_state*) ctx
+        if s.requests == s.limit then none(any*)
+        else
+            s.requests = s.requests + 1
+            allocator.request(heap, size, align)
+    private let release = (ctx: any*, p: any*) -> allocator.release(heap, p)
+    private let const ops = allocator_ops { request = request, release = release }
+    let of = (s: plain_state*) -> allocator { ctx = (any*) s, ops = some(&ops) }
+
+// Puts a pattern in n bytes, and checks it.
+let fill = (p: any*, n: i32) ->
+    let b = (u8*) p
+    for i in 0..n do *(b + i) = (u8) (i * 7 + 1)
+
+let holds = (p: any*, n: i32) ->
+    let b = (u8*) p
+    for i in 0..n do assert(*(b + i) == (u8) (i * 7 + 1), "byte %d{i} of %d{n}")
+
+// Grows and shrinks at every size around the eight-byte steps of a copy.
+let sizes = (mem: allocator, align: usize) ->
+    for n in 1..40 do
+        let p = allocator.request(mem, (usize) n, align)!
+        fill(p, n)
+        let q = allocator.resize(mem, p, (usize) n, (usize) n * 3usize, align)!
+        assert((usize) q % align == 0usize)
+        holds(q, n)
+        fill(q, n * 3)
+        let r = allocator.resize(mem, q, (usize) n * 3usize, 1usize, align)!
+        holds(r, 1)
+        allocator.release(mem, r)
+
+let arenas = () ->
+    let mut t = tracking.make(heap)
+    let a = arena.make_with_allocator(256, tracking.allocator(&t))
+    let mem = arena.allocator(a)
+
+    // The newest allocation stays put while the block has room.
+    let first = allocator.request(mem, 8usize, 8usize)!
+    fill(first, 8)
+    let p = allocator.request(mem, 16usize, 8usize)!
+    fill(p, 16)
+    assert(allocator.resize(mem, p, 16usize, 64usize, 8usize)! == p)
+    assert(allocator.resize(mem, p, 64usize, 16usize, 8usize)! == p)
+    assert(allocator.request(mem, 8usize, 8usize)! == (any*) ((u8*) p + 16))
+
+    // An older one moves, and so does the newest from a block it shares.
+    let q = allocator.resize(mem, p, 16usize, 32usize, 8usize)!
+    assert(q != p)
+    holds(q, 16)
+    fill(q, 32)
+    let big = allocator.resize(mem, q, 32usize, 1000usize, 8usize)!
+    holds(big, 32)
+    fill(big, 1000)
+    assert(t.live == 2)
+
+    // Alone in a block, it takes the block with it.
+    let bigger = allocator.resize(mem, big, 1000usize, 50000usize, 8usize)!
+    holds(bigger, 1000)
+    fill(bigger, 50000)
+    assert(t.live == 2 && t.live_bytes < 52000, "%d{t.live_bytes} bytes")
+    let next = allocator.request(mem, 500usize, 16usize)!
+    fill(next, 500)
+    let more = allocator.resize(mem, next, 500usize, 5000usize, 16usize)!
+    assert(t.live == 3 && (usize) more % 16usize == 0usize)
+    holds(more, 500)
+    holds(bigger, 50000)
+    holds(first, 8)
+
+    // The chain is whole after that: reset fills the blocks again.
+    arena.reset(a)
+    for i in 0..60 do
+        let x = allocator.request(mem, 200usize, 8usize)!
+        fill(x, 200)
+    assert(t.live == 3, "%d{t.live} blocks")
+    arena.destroy(a)
+    assert(t.live == 0 && t.live_bytes == 0)
+
+    // In a buffer, what does not fit is refused and stays as it was.
+    let buf = u8[] { len = 400 }
+    let om = arena.allocator(arena.over(buf))
+    let o = allocator.request(om, 100usize, 1usize)!
+    fill(o, 100)
+    assert(allocator.resize(om, o, 100usize, 1000usize, 1usize).is_none)
+    holds(o, 100)
+    assert(allocator.resize(om, o, 100usize, 200usize, 1usize)! == o)
+
+let main = (args: str[]) ->
+    sizes(heap, 8usize)
+    let mut s = plain_state { limit = 1000 }
+    sizes(plain.of(&s), 8usize)
+    assert(s.requests == 78, "%d{s.requests} requests")
+    let mut t = tracking.make(plain.of(&s))
+    sizes(tracking.allocator(&t), 8usize)
+    assert(t.live == 0 && t.live_bytes == 0 && t.total == 39)
+    let a = arena.make(100)
+    for align in usize[] { 1usize, 2usize, 8usize, 16usize } do sizes(arena.allocator(a), align)
+    arena.destroy(a)
+    arenas()
+
+    // With no resize function, growing copies and shrinking stays; a refusal
+    // leaves the memory as it was.
+    let mut u = plain_state { limit = 2 }
+    let mem = plain.of(&u)
+    let p = allocator.request(mem, 10usize, 1usize)!
+    fill(p, 10)
+    assert(allocator.resize(mem, p, 10usize, 5usize, 1usize)! == p && u.requests == 1)
+    let q = allocator.resize(mem, p, 10usize, 20usize, 1usize)!
+    holds(q, 10)
+    assert(allocator.resize(mem, q, 20usize, 40usize, 1usize).is_none)
+    holds(q, 10)
+    allocator.release(mem, q)
+    // More than any object can be is refused before the allocator sees it.
+    let h = allocator.request(heap, 4usize, 4usize)!
+    assert(allocator.resize(heap, h, 4usize, usize.max, 4usize).is_none)
+    allocator.release(heap, h)
+
+    // A pool's slot takes anything that fits it.
+    let l = pool.make(32, 4)
+    let pm = pool.allocator(l)
+    let x = allocator.request(pm, 8usize, 8usize)!
+    fill(x, 8)
+    assert(allocator.resize(pm, x, 8usize, 32usize, 8usize)! == x)
+    assert(allocator.resize(pm, x, 32usize, 33usize, 8usize).is_none)
+    holds(x, 8)
+    pool.destroy(l)
+
+    // tracking counts a resize as the same allocation at another size.
+    let mut c = tracking.make(heap)
+    let cm = tracking.allocator(&c)
+    let y = allocator.request(cm, 100usize, 8usize)!
+    let z = allocator.resize(cm, y, 100usize, 300usize, 8usize)!
+    assert(c.live == 1 && c.total == 1 && c.live_bytes == 300 && c.peak_bytes == 300)
+    let w = allocator.resize(cm, z, 300usize, 50usize, 8usize)!
+    assert(c.live_bytes == 50 && c.peak_bytes == 300)
+    allocator.release(cm, w)
+    assert(c.live == 0 && c.live_bytes == 0)
+
+    // A list alone in an arena grows without leaving old storage behind.
+    let ga = arena.make_with_allocator(4096, cm)
+    let list = array_list.make_with_allocator<i64>(arena.allocator(ga))
+    for i in 0..10000 do array_list.add(list, (i64) i)
+    for i in 0..10000 do assert(array_list.get(list, (i64) i) == (i64) i)
+    assert(c.live_bytes < 16384 * 8 + 10000, "%d{c.live_bytes} bytes")
+    arena.destroy(ga)
+    0
