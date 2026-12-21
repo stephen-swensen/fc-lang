@@ -1,0 +1,89 @@
+import array_list from std::data
+import arena from std::memory
+
+// A block moves with the allocation growing in it only when nothing else is
+// in the block, however small.
+
+// Over the heap: a resize always moves, and what is given back is overwritten,
+// so a pointer left behind shows.
+module moving =
+    private let request = (ctx: any*, size: usize, align: usize) ->
+        match allocator.request(heap, size + 16usize, align) with
+        | some(raw) ->
+            *(usize*) raw = size
+            some((any*) ((u8*) raw + 16))
+        | none -> none(any*)
+
+    private let release = (ctx: any*, p: any*) ->
+        let raw = (u8*) p - 16
+        for i in 0..(i64) *(usize*) raw do *((u8*) p + i) = 0xeeu8
+        allocator.release(heap, (any*) raw)
+
+    private let resize = (ctx: any*, p: any*, old: usize, size: usize, align: usize) ->
+        match moving.request(ctx, size, align) with
+        | some(q) ->
+            let n = if old < size then old else size
+            for i in 0..(i64) n do *((u8*) q + i) = *((u8*) p + i)
+            moving.release(ctx, p)
+            some(q)
+        | none -> none(any*)
+
+    private let const ops = allocator_ops {
+        request = moving.request,
+        release = moving.release,
+        resize = some(moving.resize)
+    }
+
+    let mem = allocator { ops = some(&ops) }
+
+struct player =
+    hp: i32
+
+// Every size and alignment of a neighbour that fits before the allocation.
+let neighbours = () ->
+    for n in 1..33 do
+        for align in usize[] { 1usize, 2usize, 4usize, 8usize, 16usize } do
+            let a = arena.make_with_allocator(256, moving.mem)
+            let mem = arena.as_allocator(a)
+            ignore allocator.request(mem, 1000usize, 1usize)!      // a block of its own
+            let small = (u8*) allocator.request(mem, (usize) n, 1usize)!
+            for i in 0..n do *(small + i) = 7u8
+            let p = allocator.request(mem, 16usize, align)!
+            let q = allocator.resize(mem, p, 16usize, 5000usize, align)!
+            assert(p != q && (usize) q % align == 0usize)
+            for i in 0..n do assert(*(small + i) == 7u8, "%d{n} bytes, align %d{(i32) align}")
+            arena.destroy(a)
+
+// A block that a neighbour was freed from, or that a reset emptied, holds only
+// what came after.
+let emptied = () ->
+    let a = arena.make_with_allocator(256, moving.mem)
+    let mem = arena.as_allocator(a)
+    for round in 0..3 do
+        ignore allocator.request(mem, 1000usize, 1usize)!
+        let gone = allocator.request(mem, 3usize, 1usize)!
+        allocator.release(mem, gone)
+        let p = (u8*) allocator.request(mem, 8usize, 8usize)!
+        for i in 0..8 do *(p + i) = 9u8
+        let q = (u8*) allocator.resize(mem, (any*) p, 8usize, 3000usize, 8usize)!
+        let small = (u8*) allocator.request(mem, 2usize, 1usize)!
+        *small = 5u8
+        for i in 0..8 do assert(*(q + i) == 9u8)
+        arena.reset(a)
+    arena.destroy(a)
+
+let main = (args: str[]) ->
+    neighbours()
+    emptied()
+
+    // A list that outgrows the block it shares with a struct.
+    let a = arena.make_with_allocator(4096, moving.mem)
+    let mem = arena.as_allocator(a)
+    let hits = array_list.make_with_allocator<i32>(mem)
+    ignore alloc(u8[] { len = 4096 }, mem)!
+    let p = alloc(player { hp = 100 }, mem)!
+    for i in 0..10000 do array_list.add(hits, i)
+    assert(p.hp == 100, "%d{p.hp}")
+    for i in 0..10000 do assert(array_list.get(hits, (i64) i) == i)
+    arena.destroy(a)
+    0

@@ -78,10 +78,10 @@ let every = (mem: allocator, n: i32) ->
 let main = (args: str[]) ->
     let a = arena.make(256)
     defer arena.destroy(a)
-    let mem = arena.allocator(a)
+    let mem = arena.as_allocator(a)
     for i in 0..50 do
         every(mem, 5 + i)
         if i % 7 == 0 then arena.reset(a)
     let o = arena.over(u8[] { len = 4096 })
-    every(arena.allocator(o), 6)
+    every(arena.as_allocator(o), 6)
     0

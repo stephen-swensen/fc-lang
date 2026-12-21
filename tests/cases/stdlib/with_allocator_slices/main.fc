@@ -13,7 +13,7 @@ let expect = (t: const tracking*, live: i64) ->
 
 let main = (args: str[]) ->
     let mut t = tracking.make(heap)
-    let mem = tracking.allocator(&t)
+    let mem = tracking.as_allocator(&t)
     let xs = i32[] { 3, 1, 2, 4 }
 
     let sums = slice.scan_with_allocator(xs, 0, (a: i32, x: i32) -> a + x, mem)

@@ -2,7 +2,7 @@ import arena from std::memory
 
 let main = (args: str[]) ->
     let a = arena.over(u8[] { len = 512 })
-    let mem = arena.allocator(a)
+    let mem = arena.as_allocator(a)
     let mut n = 0
     loop
         match alloc(i64, mem) with
@@ -19,11 +19,11 @@ let main = (args: str[]) ->
     let buf = u8[] { len = 600 }
     for i in 0..9 do
         let b = arena.over(buf[i..])
-        let p = alloc(i64, arena.allocator(b))!
+        let p = alloc(i64, arena.as_allocator(b))!
         assert((usize) p % 8usize == 0usize && *p == 0i64)
     // an arena in memory from another
     let c = arena.make(2000)
     defer arena.destroy(c)
-    let d = arena.over(alloc(u8[] { len = 1000 }, arena.allocator(c))!)
-    assert(alloc("in the inner one", arena.allocator(d))! == "in the inner one")
+    let d = arena.over(alloc(u8[] { len = 1000 }, arena.as_allocator(c))!)
+    assert(alloc("in the inner one", arena.as_allocator(d))! == "in the inner one")
     0

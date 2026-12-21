@@ -6296,7 +6296,7 @@ let load = (n: i32, mem: allocator) ->
 
 let a = arena.make(65536)
 defer arena.destroy(a)
-let from_arena = load(100, arena.allocator(a))
+let from_arena = load(100, arena.as_allocator(a))
 let from_heap = load(100, heap)
 free(from_heap)
 ```
@@ -7400,8 +7400,8 @@ Memory that threads share is read and written either under a mutex or with the a
 **Sharing an allocator.** The heap may be used from any thread. An `arena`, `pool` or `tracking` (§std::memory) has no lock, so it serves one thread at a time, and two threads that take memory from one race even where each has a container of its own. The compiler does not see this. An arena for each thread needs no lock and is the fastest. Where threads must share one, `thread.locked_allocator` puts a mutex around each request to it:
 
 ```fc
-let mut shared = thread.locked_allocator.make(arena.allocator(a))
-let mem = thread.locked_allocator.allocator(&shared)      // give this to the threads
+let mut shared = thread.locked_allocator.make(arena.as_allocator(a))
+let mem = thread.locked_allocator.as_allocator(&shared)      // give this to the threads
 ```
 
 It works over any allocator, which nothing else may use meanwhile. Its lock covers `alloc`, `free` and `allocator.resize`, not the memory itself or a container in it, which need a lock of their own when threads share them. Nor does it cover resetting or destroying the arena: join the threads first. The `locked_allocator` value holds a mutex, so it may not be copied once in use.
@@ -7462,7 +7462,7 @@ import arena from std::memory
 
 let a = arena.make(65536)
 defer arena.destroy(a)
-let hits = array_list.make_with_allocator<i32>(arena.allocator(a))
+let hits = array_list.make_with_allocator<i32>(arena.as_allocator(a))
 array_list.add(hits, 5)
 let doubled = array_list.map(hits, (x: i32) -> x * 2)      // from the arena too
 ```
@@ -7483,7 +7483,7 @@ Pseudo-random number generators with explicit state (no hidden globals). Two gen
 
 ## std::memory
 
-Allocators to pass where `alloc`, `alloc_copy` and `free` take one (§Allocators). Lives in the `std::` namespace under `module memory`; import the ones a program uses with `import arena, pool from std::memory`. Each gives its allocator with `allocator(x)`, valid while `x` is. None is safe to share between threads without a lock, even by containers that are not themselves shared; `thread.locked_allocator` adds one (§std::thread).
+Allocators to pass where `alloc`, `alloc_copy` and `free` take one (§Allocators). Lives in the `std::` namespace under `module memory`; import the ones a program uses with `import arena, pool from std::memory`. Each gives its allocator with `as_allocator(x)`, valid while `x` is. None is safe to share between threads without a lock, even by containers that are not themselves shared; `thread.locked_allocator` adds one (§std::thread).
 
 ### arena
 
@@ -7494,7 +7494,7 @@ import arena from std::memory
 
 let a = arena.make(65536)
 defer arena.destroy(a)
-let mem = arena.allocator(a)
+let mem = arena.as_allocator(a)
 let tiles = alloc(u8[] { len = 64 * 64 }, mem)!
 let title = alloc("level %d{n}", mem)!
 // nothing to free one by one
@@ -7505,7 +7505,7 @@ let title = alloc("level %d{n}", mem)!
 | `make(block_size)` | An arena whose blocks come from the heap. Aborts on out-of-memory. |
 | `make_with_allocator(block_size, backing)` | The same, with blocks from another allocator. |
 | `over(buf)` | An arena in a `u8[]` the caller has. It never grows: `alloc` gives `none` when it is full. Aborts if `buf` is too small for the arena's own state (under 100 bytes). |
-| `allocator(a)` | The allocator that takes memory from `a`. |
+| `as_allocator(a)` | The allocator that takes memory from `a`. |
 | `reset(a)` | Takes back everything allocated from `a`, and keeps its blocks for what comes next. |
 | `destroy(a)` | Frees `a` and everything allocated from it. Does nothing for an arena from `over`. |
 
@@ -7522,7 +7522,7 @@ import pool from std::memory
 
 let mobjs = pool.make(size_of(mobj), 256)      // 256 slots a block
 defer pool.destroy(mobjs)
-let mem = pool.allocator(mobjs)
+let mem = pool.as_allocator(mobjs)
 let mo = alloc(mobj, mem)!
 free(mo, mem)                                  // the next alloc reuses the slot
 ```
@@ -7532,7 +7532,7 @@ free(mo, mem)                                  // the next alloc reuses the slot
 | `make(slot_size, slots_per_block)` | A pool of `slot_size`-byte slots whose blocks come from the heap. Aborts on out-of-memory. |
 | `make_with_allocator(slot_size, slots_per_block, backing)` | The same, with blocks from another allocator. |
 | `over(buf, slot_size)` | A pool in a `u8[]` the caller has. It never grows: `alloc` gives `none` when every slot is taken. Aborts if `buf` is too small for the pool's own state (under 100 bytes). |
-| `allocator(p)` | The allocator that takes slots from `p`. |
+| `as_allocator(p)` | The allocator that takes slots from `p`. |
 | `reset(p)` | Takes back every slot, and keeps the blocks for what comes next. |
 | `destroy(p)` | Frees `p` and every slot it gave out. Does nothing for a pool from `over`. |
 
@@ -7553,7 +7553,7 @@ A slot is `slot_size` bytes rounded up to a multiple of 16, and at least a point
 import tracking from std::memory
 
 let mut t = tracking.make(heap)
-run_level(tracking.allocator(&t))
+run_level(tracking.as_allocator(&t))
 assert(t.live == 0, "%d{t.live} allocations leaked")
 ```
 

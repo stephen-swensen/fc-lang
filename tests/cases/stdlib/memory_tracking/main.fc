@@ -4,7 +4,7 @@ import arena, pool, tracking from std::memory
 // allocator, and shows what a pool takes from behind it.
 let main = (args: str[]) ->
     let mut t = tracking.make(heap)
-    let mem = tracking.allocator(&t)
+    let mem = tracking.as_allocator(&t)
     let xs = alloc(i64[] { len = 10 }, mem)!
     let n = 12
     let s = alloc("hello %d{n}", mem)!            // requests its widest, 18 bytes
@@ -18,8 +18,8 @@ let main = (args: str[]) ->
 
     // Over an arena, memory comes zeroed and is had back all at once.
     let a = arena.make(1000)
-    let mut ta = tracking.make(arena.allocator(a))
-    let big = alloc(u8[] { len = 5000 }, tracking.allocator(&ta))!
+    let mut ta = tracking.make(arena.as_allocator(a))
+    let big = alloc(u8[] { len = 5000 }, tracking.as_allocator(&ta))!
     for x in big do assert(x == 0u8)
     assert(ta.live == 1)
     arena.destroy(a)
@@ -27,8 +27,8 @@ let main = (args: str[]) ->
     // A pool of 2 slots a block takes 5 blocks for 9 slots, and gives them
     // all back.
     let mut tp = tracking.make(heap)
-    let p = pool.make_with_allocator(24, 2, tracking.allocator(&tp))
-    for i in 0..9 do ignore alloc(u8[24], pool.allocator(p))
+    let p = pool.make_with_allocator(24, 2, tracking.as_allocator(&tp))
+    for i in 0..9 do ignore alloc(u8[24], pool.as_allocator(p))
     assert(tp.live == 5, "%d{tp.live} blocks")
     pool.destroy(p)
     assert(tp.live == 0 && tp.live_bytes == 0)

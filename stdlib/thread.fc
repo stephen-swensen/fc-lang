@@ -65,8 +65,8 @@ namespace std::
 // heap, where threads allocate often.
 //
 // ```fc
-// let mut shared = thread.locked_allocator.make(arena.allocator(a))
-// let mem = thread.locked_allocator.allocator(&shared)
+// let mut shared = thread.locked_allocator.make(arena.as_allocator(a))
+// let mem = thread.locked_allocator.as_allocator(&shared)
 // ```
 //
 // Each name presents one FC signature over per-platform implementations —
@@ -433,17 +433,6 @@ module thread =
         ignore sch.sched_yield()
 #end
 
-    // Within module locked_allocator, `allocator` names its own function, so
-    // the requests to the allocator behind it are made from here.
-    private let request_from = (mem: allocator, size: usize, align: usize) ->
-        allocator.request(mem, size, align)
-
-    private let release_to = (mem: allocator, p: any*) ->
-        allocator.release(mem, p)
-
-    private let resize_from = (mem: allocator, p: any*, old: usize, size: usize, align: usize) ->
-        allocator.resize(mem, p, old, size, align)
-
     // Lets threads share an allocator, by taking a mutex around each request
     // to it. The caller keeps it, and as it holds a mutex, it may not be
     // copied once in use.
@@ -459,26 +448,26 @@ module thread =
         // The allocator that takes l's lock. Valid while l is. The lock does
         // not cover resetting or destroying an arena or pool behind it: join
         // the threads first.
-        let allocator = (l: locked_allocator*) ->
+        let as_allocator = (l: locked_allocator*) ->
             allocator { ctx = (any*) l, ops = some(&locked_allocator.ops) }
 
         private let request = (ctx: any*, size: usize, align: usize) ->
             let l = (locked_allocator*) ctx
             lock(&l.guard)
             defer unlock(&l.guard)
-            request_from(l.backing, size, align)
+            allocator.request(l.backing, size, align)
 
         private let release = (ctx: any*, p: any*) ->
             let l = (locked_allocator*) ctx
             lock(&l.guard)
             defer unlock(&l.guard)
-            release_to(l.backing, p)
+            allocator.release(l.backing, p)
 
         private let resize = (ctx: any*, p: any*, old: usize, size: usize, align: usize) ->
             let l = (locked_allocator*) ctx
             lock(&l.guard)
             defer unlock(&l.guard)
-            resize_from(l.backing, p, old, size, align)
+            allocator.resize(l.backing, p, old, size, align)
 
         private let const ops = allocator_ops {
             request = locked_allocator.request,

@@ -15,7 +15,7 @@ let expect = (t: const tracking*, live: i64) ->
     assert(t.live == live, "%d{t.live} live, not %d{live}")
 
 let lists = (t: tracking*) ->
-    let mem = tracking.allocator(t)
+    let mem = tracking.as_allocator(t)
     let l = array_list.make_with_allocator<i32>(mem)
     for i in 0..100 do array_list.add(l, i)
     expect(t, 2)
@@ -46,7 +46,7 @@ let lists = (t: tracking*) ->
     expect(t, 0)
 
 let links = (t: tracking*) ->
-    let l = linked_list.make_with_allocator<i32>(tracking.allocator(t))
+    let l = linked_list.make_with_allocator<i32>(tracking.as_allocator(t))
     for i in 0..10 do linked_list.append(l, i)
     linked_list.prepend(l, 100)
     linked_list.insert(l, 5, 200)
@@ -76,7 +76,7 @@ let links = (t: tracking*) ->
     expect(t, 0)
 
 let hashes = (t: tracking*) ->
-    let mem = tracking.allocator(t)
+    let mem = tracking.as_allocator(t)
     let d = hash_dict.make_with_allocator<i32>(hash, eq, mem)
     for i in 0..100 do hash_dict.put(d, i, i * i)
     expect(t, 2)
@@ -110,7 +110,7 @@ let main = (args: str[]) ->
 
     // From an arena, nothing needs destroy but the arena.
     let a = arena.make(1024)
-    let mem = arena.allocator(a)
+    let mem = arena.as_allocator(a)
     let l = array_list.make_with_allocator<i32>(mem)
     let d = hash_dict.make_with_allocator<i32>(hash, eq, mem)
     let k = linked_list.make_with_allocator<i32>(mem)

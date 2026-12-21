@@ -8,14 +8,14 @@ namespace std::
 // - tracking: counts what goes through to another allocator, so a test can
 //   check that nothing leaked, or a program learn how much it needs.
 //
-// Each gives its allocator with allocator(x), valid while x is:
+// Each gives its allocator with as_allocator(x), valid while x is:
 //
 // ```fc
 // import arena from std::memory
 //
 // let a = arena.make(65536)
 // defer arena.destroy(a)
-// let mem = arena.allocator(a)
+// let mem = arena.as_allocator(a)
 // let tiles = alloc(u8[] { len = w * h }, mem)!
 // ```
 //
@@ -31,17 +31,6 @@ module memory =
 
     // What the language's types are aligned to at most, and so the heap.
     private let max_align = 16usize
-
-    // Within each module below, `allocator` names its own function, so the
-    // requests to the allocator behind it are made from here.
-    private let request_from = (mem: allocator, size: usize, align: usize) ->
-        allocator.request(mem, size, align)
-
-    private let release_to = (mem: allocator, p: any*) ->
-        allocator.release(mem, p)
-
-    private let resize_from = (mem: allocator, p: any*, old: usize, size: usize, align: usize) ->
-        allocator.resize(mem, p, old, size, align)
 
     // Bytes from at to the next multiple of align.
     private let padding = (at: usize, align: usize) ->
@@ -75,7 +64,7 @@ module memory =
                 some(b)
             else
                 let total = if need > block_size then need else block_size
-                match request_from(backing, total, max_align) with
+                match allocator.request(backing, total, max_align) with
                 | some(p) ->
                     let b = (block*) p
                     *b = block { next = current.next, size = total, used = (usize) size_of(block) }
@@ -91,9 +80,9 @@ module memory =
             match rest with
             | some(b) ->
                 rest = b.next
-                release_to(backing, (any*) b)
+                allocator.release(backing, (any*) b)
             | none -> break
-        release_to(backing, (any*) first)
+        allocator.release(backing, (any*) first)
 
     // A first block of size bytes at p, holding `header` bytes of state after
     // its block header.
@@ -122,6 +111,7 @@ module memory =
         first: block*
         current: block*             // the block being filled; those after it are empty
         newest: any*                // the last allocation, or null once it is freed
+        alone: bool                 // newest is the only allocation in current
 
     module arena =
         private let state = (usize) (size_of(block) + size_of(arena))
@@ -136,7 +126,7 @@ module memory =
         let make_with_allocator = (block_size: i64, backing: allocator) ->
             assert(block_size > 0, "arena.make: block_size must be positive")
             let size = (usize) block_size + arena.state
-            let p = request_from(backing, size, max_align)!
+            let p = allocator.request(backing, size, max_align)!
             arena.start(p, size, backing, true)
 
         // Makes an arena in buf, which must hold its state (under 100 bytes),
@@ -163,7 +153,7 @@ module memory =
             a
 
         // The allocator that takes its memory from a. Valid until destroy.
-        let allocator = (a: arena*) ->
+        let as_allocator = (a: arena*) ->
             allocator { ctx = (any*) a, ops = some(&arena.ops) }
 
         // Takes back everything allocated from a and keeps its blocks for
@@ -179,15 +169,19 @@ module memory =
 
         private let request = (ctx: any*, size: usize, align: usize) ->
             let a = (arena*) ctx
+            let mut alone = a.current.used == (usize) size_of(block)
             let mut got = place(a.current, size, align)
             if got.is_none && a.grows then
                 match next_block(a.backing, a.current, a.block_size, size, align) with
                 | some(b) ->
                     a.current = b
+                    alone = true
                     got = place(b, size, align)
                 | none -> void()
             match got with
-            | some(p) -> a.newest = p
+            | some(p) ->
+                a.newest = p
+                a.alone = alone
             | none -> void()
             got
 
@@ -208,7 +202,7 @@ module memory =
             else if size <= b.size - at then
                 b.used = at + size
                 some(p)
-            else if at - (usize) size_of(block) >= max_align then none(any*)
+            else if !a.alone then none(any*)
             else arena.resize_block(a, at, size, align)
 
         // Resizes current, whose only allocation is at `at`, to hold size bytes
@@ -221,7 +215,7 @@ module memory =
                 loop
                     if before.next! == b then break
                     before = before.next!
-                match resize_from(a.backing, (any*) b, b.size, at + size, max_align) with
+                match allocator.resize(a.backing, (any*) b, b.size, at + size, max_align) with
                 | some(moved) ->
                     let n = (block*) moved
                     n.size = at + size
@@ -280,7 +274,7 @@ module memory =
             assert(slots_per_block > 0, "pool.make: slots_per_block must be positive")
             let slot = pool.slot_bytes(slot_size)
             let size = slot * (usize) slots_per_block + max_align + pool.state
-            let p = request_from(backing, size, max_align)!
+            let p = allocator.request(backing, size, max_align)!
             pool.start(p, size, slot, backing, true)
 
         // Makes a pool of slots of slot_size bytes in buf, which must hold its
@@ -308,7 +302,7 @@ module memory =
             pl
 
         // The allocator that takes its memory from p. Valid until destroy.
-        let allocator = (p: pool*) ->
+        let as_allocator = (p: pool*) ->
             allocator { ctx = (any*) p, ops = some(&pool.ops) }
 
         // Takes back every slot of p and keeps its blocks for what comes next.
@@ -375,7 +369,7 @@ module memory =
         let make = (backing: allocator) -> tracking { backing = backing }
 
         // The allocator that counts in t. Valid while t is.
-        let allocator = (t: tracking*) ->
+        let as_allocator = (t: tracking*) ->
             allocator { ctx = (any*) t, ops = some(&tracking.ops) }
 
         private let request = (ctx: any*, size: usize, align: usize) ->
@@ -383,7 +377,7 @@ module memory =
             let pad = if align > max_align then align else max_align
             if size > usize.max - pad then none(any*)
             else
-                match request_from(t.backing, size + pad, align) with
+                match allocator.request(t.backing, size + pad, align) with
                 | some(raw) ->
                     let p = (u8*) raw + pad
                     let h = (usize*) p - 2
@@ -401,7 +395,7 @@ module memory =
             let h = (usize*) p - 2
             t.live = t.live - 1
             t.live_bytes = t.live_bytes - (i64) h[0]
-            release_to(t.backing, (any*) ((u8*) p - h[1]))
+            allocator.release(t.backing, (any*) ((u8*) p - h[1]))
 
         // Still one allocation, of another size.
         private let resize = (ctx: any*, p: any*, old: usize, size: usize, align: usize) ->
@@ -409,7 +403,7 @@ module memory =
             let pad = *((usize*) p - 1)
             if size > usize.max - pad then none(any*)
             else
-                match resize_from(t.backing, (any*) ((u8*) p - pad), old + pad, size + pad, align) with
+                match allocator.resize(t.backing, (any*) ((u8*) p - pad), old + pad, size + pad, align) with
                 | some(raw) ->
                     let q = (u8*) raw + pad
                     let h = (usize*) q - 2

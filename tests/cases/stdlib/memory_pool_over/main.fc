@@ -5,7 +5,7 @@ import pool from std::memory
 let main = (args: str[]) ->
     let buf = u8[] { len = 400 }
     let p = pool.over(buf, 20)
-    let mem = pool.allocator(p)
+    let mem = pool.as_allocator(p)
     let mut n = 0
     let mut one = default(u8*)
     loop

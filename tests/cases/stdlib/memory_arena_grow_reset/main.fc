@@ -27,7 +27,7 @@ module counting =
 let main = (args: str[]) ->
     let mut st = counting.state { live = 0, requests = 0, limit = 100 }
     let a = arena.make_with_allocator(128, counting.of(&st))
-    let mem = arena.allocator(a)
+    let mem = arena.as_allocator(a)
     assert(st.live == 1)
     // a request larger than a block gets its own
     let big = alloc(u8[] { len = 10000 }, mem)!
@@ -58,7 +58,7 @@ let main = (args: str[]) ->
     st.requests = 0
     st.limit = 1
     let b = arena.make_with_allocator(64, counting.of(&st))
-    let bm = arena.allocator(b)
+    let bm = arena.as_allocator(b)
     let one = alloc(i32, bm)!
     assert(alloc(u8[5000], bm).is_none)
     let two = alloc(i32, bm)!

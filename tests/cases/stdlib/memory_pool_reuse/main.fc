@@ -9,7 +9,7 @@ struct thing =
 let main = (args: str[]) ->
     let p = pool.make(size_of(thing), 4)
     defer pool.destroy(p)
-    let mem = pool.allocator(p)
+    let mem = pool.as_allocator(p)
     let mut got = (thing*)[] { len = 20 }
     for i in 0..20 do
         let t = alloc(thing, mem)!

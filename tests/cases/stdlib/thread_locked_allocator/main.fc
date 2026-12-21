@@ -26,9 +26,9 @@ let work = (j: job*) ->
 
 let main = (args: str[]) ->
     let a = arena.make(4096)
-    let mut t = tracking.make(arena.allocator(a))
-    let mut shared = thread.locked_allocator.make(tracking.allocator(&t))
-    let mem = thread.locked_allocator.allocator(&shared)
+    let mut t = tracking.make(arena.as_allocator(a))
+    let mut shared = thread.locked_allocator.make(tracking.as_allocator(&t))
+    let mem = thread.locked_allocator.as_allocator(&shared)
 
     let mut jobs = job[] { len = 4 }
     let mut hs = thread.handle[] { len = 4 }
@@ -44,8 +44,8 @@ let main = (args: str[]) ->
 
     // A request that fails gives the lock back.
     let buf = u8[] { len = 300 }
-    let mut small = thread.locked_allocator.make(arena.allocator(arena.over(buf)))
-    let sm = thread.locked_allocator.allocator(&small)
+    let mut small = thread.locked_allocator.make(arena.as_allocator(arena.over(buf)))
+    let sm = thread.locked_allocator.as_allocator(&small)
     let p = alloc(u8[] { len = 100 }, sm)!
     p[99] = 7u8
     match alloc(u8[1000], sm) with
