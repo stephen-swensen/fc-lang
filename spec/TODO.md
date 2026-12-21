@@ -197,8 +197,8 @@ made where a value is passed to something that names the interface.
 
 `allocator` is an interface written by hand, and shows what the feature would replace: a
 struct of functions, a context as `any*`, a cast back at the top of each function, a constant
-table, and an `as_allocator(x)` function on each of `arena`, `pool`, `tracking` and
-`locked_allocator` to pair the two. The call could take `&a` and build the pair itself.
+table, and an `as_allocator(x)` function on each of `arena`, `pool` and
+`tracking` to pair the two. The call could take `&a` and build the pair itself.
 
 This would reverse a decision. The spec says FC has none and why a closed union serves instead
 (§Unions instead of subtypes), and `spec/generics-constraint-model.md` argues that generics
