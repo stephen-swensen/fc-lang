@@ -235,12 +235,16 @@ module io =
     // keeps the buffer length and read length aligned; callers that care
     // about line endings can normalise CR/LF themselves.
     let read_all = (path: const str) ->
+        read_all_with_allocator(path, heap)
+
+    // As read_all, with the buffer from mem.
+    let read_all_with_allocator = (path: const str, mem: allocator) ->
         let handle = open(path, "rb")?
         defer close(handle)
         seek(handle, 0i64, seek_end)?
         let size = tell(handle)?
         seek(handle, 0i64, seek_set)?
-        let buf = alloc(u8[] { len = size })!
+        let buf = alloc(u8[] { len = size }, mem)!
         read(buf, size, handle)
         ok(buf)
 
@@ -315,6 +319,9 @@ module io =
     // returns: str[]! — ok(names) on success, err if the directory cannot
     //   be opened. The outer array and each name are heap-allocated; the
     //   caller frees each name, then the array.
+    let list_dir = (path: const str) ->
+        list_dir_with_allocator(path, heap)
+
 #if os == "windows"
     // WIN32_FIND_DATAA layout (windows.h). We only read cFileName; the
     // preceding fields are declared with their exact sizes to keep the
@@ -350,12 +357,13 @@ module io =
         else if e == win.error_access_denied then file.denied
         else e
 
-    let list_dir = (path: const str) ->
+    // As list_dir, with the array, the names and scratch space from mem.
+    let list_dir_with_allocator = (path: const str, mem: allocator) ->
         // FindFirstFileA wants a search pattern, not a directory path.
         // Build "<path>\*" as a NUL-terminated buffer.
         let plen = path.len
-        let pat = alloc(u8[] { len = plen + 3 })!
-        defer free(pat)
+        let pat = alloc(u8[] { len = plen + 3 }, mem)!
+        defer free(pat, mem)
         for j in 0..plen do
             pat[j] = path[j]
         pat[plen] = '\\'
@@ -370,7 +378,7 @@ module io =
             defer win.find_close(h)
             let mut cap = 16i64
             let mut count = 0i64
-            let mut names = alloc(str[] { len = cap })!
+            let mut names = alloc(str[] { len = cap }, mem)!
             loop
                 let mut nlen = 0i64
                 loop
@@ -383,22 +391,22 @@ module io =
                 if !is_dot && !is_dotdot then
                     if count >= cap then
                         let new_cap = cap * 2
-                        let new_names = alloc(str[] { len = new_cap })!
+                        let new_names = alloc(str[] { len = new_cap }, mem)!
                         for j in 0..count do
                             new_names[j] = names[j]
-                        free(names)
+                        free(names, mem)
                         names = new_names
                         cap = new_cap
-                    let name_buf = alloc(u8[] { len = nlen })!
+                    let name_buf = alloc(u8[] { len = nlen }, mem)!
                     for j in 0..nlen do
                         name_buf[j] = fd.cFileName[j]
                     names[count] = name_buf
                     count = count + 1
                 if win.find_next(h, &fd) == 0 then break
-            let result = alloc(str[] { len = count })!
+            let result = alloc(str[] { len = count }, mem)!
             for j in 0..count do
                 result[j] = names[j]
-            free(names)
+            free(names, mem)
             ok(result)
 #else
     // POSIX dirent layout (glibc Linux / musl / macOS; d_name must be the
@@ -420,14 +428,15 @@ module io =
         extern readdir: (any*) -> dirent*?
         extern closedir: (any*) -> i32
 
-    let list_dir = (path: const str) ->
+    // As list_dir, with the array, the names and scratch space from mem.
+    let list_dir_with_allocator = (path: const str, mem: allocator) ->
         match dir.opendir(alloca(c"%s{path}")) with
         | err(e) -> err(str[], map_err(e))
         | ok(d) ->
             defer dir.closedir(d)
             let mut cap = 16i64
             let mut count = 0i64
-            let mut names = alloc(str[] { len = cap })!
+            let mut names = alloc(str[] { len = cap }, mem)!
             loop
                 match dir.readdir(d) with
                 | none -> break
@@ -445,20 +454,20 @@ module io =
                     if !is_dot && !is_dotdot then
                         if count >= cap then
                             let new_cap = cap * 2
-                            let new_names = alloc(str[] { len = new_cap })!
+                            let new_names = alloc(str[] { len = new_cap }, mem)!
                             for j in 0..count do
                                 new_names[j] = names[j]
-                            free(names)
+                            free(names, mem)
                             names = new_names
                             cap = new_cap
-                        let name_buf = alloc(u8[] { len = nlen })!
+                        let name_buf = alloc(u8[] { len = nlen }, mem)!
                         for j in 0..nlen do
                             name_buf[j] = e.d_name[j]
                         names[count] = name_buf
                         count = count + 1
-            let result = alloc(str[] { len = count })!
+            let result = alloc(str[] { len = count }, mem)!
             for j in 0..count do
                 result[j] = names[j]
-            free(names)
+            free(names, mem)
             ok(result)
 #end

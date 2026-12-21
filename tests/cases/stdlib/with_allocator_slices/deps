@@ -1,0 +1,6 @@
+stdlib/data.fc
+stdlib/io.fc
+stdlib/memory.fc
+stdlib/sys.fc
+stdlib/text.fc
+stdlib/wideint.fc

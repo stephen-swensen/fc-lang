@@ -1,0 +1,130 @@
+import array_list, linked_list, hash_dict, hash_set from std::data
+import arena, tracking from std::memory
+
+// A container made with an allocator takes everything from it, as does each
+// container built from it, and destroy gives everything back.
+let hash = (x: i32) -> (i64) x * 2654435761i64
+let eq = (a: i32, b: i32) -> a == b
+let even = (x: i32) -> x % 2 == 0
+let twice = (x: i32) -> x * 2
+let down = (a: i32, b: i32) -> b - a
+
+// An array_list, hash_dict or hash_set is two allocations, its header and its
+// storage; a linked_list is its header and one for each node.
+let expect = (t: const tracking*, live: i64) ->
+    assert(t.live == live, "%d{t.live} live, not %d{live}")
+
+let lists = (t: tracking*) ->
+    let mem = tracking.allocator(t)
+    let l = array_list.make_with_allocator<i32>(mem)
+    for i in 0..100 do array_list.add(l, i)
+    expect(t, 2)
+    let sized = array_list.make_with_capacity_and_allocator<i32>(50, mem)
+    let made = t.total
+    for i in 0..50 do array_list.add(sized, i)
+    assert(t.total == made, "a sized list grew")
+    let copied = array_list.copy(l)
+    let mapped = array_list.map(l, twice)
+    let indexed = array_list.mapi(l, (i: i64, x: i32) -> i + (i64) x)
+    let kept = array_list.filter(l, even)
+    let sums = array_list.scan(l, 0, (acc: i32, x: i32) -> acc + x)
+    expect(t, 14)
+    // a list built from one that was built from l has the allocator too
+    let again = array_list.map(kept, twice)
+    expect(t, 16)
+    assert(array_list.len(kept) == 50 && array_list.last(sums) == 4950)
+    assert(array_list.get(copied, 99) == 99 && array_list.get(again, 49) == 196)
+    assert(array_list.get(mapped, 99) == 198 && array_list.get(indexed, 99) == 198i64)
+    array_list.destroy(again)
+    array_list.destroy(sums)
+    array_list.destroy(kept)
+    array_list.destroy(indexed)
+    array_list.destroy(mapped)
+    array_list.destroy(copied)
+    array_list.destroy(sized)
+    array_list.destroy(l)
+    expect(t, 0)
+
+let links = (t: tracking*) ->
+    let l = linked_list.make_with_allocator<i32>(tracking.allocator(t))
+    for i in 0..10 do linked_list.append(l, i)
+    linked_list.prepend(l, 100)
+    linked_list.insert(l, 5, 200)
+    expect(t, 13)
+    let copied = linked_list.copy(l)
+    let mapped = linked_list.map(l, twice)
+    let indexed = linked_list.mapi(l, (i: i64, x: i32) -> i + (i64) x)
+    let kept = linked_list.filter(l, even)
+    expect(t, 13 * 3 + 1 + linked_list.len(kept) + 13)
+    linked_list.destroy(copied)
+    linked_list.destroy(mapped)
+    linked_list.destroy(indexed)
+    linked_list.destroy(kept)
+    expect(t, 13)
+    // sort's scratch slice comes from the list's allocator, and goes back
+    let made = t.total
+    linked_list.sort(l, down)
+    assert(t.total == made + 1 && linked_list.first(l) == 200)
+    expect(t, 13)
+    assert(linked_list.pop_first(l) == 200 && linked_list.pop_last(l) == 0)
+    expect(t, 11)
+    linked_list.retain(l, even)
+    expect(t, 1 + linked_list.len(l))
+    linked_list.clear(l)
+    expect(t, 1)
+    linked_list.destroy(l)
+    expect(t, 0)
+
+let hashes = (t: tracking*) ->
+    let mem = tracking.allocator(t)
+    let d = hash_dict.make_with_allocator<i32>(hash, eq, mem)
+    for i in 0..100 do hash_dict.put(d, i, i * i)
+    expect(t, 2)
+    let dcopy = hash_dict.copy(d)
+    for i in 100..300 do hash_dict.put(dcopy, i, i)
+    expect(t, 4)
+    assert(hash_dict.get(dcopy, 9) == 81 && hash_dict.len(d) == 100)
+    let dsized = hash_dict.make_with_capacity_and_allocator<i32>(hash, eq, 200, mem)
+    let s = hash_set.make_with_allocator(hash, eq, mem)
+    for i in 0..100 do hash_set.add(s, i)
+    let scopy = hash_set.copy(s)
+    let kept = hash_set.filter(s, even)
+    let ssized = hash_set.make_with_capacity_and_allocator(hash, eq, 200, mem)
+    expect(t, 14)
+    assert(hash_set.len(kept) == 50 && hash_set.has(scopy, 99))
+    hash_dict.destroy(d)
+    hash_dict.destroy(dcopy)
+    hash_dict.destroy(dsized)
+    hash_set.destroy(s)
+    hash_set.destroy(scopy)
+    hash_set.destroy(kept)
+    hash_set.destroy(ssized)
+    expect(t, 0)
+
+let main = (args: str[]) ->
+    let mut t = tracking.make(heap)
+    lists(&t)
+    links(&t)
+    hashes(&t)
+    assert(t.live_bytes == 0)
+
+    // From an arena, nothing needs destroy but the arena.
+    let a = arena.make(1024)
+    let mem = arena.allocator(a)
+    let l = array_list.make_with_allocator<i32>(mem)
+    let d = hash_dict.make_with_allocator<i32>(hash, eq, mem)
+    let k = linked_list.make_with_allocator<i32>(mem)
+    for i in 0..1000 do
+        array_list.add(l, i)
+        hash_dict.put(d, i, i)
+        linked_list.append(k, i)
+    linked_list.sort(k, down)
+    assert(array_list.get(l, 999) == 999 && hash_dict.get(d, 999) == 999)
+    assert(linked_list.first(k) == 999)
+    arena.destroy(a)
+
+    // make's containers are on the heap.
+    let h = array_list.make<i32>()
+    array_list.add(h, 1)
+    array_list.destroy(h)
+    0

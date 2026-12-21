@@ -1,0 +1,54 @@
+import hash_dict, hash_set from std::data
+
+// Deleted buckets count towards the load, so there is always an empty one to
+// end a probe, and a table with few live entries is rebuilt at the same size.
+// Before they counted, looking up a missing key looped for good.
+let hash = (x: i32) -> (i64) x
+let eq = (a: i32, b: i32) -> a == b
+
+let main = (args: str[]) ->
+    let s = hash_set.make(hash, eq)
+    let d = hash_dict.make<i32>(hash, eq)
+    // the smallest table
+    let tiny = hash_set.make_with_capacity(hash, eq, 1)
+    for i in 0..1000 do
+        hash_set.add(s, i)
+        hash_dict.put(d, i, i)
+        hash_set.add(tiny, i)
+        assert(hash_set.remove(s, i) && hash_dict.remove(d, i) == i && hash_set.remove(tiny, i))
+        assert(!hash_set.has(s, 9999) && !hash_set.remove(s, 9999) && !hash_set.has(tiny, 9999))
+        assert(hash_dict.try_get(d, 9999).is_none && hash_dict.try_remove(d, 9999).is_none)
+    assert((*s).buckets.len == 16 && (*d).buckets.len == 16 && (*tiny).buckets.len == 4)
+
+    // A copy carries the count, and entries that stay survive the rebuilds.
+    for i in 0..5 do
+        hash_set.add(s, i)
+        hash_dict.put(d, i, i * 10)
+    let sc = hash_set.copy(s)
+    let dc = hash_dict.copy(d)
+    for i in 100..600 do
+        hash_set.add(sc, i)
+        hash_dict.put(dc, i, i)
+        ignore hash_set.remove(sc, i)
+        ignore hash_dict.remove(dc, i)
+        // a removed key put back takes its old bucket
+        hash_set.add(sc, i)
+        ignore hash_set.remove(sc, i)
+        assert(!hash_set.has(sc, i) && !hash_dict.has(dc, i))
+    assert(hash_set.len(sc) == 5 && hash_dict.len(dc) == 5)
+    for i in 0..5 do assert(hash_set.has(sc, i) && hash_dict.get(dc, i) == i * 10)
+
+    // Live entries still make it grow.
+    for i in 0..1000 do hash_set.add(sc, i)
+    assert(hash_set.len(sc) == 1000)
+    hash_set.clear(sc)
+    assert(!hash_set.has(sc, 3) && (*sc).used == 0)
+    hash_set.add(sc, 3)
+    assert(hash_set.has(sc, 3))
+
+    hash_set.destroy(s)
+    hash_set.destroy(sc)
+    hash_set.destroy(tiny)
+    hash_dict.destroy(d)
+    hash_dict.destroy(dc)
+    0

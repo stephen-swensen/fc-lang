@@ -90,14 +90,14 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 ## Standard library
 
-Ten modules, written in FC ([`stdlib/`](stdlib/)):
+Ten modules, written in FC ([`stdlib/`](stdlib/)). Functions that return allocated memory have `_with_allocator` versions (`text.join_with_allocator`):
 
 - **`std::io`** — files, directories, stdin/stdout/stderr, read/write/seek
 - **`std::sys`** — environment, exit, time, sleep, pid, temp/home directories
 - **`std::thread`** — `spawn`/`join`/`detach`, `spawn_with_options` (stack size, thread name), a zero-initialized `mutex` (with `try_lock`) and `cond`, `cpu_count`, `yield`; POSIX threads on Linux and macOS, Win32 on Windows
 - **`std::math`** — the usual `<math.h>` surface plus `min`/`max`/`is_nan`/`is_finite`
 - **`std::text`** — strict whole-string parsing to `T!`, search, trim, case, split/join
-- **`std::data`** — `array_list`, `linked_list`, `hash_dict`, `hash_set` (generic, reference-semantics handles, each with a `copy` that has storage of its own, and with lookups and removals in two forms: `try_pop` returns an option, `pop` aborts) and a `slice` module of `map`/`filter`/`fold`-style operations
+- **`std::data`** — `array_list`, `linked_list`, `hash_dict`, `hash_set` (generic, reference-semantics handles, each with a `copy` that has storage of its own, with `make_with_allocator` to take all its memory from an allocator, and with lookups and removals in two forms: `try_pop` returns an option, `pop` aborts) and a `slice` module of `map`/`filter`/`fold`-style operations
 - **`std::net`** — TCP, UDP, and raw ICMP sockets; address construction and DNS resolution. A send on a closed connection returns an error, never `SIGPIPE`
 - **`std::random`** — LCG and PCG generators
 - **`std::memory`** — allocators: `arena` (grows by blocks or works in a caller's buffer, `arena.over(buf)`; freed or reset all at once), `pool` (slots of one size, each freed and reused) and `tracking` (counts live allocations and bytes, for leak checks and sizing buffers)

@@ -5,8 +5,8 @@ namespace std::
 // a slice module of functional operations over the built-in 'a[].
 //
 // Each container follows the companion pattern — a struct beside a module of
-// the same name — and is a reference-semantics handle: make() heap-allocates
-// the header and returns a pointer (array_list<'a>*), every operation takes
+// the same name — and is a reference-semantics handle: make() allocates the
+// header and returns a pointer (array_list<'a>*), every operation takes
 // that pointer, and destroy() frees both the backing storage and the header.
 // Because there is only ever one header, a mutation through any alias is seen
 // by all of them, including a grow or rehash that moves the buffer — no copy
@@ -24,56 +24,74 @@ namespace std::
 // try_ name returns an option, none when there is nothing to hand back; the
 // bare name aborts then (try_find and find, try_pop and pop, try_get and get).
 //
+// Memory comes from the heap, or from the allocator given to
+// make_with_allocator. The container keeps that allocator and takes everything
+// from it: the header, the storage and any scratch space. A container built
+// from another (copy, map, filter, scan) has the same allocator. A function
+// that returns a plain slice (to_slice, keys, linked_list.scan and those of
+// the slice module) takes it from the heap, for the caller to free, and its
+// _with_allocator version takes it from an allocator.
+//
 // Internal allocations are unwrapped with alloc(...)!, so a container aborts
-// on out-of-memory rather than reporting it — an operation never fails for
-// want of memory.
+// when the heap or its allocator has no memory to give, rather than reporting
+// it — an operation never fails for want of memory.
 module data =
 
     // =========================================================================
     //   array_list
     // =========================================================================
 
-    // Backing store for an array_list. `data` is the heap-allocated capacity
-    // buffer; `len` counts the active prefix (0 <= len <= data.len). You
-    // normally hold an array_list<'a>* (see the module), not this by value.
+    // Backing store for an array_list. `data` is the capacity buffer; `len`
+    // counts the active prefix (0 <= len <= data.len); `mem` is where its
+    // memory comes from. You normally hold an array_list<'a>* (see the
+    // module), not this by value.
     struct array_list =
         data: 'a[]
         len:  i64
+        mem:  allocator
 
-    // Dynamic array backed by a heap-allocated slice — amortized O(1) append.
+    // Dynamic array backed by an allocated slice — amortized O(1) append.
     //
-    // Reference-semantics container: make() heap-allocates the header and
+    // Reference-semantics container: make() allocates the header and
     // returns an array_list<'a>*; every operation takes that pointer.
     module array_list =
 
         private let grow = (l: array_list<'a>*) ->
             let new_cap = l.data.len * 2
-            let mut new_data = alloc('a[] { len = new_cap })!
+            let mut new_data = alloc('a[] { len = new_cap }, l.mem)!
             for i, e in l.data[0..l.len] do
                 new_data[i] = e
-            free(l.data)
+            free(l.data, l.mem)
             l.data = new_data
 
         // Creates an empty array_list with default capacity 8. Caller must destroy.
         let make = <'a>() ->
-            alloc(array_list { data = alloc('a[] { len = 8 })!, len = 0 })!
+            array_list.make_with_allocator<'a>(heap)
+
+        // As make, with everything the list allocates from mem.
+        let make_with_allocator = <'a>(mem: allocator) ->
+            array_list.make_with_capacity_and_allocator<'a>(8, mem)
 
         // Creates an empty array_list with given capacity. Caller must destroy.
         let make_with_capacity = <'a>(cap: i64) ->
+            array_list.make_with_capacity_and_allocator<'a>(cap, heap)
+
+        // As make_with_capacity, with everything the list allocates from mem.
+        let make_with_capacity_and_allocator = <'a>(cap: i64, mem: allocator) ->
             let actual = if cap < 1i64 then 1i64 else cap
-            alloc(array_list { data = alloc('a[] { len = actual })!, len = 0 })!
+            alloc(array_list { data = alloc('a[] { len = actual }, mem)!, len = 0, mem = mem }, mem)!
 
         // Frees backing storage and the header. Does not free element values.
         let destroy = (l: array_list<'a>*) ->
-            free(l.data)
-            free(l)
+            free(l.data, l.mem)
+            free(l, l.mem)
 
         // Returns a deep copy. Caller must destroy.
         let copy = (l: array_list<'a>*) ->
-            let new_data = alloc('a[] { len = l.data.len })!
+            let new_data = alloc('a[] { len = l.data.len }, l.mem)!
             for i, e in l.data[0..l.len] do
                 new_data[i] = e
-            alloc(array_list { data = new_data, len = l.len })!
+            alloc(array_list { data = new_data, len = l.len, mem = l.mem }, l.mem)!
 
         // Returns element at index as option, or none if index is out of range.
         let try_get = (l: array_list<'a>*, index: i64) ->
@@ -204,7 +222,7 @@ module data =
         // Like fold, returns all intermediate accumulator values.
         // Result has length(l) + 1 elements. Caller must destroy.
         let scan = (l: array_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
-            let result = array_list.make_with_capacity<'b>(l.len + 1)
+            let result = array_list.make_with_capacity_and_allocator<'b>(l.len + 1, l.mem)
             let mut acc = init
             array_list.add(result, acc)
             for e in l.data[0..l.len] do
@@ -214,21 +232,21 @@ module data =
 
         // Transforms each element. Returns new array_list. Caller must destroy.
         let map = (l: array_list<'a>*, f: ('a) -> 'b) ->
-            let result = array_list.make_with_capacity<'b>(l.len)
+            let result = array_list.make_with_capacity_and_allocator<'b>(l.len, l.mem)
             for e in l.data[0..l.len] do
                 array_list.add(result, f(e))
             result
 
         // Transforms each element with index. Caller must destroy.
         let mapi = (l: array_list<'a>*, f: (i64, 'a) -> 'b) ->
-            let result = array_list.make_with_capacity<'b>(l.len)
+            let result = array_list.make_with_capacity_and_allocator<'b>(l.len, l.mem)
             for i, e in l.data[0..l.len] do
                 array_list.add(result, f(i, e))
             result
 
         // Returns new array_list with matching elements. Caller must destroy.
         let filter = (l: array_list<'a>*, pred: ('a) -> bool) ->
-            let result = array_list.make<'a>()
+            let result = array_list.make_with_allocator<'a>(l.mem)
             for e in l.data[0..l.len] do
                 if pred(e) then array_list.add(result, e)
             result
@@ -343,7 +361,11 @@ module data =
 
         // Like fold, returns all intermediate values. Caller must free.
         let scan = (s: const 'a[], init: 'b, f: ('b, 'a) -> 'b) ->
-            let result = alloc('b[] { len = s.len + 1 })!
+            slice.scan_with_allocator(s, init, f, heap)
+
+        // As scan, with the slice from mem.
+        let scan_with_allocator = (s: const 'a[], init: 'b, f: ('b, 'a) -> 'b, mem: allocator) ->
+            let result = alloc('b[] { len = s.len + 1 }, mem)!
             let mut acc = init
             result[0] = acc
             let mut j = 1i64
@@ -355,24 +377,36 @@ module data =
 
         // Transforms each element. Caller must free.
         let map = (s: const 'a[], f: ('a) -> 'b) ->
-            let result = alloc('b[] { len = s.len })!
+            slice.map_with_allocator(s, f, heap)
+
+        // As map, with the slice from mem.
+        let map_with_allocator = (s: const 'a[], f: ('a) -> 'b, mem: allocator) ->
+            let result = alloc('b[] { len = s.len }, mem)!
             for i, e in s do
                 result[i] = f(e)
             result
 
         // Transforms each element with index. Caller must free.
         let mapi = (s: const 'a[], f: (i64, 'a) -> 'b) ->
-            let result = alloc('b[] { len = s.len })!
+            slice.mapi_with_allocator(s, f, heap)
+
+        // As mapi, with the slice from mem.
+        let mapi_with_allocator = (s: const 'a[], f: (i64, 'a) -> 'b, mem: allocator) ->
+            let result = alloc('b[] { len = s.len }, mem)!
             for i, e in s do
                 result[i] = f(i, e)
             result
 
         // Returns elements matching predicate. Caller must free.
         let filter = (s: const 'a[], pred: ('a) -> bool) ->
+            slice.filter_with_allocator(s, pred, heap)
+
+        // As filter, with the slice from mem.
+        let filter_with_allocator = (s: const 'a[], pred: ('a) -> bool, mem: allocator) ->
             let mut n = 0i64
             for e in s do
                 if pred(e) then n = n + 1
-            let result = alloc('a[] { len = n })!
+            let result = alloc('a[] { len = n }, mem)!
             let mut j = 0i64
             for e in s do
                 if pred(e) then
@@ -497,29 +531,35 @@ module data =
     // =========================================================================
 
     // One node of a linked_list: the element `value` plus optional `prev`/`next`
-    // links (none at the ends). Each node is a separate heap allocation.
+    // links (none at the ends). Each node is a separate allocation.
     struct dl_node =
         value: 'a
         prev:  dl_node<'a>*?
         next:  dl_node<'a>*?
 
     // Header for a linked_list: `head`/`tail` node links (none when empty) and
-    // the cached `len`. You normally hold a linked_list<'a>* (see the module).
+    // the cached `len`, and `mem`, where its memory comes from. You normally
+    // hold a linked_list<'a>* (see the module).
     struct linked_list =
         head: dl_node<'a>*?
         tail: dl_node<'a>*?
         len:  i64
+        mem:  allocator
 
     // Doubly-linked list with O(1) prepend/append. Pointer-based nodes; each
-    // node is a separate heap allocation.
+    // node is a separate allocation.
     //
-    // Reference-semantics container: make() heap-allocates the header and
+    // Reference-semantics container: make() allocates the header and
     // returns a linked_list<'a>*; every operation takes that pointer.
     module linked_list =
 
         // Creates an empty linked_list. Caller must destroy.
         let make = <'a>() ->
-            alloc(linked_list { head = default(dl_node<'a>*?), tail = default(dl_node<'a>*?), len = 0 })!
+            linked_list.make_with_allocator<'a>(heap)
+
+        // As make, with everything the list allocates from mem.
+        let make_with_allocator = <'a>(mem: allocator) ->
+            alloc(linked_list { head = default(dl_node<'a>*?), tail = default(dl_node<'a>*?), len = 0, mem = mem }, mem)!
 
         // Frees all nodes and the header. Does not free element values.
         let destroy = (l: linked_list<'a>*) ->
@@ -529,9 +569,9 @@ module data =
                 | none -> break
                 | some(ptr) ->
                     let next = ptr.next
-                    free(ptr)
+                    free(ptr, l.mem)
                     cur = next
-            free(l)
+            free(l, l.mem)
 
         // Number of elements.
         let len = (l: linked_list<'a>*) ->
@@ -563,7 +603,7 @@ module data =
 
         // Inserts at head. O(1).
         let prepend = (l: linked_list<'a>*, value: 'a) ->
-            let n = alloc(dl_node { value = value })!
+            let n = alloc(dl_node { value = value }, l.mem)!
             n.prev = default(dl_node<'a>*?)
             n.next = l.head
             match l.head with
@@ -574,7 +614,7 @@ module data =
 
         // Inserts at tail. O(1).
         let append = (l: linked_list<'a>*, value: 'a) ->
-            let n = alloc(dl_node { value = value })!
+            let n = alloc(dl_node { value = value }, l.mem)!
             n.next = default(dl_node<'a>*?)
             n.prev = l.tail
             match l.tail with
@@ -597,7 +637,7 @@ module data =
                     | none -> break
                     | some(at) ->
                         if i == index then
-                            let n = alloc(dl_node { value = value })!
+                            let n = alloc(dl_node { value = value }, l.mem)!
                             n.next = some(at)
                             n.prev = at.prev
                             match at.prev with
@@ -611,7 +651,7 @@ module data =
 
         // Returns a deep copy. Caller must destroy.
         let copy = (l: linked_list<'a>*) ->
-            let result = linked_list.make<'a>()
+            let result = linked_list.make_with_allocator<'a>(l.mem)
             let mut cur = l.head
             loop
                 match cur with
@@ -630,7 +670,7 @@ module data =
                 match l.head with
                 | none -> l.tail = default(dl_node<'a>*?)
                 | some(new_head) -> new_head.prev = default(dl_node<'a>*?)
-                free(ptr)
+                free(ptr, l.mem)
                 l.len = l.len - 1
                 some(val)
 
@@ -648,7 +688,7 @@ module data =
                 match l.tail with
                 | none -> l.head = default(dl_node<'a>*?)
                 | some(new_tail) -> new_tail.next = default(dl_node<'a>*?)
-                free(ptr)
+                free(ptr, l.mem)
                 l.len = l.len - 1
                 some(val)
 
@@ -664,7 +704,7 @@ module data =
                 | none -> break
                 | some(ptr) ->
                     let next = ptr.next
-                    free(ptr)
+                    free(ptr, l.mem)
                     cur = next
             l.head = default(dl_node<'a>*?)
             l.tail = default(dl_node<'a>*?)
@@ -712,7 +752,11 @@ module data =
 
         // Like fold, returns all intermediate values. Caller must free.
         let scan = (l: linked_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
-            let result = alloc('b[] { len = l.len + 1 })!
+            linked_list.scan_with_allocator(l, init, f, heap)
+
+        // As scan, with the slice from mem.
+        let scan_with_allocator = (l: linked_list<'a>*, init: 'b, f: ('b, 'a) -> 'b, mem: allocator) ->
+            let result = alloc('b[] { len = l.len + 1 }, mem)!
             let mut acc = init
             result[0] = acc
             let mut cur = l.head
@@ -728,7 +772,7 @@ module data =
 
         // Transforms each element. Returns new linked_list. Caller must destroy.
         let map = (l: linked_list<'a>*, f: ('a) -> 'b) ->
-            let result = linked_list.make<'b>()
+            let result = linked_list.make_with_allocator<'b>(l.mem)
             let mut cur = l.head
             loop
                 match cur with
@@ -739,7 +783,7 @@ module data =
 
         // Transforms each element with index. Returns new linked_list. Caller must destroy.
         let mapi = (l: linked_list<'a>*, f: (i64, 'a) -> 'b) ->
-            let result = linked_list.make<'b>()
+            let result = linked_list.make_with_allocator<'b>(l.mem)
             let mut cur = l.head
             let mut idx = 0i64
             loop
@@ -752,7 +796,7 @@ module data =
 
         // Returns new linked_list with matching elements. Caller must destroy.
         let filter = (l: linked_list<'a>*, pred: ('a) -> bool) ->
-            let result = linked_list.make<'a>()
+            let result = linked_list.make_with_allocator<'a>(l.mem)
             let mut cur = l.head
             loop
                 match cur with
@@ -830,7 +874,11 @@ module data =
 
         // Converts to a heap-allocated slice. Caller must free.
         let to_slice = (l: linked_list<'a>*) ->
-            let result = alloc('a[] { len = l.len })!
+            linked_list.to_slice_with_allocator(l, heap)
+
+        // As to_slice, with the slice from mem.
+        let to_slice_with_allocator = (l: linked_list<'a>*, mem: allocator) ->
+            let result = alloc('a[] { len = l.len }, mem)!
             let mut cur = l.head
             let mut j = 0i64
             loop
@@ -845,7 +893,7 @@ module data =
         // cmp(a, b) returns negative if a < b, 0 if equal, positive if a > b.
         let sort = (l: linked_list<'a>*, cmp: ('a, 'a) -> i32) ->
             if l.len <= 1 then return
-            let s = linked_list.to_slice(l)
+            let s = linked_list.to_slice_with_allocator(l, l.mem)
             slice.sort(s, cmp)
             let mut cur = l.head
             let mut j = 0i64
@@ -856,7 +904,7 @@ module data =
                     ptr.value = s[j]
                     j = j + 1
                     cur = ptr.next
-            free(s)
+            free(s, l.mem)
 
         // Reverses element order in place by rewiring node pointers. O(n).
         let reverse = (l: linked_list<'a>*) ->
@@ -888,7 +936,7 @@ module data =
                         match ptr.next with
                         | none -> l.tail = ptr.prev
                         | some(n) -> n.prev = ptr.prev
-                        free(ptr)
+                        free(ptr, l.mem)
                         l.len = l.len - 1
                     cur = next
 
@@ -925,47 +973,61 @@ module data =
         value: 'b
         state: i32
 
-    // Header for a hash_dict: the `buckets` probe array, live `len`, and the
-    // caller-supplied `hash`/`eq`. You normally hold a hash_dict<'a, 'b>*.
+    // Header for a hash_dict: the `buckets` probe array, live `len`, `used`
+    // (the occupied and deleted buckets), the caller-supplied `hash`/`eq`, and
+    // `mem`, where its memory comes from. You normally hold a
+    // hash_dict<'a, 'b>*.
     struct hash_dict =
         buckets: hd_entry<'a, 'b>[]
         len:     i64
+        used:    i64
         hash:    ('a) -> i64
         eq:      ('a, 'a) -> bool
+        mem:     allocator
 
     // Hash map with open addressing and linear probing. Hash/eq functions are
     // stored in the header; deletions leave tombstones reclaimed on resize.
     //
-    // Reference-semantics container: make() heap-allocates the header and
+    // Reference-semantics container: make() allocates the header and
     // returns a hash_dict<'a, 'b>*; every operation takes that pointer.
     module hash_dict =
 
         // Creates empty hash_dict with default capacity 16. Caller must destroy.
         // 'b must be explicitly provided; 'a is inferred from hash/eq.
         let make = <'b>(hash: ('a) -> i64, eq: ('a, 'a) -> bool) ->
-            alloc(hash_dict { buckets = alloc(hd_entry<'a, 'b>[] { len = 16 })!, len = 0, hash = hash, eq = eq })!
+            hash_dict.make_with_allocator<'b>(hash, eq, heap)
+
+        // As make, with everything the dict allocates from mem.
+        let make_with_allocator = <'b>(hash: ('a) -> i64, eq: ('a, 'a) -> bool, mem: allocator) ->
+            hash_dict.make_with_capacity_and_allocator<'b>(hash, eq, 16, mem)
 
         // Creates empty hash_dict with given capacity. Caller must destroy.
         let make_with_capacity = <'b>(hash: ('a) -> i64, eq: ('a, 'a) -> bool, cap: i64) ->
+            hash_dict.make_with_capacity_and_allocator<'b>(hash, eq, cap, heap)
+
+        // As make_with_capacity, with everything the dict allocates from mem.
+        let make_with_capacity_and_allocator = <'b>(hash: ('a) -> i64, eq: ('a, 'a) -> bool, cap: i64, mem: allocator) ->
             let actual = if cap < 4i64 then 4i64 else cap
-            alloc(hash_dict { buckets = alloc(hd_entry<'a, 'b>[] { len = actual })!, len = 0, hash = hash, eq = eq })!
+            alloc(hash_dict { buckets = alloc(hd_entry<'a, 'b>[] { len = actual }, mem)!, len = 0, hash = hash, eq = eq, mem = mem }, mem)!
 
         // Frees bucket storage and the header. Does not free key/value heap data.
         let destroy = (d: hash_dict<'a, 'b>*) ->
-            free(d.buckets)
-            free(d)
+            free(d.buckets, d.mem)
+            free(d, d.mem)
 
         // Returns a copy with its own buckets and the same hash and eq. Keys and
         // values are copied as they are, so heap data they point to is shared.
         // Caller must destroy.
         let copy = (d: hash_dict<'a, 'b>*) ->
-            alloc(hash_dict { buckets = alloc_copy(d.buckets)!, len = d.len, hash = d.hash, eq = d.eq })!
+            alloc(hash_dict { buckets = alloc_copy(d.buckets, d.mem)!, len = d.len, used = d.used, hash = d.hash, eq = d.eq, mem = d.mem }, d.mem)!
 
+        // Moves the live entries to fresh buckets without the tombstones: twice as
+        // many, or the same number when over half of those in use are tombstones.
         private let rehash = (d: hash_dict<'a, 'b>*) ->
             let old = d.buckets
             let old_cap = old.len
-            let new_cap = old_cap * 2
-            d.buckets = alloc(hd_entry<'a, 'b>[] { len = new_cap })!
+            let new_cap = if d.len * 20 >= old_cap * 7 then old_cap * 2 else old_cap
+            d.buckets = alloc(hd_entry<'a, 'b>[] { len = new_cap }, d.mem)!
             d.len = 0
             for i in 0..old_cap do
                 let entry = old[i]
@@ -981,11 +1043,13 @@ module data =
                             d.len = d.len + 1
                             break
                         idx = (idx + 1) % new_cap
-            free(old)
+            d.used = d.len
+            free(old, d.mem)
 
-        // Inserts or updates a key-value pair. Rehashes at 70% load.
+        // Inserts or updates a key-value pair. Rehashes when 70% of
+        // the buckets are occupied or deleted, so a probe always meets an empty one.
         let put = (d: hash_dict<'a, 'b>*, key: 'a, value: 'b) ->
-            if d.len * 10 >= d.buckets.len * 7 then hash_dict.rehash(d)
+            if d.used * 10 >= d.buckets.len * 7 then hash_dict.rehash(d)
             let cap = d.buckets.len
             let h = d.hash(key)
             let mut idx = h % cap
@@ -995,6 +1059,7 @@ module data =
                 let entry = d.buckets[idx]
                 if entry.state == 0 then
                     let ins = if first_del >= 0 then first_del else idx
+                    if first_del < 0 then d.used = d.used + 1
                     d.buckets[ins].key = key
                     d.buckets[ins].value = value
                     d.buckets[ins].state = 1
@@ -1074,7 +1139,11 @@ module data =
 
         // Returns all keys as heap-allocated slice. Caller must free.
         let keys = (d: hash_dict<'a, 'b>*) ->
-            let result = alloc('a[] { len = d.len })!
+            hash_dict.keys_with_allocator(d, heap)
+
+        // As keys, with the slice from mem.
+        let keys_with_allocator = (d: hash_dict<'a, 'b>*, mem: allocator) ->
+            let result = alloc('a[] { len = d.len }, mem)!
             let mut j = 0i64
             for i in 0..d.buckets.len do
                 let entry = d.buckets[i]
@@ -1085,7 +1154,11 @@ module data =
 
         // Returns all values as heap-allocated slice. Caller must free.
         let values = (d: hash_dict<'a, 'b>*) ->
-            let result = alloc('b[] { len = d.len })!
+            hash_dict.values_with_allocator(d, heap)
+
+        // As values, with the slice from mem.
+        let values_with_allocator = (d: hash_dict<'a, 'b>*, mem: allocator) ->
+            let result = alloc('b[] { len = d.len }, mem)!
             let mut j = 0i64
             for i in 0..d.buckets.len do
                 let entry = d.buckets[i]
@@ -1129,46 +1202,59 @@ module data =
         key:   'a
         state: i32
 
-    // Header for a hash_set: the `buckets` probe array, live `len`, and the
-    // caller-supplied `hash`/`eq`. You normally hold a hash_set<'a>*.
+    // Header for a hash_set: the `buckets` probe array, live `len`, `used`
+    // (the occupied and deleted buckets), the caller-supplied `hash`/`eq`, and
+    // `mem`, where its memory comes from. You normally hold a hash_set<'a>*.
     struct hash_set =
         buckets: hs_entry<'a>[]
         len:     i64
+        used:    i64
         hash:    ('a) -> i64
         eq:      ('a, 'a) -> bool
+        mem:     allocator
 
     // Hash set with open addressing and linear probing — the same probing
     // strategy as hash_dict, without stored values.
     //
-    // Reference-semantics container: make() heap-allocates the header and
+    // Reference-semantics container: make() allocates the header and
     // returns a hash_set<'a>*; every operation takes that pointer.
     module hash_set =
 
         // Creates empty hash_set with default capacity 16. Caller must destroy.
         let make = (hash: ('a) -> i64, eq: ('a, 'a) -> bool) ->
-            alloc(hash_set { buckets = alloc(hs_entry<'a>[] { len = 16 })!, len = 0, hash = hash, eq = eq })!
+            hash_set.make_with_allocator(hash, eq, heap)
+
+        // As make, with everything the set allocates from mem.
+        let make_with_allocator = (hash: ('a) -> i64, eq: ('a, 'a) -> bool, mem: allocator) ->
+            hash_set.make_with_capacity_and_allocator(hash, eq, 16, mem)
 
         // Creates empty hash_set with given capacity. Caller must destroy.
         let make_with_capacity = (hash: ('a) -> i64, eq: ('a, 'a) -> bool, cap: i64) ->
+            hash_set.make_with_capacity_and_allocator(hash, eq, cap, heap)
+
+        // As make_with_capacity, with everything the set allocates from mem.
+        let make_with_capacity_and_allocator = (hash: ('a) -> i64, eq: ('a, 'a) -> bool, cap: i64, mem: allocator) ->
             let actual = if cap < 4i64 then 4i64 else cap
-            alloc(hash_set { buckets = alloc(hs_entry<'a>[] { len = actual })!, len = 0, hash = hash, eq = eq })!
+            alloc(hash_set { buckets = alloc(hs_entry<'a>[] { len = actual }, mem)!, len = 0, hash = hash, eq = eq, mem = mem }, mem)!
 
         // Frees bucket storage and the header.
         let destroy = (s: hash_set<'a>*) ->
-            free(s.buckets)
-            free(s)
+            free(s.buckets, s.mem)
+            free(s, s.mem)
 
         // Returns a copy with its own buckets and the same hash and eq. Elements
         // are copied as they are, so heap data they point to is shared. Caller
         // must destroy.
         let copy = (s: hash_set<'a>*) ->
-            alloc(hash_set { buckets = alloc_copy(s.buckets)!, len = s.len, hash = s.hash, eq = s.eq })!
+            alloc(hash_set { buckets = alloc_copy(s.buckets, s.mem)!, len = s.len, used = s.used, hash = s.hash, eq = s.eq, mem = s.mem }, s.mem)!
 
+        // Moves the live entries to fresh buckets without the tombstones: twice as
+        // many, or the same number when over half of those in use are tombstones.
         private let rehash = (s: hash_set<'a>*) ->
             let old = s.buckets
             let old_cap = old.len
-            let new_cap = old_cap * 2
-            s.buckets = alloc(hs_entry<'a>[] { len = new_cap })!
+            let new_cap = if s.len * 20 >= old_cap * 7 then old_cap * 2 else old_cap
+            s.buckets = alloc(hs_entry<'a>[] { len = new_cap }, s.mem)!
             s.len = 0
             for i in 0..old_cap do
                 let entry = old[i]
@@ -1183,11 +1269,13 @@ module data =
                             s.len = s.len + 1
                             break
                         idx = (idx + 1) % new_cap
-            free(old)
+            s.used = s.len
+            free(old, s.mem)
 
-        // Inserts key if not present. Rehashes at 70% load.
+        // Inserts key if not present. Rehashes when 70% of
+        // the buckets are occupied or deleted, so a probe always meets an empty one.
         let add = (s: hash_set<'a>*, key: 'a) ->
-            if s.len * 10 >= s.buckets.len * 7 then hash_set.rehash(s)
+            if s.used * 10 >= s.buckets.len * 7 then hash_set.rehash(s)
             let cap = s.buckets.len
             let h = s.hash(key)
             let mut idx = h % cap
@@ -1197,6 +1285,7 @@ module data =
                 let entry = s.buckets[idx]
                 if entry.state == 0 then
                     let ins = if first_del >= 0 then first_del else idx
+                    if first_del < 0 then s.used = s.used + 1
                     s.buckets[ins].key = key
                     s.buckets[ins].state = 1
                     s.len = s.len + 1
@@ -1247,6 +1336,7 @@ module data =
             for i in 0..s.buckets.len do
                 s.buckets[i].state = 0
             s.len = 0
+            s.used = 0
 
         // Folds over all elements.
         let fold = (s: hash_set<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
@@ -1266,7 +1356,7 @@ module data =
 
         // Returns new hash_set with matching elements. Caller must destroy.
         let filter = (s: hash_set<'a>*, pred: ('a) -> bool) ->
-            let result = hash_set.make(s.hash, s.eq)
+            let result = hash_set.make_with_allocator(s.hash, s.eq, s.mem)
             for i in 0..s.buckets.len do
                 let entry = s.buckets[i]
                 if entry.state == 1 && pred(entry.key) then
@@ -1275,7 +1365,11 @@ module data =
 
         // Returns all elements as heap-allocated slice. Caller must free.
         let to_slice = (s: hash_set<'a>*) ->
-            let result = alloc('a[] { len = s.len })!
+            hash_set.to_slice_with_allocator(s, heap)
+
+        // As to_slice, with the slice from mem.
+        let to_slice_with_allocator = (s: hash_set<'a>*, mem: allocator) ->
+            let result = alloc('a[] { len = s.len }, mem)!
             let mut j = 0i64
             for i in 0..s.buckets.len do
                 let entry = s.buckets[i]
