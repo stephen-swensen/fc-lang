@@ -2916,6 +2916,8 @@ static void emit_int_lit(Expr *e, bool hex, FILE *out) {
     else if (e->int_lit.lit_type->kind == TYPE_UINT64 ||
              e->int_lit.lit_type->kind == TYPE_USIZE)
         snprintf(num, sizeof num, "%" PRIu64, e->int_lit.value);
+    else if (e->int_lit.lit_type->kind == TYPE_UINT32)
+        snprintf(num, sizeof num, "%" PRIu32, (uint32_t)e->int_lit.value);
     else
         snprintf(num, sizeof num, "%" PRId64, (int64_t)e->int_lit.value);
 
@@ -2929,6 +2931,11 @@ static void emit_int_lit(Expr *e, bool hex, FILE *out) {
     }
     else if (e->int_lit.lit_type->kind == TYPE_UINT64)
         fprintf(out, "UINT64_C(%s)", num);
+    /* A bare constant has the first signed C type that holds it: int, or a
+     * 64-bit long from 2^31 on. Operations on it would then be signed, or
+     * wrap at the wrong width. */
+    else if (e->int_lit.lit_type->kind == TYPE_UINT32)
+        fprintf(out, "UINT32_C(%s)", num);
     else if (e->int_lit.lit_type->kind == TYPE_ISIZE)
         fprintf(out, "((ptrdiff_t)%sLL)", num);
     else if (e->int_lit.lit_type->kind == TYPE_USIZE)

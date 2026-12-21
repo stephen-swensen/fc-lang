@@ -1,0 +1,35 @@
+// A u32 literal is 32 bits and unsigned in every operation, whatever C type
+// a bare constant of its value would have.
+let const table = u32[] { ~0u32, 5u32 - 6u32, 0x9e3779b1u32 }
+
+let hash = (a: u32) -> (a * 0x9e3779b1u32) >> 22
+
+let pick = (x: u32) ->
+    match x with
+    | 4000000000u32 -> 1
+    | 7u32 -> 2
+    | _ -> 3
+
+let main = (args: str[]) ->
+    // From 2^31 on, C would compute in 64 bits.
+    let a = 123456789u32
+    assert(hash(a) == 511u32)
+    assert((a * 2654435761u32) >> 22 == 511u32)
+    assert((a + 4294967295u32) / 2u32 == 61728394u32)
+    let wide = (u64) (a * 0x9e3779b1u32)
+    assert(wide == 2146089093u64)
+
+    // Below it, in signed ones.
+    let s = 4u32
+    assert(~0u32 >> s == 268435455u32)
+    assert(5u32 - 6u32 > 0u32)
+    assert((5u32 - 6u32) / 2u32 == 2147483647u32)
+    assert((2000000000u32 + 2000000000u32) / 3u32 == 1333333333u32)
+    assert((u64) ~0u32 == 4294967295u64)
+    assert((i64) (1u32 - 2u32) == 4294967295i64)
+    assert((f64) (0u32 - 1u32) == 4294967295.0)
+    assert((a ^ 0xffffffffu32) >> 28 == 15u32)
+
+    assert(table[0] == 4294967295u32 && table[1] == table[0] && hash(1u32) == table[2] >> 22)
+    assert(pick(4000000000u32) == 1 && pick(7u32) == 2 && pick(8u32) == 3)
+    0
