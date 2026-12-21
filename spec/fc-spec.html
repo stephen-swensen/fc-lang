@@ -7559,6 +7559,16 @@ assert(t.live == 0, "%d{t.live} allocations leaked")
 
 Code that frees nothing until it is done, as code written for an arena does, needs `peak_bytes` of memory, apart from alignment padding, which is how large a buffer for `arena.over` must be. An arena does not reuse what is freed, so for other code it needs more than the peak. Each allocation carries 16 bytes of its own to remember its size, more where it is aligned beyond 16.
 
+Those 16 bytes come from the backing allocator, so over a pool they must fit in the slot: `alloc(mobj, mem)` through a `tracking` over `pool.make(size_of(mobj), 256)` gives `none`. To count a pool's objects, make its slots 16 bytes larger. To count the blocks it takes, put the pool over the `tracking`:
+
+```fc
+let slots = pool.make(size_of(mobj) + 16, 256)
+let mut objects = tracking.make(pool.as_allocator(slots))       // counts mobjs
+
+let mut blocks = tracking.make(heap)
+let mobjs = pool.make_with_allocator(size_of(mobj), 256, tracking.as_allocator(&blocks))
+```
+
 ---
 
 # PART 10 — Style Guidelines
