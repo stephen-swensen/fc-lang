@@ -1,0 +1,8 @@
+// An anchored field widens and never narrows.
+struct ring =
+    items: 'a[]
+    last: 'a
+
+let main = (args: str[]) ->
+    let r = ring { items = i32[] { 1 }, last = 5i64 }
+    0

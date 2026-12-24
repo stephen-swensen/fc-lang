@@ -1,0 +1,9 @@
+// `while` is not a keyword, so a program may use it as a name.
+let while = (x: i32) -> x
+
+let main = (args: str[]) ->
+    let mut n = 0
+    for i in 0..while(3) do n = n + while(i)
+    let f = while
+    while(0)
+    if while(n) == f(3) then while(0) else 1

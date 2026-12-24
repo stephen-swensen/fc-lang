@@ -1,0 +1,7 @@
+struct ring =
+    items: 'a[]
+    last: 'a
+
+let main = (args: str[]) ->
+    let r = ring { items = f64[] { 1.0 }, last = 7 / 2 }
+    0

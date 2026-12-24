@@ -1,0 +1,4 @@
+let main = (args: str[]) ->
+    let mut i = 0
+    i += 1
+    i

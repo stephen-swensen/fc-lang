@@ -1,0 +1,8 @@
+// With nothing but the values to say what 'a is, they must agree exactly.
+struct span =
+    lo: 'a
+    hi: 'a
+
+let main = (args: str[]) ->
+    let s = span { lo = 1i64, hi = 2 }
+    0

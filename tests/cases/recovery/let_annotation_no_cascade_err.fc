@@ -1,0 +1,11 @@
+let g: i32 = 5
+
+module m =
+    let h: i32[] = i32[] { 1 }
+
+let main = (args: str[]) ->
+    let mut i: i32 = 0
+    let f: (i32) -> i32 = (x: i32) -> x
+    let k: i32? =
+        some(4)
+    f(i) + g + k!

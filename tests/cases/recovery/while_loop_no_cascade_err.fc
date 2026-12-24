@@ -1,0 +1,14 @@
+// Every spelling of the loop is one error, its body stepped over.
+let main = (args: str[]) ->
+    let mut i = 0
+    while !(i > 9) do i = i + 1
+    while (i < 3) do
+        if i == 2 then
+            i = 3
+        i = i + 1
+    while (i < 3)
+        i = i + 1
+    while (i < 3) {
+        i = i + 1;
+    }
+    i

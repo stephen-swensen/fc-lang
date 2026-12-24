@@ -6551,6 +6551,47 @@ static bool complete_args(CheckCtx *ctx, Expr *e, Expr *fn, Symbol *sym, Type **
     return true;
 }
 
+/* Where a generic call's parameters or a generic struct's fields give types to
+ * values, the ones typed 'a alone are matched after the rest. A variable that
+ * another one's type fixes (the array_list<'a>* of add) is `anchored`, and a
+ * value for it widens as to a written type; this does so to *slot, whose slot
+ * type is `t`, and returns true. A variable that only slots typed 'a mention
+ * has no anchor, and their values must agree exactly. Which it is depends on
+ * the declaration, never on the order the values are written in. */
+static bool widen_to_anchor(CheckCtx *ctx, Expr **slot, const Type *t, const char **names,
+                            Type **bindings, const bool *anchored, int count) {
+    Type *from = (*slot)->type;
+    for (int k = 0; k < count; k++) {
+        if (!anchored[k] || names[k] != t->type_var.name) continue;
+        if (type_eq(from, bindings[k]) || !type_can_widen(from, bindings[k])) return false;
+        *slot = wrap_widen(ctx, *slot, bindings[k]);
+        return true;
+    }
+    return false;
+}
+
+/* `t` for a mismatch message, with the variables bound so far substituted:
+ * once 'a is i32 the useful message is "expected i32, got bool", not
+ * "expected 'a". Variables still unbound stay spelled as themselves. */
+static Type *with_bindings_so_far(CheckCtx *ctx, Type *t, const char **names,
+                                  Type **bindings, int count) {
+    const char **bn = arena_alloc(ctx->arena, sizeof(const char *) * (size_t)(count + 1));
+    Type **bt = arena_alloc(ctx->arena, sizeof(Type *) * (size_t)(count + 1));
+    int nb = 0;
+    for (int k = 0; k < count; k++) {
+        if (!bindings[k]) continue;
+        bn[nb] = names[k];
+        bt[nb++] = bindings[k];
+    }
+    if (nb == 0) return t;
+    /* Substituting only for the message: drop a failure it stashes, but not
+       one another site owns. */
+    bool pending = const_eval_error_pending();
+    Type *s = type_substitute(ctx->arena, t, bn, bt, nb);
+    if (!pending) (void)const_eval_take_error(NULL);
+    return s && !type_is_error(s) ? s : t;
+}
+
 /* A call of a generic function: its type arguments, written or inferred
  * from the arguments, the instance checked against its body under them,
  * and the concrete return type. */
@@ -6614,12 +6655,9 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
         }
     }
 
-    /* Match them to the parameters. One whose type is a type variable alone
-     * waits for the rest: a variable that another parameter's type fixes (the
-     * array_list<'a>* of add) is an anchor, and the argument widens to it as
-     * to a written type. One that only such parameters mention has no anchor,
-     * so their arguments must agree exactly. Which it is depends on the
-     * signature, never on the order of the arguments. */
+    /* Match them to the parameters, those typed 'a alone last (see
+     * widen_to_anchor). */
+    const char **tps = callee_sym->type_params;
     bool *anchored = arena_alloc(ctx->arena, sizeof(bool) * (size_t)(ntp + 1));
     for (int bare = 0; bare <= 1; bare++) {
         for (int k = 0; k < ntp; k++) anchored[k] = bindings[k] != NULL;
@@ -6627,55 +6665,21 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
             Type *pt = ft->func.param_types[arg_param_index(e, fn, i)];
             if (rejected[i] || (pt->kind == TYPE_TYPE_VAR) != (bare == 1)) continue;
             Type *at = e->call.args[i]->type;
-            if (bare) {
-                Type *anchor = NULL;
-                for (int k = 0; k < ntp; k++)
-                    if (anchored[k] && callee_sym->type_params[k] == pt->type_var.name)
-                        anchor = bindings[k];
-                if (anchor && !type_eq(at, anchor) && type_can_widen(at, anchor)) {
-                    e->call.args[i] = wrap_widen(ctx, e->call.args[i], anchor);
-                    continue;
-                }
+            if (bare && widen_to_anchor(ctx, &e->call.args[i], pt, tps, bindings, anchored, ntp))
+                continue;
+            if (unify(ctx->arena, pt, at, tps, bindings, ntp)) continue;
+            /* Unify failed: try implicit widening for a concrete param */
+            if (!type_contains_type_var(pt) && type_can_widen(at, pt)) {
+                e->call.args[i] = wrap_widen(ctx, e->call.args[i], pt);
+                continue;
             }
-            if (!unify(ctx->arena, pt, at,
-                       callee_sym->type_params, bindings, ntp)) {
-                /* Unify failed: try implicit widening for a concrete param */
-                if (!type_contains_type_var(pt) && type_can_widen(at, pt)) {
-                    e->call.args[i] = wrap_widen(ctx, e->call.args[i], pt);
-                } else {
-                    /* Show the parameter type with the bindings established
-                       by earlier arguments substituted in: once argument 1
-                       has bound 'a to i32, the useful message for argument
-                       2 is "expected i32, got bool", not "expected 'a".
-                       Vars still unbound stay spelled as themselves. */
-                    Type *shown = pt;
-                    if (ntp > 0) {
-                        const char **bn = arena_alloc(ctx->arena, sizeof(const char *) * (size_t)ntp);
-                        Type **bt = arena_alloc(ctx->arena, sizeof(Type *) * (size_t)ntp);
-                        int nb = 0;
-                        for (int k = 0; k < ntp; k++) {
-                            if (!bindings[k]) continue;
-                            bn[nb] = callee_sym->type_params[k];
-                            bt[nb] = bindings[k];
-                            nb++;
-                        }
-                        if (nb > 0) {
-                            /* Substituting only for the message: drop a failure
-                               it stashes, but not one another site owns. */
-                            bool pending = const_eval_error_pending();
-                            Type *s = type_substitute(ctx->arena, pt, bn, bt, nb);
-                            if (!pending) (void)const_eval_take_error(NULL);
-                            if (s && !type_is_error(s)) shown = s;
-                        }
-                    }
-                    char *hint = defaults_hint(ctx, e->call.args[i], shown);
-                    diag_error(e->call.args[i]->loc,
-                        "%s: expected %s, got %s%s", arg_display(e, i),
-                        type_name(shown), type_name(at), hint ? hint : "");
-                    free(hint);
-                    arg_err = true;
-                }
-            }
+            Type *shown = with_bindings_so_far(ctx, pt, tps, bindings, ntp);
+            char *hint = defaults_hint(ctx, e->call.args[i], shown);
+            diag_error(e->call.args[i]->loc,
+                "%s: expected %s, got %s%s", arg_display(e, i),
+                type_name(shown), type_name(at), hint ? hint : "");
+            free(hint);
+            arg_err = true;
         }
     }
     if (arg_err) { return poison(e); }
@@ -8873,18 +8877,23 @@ static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
         Type **bindings = arena_alloc(ctx->arena, sizeof(Type*) * (size_t)ntp);
         memset(bindings, 0, sizeof(Type*) * (size_t)ntp);
         bool unify_err = false;
-        for (int i = 0; i < e->struct_lit.field_count; i++) {
-            FieldInit *fi = &e->struct_lit.fields[i];
-            for (int j = 0; j < st->struc.field_count; j++) {
-                if (st->struc.fields[j].name == fi->name) {
-                    if (!unify(ctx->arena, st->struc.fields[j].type, fi->value->type,
-                               sym->type_params, bindings, ntp)) {
-                        diag_error(fi->value->loc, "field '%s': type mismatch in generic struct",
-                            fi->name);
-                        unify_err = true;
-                    }
-                    break;
-                }
+        /* Fields typed 'a alone last, as for a call's arguments. */
+        bool *anchored = arena_alloc(ctx->arena, sizeof(bool) * (size_t)(ntp + 1));
+        for (int bare = 0; bare <= 1; bare++) {
+            for (int k = 0; k < ntp; k++) anchored[k] = bindings[k] != NULL;
+            for (int i = 0; i < e->struct_lit.field_count; i++) {
+                FieldInit *fi = &e->struct_lit.fields[i];
+                Type *ft = struct_field_type(st, fi->name);
+                if ((ft->kind == TYPE_TYPE_VAR) != (bare == 1)) continue;
+                if (bare && widen_to_anchor(ctx, &fi->value, ft, sym->type_params,
+                                            bindings, anchored, ntp))
+                    continue;
+                if (unify(ctx->arena, ft, fi->value->type, sym->type_params, bindings, ntp))
+                    continue;
+                Type *shown = with_bindings_so_far(ctx, ft, sym->type_params, bindings, ntp);
+                diag_error(fi->value->loc, "field '%s': expected %s, got %s", fi->name,
+                    arena_sprintf(ctx->arena, "%s", type_name(shown)), type_name(fi->value->type));
+                unify_err = true;
             }
         }
         if (unify_err) { return poison(e); }

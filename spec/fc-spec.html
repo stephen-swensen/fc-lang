@@ -1882,7 +1882,7 @@ Widening applies only where there is a single **anchor** — a type written some
 - **binary expressions and comparisons** — both operands conform to the wider of the two. The shift operators `<<` and `>>` are the exception: their operands are typed independently and neither widens (see §Shift semantics)
 - **function call arguments** — the parameter type is the anchor; this covers a union variant constructor's payload and an extern variadic argument alike. A parameter of type `'a` is an anchor when another parameter's type fixes `'a` (below)
 - **assignment** — to a variable, a struct field, a slice or array element, or a pointer's target
-- **struct-literal fields and slice-literal elements** — the declared field or element type is the anchor
+- **struct-literal fields and slice-literal elements** — the declared field or element type is the anchor. A field of type `'a` is an anchor when another field's type fixes `'a` (below)
 - **slice indices and subslice bounds**
 - **`for`-range endpoints**
 - the value operands of the **atomic builtins** (`atomic_store_release` and the read-modify-writes)
@@ -1895,7 +1895,7 @@ In positions where multiple value-producing sites symmetrically determine a resu
 - `match` arms must have the same type
 - `loop` `break value` expressions must all have the same type
 - `return value` expressions must match the function's inferred return type exactly (the function return type is itself inferred from the body's tail expression, so explicit `return`s are symmetric contributors, not values being passed to a declared slot)
-- arguments of parameters typed `'a` alone, when no other parameter's type fixes `'a`, must have the same type: `let choose = (a: 'a, b: 'a) -> a` accepts `choose(1i64, 2i64)` but not `choose(1i64, 2i32)`. A concrete `(a: i64, b: i64)` takes both, because there the anchor is *written* — `'a` is instead determined by the arguments themselves, which is what makes the position symmetric
+- arguments of parameters typed `'a` alone, when no other parameter's type fixes `'a`, must have the same type, and so must the values of a generic struct literal's fields: `let choose = (a: 'a, b: 'a) -> a` accepts `choose(1i64, 2i64)` but not `choose(1i64, 2i32)`. A concrete `(a: i64, b: i64)` takes both, because there the anchor is *written* — `'a` is instead determined by the arguments themselves, which is what makes the position symmetric
 
 In these positions an explicit cast is required to bridge types: `if cond then (i64) x else y`, `return (i64) x`, `choose(1i64, (i64) 2i32)`, etc.
 
@@ -1910,7 +1910,17 @@ array_list.fold_left(l, 0, (acc: i64, x: i64) -> acc + x)     // the lambda fixe
 push(l, 2.5)                                                  // compile error: expected i64, got f64
 ```
 
-In `choose` nothing but the arguments themselves says what `'a` is. Widening there would make a call's meaning depend on argument *order*: if the first argument decided, `choose(1i64, 42)` would compile while `choose(42, 1i64)` would not. Removing that order-dependence means computing a common type across the arguments, which is unification rather than the directional inference FC uses (§Type Inference). Exact match keeps the rule order-free, and so does looking to the signature: which parameters fix a variable does not depend on the call.
+The fields of a generic struct literal follow the same rule. A field whose type holds `'a` inside a larger type fixes it for the fields typed `'a` alone, in whatever order the literal names them. A field the literal leaves out fixes nothing.
+
+```fc
+struct ring =
+    items: 'a[]
+    last: 'a
+
+let r = ring { last = 0, items = i64[] { len = 8 } }          // items fixes 'a = i64, and 0 widens
+```
+
+In `choose` nothing but the arguments themselves says what `'a` is. Widening there would make a call's meaning depend on argument *order*: if the first argument decided, `choose(1i64, 42)` would compile while `choose(42, 1i64)` would not. Removing that order-dependence means computing a common type across the arguments, which is unification rather than the directional inference FC uses (§Type Inference). Exact match keeps the rule order-free, and so does looking to the signature: which parameters or fields can fix a variable does not depend on how the values are ordered.
 
 #### How deep widening reaches
 

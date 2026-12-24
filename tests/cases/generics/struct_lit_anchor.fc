@@ -1,0 +1,48 @@
+// A field typed 'a alone is an anchored position when another field's type
+// fixes 'a: its value widens as it would to a written type, in whatever order
+// the literal names the two.
+struct ring =
+    items: 'a[]
+    last: 'a
+
+struct memo =
+    f: ('a) -> 'b
+    key: 'a
+    value: 'b
+
+struct grid =
+    cells: 'a[4]
+    fill: 'a
+
+// The same in a global, which the compiler computes.
+let const table = ring { last = 7, items = i64[] { 1i64, 2i64 } }
+
+// Inside a generic body, judged per instance.
+let ring_of = (xs: 'a[], v: 'a) -> ring { last = v, items = xs }
+let view_len = (xs: 'a[]) ->
+    let r = ring { items = (const 'a[])[] { len = 1 }, last = xs }
+    r.last.len
+
+let main = (args: str[]) ->
+    assert(table.last == 7i64 && size_of(ring<i64>) > 0)
+    let r = ring { last = 5, items = i64[] { 1i64 } }
+    assert(r == ring { items = i64[] { 1i64 }, last = 5i64 })
+
+    let m = memo { key = 3, value = 0, f = (x: i64) -> (f64) x / 2.0 }
+    assert(m.f(m.key) == 1.5 && m.value == 0.0)
+
+    let g = grid { fill = 9, cells = i64[] { 1i64, 2i64, 3i64, 4i64 } }
+    assert(g.fill == 9i64 && g.cells[3] == 4i64)
+
+    // const and C function pointers, as for a written type
+    let buf = u8[] { 104u8, 105u8 }
+    let names = ring { items = (const str)[] { "a" }, last = buf }
+    assert(names.last == "hi")
+    let twice = (x: i32) -> x * 2
+    let fns = ring { items = (extern (i32) -> i32)[] { twice }, last = twice }
+    assert(fns.last(4) == 8)
+
+    let o = ring_of(i64[] { 1i64 }, 6)
+    assert(o.last == 6i64)
+    assert(view_len(i32[] { 8, 9 }) == 2)
+    0

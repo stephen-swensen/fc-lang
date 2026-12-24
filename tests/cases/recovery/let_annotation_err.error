@@ -1,0 +1,1 @@
+a 'let' takes no type annotation: its type is its value's, so write the type there

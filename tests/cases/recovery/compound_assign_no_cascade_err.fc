@@ -1,0 +1,17 @@
+struct s =
+    n: i32
+
+let main = (args: str[]) ->
+    let mut i = 0
+    let mut q = s { n = 1 }
+    i -= 1; i *= 2
+    i /= 2
+    i %= 2
+    i &= 2
+    i |= 2
+    i ^= 2
+    i <<= 2
+    i >>= 2
+    q.n += i + 1
+    if i > 2 then i += 1
+    i

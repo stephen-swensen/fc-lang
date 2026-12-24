@@ -1641,6 +1641,16 @@ static void parse_let_modifier(Parser *p, bool *is_mut, bool *is_const) {
     }
 }
 
+/* `let x: i32 = ...`, as most languages write it. Say where the type goes and
+ * step over the annotation, so the rest of the binding still parses. */
+static void reject_let_annotation(Parser *p) {
+    if (!check(p, TOK_COLON)) return;
+    diag_error(loc_from_token(current(p)), "a 'let' takes no type annotation: its type is "
+               "its value's, so write the type there, as in 5i64, (i64) n or none(i64)");
+    advance_p(p);
+    parse_type(p);
+}
+
 /* Parse a let-binding: `let [mut|const] <target> = <init>`. When an explicit `in`
    follows (required if require_in), `let x = v in body` desugars to an
    EXPR_BLOCK of the `let` followed by `body`, which gives the binding an inner
@@ -1668,6 +1678,7 @@ static Expr *parse_let_binding(Parser *p, bool require_in) {
         Token *name_tok = expect_name(p);
         const char *name = tok_intern(p, name_tok);
         SrcLoc name_loc = tok_loc(p, name_tok);
+        reject_let_annotation(p);
         expect(p, TOK_EQ);
 
         Expr *init;
@@ -1695,8 +1706,42 @@ static Expr *parse_let_binding(Parser *p, bool require_in) {
     return letnode;
 }
 
+/* At a `while` loop, which FC does not have. `while` is an ordinary name, so
+ * it is one only where no statement about a thing of that name could be: with
+ * an operand right after it, a block or a brace after its parentheses, or a
+ * `do` further along that no `for` owns. */
+static bool at_while_loop(Parser *p) {
+    const Token *t = current(p);
+    if (t->kind != TOK_IDENT || t->length != 5 || memcmp(t->start, "while", 5) != 0)
+        return false;
+    switch (peek_at(p, 1)->kind) {
+    case TOK_IDENT: case TOK_TRUE: case TOK_FALSE: case TOK_INT_LIT: return true;
+    case TOK_LPAREN: {
+        TokenKind after = peek_at(p, skip_group(p, 1, TOK_LPAREN, TOK_RPAREN))->kind;
+        if (after == TOK_INDENT || after == TOK_LBRACE) return true;
+        break;
+    }
+    default: break;
+    }
+    for (int off = 1;; off++) {
+        TokenKind k = peek_at(p, off)->kind;
+        if (k == TOK_DO) return true;
+        if (k == TOK_FOR || k == TOK_NEWLINE || k == TOK_INDENT || k == TOK_DEDENT ||
+            k == TOK_SEMICOLON || k == TOK_EOF)
+            return false;
+    }
+}
+
 /* Parse a single item in a block: let binding or expression */
 static Expr *parse_block_item(Parser *p) {
+    if (at_while_loop(p)) {
+        SrcLoc loc = loc_from_token(current(p));
+        diag_error(loc, "FC has no 'while'; write 'loop' with "
+                   "'if <done> then break' as its first line");
+        end_body_line(p, -1);
+        return alloc_expr_error(p, loc);
+    }
+
     if (check(p, TOK_LET)) {
         return parse_let_binding(p, false);
     }
@@ -3233,6 +3278,16 @@ static Expr *parse_prefix(Parser *p) {
 
 /* The right operand of binary operator `op` (at `loc`), after `left`. */
 static Expr *parse_binary_rhs(Parser *p, Expr *left, TokenKind op, SrcLoc loc) {
+    /* `x += 1`: the operator, then a stray `=`. */
+    if (check(p, TOK_EQ)) {
+        const Token *t = &p->tokens[p->pos - 1];
+        const char *name = left->kind == EXPR_IDENT ? left->ident.name : "x";
+        diag_error(loc, "FC has no '%.*s='; write it out: '%s = %s %.*s ...'",
+                   t->length, t->start, name, name, t->length, t->start);
+        advance_p(p);
+        parse_expr(p, PREC_ASSIGN);
+        return alloc_expr_error(p, loc);
+    }
     Expr *right = parse_expr(p, infix_prec(op) + 1);
     Expr *e = alloc_expr(p, EXPR_BINARY, loc);
     e->binary.op = op;
@@ -3957,6 +4012,7 @@ static Decl *parse_let_decl(Parser *p) {
     parse_let_modifier(p, &is_mut, &is_const);
 
     const char *name = tok_intern(p, expect_name(p));
+    reject_let_annotation(p);
     expect(p, TOK_EQ);
 
     /* Collect the initializer's name references for pass2's call-cycle
