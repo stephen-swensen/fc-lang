@@ -1,0 +1,24 @@
+// Named arguments of generic functions: a written one decides type variables
+// wherever it stands, and a default still never does.
+
+let make = <'a>(cap: i64 = 8, mem: allocator = heap) -> alloc('a[cap], mem)
+let fill = (n: i32, x: 'a = default('a), y: 'a = default('a), wide: i64 = 0) -> { x, y, wide + n }
+let wrap = (v: 'b) -> fill(1, wide = 2, x = v)
+let sum = (a: i32, b: i64 = 1, c: i64 = 2) -> (i64) a * 100 + b * 10 + c
+let through = (v: 'b) -> sum(1, c = v)
+let next = (log: i32*, tag: i32) ->
+    *log = *log * 10 + tag
+    tag
+let ordered = (v: 'b, log: i32*) -> fill(next(log, 1), wide = (i64) next(log, 2), y = v, x = v)
+
+let main = (args: str[]) ->
+    let xs = make<i32>(mem = heap)!
+    xs[7] = 1
+    free(xs)
+    assert(fill(1, y = 2.5) == {0.0, 2.5, 1i64})
+    assert(fill(1, y = 3u8, x = 4u8) == {4u8, 3u8, 1i64})
+    assert(wrap(7i64) == {7i64, 0i64, 3i64} && wrap(true) == {true, false, 3i64})
+    assert(through(5) == 115 && through(6i64) == 116 && through(7u8) == 117)
+    let mut log = 0
+    assert(ordered('z', &log) == {'z', 'z', 3i64} && log == 12)
+    0

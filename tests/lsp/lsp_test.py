@@ -3298,7 +3298,10 @@ def_text = ("let main = (args: str[]) ->\n"
             "    let f = step\n"                               # 5
             "    let c = f(1, 2)\n"                            # 6
             "    free(m!)\n"                                   # 7
-            "    a + b + c\n")                                 # 8
+            "    a + b + c\n"                                  # 8
+            "let named = () ->\n"                               # 9
+            "    let by = 1\n"                                  # 10
+            "    lib.add(1, mem = heap, by = by)\n")            # 11
 defdir = tmpdir("fc_lsp_defaults_")
 open(os.path.join(defdir, "lib.fc"), "w").write(def_lib)
 open(os.path.join(defdir, "main.fc"), "w").write(def_text)
@@ -3320,6 +3323,8 @@ dr, dd, _, _, _ = run_session([
     dat(11, "hover", dluri, 5, def_lines[5].index("allocator") + 1),
     dat(12, "completion", dmuri, 1, 16), dat(13, "completion", dmuri, 8, 4),
     dat(14, "hover", dmuri, 1, 20),
+    dat(15, "hover", dmuri, 11, 16), dat(16, "definition", dmuri, 11, 28),
+    dat(17, "definition", dmuri, 11, 32), dat(18, "hover", dmuri, 11, 22),
     req(99, "shutdown", None), note("exit", None)])
 check("a program using parameter defaults has no diagnostics",
       not any(dd), json.dumps(dd)[:300])
@@ -3349,6 +3354,16 @@ check("hover on allocator in a parameter list", "struct allocator" in hover_text
 def dcomp(i): return {it["label"]: it.get("detail") for it in
     ((dr.get(i, {}).get("result") or {}).get("items") if isinstance(dr.get(i, {}).get("result"), dict)
      else dr.get(i, {}).get("result")) or []}
+def ddef(i):
+    r_ = dr.get(i, {}).get("result") or {}
+    return (os.path.basename(r_.get("uri", "")), (r_.get("range") or {}).get("start", {}).get("line"))
+check("hover on the name of a named argument shows the parameter",
+      "mem: allocator" in hover_text(dr, 15), hover_text(dr, 15))
+check("go-to-def on the name of a named argument reaches the parameter",
+      ddef(16) == ("lib.fc", 3), json.dumps(dr.get(16)))
+check("the value of a named argument is the caller's variable",
+      ddef(17) == ("main.fc", 10), json.dumps(dr.get(17)))
+check("hover on the value of a named argument", "heap" in hover_text(dr, 18), hover_text(dr, 18))
 check("completion shows a member's parameter names and defaults",
       "= heap" in (dcomp(12).get("make") or ""), json.dumps(dcomp(12)))
 check("completion offers heap and allocator",

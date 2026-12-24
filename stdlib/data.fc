@@ -236,7 +236,7 @@ module data =
 
         // Returns new array_list with matching elements. Caller must destroy.
         let filter = (l: array_list<'a>*, pred: ('a) -> bool) ->
-            let result = array_list.make<'a>(8, l.mem)
+            let result = array_list.make<'a>(mem = l.mem)
             for e in l.data[0..l.len] do
                 if pred(e) then array_list.add(result, e)
             result

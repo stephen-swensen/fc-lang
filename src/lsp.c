@@ -927,6 +927,16 @@ static void find_in_expr(Expr *e, void *find_ctx) {
                 }
             }
             break;
+        case EXPR_CALL:
+            /* The name of a named argument stands for the parameter. */
+            for (int i = 0; e->call.arg_names && i < e->call.arg_count; i++) {
+                ArgName *an = &e->call.arg_names[i];
+                if (an->name && an->param &&
+                    consider(c, an->loc.line, an->loc.col, (int)strlen(an->name),
+                             an->param->type, an->name, NULL, an->param->loc, NO_LOC, false))
+                    c->no_doc = true;
+            }
+            break;
         case EXPR_STRUCT_LIT:
             /* The type name (at the node's loc) goes to the struct declaration. */
             if (e->struct_lit.type_name) {
@@ -998,7 +1008,7 @@ static void find_in_expr(Expr *e, void *find_ctx) {
         case EXPR_INT_LIT: case EXPR_FLOAT_LIT: case EXPR_BOOL_LIT: case EXPR_CHAR_LIT:
         case EXPR_STRING_LIT: case EXPR_CSTRING_LIT: case EXPR_VOID_LIT:
         case EXPR_BINARY: case EXPR_UNARY_PREFIX: case EXPR_UNARY_POSTFIX:
-        case EXPR_CALL: case EXPR_INDEX: case EXPR_SLICE: case EXPR_IF: case EXPR_MATCH:
+        case EXPR_INDEX: case EXPR_SLICE: case EXPR_IF: case EXPR_MATCH:
         case EXPR_LOOP: case EXPR_FOR: case EXPR_BREAK: case EXPR_CONTINUE:
         case EXPR_RETURN: case EXPR_BLOCK: case EXPR_TUPLE_LIT: case EXPR_INTERP_STRING:
         case EXPR_ASSIGN: case EXPR_LET_DESTRUCT: case EXPR_TYPE_VAR_REF: case EXPR_DEFER:

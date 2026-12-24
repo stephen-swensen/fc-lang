@@ -4041,9 +4041,12 @@ static void emit_call(Expr *e, FILE *out) {
 
     /* Force left-to-right argument evaluation when any argument has side
      * effects: evaluate the earlier arguments into temps in source order
-     * (the callee is evaluated first, the final argument last). */
-    SeqOperands aseq = seq_operands(expr_slots(e->call.args, e->call.arg_count),
-                                    e->call.arg_count);
+     * (the callee is evaluated first, the final argument last). Named
+     * arguments may be written in another order than the parameters'. */
+    int argc = e->call.arg_count;
+    Expr ***arg_slots = arena_alloc(g_arena, sizeof(Expr**) * (size_t)(argc > 0 ? argc : 1));
+    for (int k = 0; k < argc; k++) arg_slots[k] = &e->call.args[call_eval_arg(e, k)];
+    SeqOperands aseq = seq_operands(arg_slots, argc);
 
     if (e->call.is_indirect) {
         /* A call through a function value, or a C function pointer */

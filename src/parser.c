@@ -1115,21 +1115,36 @@ static Expr *parse_bracketed_expr(Parser *p, Prec min_prec) {
 }
 
 /* Call arguments after a consumed '(', stopping before the ')'. */
-static Expr **parse_call_args(Parser *p, int *count) {
+/* The arguments of the call `e`, up to its ')'. `name = value` names the
+ * parameter an argument is for; an assignment has no value to pass, so the
+ * form means nothing else here. */
+static void parse_call_args(Parser *p, Expr *e) {
     Expr **args = NULL;
-    int n = 0, cap = 0;
+    ArgName *names = NULL;
+    int n = 0, cap = 0, name_n = 0, name_cap = 0;
+    bool named = false;
     if (!check(p, TOK_RPAREN)) {
         do {
+            ArgName name = {0};
+            if (check(p, TOK_IDENT) && peek_at(p, 1)->kind == TOK_EQ) {
+                Token *t = advance_p(p);
+                name.name = tok_intern(p, t);
+                name.loc = tok_loc(p, t);
+                named = true;
+                advance_p(p);   /* '=' */
+            }
+            DA_APPEND(names, name_n, name_cap, name);
             Expr *arg = parse_bracketed_expr(p, PREC_NONE + 1);
             DA_APPEND(args, n, cap, arg);
             if (!check(p, TOK_COMMA)) break;
             advance_p(p);
         } while (1);
     }
-    Expr **out = arena_copy_exprs(p, args, n);
+    e->call.args = arena_copy_exprs(p, args, n);
+    e->call.arg_count = n;
+    if (named) e->call.arg_names = arena_dup(p->arena, names, n, sizeof(ArgName));
     free(args);
-    *count = n;
-    return out;
+    free(names);
 }
 
 static uint64_t parse_int_value(const char *start, int length, bool *out_of_range) {
@@ -3283,7 +3298,7 @@ static Expr *parse_generic_suffix(Parser *p, Expr *left, SrcLoc loc) {
                 advance_p(p);
                 Expr *e = alloc_expr(p, EXPR_CALL, loc);
                 e->call.func = fld;
-                e->call.args = parse_call_args(p, &e->call.arg_count);
+                parse_call_args(p, e);
                 expect(p, TOK_RPAREN);
                 e->call.type_args = type_args;
                 e->call.type_arg_count = ta_count;
@@ -3294,7 +3309,7 @@ static Expr *parse_generic_suffix(Parser *p, Expr *left, SrcLoc loc) {
             expect(p, TOK_LPAREN);
             Expr *e = alloc_expr(p, EXPR_CALL, loc);
             e->call.func = left;
-            e->call.args = parse_call_args(p, &e->call.arg_count);
+            parse_call_args(p, e);
             expect(p, TOK_RPAREN);
             e->call.type_args = type_args;
             e->call.type_arg_count = ta_count;
@@ -3397,7 +3412,7 @@ static Expr *parse_infix(Parser *p, Expr *left, Token *op_tok) {
     case TOK_LPAREN: {
         Expr *e = alloc_expr(p, EXPR_CALL, loc);
         e->call.func = left;
-        e->call.args = parse_call_args(p, &e->call.arg_count);
+        parse_call_args(p, e);
         expect(p, TOK_RPAREN);
         return e;
     }

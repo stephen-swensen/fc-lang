@@ -1,0 +1,7 @@
+union shape =
+    | empty
+    | circle(i32)
+let main = (args: str[]) ->
+    match shape.circle(r = 1) with
+    | circle(r) -> r
+    | empty -> 0

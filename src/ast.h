@@ -118,6 +118,13 @@ struct Param {
     bool default_bad;          /* the default was wrong, which its declaration reported */
 };
 
+/* The name a call's argument is given with (`f(1, by = 2)`). */
+typedef struct {
+    const char *name;           /* NULL for an argument passed by position */
+    SrcLoc loc;
+    const Param *param;         /* the parameter it names, set by pass2 */
+} ArgName;
+
 typedef struct Capture {
     const char *name;           /* FC source name */
     const char *codegen_name;   /* C codegen name from outer scope */
@@ -289,8 +296,12 @@ struct Expr {
             Expr *func;
             Expr **args;
             int arg_count;
-            int default_count;    /* how many of the last args pass2 filled in from the
-                                     callee's parameter defaults; the source has none of them */
+            ArgName *arg_names;   /* one per arg, or NULL when all are passed by position */
+            int *eval_order;      /* the args' indexes in the order they are evaluated (use
+                                     call_eval_arg), or NULL when that is their own order. args
+                                     is in written order until pass2 puts it in the parameters' */
+            int default_count;    /* how many of the last args evaluated pass2 filled in from
+                                     the callee's parameter defaults; the source has none of them */
             Type **type_args;
             int type_arg_count;
             bool is_indirect;     /* callee is a function value (fat pointer) */
@@ -682,6 +693,10 @@ struct MatchArm {
  * kinds it treats specially and passes every other node here. */
 typedef void (*ExprVisitFn)(Expr *child, void *ctx);
 void expr_for_each_child(Expr *e, ExprVisitFn fn, void *ctx);
+
+/* The index in call.args of the k'th argument the call `e` evaluates: the
+ * written ones in written order, then the defaults it leaves out. */
+int call_eval_arg(const Expr *e, int k);
 
 /* The direct subexpressions the source has at e, for a walk that reads the
  * source (editor queries, which module names which): a function's parameter

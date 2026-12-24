@@ -161,21 +161,6 @@ in the spec. Left out, each to be added when a program needs it:
   carry the result type, and a `void` instantiation to work.
 - **Timed waits, thread-local storage** — neither has had a use yet.
 
-## To consider: named arguments
-
-Not decided, and not designed. A call that leaves out trailing arguments (§Default arguments)
-must repeat the default of any it skips on the way to one it gives:
-
-```fc
-let l = array_list.make<i32>(8, mem)        // 8 is the default
-```
-
-A call could name the argument instead, `make<i32>(mem = mem)`. Parameter names would become
-part of a function's interface: renaming one would break its callers, which it does not now.
-Look for calls that repeat a default in real programs before designing it. Function
-overloading by arity was considered for the same calls, and dropped: a default covers them, and
-a name stays one function.
-
 ## To consider: interfaces, satisfied implicitly
 
 Not decided, and not designed. An interface would name a set of functions, and a struct would

@@ -3377,11 +3377,11 @@ static bool assign_pred(Expr *e, void *ctx) {
 static HMap g_addr_taken;          /* locals whose address is taken: name -> 1 */
 static bool g_addr_known;           /* g_addr_taken is filled for this function */
 
-/* Whether argument i of n can be read when the call is made instead of in
- * its turn: a constant, or a scalar local whose address is not taken (so no
+/* Whether the argument the call evaluates at `turn` can be read when the call
+ * is made instead: a constant, or a scalar local whose address is not taken (so no
  * call can change it) and which no later argument assigns. */
-static bool arg_at_call(Expr **args, int i, int n) {
-    Expr *a = args[i];
+static bool arg_at_call(Expr *call, int turn) {
+    Expr *a = call->call.args[call_eval_arg(call, turn)];
     ValKind k = val_kind(a->type);
     int64_t v;
     Opnd m;
@@ -3397,8 +3397,8 @@ static bool arg_at_call(Expr **args, int i, int n) {
     if (!fixed_place(a, &m, &t) || val_kind(t) != k) return false;
     const char *name = b->ident.codegen_name ? b->ident.codegen_name : b->ident.name;
     if (hmap_get(&g_addr_taken, name, strlen(name))) return false;
-    for (int j = i + 1; j < n; j++)
-        if (args[j]->kind == EXPR_ASSIGN || expr_any_child(args[j], assign_pred, NULL)) return false;
+    for (int j = turn + 1; j < call->call.arg_count; j++)
+        if (assign_pred(call->call.args[call_eval_arg(call, j)], NULL)) return false;
     return true;
 }
 
@@ -3695,11 +3695,12 @@ static bool gen_call(Expr *e, bool want_tail) {
     CallArg *args = xcalloc((size_t)n + 1, sizeof(CallArg));
     bool *at = xcalloc((size_t)n + 1, sizeof(bool));
     int last = -1;          /* the last argument evaluated in its turn */
-    for (int i = 0; i < n; i++) {
+    for (int k = 0; k < n; k++) {
+        int i = call_eval_arg(e, k);
         Type *pt = (e->call.is_extern_call && ft && ft->kind == TYPE_FUNC && i < ft->func.param_count)
             ? conc(ft->func.param_types[i]) : NULL;
         bool own = e->call.is_extern_call && !pt && is_f32(e->call.args[i]->type);
-        at[i] = !own && arg_at_call(e->call.args, i, n);    /* `own`: the C forms below */
+        at[i] = !own && arg_at_call(e, k);    /* `own`: the C forms below */
         if (!at[i]) last = i;
     }
     int nspill = 0;
@@ -3713,7 +3714,10 @@ static bool gen_call(Expr *e, bool want_tail) {
         int32_t fs = slot_alloc(c_fn ? 8 : 16, 8);
         if (c_fn) movq(R(RAX), fp(fs));
         else copy_mem(RBP, fs, RAX, 0, 16);
-        for (int i = 0; i < n; i++) nspill += eval_arg(e->call.args[i], &args[i], at[i], i == last);
+        for (int k = 0; k < n; k++) {
+            int i = call_eval_arg(e, k);
+            nspill += eval_arg(e->call.args[i], &args[i], at[i], i == last);
+        }
         if (!c_fn) {
             args[n].type = type_any_ptr();
             args[n].slot = fs + 8;
@@ -3755,7 +3759,10 @@ static bool gen_call(Expr *e, bool want_tail) {
                 did_tail = emit_call(&cs, args, n);
             }
         } else {
-            for (int i = 0; i < n; i++) nspill += eval_arg(e->call.args[i], &args[i], at[i], i == last);
+            for (int k = 0; k < n; k++) {
+                int i = call_eval_arg(e, k);
+                nspill += eval_arg(e->call.args[i], &args[i], at[i], i == last);
+            }
             args[n].zero = true;
             args[n].type = type_any_ptr();
             cs.sym = name;

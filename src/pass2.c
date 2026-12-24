@@ -5608,6 +5608,17 @@ static void gen_graph_free(GenGraph *g) {
     free(g->index);
 }
 
+/* How a message refers to argument i of the call `e`: `argument 2`, or
+ * `argument 'by'` for a named one. In a static buffer. */
+static const char *arg_display(const Expr *e, int i) {
+    static char buf[128];
+    if (e->call.arg_names && e->call.arg_names[i].name)
+        snprintf(buf, sizeof buf, "argument '%.100s'", e->call.arg_names[i].name);
+    else
+        snprintf(buf, sizeof buf, "argument %d", i + 1);
+    return buf;
+}
+
 /* A call to a function that is not itself generic (a declared function, a
  * function value or an extern): the body skipped the argument check wherever
  * a type variable was involved, so make it for the instance, by the rule the
@@ -5639,8 +5650,8 @@ static void check_generic_call_args(Expr *e, GenericCheck *gc) {
             }
             continue;
         }
-        gen_inst_diag(gc->frame, e->call.args[i]->loc, "argument %d: expected %s, got %s",
-                      i + 1, type_name(pt), type_name(at));
+        gen_inst_diag(gc->frame, e->call.args[i]->loc, "%s: expected %s, got %s",
+                      arg_display(e, i), type_name(pt), type_name(at));
         gc->ok = false;
     }
 }
@@ -6254,6 +6265,8 @@ static Type *check_enum_member(CheckCtx *ctx, Expr *e, Type *et) {
     return poison(e);
 }
 
+static bool check_arg_names(Expr *e, Expr *fn);
+
 /* A union variant constructor `u.variant(payload)`, possibly of a generic
  * union, whose type arguments come from the payload. */
 static Type *check_variant_call(CheckCtx *ctx, Expr *e, Type *ft) {
@@ -6289,6 +6302,7 @@ static Type *check_variant_call(CheckCtx *ctx, Expr *e, Type *ft) {
                 diag_error(e->loc, "variant constructor takes exactly 1 argument");
                 return poison(e);
             }
+            if (!check_arg_names(e, NULL)) return poison(e);
             Type *arg_type = check_expr(ctx, e->call.args[0]);
             if (type_is_error(arg_type)) { return poison(e); }
 
@@ -6341,6 +6355,72 @@ static Expr *defaults_dropped_by(CheckCtx *ctx, Expr *e) {
     if (!t) return NULL;
     Expr *fn = t->kind == EXPR_FUNC ? (Expr *)t : named_fn((Expr *)t, expr_symbol((Expr *)t));
     return fn && required_params(fn) < fn->func.param_count ? fn : NULL;
+}
+
+/* Whether the call `e`, of the function `fn` (named_fn; NULL when it names
+ * none), names its arguments properly: after those passed by position, each
+ * with a parameter that has a default and gets one argument. Fills in the
+ * parameter each name stands for. */
+static bool check_arg_names(Expr *e, Expr *fn) {
+    ArgName *names = e->call.arg_names;
+    if (!names) return true;
+    bool ok = true;
+    int positional = 0;
+    while (!names[positional].name) positional++;
+    if (!fn) {
+        diag_error(names[positional].loc, "argument '%s' cannot be named: only a call of a "
+            "'let' function by its own name can name arguments", names[positional].name);
+        return false;
+    }
+    for (int i = positional; i < e->call.arg_count; i++) {
+        ArgName *an = &names[i];
+        if (!an->name) {
+            diag_error(e->call.args[i]->loc, "argument %d is passed by position after a named "
+                "one; the arguments passed by position come first", i + 1);
+            ok = false;
+            continue;
+        }
+        if (strcmp(an->name, "_") == 0) {
+            diag_error(an->loc, "'_' names no parameter: pass this argument by position");
+            ok = false;
+            continue;
+        }
+        int at = 0;
+        while (at < fn->func.param_count && fn->func.params[at].name != an->name) at++;
+        if (at == fn->func.param_count) {
+            diag_error(an->loc, "the function has no parameter '%s' to name ('=' in an "
+                "argument names a parameter)", an->name);
+            ok = false;
+            continue;
+        }
+        const Param *p = &fn->func.params[at];
+        bool twice = at < positional;
+        for (int k = positional; k < i; k++) twice = twice || names[k].param == p;
+        an->param = p;
+        if (!p->default_value) {
+            diag_error(an->loc, "argument '%s' cannot be named: its parameter has no default, "
+                "so it is passed by position", an->name);
+            ok = false;
+        } else if (twice) {
+            diag_error(an->loc, "argument '%s' is given twice%s", an->name,
+                at < positional ? ": it is already passed by position" : "");
+            ok = false;
+        }
+    }
+    if (ok && positional < required_params(fn)) {
+        int least = required_params(fn);
+        diag_error(e->loc, "expected at least %d argument%s before the named ones, got %d",
+            least, least == 1 ? "" : "s", positional);
+        ok = false;
+    }
+    return ok;
+}
+
+/* The index of the parameter that argument i of `e`, still in written order,
+ * is for (after check_arg_names). */
+static int arg_param_index(const Expr *e, const Expr *fn, int i) {
+    const ArgName *names = e->call.arg_names;
+    return names && names[i].name ? (int)(names[i].param - fn->func.params) : i;
 }
 
 /* Judge the number of arguments the call `e` writes against `ft`, given the
@@ -6415,12 +6495,13 @@ static bool check_default_instance(CheckCtx *ctx, Expr *e, Expr *def, Symbol *sy
     return gc.ok;
 }
 
-/* Give the call `e` the arguments it leaves out: a copy of each one's default,
- * from the function it names. For a generic function `sym`, `bindings` are the
- * call's type arguments. The caller has checked the count. */
-static bool add_default_args(CheckCtx *ctx, Expr *e, Expr *fn, Symbol *sym, Type **bindings) {
+/* Put the arguments of the call `e` in the order of the parameters of the
+ * function it names, with a copy of the default of each one it leaves out. For
+ * a generic function `sym`, `bindings` are the call's type arguments. The
+ * caller has checked the names and the count. */
+static bool complete_args(CheckCtx *ctx, Expr *e, Expr *fn, Symbol *sym, Type **bindings) {
     int written = e->call.arg_count;
-    if (!fn || written == fn->func.param_count) return true;
+    if (!fn || (written == fn->func.param_count && !e->call.arg_names)) return true;
     ArgCopy as = { .loc = e->loc, .loop_level = ctx->scope->loop_level };
     if (sym) {
         as.vars = sym->type_params;
@@ -6429,8 +6510,22 @@ static bool add_default_args(CheckCtx *ctx, Expr *e, Expr *fn, Symbol *sym, Type
     }
     int count = fn->func.param_count;
     Expr **args = arena_alloc(ctx->arena, sizeof(Expr *) * (size_t)count);
-    for (int i = 0; i < written; i++) args[i] = e->call.args[i];
-    for (int i = written; i < count; i++) {
+    memset(args, 0, sizeof(Expr *) * (size_t)count);
+    ArgName *names = NULL;
+    if (e->call.arg_names) {
+        names = arena_alloc(ctx->arena, sizeof(ArgName) * (size_t)count);
+        memset(names, 0, sizeof(ArgName) * (size_t)count);
+    }
+    int *order = arena_alloc(ctx->arena, sizeof(int) * (size_t)count);
+    int turns = 0;
+    for (int i = 0; i < written; i++) {
+        int at = arg_param_index(e, fn, i);
+        args[at] = e->call.args[i];
+        if (names) names[at] = e->call.arg_names[i];
+        order[turns++] = at;
+    }
+    for (int i = 0; i < count; i++) {
+        if (args[i]) continue;
         Param *p = &fn->func.params[i];
         if (p->default_bad) return false;
         if (!p->default_arg) {
@@ -6444,7 +6539,12 @@ static bool add_default_args(CheckCtx *ctx, Expr *e, Expr *fn, Symbol *sym, Type
             !check_default_instance(ctx, e, p->default_arg, sym, bindings))
             return false;
         args[i] = const_clone_expr(ctx, p->default_arg, &as);
+        order[turns++] = i;
     }
+    bool reordered = false;
+    for (int k = 0; k < count; k++) reordered = reordered || order[k] != k;
+    e->call.eval_order = reordered ? order : NULL;
+    e->call.arg_names = names;
     e->call.args = args;
     e->call.arg_count = count;
     e->call.default_count = count - written;
@@ -6489,33 +6589,33 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
     }
 
     Expr *fn = named_fn(e->call.func, callee_sym);
-    if (!check_arg_count(ctx, e, ft, fn)) return poison(e);
+    if (!check_arg_names(e, fn) || !check_arg_count(ctx, e, ft, fn)) return poison(e);
 
     /* Type-check args and unify */
     bool arg_err = false;
     for (int i = 0; i < e->call.arg_count; i++) {
         Type *at = check_expr(ctx, e->call.args[i]);
+        Type *pt = ft->func.param_types[arg_param_index(e, fn, i)];
         if (type_is_error(at)) { arg_err = true; continue; }
         /* A concrete parameter rejects void by type mismatch, but a
          * type variable would bind to it and produce an instance taking
          * `void x`. Void cannot be passed as an argument. */
         if (at->kind == TYPE_VOID) {
             diag_error(e->call.args[i]->loc,
-                "argument %d is a void expression; void cannot be "
-                "passed as an argument", i + 1);
+                "%s is a void expression; void cannot be "
+                "passed as an argument", arg_display(e, i));
             arg_err = true;
             continue;
         }
         if (at->kind == TYPE_NEVER) {
-            diag_error(e->call.args[i]->loc, "argument %d has no value (type never): "
-                "every path through it diverges", i + 1);
+            diag_error(e->call.args[i]->loc, "%s has no value (type never): "
+                "every path through it diverges", arg_display(e, i));
             arg_err = true;
             continue;
         }
-        if (!unify(ctx->arena, ft->func.param_types[i], at,
+        if (!unify(ctx->arena, pt, at,
                    callee_sym->type_params, bindings, ntp)) {
             /* Unify failed: try implicit widening for a concrete param */
-            Type *pt = ft->func.param_types[i];
             if (!type_contains_type_var(pt) && type_can_widen(at, pt)) {
                 e->call.args[i] = wrap_widen(ctx, e->call.args[i], pt);
             } else {
@@ -6546,7 +6646,7 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
                 }
                 char *hint = defaults_hint(ctx, e->call.args[i], shown);
                 diag_error(e->call.args[i]->loc,
-                    "argument %d: expected %s, got %s%s", i + 1,
+                    "%s: expected %s, got %s%s", arg_display(e, i),
                     type_name(shown), type_name(at), hint ? hint : "");
                 free(hint);
                 arg_err = true;
@@ -6567,7 +6667,7 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
         }
     }
 
-    if (!add_default_args(ctx, e, fn, callee_sym, bindings)) return poison(e);
+    if (!complete_args(ctx, e, fn, callee_sym, bindings)) return poison(e);
 
     /* Validate generic body with concrete types. Skip it if the template
      * itself has errors (its last body expression is TYPE_ERROR), to avoid
@@ -6703,13 +6803,15 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
         return check_generic_call(ctx, e, ft, callee_sym);
 
     /* Normal (non-generic) call */
+    Expr *fn = named_fn(e->call.func, callee_sym);
+    if (!check_arg_names(e, fn)) return poison(e);
     if (ft->func.is_variadic) {
         if (e->call.arg_count < ft->func.param_count) {
             diag_error(e->loc, "expected at least %d arguments, got %d",
                 ft->func.param_count, e->call.arg_count);
             return poison(e);
         }
-    } else if (!check_arg_count(ctx, e, ft, named_fn(e->call.func, callee_sym))) {
+    } else if (!check_arg_count(ctx, e, ft, fn)) {
         return poison(e);
     }
     bool arg_err = false;
@@ -6719,17 +6821,18 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
         if (type_is_error(at)) { arg_err = true; continue; }
         /* Variadic args beyond fixed params: type-check the expr but skip param matching */
         if (i >= ft->func.param_count) continue;
+        Type *pt = ft->func.param_types[arg_param_index(e, fn, i)];
         /* Inside a generic body a type variable on either side defers the
          * check to each instance (check_generic_call_args). */
-        if (type_contains_type_var(at) || type_contains_type_var(ft->func.param_types[i]))
+        if (type_contains_type_var(at) || type_contains_type_var(pt))
             continue;
-        if (!type_eq(at, ft->func.param_types[i])) {
-            if (type_can_widen(at, ft->func.param_types[i])) {
-                e->call.args[i] = wrap_widen(ctx, e->call.args[i], ft->func.param_types[i]);
+        if (!type_eq(at, pt)) {
+            if (type_can_widen(at, pt)) {
+                e->call.args[i] = wrap_widen(ctx, e->call.args[i], pt);
             } else {
-                char *hint = defaults_hint(ctx, e->call.args[i], ft->func.param_types[i]);
-                diag_error(e->call.args[i]->loc, "argument %d: expected %s, got %s%s",
-                    i + 1, type_name(ft->func.param_types[i]), type_name(at),
+                char *hint = defaults_hint(ctx, e->call.args[i], pt);
+                diag_error(e->call.args[i]->loc, "%s: expected %s, got %s%s",
+                    arg_display(e, i), type_name(pt), type_name(at),
                     hint ? hint : "");
                 free(hint);
                 arg_err = true;
@@ -6742,9 +6845,7 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
         e->type = ft->func.return_type;
         return e->type;
     }
-    if (e->call.arg_count < ft->func.param_count &&
-        !add_default_args(ctx, e, named_fn(e->call.func, callee_sym), NULL, NULL))
-        return poison(e);
+    if (!complete_args(ctx, e, fn, NULL, NULL)) return poison(e);
 
     /* Determine call mode: direct vs indirect */
     e->call.is_indirect = true;  /* default to indirect for function-type callees */

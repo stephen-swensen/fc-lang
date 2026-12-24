@@ -1,0 +1,8 @@
+// Checks among named arguments fail in written order.
+let f = (a: i32, b: i32 = 0, c: i32 = 0) -> a + b + c
+let main = (args: str[]) ->
+    let xs = i32[] { 1, 2 }
+    let i = args.len + 10
+    let z = (i32) (i - i)
+    f(1, c = 1 / z, b = xs[i])
+    1   // not reached

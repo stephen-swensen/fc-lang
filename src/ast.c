@@ -11,6 +11,10 @@
             CHILD((arr)[i_]);                         \
     } while (0)
 
+int call_eval_arg(const Expr *e, int k) {
+    return e->call.eval_order ? e->call.eval_order[k] : k;
+}
+
 bool expr_any_child(Expr *e, ExprPredFn pred, void *ctx) {
     switch (e->kind) {
     case EXPR_INT_LIT:
@@ -40,7 +44,8 @@ bool expr_any_child(Expr *e, ExprPredFn pred, void *ctx) {
         break;
     case EXPR_CALL:
         CHILD(e->call.func);
-        CHILDREN(e->call.args, e->call.arg_count);
+        for (int k = 0; k < e->call.arg_count; k++)
+            CHILD(e->call.args[call_eval_arg(e, k)]);
         break;
     case EXPR_FIELD:
     case EXPR_DEREF_FIELD:
@@ -213,8 +218,8 @@ void expr_for_each_written_child(Expr *e, ExprVisitFn fn, void *ctx) {
             if (e->func.params[i].default_value) fn(e->func.params[i].default_value, ctx);
     if (e->kind == EXPR_CALL && e->call.default_count > 0) {
         fn(e->call.func, ctx);
-        for (int i = 0; i < e->call.arg_count - e->call.default_count; i++)
-            fn(e->call.args[i], ctx);
+        for (int k = 0; k < e->call.arg_count - e->call.default_count; k++)
+            fn(e->call.args[call_eval_arg(e, k)], ctx);
         return;
     }
     expr_for_each_child(e, fn, ctx);

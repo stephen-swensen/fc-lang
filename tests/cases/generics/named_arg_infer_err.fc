@@ -1,0 +1,2 @@
+let f = (n: i32, x: 'a = default('a), k: i32 = 1) -> { x, n + k }
+let main = (args: str[]) -> f(1, k = 2)[1]

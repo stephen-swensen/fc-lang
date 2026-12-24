@@ -1,0 +1,71 @@
+// Named arguments: a parameter with a default takes its argument by name, after
+// the arguments passed by position, in any order. The arguments run in the
+// order they are written.
+
+module lib =
+    let base = 40
+    let add = (x: i32, by: i32 = base, scale: i32 = 1, wide: i64 = 0) ->
+        (i64) ((x + by) * scale) + wide
+    let opts = (a: i32 = 1, b: const str = "bb", c: {i32, i32} = {3, 4}, d: f64 = 0.5) ->
+        a + (i32) b.len * 10 + (c[0] * 10 + c[1]) * 100 + (i32) (d * 2.0) * 100000
+    let slices = (xs: i32[] = i32[] { 1, 2 }, ys: i32[] = i32[] { 3, 4, 5 }) -> xs.len * 10 + ys.len
+    let digits = (a: i32, b: i32 = 0, c: i32 = 0, d: i32 = 0) -> a * 1000 + b * 100 + c * 10 + d
+    let floats = (a: f64 = 1.0, b: f64 = 2.0, c: f32 = 3.0f32) -> a * 100.0 + b * 10.0 + (f64) c
+    let many = (a: i32 = 1, b: i32 = 2, c: i32 = 3, d: i32 = 4, e: i32 = 5, f: i32 = 6,
+                g: i32 = 7, h: i32 = 8) ->
+        a * 10000000 + b * 1000000 + c * 100000 + d * 10000 + e * 1000 + f * 100 + g * 10 + h
+    let down = (n: i32, step: i32 = 1, acc: i32 = 0) ->
+        if n <= 0 then acc else down(n - step, acc = acc + n, step = step)
+
+// Records each call, so that the order of evaluation shows.
+let next = (log: i32*, tag: i32) ->
+    *log = *log * 10 + tag
+    tag
+
+let checked_by = (x: i32!, by: i32 = 1, scale: i32 = 1) -> ok((x?) * scale + by)
+
+let main = (args: str[]) ->
+    assert(lib.add(1) == 41 && lib.add(1, 2) == 3 && lib.add(1, by = 2) == 3)
+    assert(lib.add(1, scale = 2) == 82 && lib.add(1, 2, scale = 2) == 6)
+    assert(lib.add(1, scale = 2, by = 3) == 8 && lib.add(1, wide = 5, by = 1) == 7)
+    let small = 9i32
+    assert(lib.add(1, wide = small) == 50)          // widens, as by position
+
+    assert(lib.opts() == 103421 && lib.opts(c = {1, 2}) == 101221)
+    assert(lib.opts(d = 1, b = "") == 203401 && lib.opts(5, d = 0.0) == 3425)
+    assert(lib.slices(ys = i32[] { 9 }) == 21 && lib.slices(ys = i32[] {}, xs = i32[] { 7 }) == 10)
+    assert(lib.floats(c = 7.0f32, a = 2.0) == 227.0 && lib.floats(b = 5.0) == 153.0)
+    assert(lib.many(h = 1, a = 8) == 82345671 && lib.many(9, 8, g = 0, d = 1) == 98315608)
+    assert(lib.down(4) == 10 && lib.down(5, acc = 100) == 115 && lib.down(5, step = 2) == 9)
+
+    // Written order, with a local read before a later argument changes it.
+    let mut log = 0
+    assert(lib.digits(next(&log, 1), d = next(&log, 2), b = next(&log, 3)) == 1302)
+    assert(log == 123)
+    assert(lib.digits(next(&log, 4), c = next(&log, 5)) == 4050 && log == 12345)
+    let mut n = 1
+    let bump = () ->
+        n = n + 1
+        n
+    assert(lib.digits(0, d = n, b = bump(), c = n) == 221)
+    assert(lib.digits(0, c = (n = 7; n), b = n) == 770)
+
+    // Local functions, closures and the propagation operator.
+    let grab = args.len
+    let shifted = (x: i64, by: i64 = 2, neg: bool = false) ->
+        let v = x + by + grab
+        if neg then -v else v
+    assert(shifted(1, neg = true) == -(3 + grab))
+    assert(checked_by(ok(4), scale = 3)! == 13)
+
+    // A name is the parameter's, whatever the caller has under it.
+    let by = 100
+    assert(lib.add(0, by = by) == 100)
+    // Over several lines.
+    let v = lib.add(
+        1,
+        scale = 10,
+        by = 1
+    )
+    assert(v == 20)
+    0

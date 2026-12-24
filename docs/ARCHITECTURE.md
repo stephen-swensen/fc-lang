@@ -260,10 +260,13 @@ Besides typing, pass2 does:
   don't report it again.
 - **Default arguments.** `check_param_defaults` checks a function's defaults
   before its body, in the scope the function is declared in, and keeps what a
-  call copies on the `Param` (`default_arg`). `add_default_args` appends a copy
+  call copies on the `Param` (`default_arg`). `complete_args` adds a copy
   of each argument a call leaves out (`const_clone_expr` with an `ArgCopy`,
   which substitutes the call's type arguments), so every later pass sees a call
-  with all its arguments. `call.default_count` says how many the source does
+  with all its arguments, in the order of the parameters. Named arguments
+  (checked by `check_arg_names`) may be written in another order, which
+  `call.eval_order` records: whatever depends on when an argument runs goes
+  through `call_eval_arg`, as the child visitors and both backends do. `call.default_count` says how many the source does
   not have. The function a call names is `named_fn`: a function's type, and so
   a function value, has no defaults.
 - **Generics.** A generic body is checked once, with type variables abstract.

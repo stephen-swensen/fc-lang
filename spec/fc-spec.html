@@ -1669,7 +1669,7 @@ Integer division truncates toward zero. `%` produces the remainder with the sign
 Within an expression, subexpressions are evaluated **left-to-right**, and each is evaluated **exactly once**. This diverges from C, which leaves the order of function-call arguments and of most binary operands *unspecified* — a portability hazard and a recurring source of surprise. FC fixes the order, following the modern convention shared by Rust, Java, C#, and Zig: reading order *is* evaluation order. Specifically:
 
 - **Binary operands** — the left operand is evaluated before the right. This includes `/` and `%`: the dividend is evaluated before the divisor.
-- **Function and method call arguments** — the callee is evaluated first (for an indirect call through a function value), then the arguments in source order.
+- **Function and method call arguments** — the callee is evaluated first (for an indirect call through a function value), then the arguments in source order, whichever parameters they are for (§Named arguments).
 - **Indexing** — the indexed value is evaluated before the index: in `s[f()]`, `s` is read before `f()` runs, so an index that reassigns `s` still indexes the slice `s` held. A sub-slice `s[lo..hi]` evaluates `s`, then `lo`, then `hi`.
 - **Assignment** — the target's lvalue subexpressions are evaluated first (e.g. the index in `s[f()] = g()` runs before the value), then the value, then the store. The target's own checks are part of evaluating it: an out-of-range index in the target aborts before the value is evaluated, so the store itself cannot fail.
 - **Allocation** — the allocator of `alloc(v, mem)` and `alloc_copy(v, mem)` is evaluated before anything else in the operation: the element count, the literal's contents or the value copied. `free(p, mem)` evaluates `p`, then `mem`.
@@ -2776,7 +2776,7 @@ make<i32>(100, mem)
 
 The call is the one with every argument written: the default is copied in where the argument would stand, and evaluated there. Nothing is added to the function, and nothing is chosen at run time.
 
-- **Arguments are left out from the end.** A parameter after one with a default has a default too (a compile error otherwise), and there are no named arguments, so a call that passes `mem` above passes `cap` as well.
+- **Defaults are trailing.** A parameter after one with a default has a default too (a compile error otherwise). Arguments passed by position are left out from the end; to pass a later one and leave out an earlier one, a call names it (§Named arguments).
 - **A default is a constant expression** (§Statements vs. expressions) of the parameter's type, or one that widens to it: a literal, `none(T)`, `default(T)`, a struct, tuple or slice literal, a `let` outside a function, a function's name, a lambda that captures nothing, an address `&g` of a global. It cannot call a function, or read a local variable, a `let mut` or a session binding (§Interactive sessions).
 - **Its names are looked up where the function is declared**, not where it is called. A default may be a private member of the function's module, and a name of the caller's never changes it. The other parameters are not in scope in it.
 - **A slice literal is a new slice for each call**, with its storage in the caller's frame, as if it were written at the call. A default that names a global slice is that slice, and shares its storage.
@@ -2804,6 +2804,29 @@ So only a function declared with `let` can have defaults, at the top level, in a
 **Generic functions.** The arguments a call writes, and its explicit type arguments, decide the type variables; a default never does. It may use them, and takes the types the call gives (`(xs: 'a[], x: 'a = default('a)) -> ...`), under the rules those types have there: `(x: 'a, most: 'a = 'a.max)` called with a `bool` is a compile error, unless the call passes `most`. A lambda in a default may not use a type variable.
 
 > A call that leaves arguments out emits the C call that names them all: `make<i32>()` is `fc__make__3_i32(INT64_C(8), (fc__allocator){0}, NULL)`.
+
+### Named arguments
+
+A call can give the argument of a parameter that has a default by the parameter's name, `name = value`, and so leave out the ones before it:
+
+```fc
+let f = (a: i32, b: i32 = 0, c: i32 = 0) -> ...
+
+f(1, 2)                  // f(1, 2, 0)
+f(1, c = 3)              // f(1, 0, 3)
+f(1, c = 3, b = 2)       // f(1, 2, 3)
+make<i32>(mem = mem)     // make<i32>(8, mem)
+```
+
+- **Arguments passed by position come first**, then the named ones, in any order. An argument passed by position after a named one is a compile error.
+- **Only a parameter with a default can be named.** One without a default is always passed by position, so `f(a = 1)` is a compile error.
+- **A parameter gets one argument.** Naming one twice, or one already passed by position (`f(1, 2, b = 3)`), is a compile error, and so is a name the function has no parameter for. `_` names none (§`_` binds nothing).
+- **Arguments are evaluated in the order they are written**, not the order of the parameters (§Evaluation order): `f(1, c = g(), b = h())` calls `g` first.
+- **Names belong to the declaration**, as defaults do. A call names arguments only where it could leave them out: when it calls a `let` function by its own name. A function value, an `extern` function and a variant constructor take their arguments by position.
+
+A named argument is otherwise like any other: it widens to its parameter's type, and helps decide the type variables of a generic function. `name = value` directly in an argument list always names a parameter, never assigns to a variable `name`, which would leave no value to pass. The name of a parameter that has a default is part of the function's interface, since calls may use it; the name of any other parameter is not.
+
+> Python, Kotlin, C# and Odin also take named arguments after positional ones, and let any parameter be named. FC keeps names to the parameters a call may leave out, so whether to name an argument is not a question at every call.
 
 ### Early return
 

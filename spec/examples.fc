@@ -984,6 +984,13 @@ let main = (args: str[]) ->
     assert(sq[3] == 9)
     free(sq)
 
+    // A call may name a parameter that has a default, after the arguments
+    // passed by position, and so leave out the ones before it.
+    let clamp = (v: i32, lo: i32 = 0, hi: i32 = 100) ->
+        if v < lo then lo else if v > hi then hi else v
+    assert(clamp(150) == 100 && clamp(150, hi = 120) == 120)   // lo is still 0
+    assert(clamp(5, hi = 20, lo = 10) == 10)                   // in any order
+
     // defer — schedule cleanup to run at block scope exit (LIFO order)
     let dp = alloc(point { x = 7, y = 8 })!
     defer free(dp)          // free runs when this scope exits
