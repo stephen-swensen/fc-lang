@@ -2,7 +2,7 @@
 // goes on through the C library's frames to main. `sorted` is there to be
 // missed: a C library frame taken for an FC one can hide it.
 module libc from "stdlib.h" =
-    extern qsort: (any*, usize, usize, (const any*, const any*) -> i32) -> void
+    extern qsort: (any*, usize, usize, any*) -> void
 
 let cmp = (a: const any*, b: const any*) ->
     let x = *((const i32*) a)
@@ -10,7 +10,8 @@ let cmp = (a: const any*, b: const any*) ->
     0
 
 let sorted = (xs: i32[]) ->
-    libc.qsort((any*) xs.ptr, (usize) xs.len, 4usize, cmp)
+    libc.qsort((any*) xs.ptr, (usize) xs.len, 4usize,
+        (any*) (extern (const any*, const any*) -> i32) cmp)
     xs.len
 
 let main = (args: str[]) ->

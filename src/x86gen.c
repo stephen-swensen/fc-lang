@@ -503,7 +503,7 @@ static ValKind val_kind(Type *t) {
     case TYPE_INT8: case TYPE_INT16: case TYPE_INT32: case TYPE_INT64:
     case TYPE_UINT8: case TYPE_UINT16: case TYPE_UINT32: case TYPE_UINT64:
     case TYPE_ISIZE: case TYPE_USIZE: case TYPE_BOOL: case TYPE_ENUM:
-    case TYPE_POINTER: case TYPE_ANY_PTR:
+    case TYPE_POINTER: case TYPE_ANY_PTR: case TYPE_C_FUNC:
         return VK_INT;
     case TYPE_FLOAT32: case TYPE_FLOAT64:
         return VK_FLOAT;
@@ -712,7 +712,7 @@ static void ty_layout(Type *t, int64_t *size, int64_t *align) {
     case TYPE_INT16: case TYPE_UINT16: *size = 2; *align = 2; return;
     case TYPE_INT32: case TYPE_UINT32: case TYPE_FLOAT32: *size = 4; *align = 4; return;
     case TYPE_INT64: case TYPE_UINT64: case TYPE_ISIZE: case TYPE_USIZE:
-    case TYPE_FLOAT64: case TYPE_POINTER: case TYPE_ANY_PTR:
+    case TYPE_FLOAT64: case TYPE_POINTER: case TYPE_ANY_PTR: case TYPE_C_FUNC:
         *size = 8; *align = 8; return;
     case TYPE_VOID: case TYPE_NEVER: case TYPE_UNRESOLVED:
         *size = 0; *align = 1; return;
@@ -1600,6 +1600,9 @@ static int dbg_make(Type *t, const char *key) {
     case TYPE_BOOL: return dbg_base("bool", 1, DBG_ATE_BOOLEAN);
     case TYPE_FLOAT32: case TYPE_FLOAT64: return dbg_base(dbg_name(t), ty_size(t), DBG_ATE_FLOAT);
     case TYPE_ANY_PTR: return dbg_pointer(0);
+    case TYPE_C_FUNC:
+        /* An address, which a debugger shows with the function it is in. */
+        return dbg_typedef(dbg_name(t), dbg_pointer(0));
     case TYPE_POINTER:
         if (is_cstr_type(t)) {
             /* Bytes a debugger shows as text, up to the NUL. */
@@ -2222,17 +2225,21 @@ static void hold_pop(Opnd h) {
 
 /* ---- Identifiers and globals ---- */
 
-/* A static function used as an FC value: the address of a { code, NULL }
- * constant. An extern goes through its context-taking wrapper. */
-static void gen_static_fn_value(Expr *e) {
+/* The code a static function's FC value holds: the function's own, or an
+ * extern's context-taking wrapper. */
+static const char *static_fn_value_sym(const Expr *e) {
     bool is_extern;
     const char *sym = static_fn_sym(e, &is_extern);
-    if (is_extern) {
-        const Expr *t = fn_static_target(e);
-        const Symbol *s = t->kind == EXPR_IDENT ? t->ident.resolved_sym : t->field.resolved_member;
-        sym = cwrap_sym(s->decl);
-    }
-    leaq(RIPREL(fnval_label(sym), 0), R(RAX));
+    if (!is_extern) return sym;
+    const Expr *t = fn_static_target(e);
+    const Symbol *s = t->kind == EXPR_IDENT ? t->ident.resolved_sym : t->field.resolved_member;
+    return cwrap_sym(s->decl);
+}
+
+/* A static function used as an FC value: the address of a { code, NULL }
+ * constant. */
+static void gen_static_fn_value(Expr *e) {
+    leaq(RIPREL(fnval_label(static_fn_value_sym(e)), 0), R(RAX));
 }
 
 /* A static function as a C function pointer: an FC function's trampoline
@@ -2248,7 +2255,19 @@ static void gen_c_fn_pointer(Expr *e) {
     else leaq(RIPREL(asm_sym(ctramp_sym(sym, conc(e->type))), 0), R(RAX));
 }
 
+/* A C function pointer constant: a #define may name a function, whose address
+ * only the linker knows, so the shim holds the value rather than the probe. */
+static bool is_c_fn_const(Type *t) {
+    t = conc(t);
+    if (t->kind == TYPE_OPTION) t = conc(t->option.inner);
+    return t->kind == TYPE_C_FUNC;
+}
+
 static void gen_extern_const(const char *cname, Type *t, SrcLoc loc) {
+    if (is_c_fn_const(t)) {
+        movq(RIPREL(xp_sym(shim_ref(cname)), 0), R(RAX));
+        return;
+    }
     int64_t iv = 0; double fv = 0;
     if (!extern_const_value(cname, t, &iv, &fv)) {
         internal_error(loc, "no value for extern constant '%s'", cname);
@@ -2267,7 +2286,7 @@ static void gen_ident(Expr *e) {
         movq(M(RAX, 0), R(RAX));
         return;
     }
-    if (!e->ident.is_local && fn_static_target(e)) {
+    if ((!e->ident.is_local || e->ident.is_outer_static_fn) && fn_static_target(e)) {
         gen_static_fn_value(e);
         return;
     }
@@ -3145,7 +3164,8 @@ static void gen_unary_prefix(Expr *e) {
     int op = e->unary_prefix.op;
     Type *rt = conc(e->type);
     if (op == TOK_AMP) {
-        if (fn_static_target(e->unary_prefix.operand)) { gen_c_fn_pointer(e->unary_prefix.operand); return; }
+        /* A static function's value is already its constant's address. */
+        if (fn_static_target(e->unary_prefix.operand)) { gen_static_fn_value(e->unary_prefix.operand); return; }
         gen_addr(e->unary_prefix.operand);
         return;
     }
@@ -3406,16 +3426,6 @@ static bool eval_arg(Expr *a, CallArg *ca, bool at_call, bool last) {
     case VK_VOID: return false;
     }
     return false;
-}
-
-/* Place the current %rax value as a scalar argument. */
-static void arg_from_rax(CallArg *ca, Type *t) {
-    ca->type = t;
-    ca->zero = false;
-    ca->leaf = NULL;
-    ca->in_acc = false;
-    ca->slot = slot_alloc(8, 8);
-    movq(R(RAX), fp(ca->slot));
 }
 
 /* Emit the call. With cs->tail, the call becomes a jump when its arguments
@@ -3688,8 +3698,7 @@ static bool gen_call(Expr *e, bool want_tail) {
     for (int i = 0; i < n; i++) {
         Type *pt = (e->call.is_extern_call && ft && ft->kind == TYPE_FUNC && i < ft->func.param_count)
             ? conc(ft->func.param_types[i]) : NULL;
-        bool own = e->call.is_extern_call && (pt ? pt->kind == TYPE_FUNC || pt->kind == TYPE_OPTION
-                                                 : is_f32(e->call.args[i]->type));
+        bool own = e->call.is_extern_call && !pt && is_f32(e->call.args[i]->type);
         at[i] = !own && arg_at_call(e->call.args, i, n);    /* `own`: the C forms below */
         if (!at[i]) last = i;
     }
@@ -3700,13 +3709,17 @@ static bool gen_call(Expr *e, bool want_tail) {
     bool did_tail = false;
     if (e->call.is_indirect) {
         gen_expr(fn);
-        int32_t fs = slot_alloc(16, 8);
-        copy_mem(RBP, fs, RAX, 0, 16);
+        bool c_fn = ft->kind == TYPE_C_FUNC;    /* in %rax, and takes no context */
+        int32_t fs = slot_alloc(c_fn ? 8 : 16, 8);
+        if (c_fn) movq(R(RAX), fp(fs));
+        else copy_mem(RBP, fs, RAX, 0, 16);
         for (int i = 0; i < n; i++) nspill += eval_arg(e->call.args[i], &args[i], at[i], i == last);
-        args[n].type = type_any_ptr();
-        args[n].slot = fs + 8;
+        if (!c_fn) {
+            args[n].type = type_any_ptr();
+            args[n].slot = fs + 8;
+        }
         cs.fn_slot = fs;
-        did_tail = emit_call(&cs, args, n + 1);
+        did_tail = emit_call(&cs, args, c_fn ? n : n + 1);
     } else {
         const char *name = resolve_direct_name(e);
         if (!name) { internal_error(e->loc, "unresolved callee"); free(args); return false; }
@@ -3715,15 +3728,7 @@ static bool gen_call(Expr *e, bool want_tail) {
                 Type *pt = (ft && ft->kind == TYPE_FUNC && i < ft->func.param_count)
                     ? conc(ft->func.param_types[i]) : NULL;
                 Expr *a = e->call.args[i];
-                if (pt && pt->kind == TYPE_FUNC) {
-                    gen_c_fn_pointer(a);
-                    arg_from_rax(&args[i], type_any_ptr());
-                } else if (pt && pt->kind == TYPE_OPTION && pt->option.inner &&
-                           conc(pt->option.inner)->kind == TYPE_FUNC) {
-                    if (a->kind == EXPR_SOME) gen_c_fn_pointer(a->some_expr.value);
-                    else xorl(R(RAX), R(RAX));
-                    arg_from_rax(&args[i], type_any_ptr());
-                } else if (!pt && is_f32(a->type)) {
+                if (!pt && is_f32(a->type)) {
                     /* A variadic float travels as double. */
                     gen_expr(a);
                     cvtss2sd(X(0), X(0));
@@ -3887,6 +3892,10 @@ static void gen_checked_narrow(Type *from, Type *to, SrcLoc loc) {
 static void gen_cast(Expr *e) {
     Expr *op = e->cast.operand;
     Type *from = conc(op->type), *to = conc(e->cast.target);
+    if (to->kind == TYPE_C_FUNC && fn_static_target(op)) {
+        gen_c_fn_pointer(op);
+        return;
+    }
     if (is_cstr_type(from) && is_str_type(to)) {
         gen_expr(op);
         int32_t t = slot_alloc(16, 8);
@@ -7201,28 +7210,46 @@ static const char *ctramp_sym(const char *fn_sym, Type *ft) {
 static void emit_trampoline(Tramp *t) {
     Type *ft = conc(t->ft);
     int ni = 0, ns = 0;
+    int64_t stack = 0;      /* bytes of arguments passed on the stack */
     Abi ra = abi_classify(ft->func.return_type);
     if (ra.n == -1) ni = 1;
-    bool ok = true;
     for (int i = 0; i < ft->func.param_count; i++) {
-        Abi a = abi_classify(ft->func.param_types[i]);
-        if (a.n <= 0) continue;
+        Type *pt = ft->func.param_types[i];
+        Abi a = abi_classify(pt);
+        if (a.n == 0) continue;
         int ci = 0, cS = 0;
         for (int k = 0; k < a.n; k++) { if (a.cls[k] == 'I') ci++; else cS++; }
-        if (ni + ci <= 6 && ns + cS <= 8) { ni += ci; ns += cS; }
+        if (a.n > 0 && ni + ci <= 6 && ns + cS <= 8) { ni += ci; ns += cS; continue; }
+        int64_t al = ty_align(pt);
+        stack = align_up(stack, al < 8 ? 8 : al) + align_up(ty_size(pt), 8);
     }
-    if (ni >= 6) ok = false;
     int name = asm_sym(arena_sprintf(g_arena, "fc_ctramp_%s", t->sym));
     g_cur = &g_text;
     x_align(g_cur, 16);
     x_func(g_cur, name);
     if (g_debug && g_file_count > 0) x_loc(g_cur, 1, 0);
-    if (ok) {
+    if (ni < 6) {
+        /* The context's register is free: the other arguments stay put. */
         xorl(R(IREG[ni]), R(IREG[ni]));
         jmp_sym(t->sym);
     } else {
-        internal_error((SrcLoc){0}, "C callback '%s' has too many arguments for the native backend", t->sym);
-        x_op0(g_cur, OP_UD2);
+        /* The context follows the stack arguments, which take a copy. */
+        x_cfi(g_cur, CFI_START);
+        x_op0(g_cur, OP_PUSH_RBP);
+        x_cfi(g_cur, CFI_PUSHED);
+        movq(R(RSP), R(RBP));
+        x_cfi(g_cur, CFI_FRAME);
+        subq(IMM(align_up(stack + 8, 16)), R(RSP));
+        for (int64_t i = 0; i < stack; i += 8) {
+            movq(M(RBP, 16 + i), R(R11));
+            movq(R(R11), M(RSP, i));
+        }
+        movq(IMM(0), M(RSP, stack));
+        call_sym(t->sym);
+        leave();
+        x_cfi(g_cur, CFI_LEFT);
+        x_op0(g_cur, OP_RET);
+        x_cfi(g_cur, CFI_END);
     }
     x_func_end(g_cur, name);
     g_cur = NULL;
@@ -7620,6 +7647,7 @@ static bool const_num(Expr *e, bool *isf, int64_t *iv, double *fv) {
             return true;
         }
         if (e->field.is_extern_const && val_kind(e->type) != VK_AGG && !is_cstr_type(conc(e->type))) {
+            if (is_c_fn_const(e->type)) return false;
             if (!extern_const_value(e->field.codegen_name, e->type, iv, fv)) return false;
             *isf = val_kind(e->type) == VK_FLOAT;
             if (!*isf) *iv = canon_const((uint64_t)*iv, e->type);
@@ -7631,6 +7659,7 @@ static bool const_num(Expr *e, bool *isf, int64_t *iv, double *fv) {
         if (!e->ident.is_local && s && s->decl && s->decl->kind == DECL_EXTERN &&
             val_kind(e->type) != VK_AGG && !is_cstr_type(conc(e->type)) && s->decl->ext.type &&
             s->decl->ext.type->kind != TYPE_FUNC) {
+            if (is_c_fn_const(e->type)) return false;
             if (!extern_const_value(s->decl->ext.name, e->type, iv, fv)) return false;
             *isf = val_kind(e->type) == VK_FLOAT;
             if (!*isf) *iv = canon_const((uint64_t)*iv, e->type);
@@ -7810,12 +7839,18 @@ static bool ser(Expr *e, Type *t, DataImg *img, int64_t off, Backings *sec) {
         }
         if (k == VK_INT && e->kind == EXPR_SOME && is_null_sentinel(t))
             return ser(e->some_expr.value, conc(t->option.inner), img, off, sec);
+        if (k == VK_INT && e->kind == EXPR_CAST && t->kind == TYPE_C_FUNC &&
+            fn_static_target(e->cast.operand)) {
+            bool is_extern;
+            const char *sym = static_fn_sym(e->cast.operand, &is_extern);
+            if (is_extern) return false;
+            img_reloc(img, off, asm_sym(ctramp_sym(sym, conc(e->cast.operand->type))), 0);
+            g_img_has_reloc = true;
+            return true;
+        }
         if (k == VK_INT && e->kind == EXPR_UNARY_PREFIX && e->unary_prefix.op == TOK_AMP &&
             fn_static_target(e->unary_prefix.operand)) {
-            bool is_extern;
-            const char *sym = static_fn_sym(e->unary_prefix.operand, &is_extern);
-            if (is_extern) return false;
-            img_reloc(img, off, asm_sym(ctramp_sym(sym, conc(e->unary_prefix.operand->type))), 0);
+            img_reloc(img, off, fnval_label(static_fn_value_sym(e->unary_prefix.operand)), 0);
             g_img_has_reloc = true;
             return true;
         }
@@ -7955,14 +7990,7 @@ static bool ser(Expr *e, Type *t, DataImg *img, int64_t off, Backings *sec) {
     }
     if (t->kind == TYPE_FUNC && (e->kind == EXPR_FUNC || fn_static_target(e))) {
         if (e->kind == EXPR_FUNC && e->func.capture_count > 0) return false;
-        bool is_extern;
-        const char *sym = static_fn_sym(e, &is_extern);
-        if (is_extern) {
-            const Expr *tg = fn_static_target(e);
-            const Symbol *s = tg->kind == EXPR_IDENT ? tg->ident.resolved_sym : tg->field.resolved_member;
-            sym = cwrap_sym(s->decl);
-        }
-        img_reloc(img, off, asm_sym(sym), 0);
+        img_reloc(img, off, asm_sym(static_fn_value_sym(e)), 0);
         g_img_has_reloc = true;
         return true;
     }
@@ -8164,6 +8192,7 @@ static void desc_type(Buf *b, Type *t, int depth) {
         desc_byte(b, is_cstr_type(t) ? XD_CSTR : XD_PTR);
         return;
     case TYPE_ANY_PTR:
+    case TYPE_C_FUNC:
         desc_byte(b, XD_PTR);
         return;
     case TYPE_FUNC:
@@ -8312,7 +8341,7 @@ static void collect_const_refs(Expr *e, void *ctx) {
         cname = e->ident.resolved_sym->decl->ext.name;
         t = e->type;
     }
-    if (cname) {
+    if (cname && !is_c_fn_const(t)) {
         bool seen = false;
         for (int i = 0; i < r->count; i++) if (strcmp(r->items[i].cname, cname) == 0) seen = true;
         if (!seen) { ConstRef c = { cname, t }; DA_APPEND(r->items, r->count, r->cap, c); }
@@ -8413,7 +8442,7 @@ static bool extern_via_shim(const Decl *d) {
     return hmap_get(&g_local_headers, lib, strlen(lib)) != NULL;
 }
 
-static HMap g_shim_used;    /* C names reached through the shim */
+static HMap g_shim_used;    /* C names the shim holds a pointer for */
 
 static const char *shim_ref(const char *cname) {
     if (!hmap_get(&g_shim_used, cname, strlen(cname))) hmap_put(&g_shim_used, cname, strlen(cname));
@@ -8736,9 +8765,10 @@ static char *cc_cached(const char *kind, Buf *src, int *len) {
     return text;
 }
 
-/* The shim: a pointer to each extern from a local header, compiled to an
- * object and merged into the output (header functions are often static or
- * inline, so taking their address makes the C compiler emit them). */
+/* The shim: a pointer to each extern from a local header, and the value of
+ * each C function pointer constant, compiled to an object and merged into the
+ * output (header functions are often static or inline, so taking their address
+ * makes the C compiler emit them). */
 static char *build_shim(int *len) {
     if (g_shim_used.n == 0) return NULL;
     Buf src = { 0 };
@@ -8757,7 +8787,7 @@ static char *build_shim(int *len) {
         for (size_t j = i; j > 0 && strcmp(names[j - 1], names[j]) > 0; j--) {
             const char *t = names[j]; names[j] = names[j - 1]; names[j - 1] = t;
         }
-    for (size_t i = 0; i < k; i++) buf_printf(&src, "void *fc_xp_%s = (void *)&%s;\n", names[i], names[i]);
+    for (size_t i = 0; i < k; i++) buf_printf(&src, "void *fc_xp_%s = (void *)(%s);\n", names[i], names[i]);
     free(names);
     char *obj = cc_cached("shim", &src, len);
     buf_free(&src);

@@ -56,7 +56,7 @@ module gfx =
 
     let audio_start = (a: opl_audio.audio*) ->
         engine = (any*) a
-        opl_dev.start(a, &audio_callback)
+        opl_dev.start(a, audio_callback)
 
     // ============================================================
     // Input

@@ -1,9 +1,7 @@
-// &f on a local `let` bound to a non-capturing lambda literal names that
-// literal's code: a C function pointer (its trampoline), known at compile
-// time. It is the same pointer wherever it is taken, including from a nested
-// lambda, which does not capture `f` to do so, and returned from the function
-// that declared `f`. Regression: rejected ("address-of requires mutable
-// binding").
+// A local `let` bound to a non-capturing lambda literal is a static function,
+// whose value is a constant. Its address is the same wherever it is taken,
+// including from a nested lambda, which does not capture `f` to do so, and
+// returned from the function that declared `f`.
 let handle = () ->
     let f = (x: i32) -> x + 1
     &f
@@ -11,10 +9,10 @@ let handle = () ->
 let main = (args: str[]) ->
     let f = (x: i32) -> x * 2
     let p = &f
-    assert(p != default(any*))
     assert(p == &f)
     let nested = () -> &f
     assert(nested() == p)
     assert(handle() == handle())
     assert(handle() != p)
+    assert((*handle())(1) == 2 && (*nested())(3) == 6)
     0

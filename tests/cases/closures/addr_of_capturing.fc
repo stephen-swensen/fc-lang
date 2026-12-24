@@ -1,0 +1,15 @@
+// A function variable has an address like any variable, whatever it holds: a
+// capturing closure here, called and replaced through the pointer.
+let call = (p: const ((i32) -> bool)*, x: i32) -> (*p)(x)
+
+let main = (args: str[]) ->
+    let threshold = 10
+    let mut above = (x: i32) -> x > threshold
+    let p = &above
+    assert(call(p, 11) && !call(p, 10))
+    *p = (x: i32) -> x < threshold
+    assert(above(9) && !above(11))
+    // Immutable: the pointer is read-only.
+    let equal = (x: i32) -> x == threshold
+    assert(call(&equal, 10))
+    0

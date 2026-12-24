@@ -1,0 +1,10 @@
+// `&f` is not a C function pointer, so it does not fit C's void*: the message
+// says how to give C the function.
+module c from "stdlib.h" =
+    extern free as c_free: (any*) -> void
+
+let f = (x: i32) -> x
+
+let main = (args: str[]) ->
+    c.c_free(&f)
+    0

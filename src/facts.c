@@ -36,6 +36,8 @@ bool ptr_value_provably_nonnull(const Expr *e) {
          * casts that don't go through usize/isize.) */
         if (e->cast.operand && e->cast.operand->kind == EXPR_INT_LIT)
             return e->cast.operand->int_lit.value != 0;
+        /* A function's C function pointer. */
+        if (fn_static_target(e->cast.operand)) return true;
         /* A widening / const-add cast preserves the operand's null-status. */
         return ptr_value_provably_nonnull(e->cast.operand);
     default:
@@ -52,7 +54,8 @@ bool ptr_value_provably_null(const Expr *e) {
          * never reaches some().) */
         return e->default_expr.target &&
                (e->default_expr.target->kind == TYPE_POINTER ||
-                e->default_expr.target->kind == TYPE_ANY_PTR);
+                e->default_expr.target->kind == TYPE_ANY_PTR ||
+                e->default_expr.target->kind == TYPE_C_FUNC);
     case EXPR_CAST:
         /* (T*) 0usize: a pointer-width integer-literal zero cast to pointer.
          * (Bare (T*) 0 is rejected in pass2; only the usize form reaches here.) */
@@ -456,7 +459,7 @@ Type *instance_arg_target(const Expr *call, int i) {
     if (callee && callee->is_generic) return NULL;
     if (func->kind == EXPR_FIELD && func->field.is_variant_constructor) return NULL;
     Type *ft = func->type;
-    if (!ft || ft->kind != TYPE_FUNC || i >= ft->func.param_count) return NULL;
+    if (!ft || (ft->kind != TYPE_FUNC && ft->kind != TYPE_C_FUNC) || i >= ft->func.param_count) return NULL;
     return ft->func.param_types[i];
 }
 

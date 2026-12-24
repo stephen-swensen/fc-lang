@@ -19,10 +19,8 @@ namespace shared::
 module opl_dev =
     // SDL's audio callback, running on SDL's own audio thread.
     //
-    // Non-capturing (it references only its parameters), so
-    // `&opl_dev.callback` is a plain C function pointer. `stream` is typed
-    // u8* rather than any* so the emitted C matches SDL_AudioCallback's
-    // `void (*)(void*, Uint8*, int)` exactly.
+    // Non-capturing (it references only its parameters), so it has the C
+    // function pointer `audio_spec.callback` holds.
     //
     // SDL carries a userdata pointer, so the engine arrives as an argument
     // and this file needs no global. raylib's callback does not — see the
@@ -48,7 +46,7 @@ module opl_dev =
             freq = a.rate, format = sdl2.audio_s16sys,
             channels = 1u8, silence = 0u8,
             samples = (u16) opl_audio.device_frames, padding = 0u16, size = 0u32,
-            callback = &callback, userdata = (any*) a
+            callback = some(callback), userdata = (any*) a
         }
         let mut got = default(sdl2.audio_spec)
         let dev = sdl2.open_audio(default(any*), 0, &spec, &got, 0)

@@ -1,0 +1,25 @@
+// A closure does not capture a local static function: its value is a constant,
+// so a lambda that only calls one is itself static, returnable and usable as
+// a C function pointer. So is one nested deeper.
+let make = () ->
+    let inc = (x: i32) -> x + 1
+    let twice = (x: i32) -> inc(inc(x))
+    twice
+
+let as_c = () ->
+    let inc = (x: i32) -> x + 1
+    let nested = (x: i32) ->
+        let deep = (y: i32) -> inc(y) * 10
+        deep(x)
+    (extern (i32) -> i32) nested
+
+let gen = (v: 'a) ->
+    let same = (x: 'a) -> x
+    let again = (x: 'a) -> same(x)
+    again(v)
+
+let main = (args: str[]) ->
+    assert(make()(5) == 7)
+    assert(as_c()(5) == 60)
+    assert(gen(3) == 3 && gen(2.5) == 2.5)
+    0

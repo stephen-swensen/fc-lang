@@ -22,7 +22,9 @@ typedef enum {
     TYPE_SLICE,
     TYPE_OPTION,
     TYPE_RESULT,
-    TYPE_FUNC,
+    TYPE_FUNC,       /* (A) -> R: a function value, { code, context } */
+    TYPE_C_FUNC,     /* extern (A) -> R: a C function pointer, one code address. Shares
+                        TYPE_FUNC's payload (`func`), whose types are all C's */
     TYPE_STRUCT,
     TYPE_UNION,
     TYPE_ENUM,
@@ -236,6 +238,9 @@ bool type_is_unsigned(Type *t);
 bool type_is_float(Type *t);
 bool type_is_numeric(Type *t);
 bool type_eq(Type *a, Type *b);
+/* Whether `fn` is an FC function type and `cfn` the C function pointer type of
+ * the same signature. */
+bool type_c_func_of(Type *fn, Type *cfn);
 bool type_eq_ignore_const(Type *a, Type *b);
 const char *type_name(Type *t);
 
@@ -283,7 +288,9 @@ char *type_inst_display(const char *name, Type **args, int count);
  * definition bounds; that also keeps it finite on by-value-recursive types. */
 int type_arg_depth(Type *t);
 
-/* Implicit widening: can 'from' widen to 'to' without explicit cast? */
+/* Implicit widening: can 'from' widen to 'to' without explicit cast? A
+ * function type widens to its C function pointer type (type_c_func_of), also
+ * inside an option; which values do is pass2's to judge (wrap_widen). */
 bool type_can_widen(Type *from, Type *to);
 /* The widenings that change no bits: identical types, added const, and a
  * typed pointer to any*. */

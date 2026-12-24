@@ -1,0 +1,29 @@
+// `&` of a function value is its address, as of any value: a variable, a
+// field, an element, at any scope. Regression: `&` asked for a C function
+// pointer, so none of these had an address outside generic code.
+struct handler =
+    cb: (i32) -> i32
+
+module m =
+    let mut hook = (x: i32) -> x
+
+let mut handler_fn = (x: i32) -> x
+
+let inc = (x: i32) -> x + 1
+let set = (slot: ((i32) -> i32)*, f: (i32) -> i32) -> *slot = f
+
+let main = (args: str[]) ->
+    let k = 7
+    set(&handler_fn, inc)
+    set(&m.hook, (x: i32) -> x + 2)
+    assert(handler_fn(1) == 2 && m.hook(1) == 3)
+    let mut h = handler { cb = inc }
+    set(&h.cb, (x: i32) -> x + k)
+    assert(h.cb(1) == 8)
+    let mut local = inc
+    set(&local, h.cb)
+    assert(local(2) == 9)
+    let fs = ((i32) -> i32)[] { inc, inc }
+    set(&fs[1], (x: i32) -> x * 3)
+    assert(fs[1](5) == 15)
+    0

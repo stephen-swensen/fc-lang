@@ -1,26 +1,28 @@
-// An extern is a static function, so C can be handed it as itself: `&c.f`
-// is the C symbol, and so is an extern passed to a C callback parameter,
-// directly or through a `let` alias. Regression: `&c.negate` was rejected,
-// and so was passing an extern to an extern's callback parameter.
+// An extern is a static function, so C can be handed it as itself: its C
+// function pointer is the C symbol, directly or through a `let` alias. A C
+// parameter that is a void* takes one declared as the pointer it is.
 module c from "cb.h" =
-    extern cb_invoke: (any*, i32) -> i32
+    extern cb_invoke: (extern (i32) -> i32, i32) -> i32
     extern negate: (i32) -> i32
     extern cmp_i32: (const any*, const any*) -> i32
 
 module libc from "stdlib.h" =
-    extern qsort: (any*, usize, usize, (const any*, const any*) -> i32) -> void
+    extern qsort: (any*, usize, usize, any*) -> void
 
 let neg_alias = c.negate
 
 let main = (args: str[]) ->
-    assert(c.cb_invoke(&c.negate, 4) == -4)
-    assert(c.cb_invoke(&neg_alias, 5) == -5)
+    assert(c.cb_invoke(c.negate, 4) == -4)
+    assert(c.cb_invoke(neg_alias, 5) == -5)
     assert(&c.negate == &neg_alias)
+    assert((extern (i32) -> i32) c.negate == (extern (i32) -> i32) neg_alias)
     let mut nums = i32[] { 3, 1, 2 }
-    libc.qsort(nums.ptr, 3usize, (usize) size_of(i32), c.cmp_i32)
+    libc.qsort(nums.ptr, 3usize, (usize) size_of(i32),
+        (any*) (extern (const any*, const any*) -> i32) c.cmp_i32)
     assert(nums[0] == 1 && nums[2] == 3)
     let by = c.cmp_i32
     let mut more = i32[] { 9, 8 }
-    libc.qsort(more.ptr, 2usize, (usize) size_of(i32), by)
+    libc.qsort(more.ptr, 2usize, (usize) size_of(i32),
+        (any*) (extern (const any*, const any*) -> i32) by)
     assert(more[0] == 8)
     0

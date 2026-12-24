@@ -1,0 +1,19 @@
+// A closure crosses a C-style callback as the pointer it is called with: the
+// address of the function variable goes through any*, and the static entry
+// point casts it back.
+let c_style = (entry: extern (any*, i32) -> i32, ud: any*, x: i32) -> entry(ud, x)
+
+let entry = (ud: any*, x: i32) ->
+    let f = (((i32) -> i32)*) ud
+    (*f)(x)
+
+let main = (args: str[]) ->
+    let base = 100
+    let mut calls = 0
+    let mut add = (x: i32) ->
+        calls = calls + 1
+        x + base
+    assert(c_style(entry, &add, 5) == 105)
+    assert(c_style(entry, (any*) &add, 6) == 106)
+    assert(calls == 2)
+    0

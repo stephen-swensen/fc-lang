@@ -1,23 +1,18 @@
-// &f on a non-capturing function yields a raw C function pointer
-// (typed as any* in FC — opaque, C-interop only).
-let double = (x: i32) -> x * 2
+// `&` of a static function is a read-only pointer to its value, the same one
+// wherever it is taken.
+module c from "stdlib.h" =
+    extern abs: (i32) -> i32
 
-let greet = () ->
-    0
+let double = (x: i32) -> x * 2
+let greet = () -> 0
+let call = (p: const ((i32) -> i32)*, x: i32) -> (*p)(x)
 
 let main = (args: str[]) ->
-    // Top-level named function
     let p = &double
-    // Non-capturing inline lambda
-    let q = &((x: i32, y: i32) -> x + y)
-    // Zero-arg function
-    let r = &greet
-    // Function pointers must be non-null
-    assert(p != default(any*))
-    assert(q != default(any*))
-    assert(r != default(any*))
-    // Taking the address twice from the same top-level function yields
-    // the same pointer (trampoline is a single static).
-    let p2 = &double
-    assert(p == p2)
+    assert(p == &double)
+    assert((*p)(4) == 8 && call(&double, 5) == 10)
+    assert((*&greet)() == 0)
+    assert(call(&c.abs, -5) == 5 && &c.abs == &c.abs)
+    let copy = *p
+    assert(copy == double)
     0

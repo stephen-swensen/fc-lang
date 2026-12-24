@@ -167,6 +167,7 @@ let make_adder = (n: i32) ->
 
 module c_stdlib from "stdlib.h" =
     extern abs: (i32) -> i32       // extern function
+    extern qsort: (any*, usize, usize, (const any*, const any*) -> i32) -> void
     extern EXIT_SUCCESS: i32         // extern constant
     extern EXIT_FAILURE: i32
 
@@ -1147,13 +1148,23 @@ let main = (args: str[]) ->
     // C Interop
     // --------------------------------------------------------
 
-    // Extern functions — a bare C symbol, so it can only be *called*, never
-    // used as a value (an extern has no FC fat-pointer form). Wrap it in a
-    // lambda to bind, pass, or return it as a function value.
+    // Extern functions — called like any other, and a value like any other
     assert(c_stdlib.abs(-42) == 42)
     assert(c_stdlib.abs(0) == 0)
-    let abs_fn = (x: i32) -> c_stdlib.abs(x)   // (i32) -> i32 — a real value
+    let abs_fn = c_stdlib.abs                  // (i32) -> i32
     assert(abs_fn(-5) == 5)
+
+    // C function pointers — extern (A) -> R is C's R (*)(A): code with no
+    // closure context. A function known at compile time converts to one where
+    // one is wanted, or by a cast; FC calls it like any function.
+    let nums = i32[] { 3, 1, 2 }
+    c_stdlib.qsort((any*) nums.ptr, 3usize, (usize) size_of(i32),
+        (a: const any*, b: const any*) -> *(const i32*) a - *(const i32*) b)
+    assert(nums == i32[] { 1, 2, 3 })
+    let c_fns = (extern (i32) -> i32)[] { c_stdlib.abs, (x: i32) -> x * 2 }
+    assert(c_fns[0](-4) == 4 && c_fns[1](4) == 8)
+    let c_abs = (extern (i32) -> i32) c_stdlib.abs
+    assert(c_abs == c_fns[0])
 
     // Extern constants (C macros imported as typed values)
     assert(c_stdlib.EXIT_SUCCESS == 0)

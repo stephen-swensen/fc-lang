@@ -1,0 +1,34 @@
+// A C function pointer's arguments may take every register and go on to the
+// stack, both when C calls FC and when FC calls through one.
+module c from "many.h" =
+    extern struct many_big as big =
+        a: i64
+        b: i64
+        c: i64
+    extern struct many_pair as pair =
+        a: i64
+        b: i64
+    extern many_call6 as call6: ((i32, i32, i32, i32, i32, i32) -> i32) -> i32
+    extern many_call9 as call9: ((i32, i32, i32, i32, i32, i32, i64, f64, i8) -> f64) -> f64
+    extern many_call_structs as call_structs: ((i64, i64, i64, i64, pair, big, f32) -> big) -> i64
+
+let six = (a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) ->
+    a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6
+
+let nine = (a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i64, h: f64, i: i8) ->
+    (f64) (a + b + c + d + e + f) + (f64) g + h + (f64) i
+
+let structs = (a: i64, b: i64, d: i64, e: i64, p: c.pair, g: c.big, h: f32) ->
+    c.big { a = a + b + d + e, b = p.a + p.b, c = g.a + g.b + g.c + (i64) (h * 2.0f32) }
+
+let main = (args: str[]) ->
+    assert(c.call6(six) == 91)
+    assert(c.call9(nine) == 20.5)
+    assert(c.call_structs(structs) == 101125i64)
+    let f = (extern (i32, i32, i32, i32, i32, i32, i64, f64, i8) -> f64) nine
+    assert(f(1, 2, 3, 4, 5, 6, 7i64, 0.5, -8i8) == 20.5)
+    let g = (extern (i64, i64, i64, i64, c.pair, c.big, f32) -> c.big) structs
+    let r = g(1i64, 2i64, 3i64, 4i64, c.pair { a = 5i64, b = 6i64 },
+        c.big { a = 7i64, b = 8i64, c = 9i64 }, 0.5f32)
+    assert(r.a == 10i64 && r.b == 11i64 && r.c == 25i64)
+    0

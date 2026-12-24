@@ -578,6 +578,7 @@ static bool is_type_arg_token(TokenKind k) {
     case TOK_LPAREN: case TOK_RPAREN:
     case TOK_LBRACE: case TOK_RBRACE:   /* tuple type {T1, T2} as a generic arg */
     case TOK_ARROW:
+    case TOK_EXTERN:                    /* C function pointer: extern (i32) -> i32 */
     case TOK_CONST:
     case TOK_INT_LIT: case TOK_MINUS:   /* const generic argument: wide<256>, wide<-1> */
     case TOK_SIZE_OF: case TOK_ALIGN_OF:  /* rejected in pass2 with the reason */
@@ -964,6 +965,31 @@ static Type *parse_type_or_void(Parser *p) {
         Type *tup = type_tuple(p->arena, elems, ecount);
         free(elems);
         return parse_type_suffix(p, tup);
+    }
+
+    /* C function pointer type: extern (T1, T2) -> T */
+    if (t->kind == TOK_EXTERN) {
+        SrcLoc loc = loc_from_token(t);
+        advance_p(p);
+        if (!check(p, TOK_LPAREN)) {
+            diag_error(loc, "'extern' in a type begins a C function pointer: "
+                       "extern (A, B) -> R");
+            return type_error();
+        }
+        Type *ft = parse_type_or_void(p);
+        if (type_is_error(ft)) return ft;
+        if (ft->kind != TYPE_FUNC) {
+            diag_error(loc, "'extern' in a type begins a C function pointer, "
+                       "extern (A, B) -> R; this is extern before %s", type_name(ft));
+            return type_error();
+        }
+        if (ft->func.is_variadic) {
+            diag_error(loc, "a C function pointer cannot be variadic; declare the "
+                       "parameters the calls through it pass");
+            return type_error();
+        }
+        ft->kind = TYPE_C_FUNC;
+        return ft;
     }
 
     /* Function type: (T1, T2) -> T  or  (T1, ...) -> T */
@@ -2042,8 +2068,8 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
 
     /* Decide type vs expression. A slice literal, `alloc(T[] { ... })`, is
      * parsed as the expression it is (alloc_of_operand turns a runtime `len`
-     * into a runtime-sized allocation). Built-in types, void, error, const and
-     * type variables can only begin a type, as can anything under the brackets
+     * into a runtime-sized allocation). Built-in types, void, error, const, extern
+     * and type variables can only begin a type, as can anything under the brackets
      * of a raw buffer, `alloc(T[n])`. An unknown identifier followed by ')' or ',' is
      * parsed as an expression, which pass2 reads as a type name (alloc never
      * copies a value a name holds). One followed by '<', '.' or '*' (a generic,
@@ -2054,7 +2080,8 @@ static Expr *parse_alloc(Parser *p, SrcLoc loc) {
     bool is_lit = at_slice_literal(p);
     bool is_type = !is_lit &&
                    (first->kind == TOK_VOID || first->kind == TOK_TYPE_VAR ||
-                    first->kind == TOK_ERROR_KW || first->kind == TOK_CONST);
+                    first->kind == TOK_ERROR_KW || first->kind == TOK_CONST ||
+                    first->kind == TOK_EXTERN);
     /* A parenthesized or tuple type under the brackets may prove to be a value
      * in parentheses. */
     bool try_type = !is_lit && !is_type && first->kind != TOK_IDENT && at_raw_buffer(p);
@@ -2157,6 +2184,17 @@ static bool name_suffix_only(Type *target, bool name_led) {
     return t != target && t && t->kind == TYPE_STUB && t->stub.type_arg_count == 0;
 }
 
+/* Whether the parentheses at the current token hold a `->` or an `extern`, as
+ * the ones around a function type do: `(((i32) -> i32)*) p`. */
+static bool group_may_hold_fn_type(Parser *p) {
+    int end = skip_group(p, 0, TOK_LPAREN, TOK_RPAREN);
+    for (int i = 1; i < end - 1; i++) {
+        TokenKind k = peek_at(p, i)->kind;
+        if (k == TOK_ARROW || k == TOK_EXTERN) return true;
+    }
+    return false;
+}
+
 /* An expression starting with `(`: a slice literal with a parenthesized
  * element type, a lambda, a cast, or a parenthesized expression or
  * sequence. */
@@ -2218,10 +2256,13 @@ static Expr *parse_paren_prefix(Parser *p, SrcLoc loc) {
     if (try_cast || peek_at(p, 1)->kind == TOK_TYPE_VAR ||
         peek_at(p, 1)->kind == TOK_ERROR_KW ||
         peek_at(p, 1)->kind == TOK_CONST ||
-        /* ((const T)[]) x: a parenthesized element type under a suffix.
-         * `const` never starts an expression, so `((const` can only be a
-         * type; every other `((` stays an expression and is not probed. */
-        (peek_at(p, 1)->kind == TOK_LPAREN && peek_at(p, 2)->kind == TOK_CONST)) {
+        peek_at(p, 1)->kind == TOK_EXTERN ||
+        /* ((const T)[]) x, (((A) -> B)*) x: a parenthesized type under a
+         * suffix. `const` never starts an expression, so `((const` can only
+         * be a type; so can what parses as a function type under a suffix.
+         * Every other `((` stays an expression and is not probed. */
+        (peek_at(p, 1)->kind == TOK_LPAREN &&
+         (peek_at(p, 2)->kind == TOK_CONST || group_may_hold_fn_type(p)))) {
         /* Try to parse as cast with backtracking. Diagnostics from the type
          * parse are held until the cast is confirmed. */
         int save = p->pos;
@@ -2242,7 +2283,9 @@ static Expr *parse_paren_prefix(Parser *p, SrcLoc loc) {
             advance_p(p); /* N */
             advance_p(p); /* ] */
         }
-        if (check(p, TOK_RPAREN) && !name_suffix_only(target, name_led)) {
+        /* No cast targets an FC function type, so `(() -> x)` is a lambda. */
+        if (check(p, TOK_RPAREN) && !name_suffix_only(target, name_led) &&
+            target->kind != TYPE_FUNC) {
             diag_speculate_end(held, true);
             if (fixed_size) {
                 bool oor = false;
@@ -2267,6 +2310,12 @@ static Expr *parse_paren_prefix(Parser *p, SrcLoc loc) {
             e->cast.target = target;
             e->cast.operand = operand;
             return e;
+        }
+        if (p->tokens[save + 1].kind == TOK_EXTERN) {
+            /* `extern` begins no expression, so this was a type */
+            diag_speculate_end(held, true);
+            if (!type_is_error(target)) expect(p, TOK_RPAREN);
+            return alloc_expr_error(p, loc);
         }
         /* Not a cast: backtrack */
         diag_speculate_end(held, false);

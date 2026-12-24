@@ -121,7 +121,7 @@ static void collect_self_refs(Type *t, const char *self_name,
     case TYPE_OPTION:      collect_self_refs(t->option.inner, self_name, refs, n, cap); return;
     case TYPE_RESULT:      collect_self_refs(t->result.inner, self_name, refs, n, cap); return;
     case TYPE_FIXED_ARRAY: collect_self_refs(t->fixed_array.elem, self_name, refs, n, cap); return;
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         for (int i = 0; i < t->func.param_count; i++)
             collect_self_refs(t->func.param_types[i], self_name, refs, n, cap);
         collect_self_refs(t->func.return_type, self_name, refs, n, cap);
@@ -180,7 +180,7 @@ static void walk_param_uses(Type *t, bool wrapped, const ParamUseWalk *w) {
     case TYPE_OPTION:      walk_param_uses(t->option.inner, true, w); return;
     case TYPE_RESULT:      walk_param_uses(t->result.inner, true, w); return;
     case TYPE_FIXED_ARRAY: walk_param_uses(t->fixed_array.elem, true, w); return;
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         for (int i = 0; i < t->func.param_count; i++)
             walk_param_uses(t->func.param_types[i], true, w);
         walk_param_uses(t->func.return_type, true, w);
@@ -958,7 +958,7 @@ static void canonicalize_stub_names(Type *t, SymbolTable *members) {
     case TYPE_OPTION:  canonicalize_stub_names(t->option.inner, members); return;
     case TYPE_RESULT:  canonicalize_stub_names(t->result.inner, members); return;
     case TYPE_FIXED_ARRAY: canonicalize_stub_names(t->fixed_array.elem, members); return;
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         for (int i = 0; i < t->func.param_count; i++)
             canonicalize_stub_names(t->func.param_types[i], members);
         canonicalize_stub_names(t->func.return_type, members);
@@ -1282,36 +1282,6 @@ static const char *make_qualified(InternTable *intern, const char *prefix, const
     return intern_sprintf(intern, "%s.%s", prefix, name);
 }
 
-/* Protocol / result-return agreement for extern function declarations (spec:
- * "Extern error protocols"): a result return requires an error protocol, a
- * protocol requires a result return, and the declared payload kind must fit
- * the protocol. The sentinel must be comparable to the raw C return (-1/0
- * need an integer or void payload, null needs a pointer), `status` carries no
- * payload (the return value is the code), and neg_errno/hresult read the code
- * out of a signed return. */
-/* Whether a function type appears anywhere in `t`. A named type is declared
- * elsewhere and judged there. */
-static bool type_has_func(const Type *t) {
-    if (!t) return false;
-    switch (t->kind) {
-    case TYPE_FUNC:        return true;
-    case TYPE_POINTER:     return type_has_func(t->pointer.pointee);
-    case TYPE_SLICE:       return type_has_func(t->slice.elem);
-    case TYPE_OPTION:      return type_has_func(t->option.inner);
-    case TYPE_RESULT:      return type_has_func(t->result.inner);
-    case TYPE_FIXED_ARRAY: return type_has_func(t->fixed_array.elem);
-    default:               return false;
-    }
-}
-
-/* Whether a callback type's own parameters and result are free of function
- * types, so a trampoline can present it to C. */
-static bool callback_is_plain(const Type *ft) {
-    for (int i = 0; i < ft->func.param_count; i++)
-        if (type_has_func(ft->func.param_types[i])) return false;
-    return !type_has_func(ft->func.return_type);
-}
-
 /* C has no generics: report a type variable in `*t`, the type of an extern or
  * of an extern struct's field, and poison it. `what` and `name` say which. */
 static bool reject_extern_type_var(Type **t, SrcLoc loc, const char *what, const char *name) {
@@ -1331,59 +1301,36 @@ static bool reject_extern_type_var(Type **t, SrcLoc loc, const char *what, const
     return count > 0;
 }
 
-/* C sees a function only as a plain function pointer, which FC supplies from a
- * static function and only as a callback parameter: `(A) -> R`, or
- * `((A) -> R)?` for one that may be NULL, whose own parameters and result
- * hold no function type. Report a function type anywhere else in the
- * extern function or constant `d`, and poison its type, so that pass2 reports
- * no more of it. Nothing converts a C function pointer into an FC function
- * value, so a C result or field holding one is `any*`. */
-static void validate_extern_fn_types(Decl *d, const char *src_name) {
-    Type *t = d->ext.type;
-    if (!t) return;
-    int errs = diag_error_count();
-    if (t->kind != TYPE_FUNC) {
-        if (type_has_func(t)) {
-            diag_error(d->loc, "extern constant '%s' cannot have a function type; "
-                       "declare it as any*", src_name);
-            d->ext.type = type_error();
-        }
-        return;
+/* A callback parameter of an extern may leave `extern` out: `(A) -> R` and
+ * `((A) -> R)?` there are C function pointers, the only functions C takes. The
+ * types inside it say it, as every other function type in an extern does;
+ * pass2 rejects one that does not (type_not_in_c). */
+static void read_extern_callbacks(Type *fn) {
+    for (int i = 0; i < fn->func.param_count; i++) {
+        Type *pt = fn->func.param_types[i];
+        if (pt->kind == TYPE_OPTION && pt->option.inner) pt = pt->option.inner;
+        if (pt->kind == TYPE_FUNC && !pt->func.is_variadic) pt->kind = TYPE_C_FUNC;
     }
-    for (int i = 0; i < t->func.param_count; i++) {
-        Type *pt = t->func.param_types[i];
-        Type *cb = pt->kind == TYPE_OPTION ? pt->option.inner : pt;
-        bool ok = cb && cb->kind == TYPE_FUNC ? callback_is_plain(cb) : !type_has_func(pt);
-        if (!ok)
-            diag_error(d->loc, "extern function '%s' parameter %d: a function type "
-                       "crosses to C only as a callback parameter, (A) -> R or "
-                       "((A) -> R)?, with no function type inside it", src_name, i + 1);
-    }
-    if (type_has_func(t->func.return_type))
-        diag_error(d->loc, "extern function '%s' cannot return a function type: C "
-                   "returns a plain function pointer, which is not an FC function "
-                   "value; declare the result as any*", src_name);
-    if (diag_error_count() > errs) d->ext.type = type_error();
 }
 
-/* Report a field of the extern struct or union `d` that C cannot have: one
- * with a type variable, or a function type, since C holds a plain function
- * pointer there, which FC stores as any* (filled with &f). Runs before `d` is
- * registered, where a type variable would make it generic. */
+/* Report a field of the extern struct or union `d` with a type variable, which
+ * C does not have. Runs before `d` is registered, where the variable would
+ * make it generic. */
 static void validate_extern_struct_fields(Decl *d) {
     for (int i = 0; i < d->struc.field_count; i++) {
         StructField *f = &d->struc.fields[i];
-        if (reject_extern_type_var(&f->type, f->loc,
-                d->struc.is_c_union ? "union field" : "struct field", f->name))
-            continue;
-        if (type_has_func(f->type))
-            diag_error(f->loc, "extern %s field '%s' cannot have a "
-                       "function type: C holds a plain function pointer there; "
-                       "declare it as any* and store &f",
-                       d->struc.is_c_union ? "union" : "struct", f->name);
+        reject_extern_type_var(&f->type, f->loc,
+            d->struc.is_c_union ? "union field" : "struct field", f->name);
     }
 }
 
+/* Protocol / result-return agreement for extern function declarations (spec:
+ * "Extern error protocols"): a result return requires an error protocol, a
+ * protocol requires a result return, and the declared payload kind must fit
+ * the protocol. The sentinel must be comparable to the raw C return (-1/0
+ * need an integer or void payload, null needs a pointer), `status` carries no
+ * payload (the return value is the code), and neg_errno/hresult read the code
+ * out of a signed return. */
 static void validate_extern_protocol(Decl *d, const char *src_name) {
     ExternProtocol proto = d->ext.protocol;
     if (proto == EXT_PROTO_ERROR) return;  /* malformed clause already reported */
@@ -1407,7 +1354,7 @@ static void validate_extern_protocol(Decl *d, const char *src_name) {
     bool pay_void = pay && pay->kind == TYPE_VOID;
     bool pay_int = pay && type_is_integer(pay);
     bool pay_sint = pay_int && type_is_signed(pay);
-    bool pay_ptr = pay && (pay->kind == TYPE_POINTER || pay->kind == TYPE_ANY_PTR);
+    bool pay_ptr = pay && option_inner_is_null_sentinel(pay);
     switch (proto) {
     case EXT_PROTO_ERRNO_NEG1:
     case EXT_PROTO_LASTERR_NEG1:
@@ -1690,9 +1637,10 @@ static void register_module_members(Decl *d, const char *mangle_prefix,
                         "returning a result type (T!)", src_name);
                 }
             }
-            if (et && et->kind == TYPE_FUNC)
+            if (et && et->kind == TYPE_FUNC) {
                 validate_extern_protocol(child, src_name);
-            validate_extern_fn_types(child, src_name);
+                read_extern_callbacks(et);
+            }
             break;
         }
         case DECL_MODULE: {

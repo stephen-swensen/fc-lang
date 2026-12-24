@@ -1,0 +1,7 @@
+// A C function pointer points at code, so it casts to no T*; any* is the way
+// through.
+let inc = (x: i32) -> x + 1
+
+let main = (args: str[]) ->
+    let p = (u8*) (extern (i32) -> i32) inc
+    0

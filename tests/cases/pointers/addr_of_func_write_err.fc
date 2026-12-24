@@ -1,0 +1,7 @@
+// A static function is a constant, so its address is read-only.
+let double = (x: i32) -> x * 2
+let set = (slot: ((i32) -> i32)*) -> *slot = (x: i32) -> x
+
+let main = (args: str[]) ->
+    set(&double)
+    0

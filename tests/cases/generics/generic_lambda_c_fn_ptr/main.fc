@@ -1,0 +1,31 @@
+// A C function pointer to a lambda in a generic body (converted, by a local
+// `let` bound to one, or an extern argument) gets one C wrapper per instance,
+// and its address one constant per instance. Regression: the wrapper kept the
+// template's type variables, an internal compiler error.
+module sort from "sort.h" =
+    extern sort_by: (any*, usize, usize, (const any*, const any*) -> i32) -> void
+
+let size_fn = (n: 'a) -> (extern () -> i64) (() -> size_of('a))
+
+let pick_let = (n: 'a) ->
+    let g = (x: 'a) -> x
+    (const any*) &g
+
+// A generic sort whose comparator is a lambda in the generic body.
+let sort_by_size = (xs: 'a[]) ->
+    let cmp = (a: const any*, b: const any*) -> (i32) size_of('a) - (i32) size_of('a)
+    sort.sort_by((any*) xs.ptr, (usize) xs.len, (usize) size_of('a), cmp)
+    sort.sort_by((any*) xs.ptr, (usize) xs.len, (usize) size_of('a),
+        (a: const any*, b: const any*) -> 0)
+
+let main = (args: str[]) ->
+    assert(size_fn(1) == size_fn(2))
+    assert(size_fn(1) != size_fn(1.5))
+    assert(size_fn(1)() == 4i64 && size_fn(1.5)() == 8i64)
+    assert(pick_let(1) == pick_let(3))
+    assert(pick_let(1) != pick_let(true))
+    let mut nums = i32[] { 3, 1, 2 }
+    sort_by_size(nums)
+    let mut fs = f64[] { 2.0, 1.0 }
+    sort_by_size(fs)
+    0

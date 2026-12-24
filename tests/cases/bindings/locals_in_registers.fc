@@ -11,7 +11,7 @@
 // tail call and a C callback.
 
 module libc from "stdlib.h" =
-    extern qsort: (any*, usize, usize, (const any*, const any*) -> i32) -> void
+    extern qsort: (any*, usize, usize, any*) -> void
 
 struct box =
     vals: i64[4]
@@ -155,7 +155,8 @@ let main = (args: str[]) ->
     assert(tail_entry(10000) == 50065000)
     assert(tail_caller(10) == 115 + 11 * 12 * 13 + 36)
     let mut xs = i64[] { 5, -3, 99, 0, 7, -40, 12, 7, 1 }
-    libc.qsort((any*) xs.ptr, (usize) xs.len, (usize) size_of(i64), cmp_i64)
+    libc.qsort((any*) xs.ptr, (usize) xs.len, (usize) size_of(i64),
+        (any*) (extern (const any*, const any*) -> i32) cmp_i64)
     for i in 1..xs.len do assert(xs[i - 1] <= xs[i])
     assert(xs[0] == -40 && xs[8] == 99)
     assert(addr_arg() == 1002)

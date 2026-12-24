@@ -1,0 +1,1 @@
+argument 1: expected extern (i32) -> i32, got (i64) -> i64

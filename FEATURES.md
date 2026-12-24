@@ -21,7 +21,8 @@ A complete inventory of the language and its tooling. For the rationale behind a
 - **Slices & strings** — `T[]` fat pointers with `.len`/`.ptr`; `str` = `u8[]`, `cstr` = `u8*` for C interop
 - **Fixed-size inline arrays** — `T[N]` for struct layout and C interop
 - **Pointers** — `T*`, `const T*`, address-of, pointer arithmetic, `any*` (opaque `void*`)
-- **Function types** — `(i32) -> i32`; functions and closures are first-class values
+- **Function types** — `(i32) -> i32`; functions and closures are first-class values, and one stored in a variable, field or element has an address like any value
+- **C function pointers** — `extern (i32) -> i32` is C's `int32_t (*)(int32_t)`, usable wherever a type is; a function known at compile time converts to it, and FC calls one directly, whoever supplied it
 - **Type-associated modules** — a module may share a type's name and act as its namespace of operations, declared beside the type or imported, at any level; a name in both halves (a member named like a variant) is an error where the pair forms
 - **Types and values with one name** — a value may be named after its type (`(sector: sector*)`); a type position (a name in `alloc`'s operand among them) reads the type, a value position the value, and the one position that takes either (the object of `.`) reports a clash instead of guessing
 - **Static type properties** — `i32.min`, `u8.bits`, `f64.epsilon`/`nan`/`inf`, `size_of`, `align_of`, `bit_cast`, `default`
@@ -84,7 +85,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 ## C interop
 
-- **`extern` functions, structs, unions, and constants** bound to real headers via `from <header.h>`
+- **`extern` functions, structs, unions, and constants** bound to real headers via `from <header.h>`, with C function pointers typed as such in parameters, results and fields
 - **Automatic boundary casts**, variadic externs, C enum mapping, feature-test macro defines, and `extern … as` for reserved C spellings
 - **Error protocols** — map a C function's failure convention onto `T!` at the declaration site
 - **`any*`** for opaque handles, plus `str` ⇄ `cstr` conversions with explicit ownership

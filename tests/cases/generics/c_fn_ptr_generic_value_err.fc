@@ -1,0 +1,7 @@
+// A value whose type is a type variable names no static function, so no
+// instance can convert it to a C function pointer.
+let take = (f: extern (i32) -> i32) -> f(1)
+let via = (x: 'a) -> take(x)
+let inc = (x: i32) -> x + 1
+
+let main = (args: str[]) -> via(inc)

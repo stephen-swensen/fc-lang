@@ -1,0 +1,23 @@
+// A cast's target may be any type spelled with a function type: a pointer to a
+// function value, to a slice of them, a C function pointer. Regression: only a
+// target starting with a name or `const` was read as a cast.
+let inc = (x: i32) -> x + 1
+
+let main = (args: str[]) ->
+    let mut f = inc
+    let raw = (any*) &f
+    assert((*(((i32) -> i32)*) raw)(1) == 2)
+    assert((*(const ((i32) -> i32)*) raw)(1) == 2)
+    let mut g = () -> 5
+    assert((*((() -> i32)*) (any*) &g)() == 5)
+    let mut fs = ((i32) -> i32)[] { inc, inc }
+    let view = (const ((i32) -> i32)[]) fs
+    assert(view[1](2) == 3)
+    let mut c = (extern (i32) -> i32) inc
+    let cp = ((extern (i32) -> i32)*) (any*) &c
+    assert((*cp)(3) == 4)
+    // Parenthesized lambdas are still lambdas.
+    let h = ((x: i32) -> x * 2)
+    let k = (() -> 9)
+    assert(h(2) == 4 && k() == 9 && ((h))(3) == 6)
+    0

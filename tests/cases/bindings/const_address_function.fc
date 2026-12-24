@@ -1,0 +1,31 @@
+// The address of a static function is a constant, as the address of any
+// global is: it points at the function's value. A C function pointer is a
+// constant too, in a constant itself and in what a table holds.
+module c from "stdlib.h" =
+    extern abs: (i32) -> i32
+
+let f = (x: i32) -> x + 1
+let p = &f
+let ext = &c.abs
+
+let const table = (extern (i32) -> i32)[] { f, c.abs, (x: i32) -> x * 10 }
+let mut hook = (extern (i32) -> i32) f
+
+struct entry =
+    call: extern (i32) -> i32
+    maybe: (extern (i32) -> i32)?
+
+let e = entry { call = f, maybe = some(c.abs) }
+let none_e = entry { call = c.abs, maybe = none((i32) -> i32) }
+
+let main = (args: str[]) ->
+    assert(p == &f)
+    assert((*p)(1) == 2)
+    assert((*ext)(-3) == 3)
+    assert(table[0](4) == 5 && table[1](-4) == 4 && table[2](4) == 40)
+    assert(hook(1) == 2)
+    hook = c.abs
+    assert(hook(-1) == 1)
+    assert(e.call(6) == 7 && e.maybe!(-6) == 6)
+    assert(none_e.maybe.is_none)
+    0

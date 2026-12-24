@@ -4,8 +4,8 @@
 // value to extern" although `&cmp.asc` and an imported `asc` were accepted.
 import desc from cmp
 
-module libc from "stdlib.h" =
-    extern qsort: (any*, usize, usize, (const any*, const any*) -> i32) -> void
+module sort from "sort.h" =
+    extern sort_by: (any*, usize, usize, (const any*, const any*) -> i32) -> void
 
 module cmp =
     let asc = (a: const any*, b: const any*) -> *((const i32*) a) - *((const i32*) b)
@@ -13,9 +13,9 @@ module cmp =
 
 let main = (args: str[]) ->
     let mut nums = i32[] { 3, 1, 4, 2 }
-    libc.qsort(nums.ptr, 4usize, (usize) size_of(i32), cmp.asc)
+    sort.sort_by(nums.ptr, 4usize, (usize) size_of(i32), cmp.asc)
     assert(nums[0] == 1 && nums[3] == 4)
-    libc.qsort(nums.ptr, 4usize, (usize) size_of(i32), desc)
+    sort.sort_by(nums.ptr, 4usize, (usize) size_of(i32), desc)
     assert(nums[0] == 4 && nums[3] == 1)
     // The module-qualified and the direct spelling share one trampoline.
     assert(&cmp.asc == &cmp.asc)

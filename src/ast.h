@@ -253,6 +253,9 @@ struct Expr {
             struct Expr *static_fn;            /* a local `let` bound to a static function
                                                   (fn_static_target): the expression naming
                                                   that function (set by pass2) */
+            bool is_outer_static_fn;           /* a local static function named inside another
+                                                  function: not captured, since its value is
+                                                  a constant, so code names static_fn's */
             int binding_loop_level;            /* a local: the loop depth (within its
                                                   function) its binding was declared at;
                                                   its storage lives for one iteration there */

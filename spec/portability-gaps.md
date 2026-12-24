@@ -7,143 +7,96 @@ means to support. Found by `make test-dos` (DJGPP gcc 12.2, DOSBox 0.74) on
 
 ## Integer types C spells differently
 
-Open; needs a design decision. Results below are from 2026-12-19, with gcc 13.3,
-clang 18.1 and DJGPP gcc 12.2.
+Settled: FC adds no types for C's integers. A binding uses `any*` where C's type
+is spelled otherwise than FC's, and `#if` for the size of `long`. What would
+reopen it is under "Declined" below.
 
-### The problem
+### Which types match
 
 `i32` and `i64` are emitted as `int32_t` and `int64_t`, and the platform
 chooses which C type each of those names. C keeps `int`, `long` and `long long`
-distinct even when two have the same size. A value converts between them, so
-direct arguments and results are fine. Behind a pointer they do not convert:
+distinct even when two have the same size.
 
-| Target | `int32_t` | `int64_t` | Does not match |
+**By value there is no gap.** C converts arguments, results and fields, so `i32`
+serves for an `int` everywhere. A value too big for the header's type is cut
+down silently, so the size still has to be right.
+
+**Behind a pointer, or in a callback's signature, nothing converts**, and the
+types have to be the same one:
+
+| Target | `int` | `long` | `long long` |
 |---|---|---|---|
-| x86-64 Linux | `int` | `long` | `long long` |
-| macOS arm64 | `int` | `long long` | `long` |
-| Windows x64 (MinGW) | `int` | `long long` | `long` (32 bits) against `i32` |
-| DJGPP | `long` | `long long` | `int` |
+| x86-64 Linux | `i32` | `i64` | `any*` (64 bits) |
+| macOS arm64 | `i32` | `any*` (64 bits) | `i64` |
+| Windows x64 (MinGW) | `i32` | `any*` (32 bits) | `i64` |
+| DJGPP | `any*` (32 bits) | `i32` | `i64` |
 
-newlib targets are reported to make `int32_t` a `long` too; not checked. Where
-`int` is 16 bits (AVR, MSP430), `i32` is the wrong size for it as well.
+There are three C types and two FC sizes to cover them, so each target has one
+left over. DJGPP and MinGW were checked with their compilers. newlib targets are
+reported to make `int32_t` a `long` too; not checked. Where `int` is 16 bits
+(AVR, MSP430) it is `i16` that has its size.
 
-It shows in three places:
+A mismatch is not silent in C: gcc 12 and 13 warn, gcc 14 makes it an error, and
+clang 18 makes a callback an error and a data pointer a warning. The native
+backend accepts it, since it never compares a declaration with the header.
 
-1. **Callbacks.** An FC function passed where the header's callback says
-   `long long` (x86-64) or `int` (DJGPP, so `qsort`). A warning under gcc 12 and
-   13, an error under clang 18 with no flags, and an error by default from
-   gcc 14. 9 tests in `tests/dos/expected_failures.txt`.
-2. **Pointer arguments.** An `i64*` passed to `long long *`, or under DJGPP an
-   `i32*` to `int *`. A warning under all three compilers.
-3. **Fields of extern structs.** `&s.y`, where the header declares `y` a
-   `long long` and FC an `i64`, passed to an ordinary FC function taking `i64*`.
-   The same warning, with no C function involved.
+### The rule for a binding
 
-```fc
-module c from "b.h" =                    // long long ap(long long (*f)(long long), long long x);
-    extern ap: ((i64) -> i64, i64) -> i64
+1. **`any*` gets past the spelling**, when the size is right. A callback goes
+   through its C function pointer type, which still checks the function against
+   what the cast says:
 
-let dbl = (x: i64) -> x * 2i64
-let r = c.ap(dbl, 4i64)                  // in a function: clang 18 rejects the emitted C
-```
+   ```fc
+   extern qsort: (any*, usize, usize, any*) -> void
+   ...
+   libc.qsort(xs.ptr, n, size, (any*) (extern (const any*, const any*) -> i32) cmp)
+   ```
 
-```c
-static int64_t fc_ctramp_fc__dbl(int64_t _p0);   /* long (long) */
-ap(fc_ctramp_fc__dbl, INT64_C(4));               /* wants long long (*)(long long) */
-```
+   A data pointer converts to `any*` by itself. A field of an extern struct is
+   declared the same way.
+2. **`#if` picks the size.** Only `long` changes size between these targets: 32
+   bits on Windows and DJGPP, 64 on Linux and macOS. For a `long*` that is right
+   on all of them, declare the parameter `any*` once and choose the type of the
+   variable it points to with `#if`. The wrong size through `any*` is silent:
+   Windows fills half of an `i64`.
+3. A binding for targets where the table names an FC type can use that type, with
+   `#if` between them (`i32*` for DJGPP's `long*`, `i64*` for Linux's), and keeps
+   the C compiler's check.
 
-The native backend accepts all three: it never compares an extern declaration
-with the header, so it accepts a callback with the wrong parameters as well.
+What `any*` gives up:
 
-The same difference makes `printf("%d", x)` with an `i32` warn under DJGPP
-(3 tests). That one is the calling program's format string.
+- The C compiler does not check that argument against the header.
+- C's aliasing rules treat `long` and `long long` as different types, so sharing
+  memory between them is undefined where the optimizer sees both sides (a
+  function defined in a header, link-time optimization). A library compiled on
+  its own is safe in practice.
 
-### What a program can do today
+`printf("%d", x)` with an `i32` warns under DJGPP for the same reason (3 tests).
+That one is the calling program's format string.
 
-Declare the parameter `any*` and pass a variable holding the address:
+### Byte pointers
 
-```fc
-extern ap: (any*, i64) -> i64
-...
-let p = &dbl
-c.ap(p, 4i64)
-```
+These do not have the gap. FC's `u8*` stands for both `char*` and
+`unsigned char*`, and the emitted C passes it through `void*`, in parameters,
+fields and callback signatures, so either compiles; what is lost is the check of
+that pointer against the header. C lets character types alias anything. The
+exception is the address of a `char*` field, `&s.p`, which is a `char**` that no
+`u8**` fits. The same cast is not used for integers, because it would hide a
+pointer of the wrong size.
 
-It compiles cleanly everywhere tested, but nothing checks the function's type
-any more. Passing `&dbl` directly does not work: the emitted argument is still
-the typed function pointer. For data pointers `any*` is enough by itself.
+### Declined
 
-### Options
-
-**A. Cast at the boundary.** Emit callbacks and integer pointers through
-`(void *)`. Small, no new language, clean on gcc, clang, DJGPP and MinGW. It
-removes the only check of an extern declaration against its header: a callback
-with the wrong number of parameters then compiles silently. C also leaves
-calling a function through another type undefined, and clang's
-`-fsanitize=function` reports it.
-
-**B. Emit `i32` as `int` where `int` has 32 bits.** Fixes `qsort` under DJGPP
-and moves the mismatch to headers there that say `int32_t`. It cannot help `i64`
-on x86-64, where `long` and `long long` are both 64 bits and headers use both.
-
-**C. C's integer types in FC**: `c_int`, `c_uint`, `c_long`, `c_ulong`,
-`c_longlong`, `c_ulonglong`. The extern says what the header says, and the C
-compiler still checks it. A trampoline spelled in the header's types was tried
-by editing the emitted C: no warnings under gcc, clang or DJGPP at
-`-O2 -Wall -Werror`, and nothing from the sanitizer. `isize` and `usize` are the
-model: types of target-defined width that convert only by cast. The cost is six
-type names and casts where these values meet `i32` and `i64`.
-
-**D. C's names in extern declarations only**, each standing for an FC type
-(`c_int` for `i32`). The trampoline takes the C spelling and converts by value,
-so FC code never sees a new type. It settles callbacks but not pointers: an
-`i32*` passed as `int *` still needs a cast, and an access through it breaks C's
-aliasing rules where the two types differ.
-
-**E. Leave it**, and document the workaround.
-
-Choosing the trampoline's type from the header with `_Generic` was ruled out: it
-needs the extern's whole C type, and FC declarations use `any*` for opaque
-pointers such as `FILE*`.
-
-### Precedents
-
-From general knowledge; check before relying on the details.
-
-- **Zig** has distinct primitives (`c_int`, `c_long`, `c_longlong`, ...) with the
-  target's widths. Closest to C.
-- **Rust** has aliases (`core::ffi::c_int` is `i32` on most targets). Aliases
-  serve it because it emits no C and so meets no prototype, but code can build
-  on one platform and fail on another.
-- **Nim** emits C, as FC does. Its `cint` and `clonglong` carry the C spelling
-  into the output. The nearest match for the mechanism.
-- **Go** (cgo) has distinct `C.int` and `C.long`, always converted explicitly.
-
-### Suggested direction
-
-C. It covers all three cases, keeps the header check, and follows a rule FC
-already has for target-defined widths. D is the fallback if six more types prove
-too much.
-
-It is not urgent. A search of the one-line extern declarations in `stdlib`,
-`demos` and the sibling projects found one callback, `pthread_create`'s, which
-has no integers in it, and no integer pointers. The first program to bind a
-`long long` callback, or a DOS or embedded program calling `qsort`, raises the
-priority.
-
-To settle first:
-
-1. Do the C types convert only by cast, as `isize` does, or widen where C
-   guarantees it (`i16` to `c_int`, `i32` to `c_longlong`)?
-2. Are they ordinary types, usable in FC structs and generics, or only in
-   externs and locals? Pointers need at least locals (`let mut n = default(c_int)`).
-3. Do literals take a suffix, or is it `(c_int) 5`?
-4. Does `i32` stay legal for a header's `int`? By value it is harmless and every
-   existing binding does it, so probably yes.
-5. Does a variadic `%d` then want `c_int`?
-6. Should `c_char`, `c_short` and `c_size_t` exist? `char`, `i16` and `usize`
-   seem to cover them.
-
-Done when the 9 callback tests are off the DOS list (rewritten to use `c_int`),
-and new tests cover a `long long` callback, pointer and struct field under clang
-and the native backend.
+- **C's integer types in FC** (`c_int`, `c_long`, `c_longlong` and the unsigned
+  ones, distinct as Zig's are). They would add checking and convenience, not
+  anything a program cannot express, for six type names and a cast wherever one
+  meets `i32` or `i64`. A search of the one-line extern declarations in `stdlib`,
+  `demos` and the sibling projects found no integer pointers, and one callback,
+  `pthread_create`'s, which has no integers in it. If a real binding makes `any*`
+  or `#if` painful, start with `c_long` alone: it is the one whose size changes,
+  and so the one a program can get wrong silently.
+- **C's names in extern declarations only**, each standing for an FC type. It
+  settles callbacks but not pointers.
+- **Casting every integer pointer and callback at the boundary.** It removes the
+  C compiler's check from the declarations that match as well.
+- **Emitting `i32` as `int`.** It moves DJGPP's mismatch to headers that say
+  `int32_t`, and does nothing for `long long` on Linux.

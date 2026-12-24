@@ -1,0 +1,1 @@
+to give C the function, declare the C side as a C function pointer, extern (i32) -> i32, and pass the function itself

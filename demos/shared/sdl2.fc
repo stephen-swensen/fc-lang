@@ -156,7 +156,8 @@ module sdl2 from "SDL2/SDL.h" =
         samples: u16
         padding: u16
         size: u32
-        callback: any*
+        // NULL for a device fed by SDL_QueueAudio instead.
+        callback: (extern (any*, u8*, i32) -> void)?
         userdata: any*
 
     extern SDL_OpenAudioDevice as open_audio: (any*, i32, const audio_spec*, audio_spec*, i32) -> u32

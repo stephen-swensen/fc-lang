@@ -41,12 +41,11 @@ stays the single primitive knob). Per-target needs and ordering live there.
 
 ## Portability gaps
 
-**`spec/portability-gaps.md`** - an FC callback or integer pointer that does not
-match the C header's type: C's `int` where `int32_t` is `long` (DJGPP), and
-`long long` where `int64_t` is `long` (x86-64 Linux). The options, a suggested
-direction (C's integer types in FC) and the questions to settle are there.
+**`spec/portability-gaps.md`** - settled: C integer types that FC's do not match
+behind a pointer are bound as `any*`, with `#if` for the size of `long`. What
+would reopen the question of C's integer types in FC is there.
 
-Also from the DOS runs, on the tooling side: `stdlib/sys_time_sleep` hangs
+From the DOS runs, on the tooling side: `stdlib/sys_time_sleep` hangs
 DOSBox in some full sessions and never alone, so `tests/dos/expected_failures.txt`
 does not run it; the cause is not known. Tests that assume 64-bit sizes or
 8-byte alignment are expected failures there rather than written for both.

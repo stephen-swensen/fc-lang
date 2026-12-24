@@ -1,8 +1,7 @@
 // spawn with options: a stack_size gives the thread at least that much stack
 // (this one uses more than the macOS and Windows defaults), a tiny one is
 // rounded up to one that works, and a name is what the thread reads back as
-// its own, cut to the platform's limit at a whole UTF-8 character. Windows
-// ignores names.
+// its own, cut to the platform's limit at a whole UTF-8 character.
 
 import thread from std::
 
@@ -14,6 +13,14 @@ module os from "sys/prctl.h" =
 module os from "pthread.h" =
     extern pthread_self as self: () -> any*
     extern pthread_getname_np as get_name: (any*, cstr, usize) -> i32
+#else
+module os from "windows.h" define "WIN32_LEAN_AND_MEAN" "1" =
+    extern GetCurrentThread as self: () -> any*
+    extern GetModuleHandleA as get_module: (const cstr) -> any*?
+    extern GetProcAddress as get_proc: (any*, const cstr) -> (extern () -> isize)?
+    extern LocalFree as local_free: (any*) -> any*?
+    extern WideCharToMultiByte as from_wide: (u32, u32, const u16*, i32, cstr, i32, const cstr?, any*?) -> i32
+    extern CP_UTF8 as cp_utf8: u32
 #end
 
 // 2 MiB, which the thread keeps on its stack, in chunks whose lengths fit
@@ -47,7 +54,12 @@ let read_own_name = (j: name_job*) ->
 #else if os == "macos"
     ignore os.get_name(os.self(), (cstr) j.got.ptr, 64usize)
 #else
-    return
+    let found = os.get_proc(os.get_module(c"kernelbase.dll")!, c"GetThreadDescription")!
+    let describe = (extern (any*, u16**) -> i32) found
+    let mut wide = default(u16*)
+    assert(describe(os.self(), &wide) >= 0)
+    assert(os.from_wide(os.cp_utf8, 0u32, wide, -1, (cstr) j.got.ptr, 64, none(const cstr), none(any*)) > 0)
+    ignore os.local_free((any*) wide)
 #end
 
 // Spawns a thread named name and returns the name it read back.
@@ -85,14 +97,12 @@ let main = (args: str[]) ->
     assert(name_seen(long, j) == long[0..15])
     // 14 ASCII bytes and a 2-byte character (U+00E9): the limit falls inside it.
     assert(name_seen("abcdefghijklmn\xC3\xA9", j) == "abcdefghijklmn")
-#else if os == "macos"
+#else
     assert(name_seen("worker", j) == "worker")
     assert(name_seen(long, j) == long[0..63])
     // 62 ASCII bytes and a 2-byte character (U+00E9): the limit falls inside it.
     let edge = "%.62s{long}\xC3\xA9"
     assert(name_seen(edge, j) == long[0..62])
-#else
-    ignore name_seen("worker", j)
 #end
     free(j)
     0

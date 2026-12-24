@@ -291,7 +291,7 @@ void mono_resolve_type_names(MonoTable *t, Arena *a, InternTable *intern, Type *
     case TYPE_OPTION:  mono_resolve_type_names(t, a, intern, type->option.inner); return;
     case TYPE_RESULT:  mono_resolve_type_names(t, a, intern, type->result.inner); return;
     case TYPE_FIXED_ARRAY: mono_resolve_type_names(t, a, intern, type->fixed_array.elem); return;
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         for (int i = 0; i < type->func.param_count; i++)
             mono_resolve_type_names(t, a, intern, type->func.param_types[i]);
         mono_resolve_type_names(t, a, intern, type->func.return_type);
@@ -464,7 +464,7 @@ static bool check_member_sizes(Type *t, Decl *tmpl, const char *inst) {
     case TYPE_SLICE:   return check_member_sizes(t->slice.elem, tmpl, inst);
     case TYPE_OPTION:  return check_member_sizes(t->option.inner, tmpl, inst);
     case TYPE_RESULT:  return check_member_sizes(t->result.inner, tmpl, inst);
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         for (int i = 0; i < t->func.param_count; i++)
             if (!check_member_sizes(t->func.param_types[i], tmpl, inst)) return false;
         return check_member_sizes(t->func.return_type, tmpl, inst);
@@ -638,7 +638,7 @@ static void discover_nested_types(Type *type, MonoTable *t, Arena *a,
     case TYPE_OPTION:  discover_nested_types(type->option.inner, t, a, intern, symtab); return;
     case TYPE_RESULT:  discover_nested_types(type->result.inner, t, a, intern, symtab); return;
     case TYPE_FIXED_ARRAY: discover_nested_types(type->fixed_array.elem, t, a, intern, symtab); return;
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         for (int i = 0; i < type->func.param_count; i++)
             discover_nested_types(type->func.param_types[i], t, a, intern, symtab);
         discover_nested_types(type->func.return_type, t, a, intern, symtab);
@@ -724,7 +724,7 @@ static void check_dangling_instance(MonoTable *t, Type *ty, Decl *site, bool *re
     case TYPE_OPTION:      check_dangling_instance(t, ty->option.inner, site, reported); return;
     case TYPE_RESULT:      check_dangling_instance(t, ty->result.inner, site, reported); return;
     case TYPE_FIXED_ARRAY: check_dangling_instance(t, ty->fixed_array.elem, site, reported); return;
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         for (int i = 0; i < ty->func.param_count; i++)
             check_dangling_instance(t, ty->func.param_types[i], site, reported);
         check_dangling_instance(t, ty->func.return_type, site, reported);

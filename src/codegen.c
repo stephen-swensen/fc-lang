@@ -279,6 +279,11 @@ static void emit_loc_args(SrcLoc loc, FILE *out);
 static Type *subst_resolve(Type *t);
 static void emit_bits_lit(Expr *e, FILE *out);
 static void emit_loc_text(SrcLoc loc, FILE *out);
+static bool cast_makes_c_pointer(const Expr *e);
+
+/* The field access being emitted as an lvalue (an assignment's target, an
+ * address-of's operand), which no cast may wrap; see emit_extern_field_read. */
+static const Expr *g_lvalue_field;
 
 /* ---- String literal decode / re-encode ----
  *
@@ -486,6 +491,20 @@ static void emit_static_fn_value(Expr *e, FILE *out) {
     const char *name = static_fn_c_name(e, &is_extern);
     emit_fn_value(e->type, is_extern ? arena_sprintf(g_arena, "fc_cwrap_%s", name) : name,
                   out);
+}
+
+/* The constant holding a static function's FC value, for its address: named
+ * for the code it holds, which fn_const_code reads back. */
+#define FN_CONST_PREFIX "fc_fnval_"
+static const char *fn_const_name(const Expr *e) {
+    bool is_extern;
+    const char *name = static_fn_c_name(e, &is_extern);
+    return arena_sprintf(g_arena, is_extern ? FN_CONST_PREFIX "fc_cwrap_%s"
+                                            : FN_CONST_PREFIX "%s", name);
+}
+
+static const char *fn_const_code(const char *const_name) {
+    return const_name + sizeof FN_CONST_PREFIX - 1;
 }
 
 static bool is_hoisted(const char *codegen_name) {
@@ -943,6 +962,7 @@ static int zero_agg_depth(Type *t) {
     case TYPE_SLICE:   return 1;  /* struct { ptr; len } */
     case TYPE_RESULT:  return 1;  /* struct { err; value } */
     case TYPE_FUNC:    return 1;  /* struct { fn_ptr; ctx } */
+    case TYPE_C_FUNC:  return 0;  /* a pointer */
     case TYPE_OPTION:
         /* C repr is value-first, struct { T value; bool has_value; }, so the
          * first-member chain continues through the payload. */
@@ -1263,6 +1283,10 @@ static void emit_type(Type *t, FILE *out) {
         fprintf(out, "fc_fn_");
         emit_fn_type_suffix(t, out);
         break;
+    case TYPE_C_FUNC:
+        fprintf(out, "fc_cfn_");
+        emit_fn_type_suffix(t, out);
+        break;
     case TYPE_FIXED_ARRAY:
         /* Emitted as a C array type, as sizeof(T[N]) needs */
         emit_type(t->fixed_array.elem, out);
@@ -1335,11 +1359,18 @@ static void emit_type_ident(Type *t, FILE *out) {
     case TYPE_SLICE:
     case TYPE_UNION:
     case TYPE_ENUM:
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
     case TYPE_RESULT:
-    case TYPE_STUB:
         emit_type(t, out);
         break;
+    case TYPE_STUB: {
+        /* A field's type names a struct by stub; spell what it stands for,
+         * as an extern struct's C type is not one identifier. */
+        Type *resolved = resolve_struct_stub(t);
+        if (resolved != t) emit_type_ident(resolved, out);
+        else emit_type(t, out);
+        break;
+    }
     case TYPE_TYPE_VAR:
     case TYPE_CONST_INT:
     case TYPE_CONST_EXPR:
@@ -1684,35 +1715,96 @@ static bool emit_self_parens(Expr *e) {
     return !binary_needs_seq(e);
 }
 
+/* The C function pointer type `t` is, itself or as an option, else NULL. */
+static Type *c_fn_pointer_type(Type *t) {
+    t = t ? subst_resolve(t) : NULL;
+    if (t && t->kind == TYPE_OPTION) t = subst_resolve(t->option.inner);
+    return t && t->kind == TYPE_C_FUNC ? t : NULL;
+}
+
+/* Whether a byte pointer appears in C function pointer type `t`'s signature.
+ * FC has one type, u8* (which cstr names), for C's char* and unsigned char*,
+ * so which of them the header writes is not known. */
+static bool signature_has_byte_ptr(Type *t) {
+    for (int i = 0; i <= t->func.param_count; i++) {
+        Type *p = i < t->func.param_count ? t->func.param_types[i] : t->func.return_type;
+        Type *cfn = c_fn_pointer_type(p);
+        if (cfn) {
+            if (signature_has_byte_ptr(cfn)) return true;
+            continue;
+        }
+        if (p->kind == TYPE_OPTION) p = p->option.inner;
+        if (is_cstr_type(p) || (p->kind == TYPE_POINTER && is_cstr_type(p->pointer.pointee)))
+            return true;
+    }
+    return false;
+}
+
+/* Whether a C header may spell type `t` otherwise than FC's C does, for a
+ * byte pointer in it: a u8* or u8**, a C function pointer whose signature has
+ * one, or an option of any of these. */
+static bool has_byte_ptr(Type *t) {
+    t = t ? subst_resolve(t) : NULL;
+    if (t && t->kind == TYPE_OPTION) t = subst_resolve(t->option.inner);
+    if (!t) return false;
+    if (t->kind == TYPE_C_FUNC) return signature_has_byte_ptr(t);
+    return is_cstr_type(t) ||
+           (t->kind == TYPE_POINTER && is_cstr_type(subst_resolve(t->pointer.pointee)));
+}
+
+/* The cast handing C a value of such a type: to void*, which converts to
+ * whichever type the header writes. Any other type gets no cast, so the C
+ * compiler checks the declaration against the header. Returns whether it
+ * emitted one. */
+static bool emit_byte_ptr_cast(Type *t, FILE *out) {
+    if (!has_byte_ptr(t)) return false;
+    t = subst_resolve(t);
+    if (t->kind == TYPE_OPTION) t = subst_resolve(t->option.inner);
+    fprintf(out, t->is_const ? "(const void*)" : "(void*)");
+    return true;
+}
+
+/* That cast for a value stored in field `name` of `st`, if an extern struct. */
+static void emit_extern_field_cast(Type *st, const char *name, FILE *out) {
+    st = st ? subst_resolve(st) : NULL;
+    if (!st || st->kind != TYPE_STRUCT || !st->struc.c_name) return;
+    for (int i = 0; i < st->struc.field_count; i++)
+        if (strcmp(st->struc.fields[i].name, name) == 0) {
+            emit_byte_ptr_cast(st->struc.fields[i].type, out);
+            return;
+        }
+}
+
+/* The opposite cast, to FC's type, for a value of type `t` read from a field
+ * of the extern struct (or pointer to one) `st`. Returns whether it emitted
+ * one, for the caller to close the parenthesis. */
+static bool emit_extern_field_read(Type *st, Type *t, FILE *out) {
+    if (!has_byte_ptr(t)) return false;
+    st = subst_resolve(st);
+    if (st && st->kind == TYPE_POINTER) st = subst_resolve(st->pointer.pointee);
+    if (!st || st->kind != TYPE_STRUCT || !st->struc.c_name) return false;
+    fprintf(out, "((");
+    emit_type(t, out);
+    fprintf(out, ")");
+    return true;
+}
+
 /* Emit a function call argument for an extern call, inserting casts at the
- * C boundary: cstr (uint8*) to const char*, cstr* (uint8**) to char**,
- * and any** (void**) to void* (C's void* converts to any T** implicitly,
- * but void** does not). */
+ * C boundary: a byte pointer to void* (emit_byte_ptr_cast), and any** (void**)
+ * to void* (C's void* converts to any T** implicitly, but void** does not). */
 static void emit_extern_arg(Expr *e, Type *param_type, FILE *out) {
-    if (param_type && param_type->kind == TYPE_FUNC) {
-        /* A callback: pass the static function as a C function pointer. pass2
-         * rejects any other function value passed to an extern. */
-        emit_c_fn_pointer(e, out);
-        return;
+    if (e->kind == EXPR_CAST && cast_makes_c_pointer(e)) {
+        Expr *fn = e->cast.operand;
+        bool is_extern;
+        static_fn_c_name(fn, &is_extern);
+        if (is_extern) {
+            /* C's own symbol, given back to C in C's type */
+            emit_c_fn_pointer(fn, out);
+            return;
+        }
     }
-    if (param_type && param_type->kind == TYPE_OPTION && param_type->option.inner &&
-        param_type->option.inner->kind == TYPE_FUNC) {
-        /* An optional callback: `some(f)` passes f, and `none` passes NULL. */
-        if (e->kind == EXPR_SOME)
-            emit_c_fn_pointer(e->some_expr.value, out);
-        else
-            fprintf(out, "NULL");
-        return;
-    }
-    if (param_type && is_cstr_type(param_type)) {
-        if (param_type->is_const)
-            fprintf(out, "(const char*)");
-        else
-            fprintf(out, "(char*)");
-    } else if (param_type && param_type->kind == TYPE_POINTER &&
-               is_cstr_type(param_type->pointer.pointee)) {
-        /* uint8** to char** at C boundary (e.g. strtol's char** out-param) */
-        fprintf(out, "(char**)");
+    if (emit_byte_ptr_cast(param_type, out)) {
+        /* done */
     } else if (param_type && param_type->kind == TYPE_POINTER &&
                param_type->pointer.pointee->kind == TYPE_ANY_PTR) {
         /* any** (void**) to void* at C boundary: void* converts to any T**
@@ -1743,7 +1835,12 @@ static void emit_raw_extern_call(Expr *e, const char *fn_name, Type *call_ft,
         is_cstr_type(ret_like->option.inner);
     bool ret_is_cstr_ptr = ret_like && ret_like->kind == TYPE_POINTER &&
         is_cstr_type(ret_like->pointer.pointee);
-    if (ret_is_cstr || ret_is_cstr_opt)
+    Type *ret_cfn = c_fn_pointer_type(ret_like);
+    if (ret_cfn && signature_has_byte_ptr(ret_cfn)) {
+        fprintf(out, "(");
+        emit_type(ret_like, out);
+        fprintf(out, ")");
+    } else if (ret_is_cstr || ret_is_cstr_opt)
         fprintf(out, "(uint8_t*)");
     else if (ret_is_cstr_ptr)
         fprintf(out, "(uint8_t**)");
@@ -2038,11 +2135,19 @@ static void emit_pat_bindings(Pattern *pat, const char *expr, Type *type, FILE *
         break;
     case PAT_BINDING:
         emit_indent(out);
-        if (is_hoisted(pat_binding_c_name(pat))) {
-            fprintf(out, "%s = %s;\n", pat_binding_c_name(pat), expr);
-        } else {
+        if (!is_hoisted(pat_binding_c_name(pat))) {
             emit_type(type, out);
-            fprintf(out, " %s = %s;\n", pat_binding_c_name(pat), expr);
+            fprintf(out, " ");
+        }
+        fprintf(out, "%s = ", pat_binding_c_name(pat));
+        if (has_byte_ptr(type)) {
+            /* It may be an extern struct's field (see emit_extern_field_read) */
+            fprintf(out, "(");
+            emit_type(type, out);
+            fprintf(out, ")");
+        }
+        fprintf(out, "%s;\n", expr);
+        if (!is_hoisted(pat_binding_c_name(pat))) {
             emit_indent(out);
             fprintf(out, "(void)%s;\n", pat_binding_c_name(pat));
         }
@@ -2857,7 +2962,7 @@ static void float_to_int_emit(const F2iInfo *info, Expr *operand, FILE *out) {
 }
 
 static bool cast_is_ptr_kind(Type *t) {
-    return t && (t->kind == TYPE_POINTER || t->kind == TYPE_ANY_PTR);
+    return option_inner_is_null_sentinel(t);
 }
 
 /* Emit a `checked` integer->integer narrowing cast of `operand` (type `from`)
@@ -3807,6 +3912,7 @@ static void emit_struct_lit(Expr *e, FILE *out) {
                 }
                 fprintf(out, "}");
             } else {
+                emit_extern_field_cast(st, fname, out);
                 emit_expr(v, out);
             }
         }
@@ -3856,6 +3962,7 @@ static void emit_struct_lit(Expr *e, FILE *out) {
                 fprintf(out, ")); ");
             } else {
                 fprintf(out, "_sl%d.%s = ", tid, c_safe_ident(g_intern, fname));
+                emit_extern_field_cast(st, fname, out);
                 emit_expr(e->struct_lit.fields[i].value, out);
                 fprintf(out, "; ");
             }
@@ -3888,6 +3995,7 @@ static void emit_struct_lit(Expr *e, FILE *out) {
             }
             if (multiline) emit_indent(out);
             fprintf(out, ".%s = ", c_safe_ident(g_intern, e->struct_lit.fields[i].name));
+            emit_extern_field_cast(st, e->struct_lit.fields[i].name, out);
             emit_expr(e->struct_lit.fields[i].value, out);
         }
         if (multiline) {
@@ -3938,7 +4046,7 @@ static void emit_call(Expr *e, FILE *out) {
                                     e->call.arg_count);
 
     if (e->call.is_indirect) {
-        /* Indirect call through fat pointer */
+        /* A call through a function value, or a C function pointer */
         int tid = g_temp_counter++;
         fprintf(out, "({ ");
         emit_type(call_ft, out);
@@ -3946,13 +4054,14 @@ static void emit_call(Expr *e, FILE *out) {
         emit_expr(e->call.func, out);
         fprintf(out, "; ");
         if (aseq.active) seq_hoist(aseq.slots, aseq.n, aseq.scratch, aseq.saved, out);
-        fprintf(out, "_cf%d.fn_ptr(", tid);
+        bool c_fn = call_ft->kind == TYPE_C_FUNC;   /* takes no context */
+        fprintf(out, c_fn ? "_cf%d(" : "_cf%d.fn_ptr(", tid);
         for (int i = 0; i < e->call.arg_count; i++) {
             if (i > 0) fprintf(out, ", ");
             emit_expr(e->call.args[i], out);
         }
-        if (e->call.arg_count > 0) fprintf(out, ", ");
-        fprintf(out, "_cf%d.ctx); })", tid);
+        if (c_fn) fprintf(out, "); })");
+        else fprintf(out, "%s_cf%d.ctx); })", e->call.arg_count > 0 ? ", " : "", tid);
         if (aseq.active) seq_restore(aseq.slots, aseq.n, aseq.saved);
     } else {
         if (aseq.active) {
@@ -4181,8 +4290,10 @@ static void emit_field(Expr *e, FILE *out) {
     /* Slice .ptr (never assigned): typed as its storage, so maybe cast. */
     bool cast = e->field.object->type && e->field.object->type->kind == TYPE_SLICE &&
                 emit_storage_ptr_cast_open(e->type, out);
+    bool ext = !cast && e != g_lvalue_field &&
+               emit_extern_field_read(e->field.object->type, e->type, out);
     emit_expr(e->field.object, out);
-    fprintf(out, ".%s", c_safe_ident(g_intern, e->field.name));
+    fprintf(out, ".%s%s", c_safe_ident(g_intern, e->field.name), ext ? ")" : "");
     if (cast) fprintf(out, "))");
 }
 
@@ -4288,6 +4399,20 @@ static void emit_unary_postfix(Expr *e, FILE *out) {
 /* A cast: numeric conversions (range-checked in a checked context), pointer
  * and enum conversions, and cstr to str. */
 static void emit_cast(Expr *e, FILE *out) {
+    if (cast_makes_c_pointer(e)) {
+        /* An extern's symbol has the header's type, which may spell the
+         * signature otherwise; a trampoline has FC's already. */
+        bool is_extern;
+        static_fn_c_name(e->cast.operand, &is_extern);
+        if (is_extern) {
+            fprintf(out, "((");
+            emit_type(e->cast.target, out);
+            fprintf(out, ")");
+        }
+        emit_c_fn_pointer(e->cast.operand, out);
+        if (is_extern) fprintf(out, ")");
+        return;
+    }
     F2iInfo f2i_info;
     /* cstr -> str: wrap pointer with strlen-computed length */
     if (e->cast.operand->type && is_cstr_type(e->cast.operand->type) &&
@@ -4555,6 +4680,7 @@ static void emit_bits_lit(Expr *e, FILE *out) {
 static void emit_assign(Expr *e, FILE *out) {
     /* Assignment to a fixed-array field: length-checked memcpy. */
     Expr *target = e->assign.target;
+    g_lvalue_field = target;
     if (target->kind == EXPR_FIELD || target->kind == EXPR_DEREF_FIELD) {
         Type *ct = subst_resolve(target->field.object->type);
         if (ct && target->kind == EXPR_DEREF_FIELD && ct->kind == TYPE_POINTER)
@@ -4681,7 +4807,9 @@ static void emit_assign(Expr *e, FILE *out) {
         emit_type(e->assign.value->type, out);
         fprintf(out, " _av%d = ", tid);
         emit_expr(e->assign.value, out);
-        fprintf(out, "; _ao%d->%s = _av%d; })", tid, c_safe_ident(g_intern, target->field.name), tid);
+        fprintf(out, "; _ao%d->%s = ", tid, c_safe_ident(g_intern, target->field.name));
+        emit_extern_field_cast(st, target->field.name, out);
+        fprintf(out, "_av%d; })", tid);
         return;
     }
     if (ordered) {
@@ -4702,6 +4830,7 @@ static void emit_assign(Expr *e, FILE *out) {
         emit_expr(e->assign.target, out);
         fprintf(out, " = ");
         if (slice_slot) emit_elem_store_cast(e->assign.value->type, out);
+        if (struct_field) emit_extern_field_cast(st, target->field.name, out);
         emit_expr(e->assign.value, out);
     }
 }
@@ -4840,11 +4969,9 @@ static void emit_unary_prefix(Expr *e, FILE *out) {
         fprintf(out, "))");
         return;
     }
-    /* &f on a top-level function or non-capturing lambda: emit the raw
-     * C-boundary trampoline instead of the address of a fat-pointer literal.
-     * This is the C-interop escape hatch documented in the spec. */
+    /* The address of a static function: its constant's. */
     if (e->unary_prefix.op == TOK_AMP && fn_static_target(e->unary_prefix.operand)) {
-        emit_c_fn_pointer(e->unary_prefix.operand, out);
+        fprintf(out, "(&%s)", fn_const_name(e->unary_prefix.operand));
         return;
     }
     const char *op_str;
@@ -4865,6 +4992,7 @@ static void emit_unary_prefix(Expr *e, FILE *out) {
                 opnd->index.object->type && opnd->index.object->type->kind == TYPE_SLICE &&
                 emit_storage_ptr_cast_open(rt, out);
     fprintf(out, "(%s", op_str);
+    if (e->unary_prefix.op == TOK_AMP) g_lvalue_field = opnd;
     emit_expr(opnd, out);
     fprintf(out, ")");
     if (cast) fprintf(out, "))");
@@ -4947,8 +5075,9 @@ static void emit_expr(Expr *e, FILE *out) {
             fprintf(out, "(void*)%s", e->ident.name);
             break;
         }
-        if (!e->ident.is_local && fn_static_target(e)) {
-            /* A top-level function, extern or alias used as a value */
+        if ((!e->ident.is_local || e->ident.is_outer_static_fn) && fn_static_target(e)) {
+            /* A top-level function, extern or alias used as a value, or a
+             * static function of an enclosing function */
             emit_static_fn_value(e, out);
         } else {
             fprintf(out, "%s", e->ident.codegen_name ? e->ident.codegen_name : e->ident.name);
@@ -5082,8 +5211,10 @@ static void emit_expr(Expr *e, FILE *out) {
             fprintf(out, "->len)");
             break;
         }
+        bool ext = e != g_lvalue_field &&
+                   emit_extern_field_read(e->field.object->type, e->type, out);
         emit_expr(e->field.object, out);
-        fprintf(out, "->%s", c_safe_ident(g_intern, e->field.name));
+        fprintf(out, "->%s%s", c_safe_ident(g_intern, e->field.name), ext ? ")" : "");
         break;
     }
 
@@ -6145,7 +6276,7 @@ static bool type_ident_eq(Type *a, Type *b) {
     case TYPE_FIXED_ARRAY:
         return fixarr_size(a) == fixarr_size(b) &&
                type_ident_eq(a->fixed_array.elem, b->fixed_array.elem);
-    case TYPE_FUNC: {
+    case TYPE_FUNC: case TYPE_C_FUNC: {
         if (a->func.param_count != b->func.param_count ||
             a->func.is_variadic != b->func.is_variadic) return false;
         for (int i = 0; i < a->func.param_count; i++)
@@ -6233,7 +6364,7 @@ static void collect_types_in_type(Type *t, TypeSet *slices, TypeSet *options, Ty
         }
         collect_types_in_type(inner, slices, options, fns);
         if (g_results_set) typeset_add(g_results_set, t);
-    } else if (t->kind == TYPE_FUNC) {
+    } else if (t->kind == TYPE_FUNC || t->kind == TYPE_C_FUNC) {
         /* Same stub canonicalization the option/result arms do, for the same
          * reason: the emitted typedef name resolves a stub to its mangled
          * definition, but type_eq does not. So `(wide<64>) -> i32` written as a
@@ -6356,7 +6487,7 @@ static void collect_eq_types(Type *t, TypeSet *eqs) {
         break;
     CASE_TYPE_PRIMITIVES:
     case TYPE_POINTER:
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
     case TYPE_ENUM:
     case TYPE_ANY_PTR:
     case TYPE_TYPE_VAR:
@@ -6642,7 +6773,13 @@ static void extern_wrap_add(ExternWrapSet *ws, const Symbol *sym) {
 typedef struct {
     TrampolineSet *trampolines;   /* FC functions handed to C */
     ExternWrapSet *extern_wraps;  /* externs used as FC values */
+    TrampolineSet *fn_consts;     /* static functions whose address is taken */
 } BoundaryCode;
+
+/* Whether cast `e` turns a static function into its C function pointer. */
+static bool cast_makes_c_pointer(const Expr *e) {
+    return e->cast.target->kind == TYPE_C_FUNC && fn_static_target(e->cast.operand);
+}
 
 /* A static function handed to C as a plain function pointer: an FC function
  * needs its trampoline; an extern is passed as itself. */
@@ -6652,38 +6789,34 @@ static void boundary_c_pointer(BoundaryCode *bc, Expr *e) {
     if (!is_extern) trampolineset_add(bc->trampolines, name, instance_type(e->type));
 }
 
-/* Record the functions that cross the C boundary: static functions handed to
- * C (a callback argument of an extern call, and `&f`), which need a
- * trampoline, and externs used as FC values, which need a wrapper. A direct
- * call names its function and uses neither. `ctx` is a BoundaryCode. */
+/* Record the functions that cross the C boundary: static functions converted
+ * to C function pointers, which need a trampoline, and externs used as FC
+ * values, which need a wrapper. A direct call names its function and uses
+ * neither. Static functions whose address is taken, which need a constant to
+ * point at, are recorded too. `ctx` is a BoundaryCode. */
 static void collect_boundary_code(Expr *e, void *ctx) {
     if (!e) return;
     BoundaryCode *bc = ctx;
     switch (e->kind) {
     case EXPR_CALL: {
         if (e->call.is_indirect) collect_boundary_code(e->call.func, ctx);
-        Type *ft = e->call.func->type;
-        for (int i = 0; i < e->call.arg_count; i++) {
-            Type *pt = e->call.is_extern_call && ft && ft->kind == TYPE_FUNC &&
-                       i < ft->func.param_count ? ft->func.param_types[i] : NULL;
-            Expr *arg = e->call.args[i];
-            if (pt && pt->kind == TYPE_FUNC) {
-                boundary_c_pointer(bc, arg);
-            } else if (pt && pt->kind == TYPE_OPTION && pt->option.inner &&
-                       pt->option.inner->kind == TYPE_FUNC) {
-                if (arg->kind == EXPR_SOME) boundary_c_pointer(bc, arg->some_expr.value);
-            } else {
-                collect_boundary_code(arg, ctx);
-            }
-        }
+        for (int i = 0; i < e->call.arg_count; i++)
+            collect_boundary_code(e->call.args[i], ctx);
         return;
     }
-    case EXPR_UNARY_PREFIX:
-        if (e->unary_prefix.op == TOK_AMP && fn_static_target(e->unary_prefix.operand)) {
-            boundary_c_pointer(bc, e->unary_prefix.operand);
+    case EXPR_CAST:
+        if (cast_makes_c_pointer(e)) {
+            boundary_c_pointer(bc, e->cast.operand);
             return;
         }
         break;
+    case EXPR_UNARY_PREFIX: {
+        Expr *fn = e->unary_prefix.operand;
+        if (e->unary_prefix.op == TOK_AMP && fn_static_target(fn))
+            /* and its operand, for the wrapper an extern's value needs */
+            trampolineset_add(bc->fn_consts, fn_const_name(fn), instance_type(fn->type));
+        break;
+    }
     case EXPR_IDENT:
     case EXPR_FIELD: {
         const Expr *t = fn_static_target(e);
@@ -6970,7 +7103,7 @@ static bool wrap_inner_complete(WrapEmit *we, Type *inner) {
     CASE_TYPE_PRIMITIVES:
     case TYPE_POINTER:
     case TYPE_SLICE:
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
     case TYPE_ENUM:
     case TYPE_ANY_PTR:
     case TYPE_TYPE_VAR:
@@ -7527,6 +7660,7 @@ typedef struct {
     LambdaSet *inst_lambdas;    /* per generic instance, indexed like mono->entries */
     TrampolineSet trampolines;
     ExternWrapSet extern_wraps;
+    TrampolineSet fn_consts;
 } EmittedCode;
 
 /* The #defines and #includes the program needs, then the settings every
@@ -7871,6 +8005,19 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
        so a fn type used by value inside another fn's signature is declared first. */
     for (int i = 0; i < fns.count; i++) {
         Type *f = fns.types[i];
+        if (f->kind == TYPE_C_FUNC) {
+            fprintf(out, "typedef ");
+            emit_type(f->func.return_type, out);
+            fprintf(out, " (*");
+            emit_type(f, out);
+            fprintf(out, ")(");
+            for (int j = 0; j < f->func.param_count; j++) {
+                if (j > 0) fprintf(out, ", ");
+                emit_type(f->func.param_types[j], out);
+            }
+            fprintf(out, "%s);\n", f->func.param_count == 0 ? "void" : "");
+            continue;
+        }
         fprintf(out, "typedef struct { ");
         emit_type(f->func.return_type, out);
         fprintf(out, " (*fn_ptr)(");
@@ -8091,7 +8238,7 @@ static void collect_code(EmittedCode *code, Decl **all_decls, int all_count,
      * handed to C, and wrappers for externs used as values. Walk every
      * non-generic declaration (global initializers included) and every
      * monomorphized body. */
-    BoundaryCode bc = { &code->trampolines, &code->extern_wraps };
+    BoundaryCode bc = { &code->trampolines, &code->extern_wraps, &code->fn_consts };
     for (int i = 0; i < all_count; i++) {
         if (all_decls[i]->kind == DECL_LET && all_decls[i]->let.init &&
             !is_generic_decl(all_decls[i])) {
@@ -8236,9 +8383,19 @@ static void emit_const_place(const Expr *p, FILE *out) {
 }
 
 static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode *code) {
-    /* A constant's initializer may name a lambda or an extern used as a
-     * value (a function variable's initial value, a table of functions),
-     * whose code is defined further down; declare it first. */
+    /* A constant's initializer may name a lambda, an extern used as a value
+     * (a function variable's initial value, a table of functions), a C
+     * function pointer or a function's address, defined further down; declare
+     * them first. */
+    for (int i = 0; i < code->trampolines.count; i++) {
+        emit_trampoline_signature(&code->trampolines.entries[i], out);
+        fprintf(out, ";\n");
+    }
+    for (int i = 0; i < code->fn_consts.count; i++) {
+        fprintf(out, "static ");
+        emit_type(code->fn_consts.entries[i].type, out);
+        fprintf(out, " const %s;\n", code->fn_consts.entries[i].name);
+    }
     for (int i = 0; i < code->extern_wraps.count; i++)
         emit_extern_wrapper(code->extern_wraps.syms[i], false, out);
     for (int i = 0; i < all_count; i++) {
@@ -8373,11 +8530,14 @@ static void emit_functions(FILE *out, Decl **all_decls, int all_count,
         emit_lambda_fwd_decls(&code->inst_lambdas[mi], out);
         leave_instance();
     }
-    /* Emit forward declarations for C-boundary code->trampolines */
-    for (int i = 0; i < code->trampolines.count; i++) {
-        emit_trampoline_signature(&code->trampolines.entries[i], out);
-        fprintf(out, ";\n");
+    /* The constants behind the addresses of static functions */
+    for (int i = 0; i < code->fn_consts.count; i++) {
+        TrampolineEntry *fc = &code->fn_consts.entries[i];
+        fprintf(out, "static ");
+        emit_type(fc->type, out);
+        fprintf(out, " const %s = { .fn_ptr = %s, .ctx = NULL };\n", fc->name, fn_const_code(fc->name));
     }
+    free(code->fn_consts.entries);
     fprintf(out, "\n");
 
     /* Emit lifted lambda function definitions */

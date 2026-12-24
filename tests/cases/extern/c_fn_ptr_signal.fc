@@ -1,0 +1,19 @@
+// C constants that are function pointers (SIG_DFL, SIG_IGN), a result that is one,
+// and a handler replaced by them.
+module c from "signal.h" =
+    extern SIG_DFL: extern (i32) -> void
+    extern SIG_IGN: extern (i32) -> void
+    extern SIGTERM: i32
+    extern signal: (i32, extern (i32) -> void) -> extern (i32) -> void
+    extern raise: (i32) -> i32
+let mut n = 0
+let on = (s: i32) -> n = n + 1
+let main = (args: str[]) ->
+    assert(c.signal(c.SIGTERM, on) == c.SIG_DFL)
+    ignore c.raise(c.SIGTERM)
+    // Again: a strict C mode's signal() resets the handler once delivered.
+    ignore c.signal(c.SIGTERM, on)
+    assert(c.signal(c.SIGTERM, c.SIG_IGN) == on)
+    ignore c.raise(c.SIGTERM)
+    assert(n == 1)
+    0

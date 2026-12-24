@@ -1,0 +1,19 @@
+// A field's function type naming an extern struct is spelled as one C
+// identifier. Regression: the field's typedef name contained `struct tm`,
+// and the C failed to compile.
+module c from "time.h" =
+    extern struct tm =
+        tm_year: i32
+
+struct ops =
+    year: (c.tm*) -> i32
+    maybe: (c.tm*)?
+
+let year = (t: c.tm*) -> t.tm_year
+
+let main = (args: str[]) ->
+    let mut t = default(c.tm)
+    t.tm_year = 7
+    let o = ops { year = year, maybe = some(&t) }
+    assert(o.year(&t) == 7 && o.maybe!.tm_year == 7)
+    0

@@ -1,1 +1,1 @@
-extern function 'qsort' parameter 4: the callback's parameter 1 cannot have type 'const str': C has no str
+a C function pointer's parameter 1 cannot have type 'const str': C has no str

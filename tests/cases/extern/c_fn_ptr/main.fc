@@ -1,0 +1,76 @@
+// A C function pointer, extern (A) -> R, wherever C has one: parameters,
+// results, struct fields, constants, and inside each other. FC fills it with a
+// static function, and calls it.
+module c from "cfn.h" =
+    extern struct cfn_widget as widget =
+        id: i32
+    extern struct cfn_ops as ops =
+        op: extern (i32) -> i32
+        maybe: (extern (i32) -> i32)?
+        log: (extern (const cstr, widget*) -> void)?
+        count: (extern (const cstr) -> i32)?
+    extern struct cfn_bytes as bytes =
+        fill: extern (any*, u8*, i32) -> void
+    extern cfn_fill as fill_with: ((any*, u8*, i32) -> void, const bytes*) -> i32
+    extern cfn_neg as neg: (i32) -> i32
+    extern cfn_strlen as c_len: (const cstr) -> i32
+    extern cfn_pick as pick: (i32) -> (extern (i32) -> i32)?
+    extern cfn_neg_op as neg_op: () -> extern (i32) -> i32
+    extern cfn_symbol as symbol: (const cstr) -> any*
+    extern cfn_run as run: (const ops*, i32) -> i32
+    extern cfn_nest as nest: (extern (extern (i32) -> i32, i32) -> i32, i32) -> i32
+    extern cfn_choose as choose: ((i32) -> extern (i32) -> i32, i32) -> i32
+    extern cfn_count as count_with: ((const cstr) -> i32, const cstr) -> i32
+    extern cfn_narrow as narrow: ((i8, u16, f32) -> i8, i32) -> i8
+    extern CFN_DEFAULT as default_op: extern (i32) -> i32
+
+let inc = (x: i32) -> x + 1
+let mut logged = 0
+let start = c.default_op
+let mut slot = c.default_op
+let const slots = (extern (i32) -> i32)[] { c.default_op, inc }
+
+let main = (args: str[]) ->
+    // From C, called from FC; an ordinary closure makes an FC function of it.
+    assert(c.pick(0).is_none)
+    let neg = c.pick(1)!
+    assert(neg(5) == -5)
+    assert(c.neg_op()(6) == -6)
+    let f = (x: i32) -> neg(x)
+    assert(f(7) == -7)
+    assert(c.default_op(8) == -8 && c.default_op == c.neg)
+    assert(start(9) == -9 && slot(9) == -9 && slots[0](9) == -9 && slots[1](9) == 10)
+    slot = inc
+    assert(slot(9) == 10)
+    // To C, in a struct; none is NULL.
+    let mut o = c.ops { op = inc, maybe = some(c.neg), log = none((const cstr, c.widget*) -> void) }
+    assert(c.run(&o, 1) == -2)
+    o.maybe = none((i32) -> i32)
+    let log = (msg: const cstr, w: c.widget*) ->
+        assert(((const str) msg) == "run")
+        logged = logged + w.id
+    o.log = some(log)
+    o.count = some((s: const cstr) -> (i32) ((const str) s).len)
+    assert(c.run(&o, 3) == 8 && logged == 3)
+    // Read back, compared, called.
+    assert(o.op == (extern (i32) -> i32) inc && o.op(1) == 2)
+    assert(o.count!(c"abc") == 3)
+    let p = &o
+    p.op = neg
+    assert(p.op(2) == -2 && p.op == c.neg)
+    // Nested in each other's signatures.
+    assert(c.nest((g: extern (i32) -> i32, x: i32) -> g(x) * 2, 5) == -10)
+    assert(c.choose((x: i32) -> (extern (i32) -> i32) c.neg, 4) == -4)
+    // A cstr is C's char*, both ways.
+    assert(c.count_with(c.c_len, c"hello") == 5)
+    let len_fn = (extern (const cstr) -> i32) c.c_len
+    assert(len_fn(c"abcd") == 4 && c.count_with(len_fn, c"hey") == 3)
+    assert(c.count_with((s: const cstr) -> 9, c"hello") == 9)
+    let fill = (ud: any*, p: u8*, n: i32) -> for i in 0..n do p[i] = 7u8
+    let b = c.bytes { fill = fill }
+    assert(c.fill_with(fill, &b) == 28)
+    assert(c.narrow((a: i8, b: u16, d: f32) -> a + (i8) b, 3) == 6i8)
+    // Through any*, as a symbol lookup gives one.
+    let by_name = (extern (i32) -> i32) c.symbol(c"neg")
+    assert(by_name(3) == -3 && (any*) by_name == c.symbol(c"neg"))
+    0

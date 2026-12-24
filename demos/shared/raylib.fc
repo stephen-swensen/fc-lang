@@ -241,7 +241,7 @@ module raylib from "raylib.h" =
     extern PlayAudioStream as play_audio_stream: (audio_stream) -> void
     extern PauseAudioStream as pause_audio_stream: (audio_stream) -> void
     extern ResumeAudioStream as resume_audio_stream: (audio_stream) -> void
-    extern SetAudioStreamCallback as set_audio_stream_callback: (audio_stream, any*) -> void
+    extern SetAudioStreamCallback as set_audio_stream_callback: (audio_stream, extern (any*, u32) -> void) -> void
     extern SetAudioStreamBufferSizeDefault as set_audio_buffer_size: (i32) -> void
 
 // A sliver of rlgl — raylib's GL layer, whose header ships beside raylib.h —

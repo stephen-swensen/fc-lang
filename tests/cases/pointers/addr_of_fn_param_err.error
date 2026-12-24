@@ -1,1 +1,1 @@
-cannot take the address of 'cb': its function is known only at run time
+cannot return stack-allocated const ((i32) -> i32)* from function

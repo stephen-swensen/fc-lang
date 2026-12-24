@@ -1,9 +1,9 @@
-// &f on a top-level function has static provenance — returning it is fine.
+// A static function's value is a constant, so its address has static
+// lifetime: returning it is fine.
 let inner = (x: i32) -> x + 1
 
-let get_callback = () -> &inner
+let get = () -> &inner
 
 let main = (args: str[]) ->
-    let p = get_callback()
-    assert(p != default(any*))
+    assert((*get())(1) == 2)
     0

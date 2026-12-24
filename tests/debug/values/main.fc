@@ -58,6 +58,11 @@ let main = (args: str[]) ->
     let head = node { value = 1, next = some(&leaf) }
     let cs = c"from C"
     let f = twice
+    let cf = (extern (i32) -> i32) twice
+    let maybe_cf = some(cf)
+    let bias = p.x
+    let mut add = (k: i32) -> k + bias
+    let pf = &add
     let ratio = 0.25
     let big = 300u16
     let done = true

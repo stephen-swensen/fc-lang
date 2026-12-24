@@ -1,0 +1,4 @@
+// A C function pointer's signature is C's, wherever the type is written.
+let use_fn = (g: extern (i32[]) -> void) -> void()
+
+let main = (args: str[]) -> 0

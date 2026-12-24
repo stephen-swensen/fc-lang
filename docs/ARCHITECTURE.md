@@ -187,7 +187,10 @@ Besides typing, pass2 does:
   else needs a cast. Every implicit widen in concrete code goes through
   `wrap_widen`, which is also where an integer quotient widening to a float
   is refused (generic instances check call arguments in
-  `check_generic_call_args`).
+  `check_generic_call_args`). It also turns a static function into a C
+  function pointer (`TYPE_C_FUNC`, the type `extern (A) -> R`), as an implicit
+  cast, so a backend meets the conversion in one form: a cast whose operand
+  `fn_static_target` resolves.
 - **Exhaustiveness and reachability** of `match`, with a Maranget-style
   pattern matrix: `find_witness` names a missing case, and
   `mark_reached_rows` partitions the values in one pass to find which rows
@@ -442,8 +445,9 @@ each extern struct field it uses (a bit field, or a member wider or narrower
 than its FC type, is read and written with conversion). The C compiler
 searches the sources' directories for the headers, then the `-I`
 directories, then its own (`CPATH`, `C_INCLUDE_PATH`, the system's).
-Functions defined in a header beside the sources are compiled by the C
-compiler into a shim object of function pointers, which is merged into the
+Functions defined in a header beside the sources, and constants that are C
+function pointers, whose addresses only the link settles, are compiled by the
+C compiler into a shim object of function pointers, which is merged into the
 output; a header found any other way is a library's, whose functions the
 link supplies. Both are cached in `$XDG_CACHE_HOME/fcc` (`~/.cache/fcc`),
 keyed by the C compiler, the include path (`-I`, `CPATH` and
@@ -628,11 +632,15 @@ cannot make is made per instance by the concrete rule.
   its tag first; a failed check aborts.
 - Struct and union equality compiles to generated comparison functions.
 - A function value is `{ fn_ptr, ctx }`, and every FC function's code takes a
-  trailing `void* _ctx`. At the C boundary two kinds of wrapper bridge the
-  difference, collected by `collect_boundary_code`: a trampoline
-  `fc_ctramp_<name>` drops the context so C can call a static FC function,
-  and `fc_cwrap_<C name>` adds it so an extern can be an FC value (spec
-  §Static functions).
+  trailing `void* _ctx`; a C function pointer (`extern (A) -> R`) is a bare
+  pointer whose code takes none. Two kinds of wrapper bridge the difference,
+  collected by `collect_boundary_code`: a trampoline `fc_ctramp_<name>` drops
+  the context, giving a static FC function a C function pointer, and
+  `fc_cwrap_<C name>` adds it so an extern can be an FC value (spec §Static
+  functions). `&f` of a static function points at a constant
+  `fc_fnval_<name>` holding its value, one per function.
+- A static function is never captured: an identifier naming a local one from
+  inside another function (`ident.is_outer_static_fn`) is emitted as its value.
 - `const` is emitted after the type it applies to (east const), so it binds to
   the pointee even when the pointee is itself a pointer (`int32_t* const*`).
 

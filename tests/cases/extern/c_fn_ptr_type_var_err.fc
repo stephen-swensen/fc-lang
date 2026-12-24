@@ -1,0 +1,3 @@
+let use_fn = (g: extern ('a*) -> void, p: 'a*) -> g(p)
+
+let main = (args: str[]) -> 0

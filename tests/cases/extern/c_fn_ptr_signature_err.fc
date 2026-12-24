@@ -1,0 +1,5 @@
+// The signatures must be the same.
+let f = (x: i64) -> x
+let use_fn = (g: extern (i32) -> i32) -> g(1)
+
+let main = (args: str[]) -> use_fn(f)

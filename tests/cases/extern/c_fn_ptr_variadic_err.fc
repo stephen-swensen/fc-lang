@@ -1,0 +1,3 @@
+let use_fn = (g: extern (const cstr, ...) -> i32) -> 0
+
+let main = (args: str[]) -> 0

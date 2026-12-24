@@ -221,7 +221,7 @@ Type *type_deep_copy(Arena *a, Type *t) {
         c->fixed_array.elem = type_deep_copy(a, t->fixed_array.elem);
         return c;
     }
-    case TYPE_FUNC: {
+    case TYPE_FUNC: case TYPE_C_FUNC: {
         Type *c = arena_alloc(a, sizeof(Type));
         *c = *t;
         int n = t->func.param_count;
@@ -310,7 +310,7 @@ Type *type_read_only(Arena *a, Type *t) {
         return c;
     }
     CASE_TYPE_PRIMITIVES:
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
     case TYPE_STRUCT:
     case TYPE_UNION:
     case TYPE_ENUM:
@@ -497,7 +497,7 @@ static bool types_equal(Type *a, Type *b, bool with_const) {
     case TYPE_ENUM:    return a->enu.name == b->enu.name;
     case TYPE_STUB:    return a->stub.name == b->stub.name;
     case TYPE_TYPE_VAR: return a->type_var.name == b->type_var.name;
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         if (a->func.param_count != b->func.param_count) return false;
         if (a->func.is_variadic != b->func.is_variadic) return false;
         for (int i = 0; i < a->func.param_count; i++)
@@ -589,6 +589,16 @@ static bool name_is_const_prefixed(const char *s) {
     return strncmp(s, "const ", 6) == 0;
 }
 
+/* A function type's name ends in its result type, which a suffix would bind
+ * to: `((i32) -> i32)?` is not `(i32) -> i32?`. */
+static bool name_is_function(const Type *t) {
+    return t && (t->kind == TYPE_FUNC || t->kind == TYPE_C_FUNC);
+}
+
+static bool name_needs_parens(const Type *t, const char *s) {
+    return name_is_const_prefixed(s) || name_is_function(t);
+}
+
 const char *type_name(Type *t) {
     if (!t) return "<null-type>";
     /* Handle const types */
@@ -598,12 +608,12 @@ const char *type_name(Type *t) {
         if (t->kind == TYPE_ANY_PTR) return "const any*";
         if (t->kind == TYPE_POINTER) {
             const char *in = type_name(t->pointer.pointee);
-            TN_PUBLISH(4, name_is_const_prefixed(in) ? str_sprintf("const (%s)*", in)
+            TN_PUBLISH(4, name_needs_parens(t->pointer.pointee, in) ? str_sprintf("const (%s)*", in)
                                                      : str_sprintf("const %s*", in));
         }
         if (t->kind == TYPE_SLICE) {
             const char *in = type_name(t->slice.elem);
-            TN_PUBLISH(4, name_is_const_prefixed(in) ? str_sprintf("const (%s)[]", in)
+            TN_PUBLISH(4, name_needs_parens(t->slice.elem, in) ? str_sprintf("const (%s)[]", in)
                                                      : str_sprintf("const %s[]", in));
         }
         return "const ?";
@@ -616,21 +626,23 @@ const char *type_name(Type *t) {
         return primitive_names[t->kind];
     case TYPE_POINTER: {
         const char *in = type_name(t->pointer.pointee);
-        TN_PUBLISH(4, name_is_const_prefixed(in) ? str_sprintf("(%s)*", in)
+        TN_PUBLISH(4, name_needs_parens(t->pointer.pointee, in) ? str_sprintf("(%s)*", in)
                                                  : str_sprintf("%s*", in));
     }
     case TYPE_SLICE: {
         const char *in = type_name(t->slice.elem);
-        TN_PUBLISH(4, name_is_const_prefixed(in) ? str_sprintf("(%s)[]", in)
+        TN_PUBLISH(4, name_needs_parens(t->slice.elem, in) ? str_sprintf("(%s)[]", in)
                                                  : str_sprintf("%s[]", in));
     }
     case TYPE_OPTION:
-        TN_PUBLISH(4, str_sprintf("%s?", type_name(t->option.inner)));
+        TN_PUBLISH(4, str_sprintf(name_is_function(t->option.inner) ? "(%s)?" : "%s?",
+                                  type_name(t->option.inner)));
     case TYPE_RESULT:
-        TN_PUBLISH(4, str_sprintf("%s!", type_name(t->result.inner)));
+        TN_PUBLISH(4, str_sprintf(name_is_function(t->result.inner) ? "(%s)!" : "%s!",
+                                  type_name(t->result.inner)));
     case TYPE_FIXED_ARRAY: {
         const char *in = type_name(t->fixed_array.elem);
-        bool par = name_is_const_prefixed(in);
+        bool par = name_needs_parens(t->fixed_array.elem, in);
         if (t->fixed_array.size_ref)
             TN_PUBLISH(4, par ? str_sprintf("(%s)[%s]", in, type_name(t->fixed_array.size_ref))
                               : str_sprintf("%s[%s]", in, type_name(t->fixed_array.size_ref)));
@@ -641,8 +653,9 @@ const char *type_name(Type *t) {
         TN_PUBLISH(4, str_sprintf("%lld", (long long)t->const_int.value));
     case TYPE_CONST_EXPR:
         TN_PUBLISH(4, const_expr_print(NULL, t->const_expr.expr));
-    case TYPE_FUNC: {
-        char *buf = NULL;
+    case TYPE_FUNC:
+    case TYPE_C_FUNC: {
+        char *buf = t->kind == TYPE_C_FUNC ? str_dup("extern ") : NULL;
         if (t->func.type_param_count > 0) {
             buf = str_appendf(buf, "<");
             for (int i = 0; i < t->func.type_param_count; i++)
@@ -762,12 +775,24 @@ bool type_widen_repr_preserving(Type *from, Type *to) {
     return false;
 }
 
+bool type_c_func_of(Type *fn, Type *cfn) {
+    if (!fn || !cfn || fn->kind != TYPE_FUNC || cfn->kind != TYPE_C_FUNC) return false;
+    Type as_c = *fn;
+    as_c.kind = TYPE_C_FUNC;
+    return type_eq(&as_c, cfn);
+}
+
 bool type_can_widen(Type *from, Type *to) {
     if (from->kind == TYPE_ERROR || to->kind == TYPE_ERROR) return true;
     if (type_eq(from, to)) return true;
 
     /* Representation-preserving widens: const-add and T* -> any*. */
     if (type_widen_repr_preserving(from, to)) return true;
+
+    /* A function to a C function pointer, also inside an option. */
+    if (type_c_func_of(from, to)) return true;
+    if (from->kind == TYPE_OPTION && to->kind == TYPE_OPTION &&
+        type_c_func_of(from->option.inner, to->option.inner)) return true;
 
     /* Option inner widening (e.g. i32*? -> const i32*?, i32*? -> any*?),
      * limited to representation-preserving inner widens: a size-changing
@@ -1234,7 +1259,7 @@ Type *type_byval_aggregate(Type *t) {
     CASE_TYPE_PRIMITIVES:
     case TYPE_POINTER:
     case TYPE_SLICE:
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
     case TYPE_ENUM:
     case TYPE_ANY_PTR:
     case TYPE_TYPE_VAR:
@@ -1250,7 +1275,8 @@ Type *type_byval_aggregate(Type *t) {
 }
 
 bool option_inner_is_null_sentinel(const Type *inner) {
-    return inner && (inner->kind == TYPE_POINTER || inner->kind == TYPE_ANY_PTR);
+    return inner && (inner->kind == TYPE_POINTER || inner->kind == TYPE_ANY_PTR ||
+                     inner->kind == TYPE_C_FUNC);
 }
 
 bool type_needs_eq_func(Type *t) {
@@ -1276,6 +1302,7 @@ bool type_needs_eq_func(Type *t) {
     case TYPE_POINTER:
     case TYPE_ENUM:
     case TYPE_ANY_PTR:
+    case TYPE_C_FUNC:
     case TYPE_TYPE_VAR:
     case TYPE_CONST_INT:
     case TYPE_CONST_EXPR:
@@ -1342,7 +1369,7 @@ static bool type_contains_type_var_memo(Type *t, TypeVarCleanSet *clean) {
         return type_contains_type_var_memo(t->fixed_array.elem, clean);
     case TYPE_CONST_INT:  return false;
     case TYPE_CONST_EXPR: return true;   /* exists only while symbolic; never memo-clean */
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         for (int i = 0; i < t->func.param_count; i++)
             if (type_contains_type_var_memo(t->func.param_types[i], clean)) return true;
         return type_contains_type_var_memo(t->func.return_type, clean);
@@ -1428,7 +1455,7 @@ static void walk_vars(VarWalk *w, Type *t, uint8_t pos_kind) {
         walk_vars(w, t->fixed_array.size_ref, GP_CONST);
         return;
     case TYPE_CONST_EXPR: const_expr_walk_vars(w, t->const_expr.expr); return;
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         for (int i = 0; i < t->func.param_count; i++)
             walk_vars(w, t->func.param_types[i], GP_TYPE);
         walk_vars(w, t->func.return_type, GP_TYPE);
@@ -1631,7 +1658,7 @@ Type *type_substitute(Arena *a, Type *t, const char **var_names, Type **concrete
         if (inner == t->fixed_array.elem && nref == t->fixed_array.size_ref) return t;
         return type_fixed_array_sym(a, inner, nref);
     }
-    case TYPE_FUNC: {
+    case TYPE_FUNC: case TYPE_C_FUNC: {
         bool changed = false;
         Type **params = arena_alloc(a, sizeof(Type*) * (size_t)t->func.param_count);
         for (int i = 0; i < t->func.param_count; i++) {
@@ -1642,7 +1669,7 @@ Type *type_substitute(Arena *a, Type *t, const char **var_names, Type **concrete
         if (ret != t->func.return_type) changed = true;
         if (!changed) return t;
         Type *nf = arena_alloc(a, sizeof(Type));
-        nf->kind = TYPE_FUNC;
+        nf->kind = t->kind;
         nf->func.param_types = params;
         nf->func.param_count = t->func.param_count;
         nf->func.return_type = ret;
@@ -1918,11 +1945,14 @@ char *mangle_type_name(Type *t) {
         return str_sprintf("__k%lld", (long long)t->const_int.value);
     case TYPE_CONST_EXPR:
         return str_dup("__unk");   /* defensive: never registered/emitted symbolic */
-    case TYPE_FUNC: {
-        /* "__f" <nparams> "_" lp(param)* lp(ret) [ "_v" if variadic ]. The
+    case TYPE_FUNC:
+    case TYPE_C_FUNC: {
+        /* "__f" ("__h" for a C function pointer) <nparams> "_"
+         * lp(param)* lp(ret) [ "_v" if variadic ]. The
          * param count tells the join where the params end and the return type
          * begins; each param/return is length-prefixed (mangle_append_piece). */
-        char *r = str_sprintf("__f%d_", t->func.param_count);
+        char *r = str_sprintf(t->kind == TYPE_C_FUNC ? "__h%d_" : "__f%d_",
+                              t->func.param_count);
         for (int i = 0; i < t->func.param_count; i++)
             r = mangle_append_piece(r, mangle_type_name(t->func.param_types[i]));
         r = mangle_append_piece(r, mangle_type_name(t->func.return_type));
@@ -2003,7 +2033,7 @@ int type_arg_depth(Type *t) {
     case TYPE_OPTION:      return 1 + type_arg_depth(t->option.inner);
     case TYPE_RESULT:      return 1 + type_arg_depth(t->result.inner);
     case TYPE_FIXED_ARRAY: return 1 + type_arg_depth(t->fixed_array.elem);
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         return 1 + max_arg_depth(t->func.param_types, t->func.param_count,
                                  type_arg_depth(t->func.return_type));
     case TYPE_STRUCT: return 1 + max_arg_depth(t->struc.type_args, t->struc.type_arg_count, 0);

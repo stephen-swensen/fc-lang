@@ -746,6 +746,7 @@ A **type or module** may **not** be named after a built-in type. A `struct`, `un
 | any* | Opaque pointer — a raw address with no associated type. Cannot be dereferenced. Used for C interop — wrapping opaque C handles (file handles, database connections, etc.) and pointer casts. See §any* — opaque pointers. | void* |
 | str | Alias for `u8[]`. An FC string — fat pointer with length. | — |
 | cstr | Alias for `u8*`. A null-terminated C string pointer. Use for C interop only. | char* |
+| extern (A) -> R | A C function pointer: code alone, with no closure context. See §C function pointers. | R (*)(A) |
 
 Implicit widening conversions are allowed in binary expressions and comparisons where no information can be lost — see §Operators & Access. All other numeric conversions require an explicit cast. `if` conditions must be `bool` typed — numeric values do not implicitly coerce to bool.
 
@@ -1048,6 +1049,8 @@ let low32 = (u32) (usize) some_ptr   // address truncated to 32 bits — explici
 let p = (i32*) (usize) raw_u64        // a u64 address reaches a pointer via usize
 ```
 
+**C function pointer casts** — a C function pointer (§C function pointers) casts to and from `any*`, `usize`/`isize`, and any other C function pointer type. It points at code, so it casts to no `T*`; and it is not an FC function value, so neither casts to the other, except that a static function casts to the C function pointer type of its own signature.
+
 **Identity casts** — casting a scalar value to its own type (e.g. `(i32) x` where `x` is already `i32`, or `(bool) b`) is a permitted no-op for any numeric, `bool`, `char`, or pointer type. A slice may likewise be cast to its own type, or to the type that adds or strips `const` (§Pointer-to-pointer casts). Structs, unions, tuples, options and results cannot be cast at all, so they have no identity-cast form.
 
 **Bit reinterpretation** — inspecting the raw bits of a value (e.g. reading a `f32` as a `u32` to hash or serialize it) is a *different operation* from the value casts above, and has its own form: the built-in `bit_cast(T, x)`. A cast like `(u32) f` converts the *value* (`1.0f32` → `1`); `bit_cast(u32, f)` leaves the bytes untouched and reinterprets them (`1.0f32` → `0x3f800000`). See §bit_cast.
@@ -1129,7 +1132,7 @@ Overflow detection is **deterministic**, independent of optimization level — F
 
 The rule is the same for every binding. `let` and `let mut` bind a local, a parameter (§Parameters are let bindings), a `for` loop's variables, a pattern binding, a top-level binding, and a module-level one, where a `let` is a constant (§Constants); `let const` binds a local, a top-level binding, a module-level one, and the names a destructuring `let` takes. Everything else in the table follows from it: the address of a `let`, or of anything stored in one, is read-only, because `&` grants what the path grants (§Address-of); and a closure sees the variables around it themselves, so a `let` or `let const` is read-only inside it and a `let mut` is shared with it (§Closures & Capture).
 
-A function follows the same table, with one difference in the address column: `&f` on a function names its code, as a C function pointer, not the binding's storage, so it is valid on a `let` bound to a static function and an error on a `let mut` (§Address-of, §Static functions).
+A function value follows the same table: `let mut hook = f` is a variable holding one, and `&hook` is a pointer to that variable. A *static* function (§Static functions), whose value is a constant, has an address of static lifetime (§Address-of).
 
 All bindings must be initialized at declaration. Types are always inferred — there are no explicit type annotations on bindings.
 
@@ -1437,7 +1440,7 @@ The copy is one level deep, so each element is what the source hands out: a refe
 
 At the top level of a file, `let`, `let mut`, `let const`, `struct`, `union`, `enum`, `error`, `module`, `import`, and `namespace` are **statements** — they are processed by the first compiler pass, have no type, and produce no value. Inside module bodies, the same applies to all of these but `namespace`, and to `extern` in a module with a `from` clause (§C Interop).
 
-**A global's initializer is a constant expression.** A non-function `let`, `let mut` or `let const` at the top level of a file or in a module body — a *global* — is computed by the compiler, so it must be initialized with a **constant expression** — literals (string and `cstr` literals included), operators on constant scalars, casts of constants, `size_of`, `align_of`, `default`, static type properties (`i32.min`, `f64.nan`, `isize.bits`, …), enum variants and `E.count`, error codes, extern constants, struct and tuple literals with constant members, slice literals (backed and raw-part forms) with constant elements, `some(...)`, `ok(...)` and `err(T, ...)` of a constant, `none(T)`, union variant constructors with constant payloads, and **functions** — the name of a static function, or a non-capturing lambda literal (§Static functions), so a table of functions is a constant. A constant may also **reference other constants by name**; references are resolved using FC's normal lookup rules (same module, imports, parent modules, and the top level), so forward and cross-module references are both fine as long as the target is itself a constant. `let mut` targets and local bindings cannot be referenced. Value cycles (`let a = b`, `let b = a`) are rejected. **An address in a global is a constant** too, as it is in C: the address of a `let`, `let const` or `let mut` outside a function (`&name`, `&module.name`), and of a part of one, reached by fields (`&o.x`), tuple elements (`&t[1]`), elements of a fixed array in a struct (`&g.cells[2]`) and elements of a constant slice (`&table[1]`), which are in its slice literal's backing. The type is what `&` gives anywhere: `const T*` into a `let`'s own bytes or a `let const`, `T*` into a `let mut` or the elements of a plain `let`'s slice (§What a `let` freezes). Each index is a constant expression, and one out of range is a compile error. An address reads no value but the slices its path passes through, so it may name a global declared later, or a `let mut`; a path that reads a variable (an element of a `let mut` slice, a variable index) or follows a pointer (`&p.x`) is not a constant expression, and neither is an address in a string literal's bytes or in a slice over a raw address. A constant that reaches its own address, directly or through others, is rejected as a cycle, and `&f` of a function, which is a C function pointer, is not a constant expression. Function calls, `alloc`, option unwrap (`!`), and string interpolation are not constant expressions. Neither are `if` and `match`, `bit_cast` and `enum_of`, `==` on structs and other compound values, or taking a constant apart: an element of a constant slice, a field of a constant struct, the `.len` of a constant string (though the address of an element or a field is a constant, above). This matches C's requirement that file-scope variable initializers be constant expressions; slice literals are lifted to a `static` backing array at file scope, and referenced constants are folded into the initializer at compile time.
+**A global's initializer is a constant expression.** A non-function `let`, `let mut` or `let const` at the top level of a file or in a module body — a *global* — is computed by the compiler, so it must be initialized with a **constant expression** — literals (string and `cstr` literals included), operators on constant scalars, casts of constants, `size_of`, `align_of`, `default`, static type properties (`i32.min`, `f64.nan`, `isize.bits`, …), enum variants and `E.count`, error codes, extern constants, struct and tuple literals with constant members, slice literals (backed and raw-part forms) with constant elements, `some(...)`, `ok(...)` and `err(T, ...)` of a constant, `none(T)`, union variant constructors with constant payloads, and **functions** — the name of a static function, or a non-capturing lambda literal (§Static functions), so a table of functions is a constant. A constant may also **reference other constants by name**; references are resolved using FC's normal lookup rules (same module, imports, parent modules, and the top level), so forward and cross-module references are both fine as long as the target is itself a constant. `let mut` targets and local bindings cannot be referenced. Value cycles (`let a = b`, `let b = a`) are rejected. **An address in a global is a constant** too, as it is in C: the address of a `let`, `let const` or `let mut` outside a function (`&name`, `&module.name`), and of a part of one, reached by fields (`&o.x`), tuple elements (`&t[1]`), elements of a fixed array in a struct (`&g.cells[2]`) and elements of a constant slice (`&table[1]`), which are in its slice literal's backing. The type is what `&` gives anywhere: `const T*` into a `let`'s own bytes or a `let const`, `T*` into a `let mut` or the elements of a plain `let`'s slice (§What a `let` freezes). Each index is a constant expression, and one out of range is a compile error. An address reads no value but the slices its path passes through, so it may name a global declared later, or a `let mut`; a path that reads a variable (an element of a `let mut` slice, a variable index) or follows a pointer (`&p.x`) is not a constant expression, and neither is an address in a string literal's bytes or in a slice over a raw address. A constant that reaches its own address, directly or through others, is rejected as a cycle. `&f` of a static function is a constant too, and so is its C function pointer (§C function pointers). Function calls, `alloc`, option unwrap (`!`), and string interpolation are not constant expressions. Neither are `if` and `match`, `bit_cast` and `enum_of`, `==` on structs and other compound values, or taking a constant apart: an element of a constant slice, a field of a constant struct, the `.len` of a constant string (though the address of an element or a field is a constant, above). This matches C's requirement that file-scope variable initializers be constant expressions; slice literals are lifted to a `static` backing array at file scope, and referenced constants are folded into the initializer at compile time.
 
 **Nothing runs before `main`.** No initializer outside a function runs code, so the program starts at `main` with every global already in place, and code that must run, such as an allocation, is written in a function, where its order is visible. A global the program fills at run time starts empty and is assigned there:
 
@@ -1783,7 +1786,7 @@ A negative amount is masked by the same rule, taking its low bits: since `-1` ha
 | Slices | compare `len` first; if equal, compare element-by-element |
 | Function types | compare `fn_ptr` and `ctx` — both fields must be equal |
 
-The unifying principle is that each type is compared by what it *represents* to the programmer. Value-like types (primitives, enums, structs, tuples, unions, options, results, slices) compare contents. Reference-like types (`T*` pointers, function values) compare identity. A slice is a sequence of values — comparing two slices asks "are these the same sequence?" and follows the pointer to check element-by-element. A `T*` is an explicit indirection — comparing two pointers asks "do these refer to the same location?" and does not follow the pointer.
+The unifying principle is that each type is compared by what it *represents* to the programmer. Value-like types (primitives, enums, structs, tuples, unions, options, results, slices) compare contents. Reference-like types (`T*` pointers, function values, C function pointers) compare identity. A slice is a sequence of values — comparing two slices asks "are these the same sequence?" and follows the pointer to check element-by-element. A `T*` is an explicit indirection — comparing two pointers asks "do these refer to the same location?" and does not follow the pointer.
 
 The compiler emits a comparison function for each struct and union type where `==` is used. For slices this is O(n) in the number of elements — equality on slice-containing types is not free.
 
@@ -1883,6 +1886,8 @@ Widening applies only where there is a single **anchor** — a type written some
 - **slice indices and subslice bounds**
 - **`for`-range endpoints**
 - the value operands of the **atomic builtins** (`atomic_store_release` and the read-modify-writes)
+
+The same positions turn a static function into a C function pointer where one is wanted (§C function pointers).
 
 In positions where multiple value-producing sites symmetrically determine a result type, no widening occurs and all sites must have identical types:
 
@@ -2938,7 +2943,9 @@ bump()
 
 **Lifetime.** A closure that uses a local variable can be called, and passed to functions, while the function that made it is running; it cannot be returned, or stored where it would outlive that call, and a closure made in a loop body lasts only for its iteration (§Stack frames and lifetime). `alloc` builds a closure's context on the heap, and `alloc_copy` copies one there, so the closure can outlive its creator (§Heap closures). A `let mut` lives in its function's frame, so a closure that uses one cannot be promoted: to keep a heap closure over the variable's current value, bind it with `let` first (`let n_now = n`) and use that, and to keep state the closure changes, put the state on the heap (`let n = alloc_copy(n)!`) and change it through the pointer the closure captures.
 
-**Top-level bindings are not captures.** When a lambda references a top-level `let` or `let mut` binding, it accesses the global directly — no copy is made and no capture occurs. This means the function sees mutations to the global, and the function is *not* a closure for C interop purposes (it can be passed to `extern` function pointer parameters). Only references that cross a local lambda boundary produce captures.
+**A static function is not a capture.** The value of a static function (§Static functions) is a constant, so a lambda that uses a local one, such as a helper bound with `let` beside it, has nothing to capture: if it uses no other local, it is static too.
+
+**Top-level bindings are not captures.** When a lambda references a top-level `let` or `let mut` binding, it accesses the global directly — no copy is made and no capture occurs. This means the function sees mutations to the global, and the function is *not* a closure for C interop purposes (it has a C function pointer). Only references that cross a local lambda boundary produce captures.
 
 **A self-recursive call is not a capture.** When a `let`-bound lambda calls itself by name, that name is treated as a local of the function's own body, not a captured value, so self-recursion adds nothing to the closure's context. A self-recursive lambda that captures *other* local bindings is still a capturing closure subject to the usual lifetime rules (it cannot be returned or stored beyond its creator's frame unless promoted with `alloc_copy` — see §Heap closures; recursive calls thread the promoted context). If a *nested* lambda refers to an enclosing self-recursive function, that reference is an ordinary capture of the enclosing function's value.
 
@@ -3035,11 +3042,9 @@ Semantics of the promoted closure:
 - **The extern boundary is unchanged.** A heap closure still cannot cross to a C function pointer parameter — that limit is the C ABI's missing context channel, not lifetime.
 - **Cost:** one `malloc` of exactly the context struct's size at creation, one `free` at death, zero change to call sites. The generated C is the `void* user_data` pattern a C programmer writes by hand — a malloc'd context struct passed alongside the function pointer.
 >
-> **`extern` function pointer parameters** — when a function type appears as a parameter in an `extern` declaration, the compiler maps it to a plain C function pointer at the C boundary. The programmer passes a function known at compile time directly — a top-level or module function, an `extern` function, a non-capturing lambda literal, or a `let` bound to one — and the compiler passes its C calling-convention wrapper. Passing a capturing lambda, or any function value known only at run time, to an `extern` function pointer parameter is a compile error.
+> **C function pointers** — `extern (A) -> R` is a plain C function pointer, `typedef R (*fc_cfn_A_R)(A);`, one word and called with no context argument (§C function pointers).
 >
 > The compiler may elide the fat-pointer wrapping when it can prove a function value is never used in a first-class manner — never stored, never passed as a `() -> T` parameter. This is an implementation quality optimization, not a language guarantee. Correct code is always generated without it.
->
-> To obtain a raw C function pointer for direct use (e.g. storing in a C struct field), use `&f` on a function known at compile time — see §Address-of.
 >
 > **Tail-call optimization** — FC does not perform tail-call optimization itself, but the generated C does not close the door on it. A tail-recursive function — whether a top-level function or a self-recursive local lambda (see §Blocks) — compiles to C whose recursive call sits in tail position, and a standard C compiler (e.g. gcc or clang at `-O2`) will turn it into a loop with no stack growth. This is notable for local lambdas specifically: a self-recursive call is emitted in the uniform fat-pointer call form `closure.fn_ptr(arg, closure.ctx)`, an *indirect* call through a function pointer. Because the function value is a compile-time-constant local, the optimizer devirtualizes the call and applies the same tail-call optimization it would to a direct one — so the fat-pointer representation imposes no penalty here. As with the elision above, this is the C compiler's optimization rather than an FC guarantee; FC's contribution is to keep the recursive call in tail position so the optimization remains available.
 
@@ -3068,13 +3073,11 @@ module ops =
     let mut hook = double      // a variable; reassign it with ops.hook = ...
 ```
 
-**Only a static function crosses to C.** A C function pointer has no channel for a context, so C can hold only code the compiler can name. A static function crosses in three ways: as an argument to an extern's callback parameter, declared `(A) -> R`; as `some(f)` to an optional one, declared `((A) -> R)?`, where `none` passes `NULL`; and through `&f` (§Address-of), which gives the pointer as an `any*` for an untyped C slot such as a `void*` field. An FC function crosses through its trampoline, which drops the context argument (§C Interop); an extern crosses as its own C symbol.
-
-Nothing turns a C function pointer back into an FC function value — C cannot supply a context, and on some targets a code pointer does not fit a data pointer — so a function type may appear in an extern declaration only as a callback parameter, whose own parameters and result are C types. A C function returning a function pointer, a C struct field holding one, and a callback that takes a callback are declared `any*`, and filled with `&f`.
+**Only a static function has a C function pointer.** A C function pointer, `extern (A) -> R`, is code with no channel for a context, so it can hold only code the compiler can name. A static function converts to one wherever one is wanted: an extern's callback parameter, a field of a C struct, a table (§C function pointers).
 
 **Extern functions are values.** `let f = c.abs` binds one, `apply(c.abs, x)` passes one, and `f == c.abs` holds. The compiler reaches the extern through a wrapper that takes the context argument an FC function's code takes, and that calls the extern exactly as a direct call would, with the same boundary conversions and error protocol. A variadic extern has no single function type, so it is only called.
 
-> The same lines hold in the languages FC draws on. C initializes static tables of function pointers and takes `&func` of a function by name. Rust allows `static` arrays of `fn` items and passes `extern "C" fn` items as callbacks, and only a non-capturing closure coerces to a function pointer. Zig passes only a compile-time-known function with the C calling convention. In F#, a function, including a P/Invoke one, is a value like any other.
+> The same lines hold in the languages FC draws on. C initializes static tables of function pointers from functions' names. Rust allows `static` arrays of `fn` items, writes C's function pointer type `extern "C" fn(A) -> R`, and only a non-capturing closure coerces to a function pointer. Zig passes only a compile-time-known function with the C calling convention. In F#, a function, including a P/Invoke one, is a value like any other.
 
 # PART 4 — Type System
 
@@ -3538,7 +3541,7 @@ default(i32?)    // i32? with no value — identical to none(i32)
 
 `some` is a built-in operator that infers the option type from its argument expression. The symmetric partner `none(T)` constructs an empty option whose **inner** type is `T` (so `none(i32)` has type `i32?`, mirroring how `some(v)` of an `i32` has type `i32?`). It is exact sugar for `default(T?)` — the two produce identical code — and exists because `none(i32)` reads more naturally alongside `some(3)` than `default(i32?)` does. `none` requires the type argument and the parentheses; a bare `none` in expression position is rejected (use `.is_none` or a `none` match arm to test an option). The general `default(T?)` form is retained and generalizes to any default value — conceptually, `none` is the first variant of the option type, so its default value is none (see §Default Values).
 
-**`some` of a null pointer.** A pointer option (`T*?`, `any*?`, `cstr?`) represents `none` as a null pointer (see the Transpilation note below), so a `some` wrapping a null pointer would be indistinguishable from `none`. To keep `some(p)` honest — what you construct is what you observe — `some` rejects a null payload:
+**`some` of a null pointer.** A pointer option (`T*?`, `any*?`, `cstr?`, `(extern (A) -> R)?`) represents `none` as a null pointer (see the Transpilation note below), so a `some` wrapping a null pointer would be indistinguishable from `none`. To keep `some(p)` honest — what you construct is what you observe — `some` rejects a null payload:
 
 - a **provably-null** payload is a compile error: `some(default(T*))` and `some((T*) 0usize)` are rejected outright;
 - any other pointer payload is **guarded at construction**: if it is null at runtime, the program aborts with a diagnostic (`file.fc:N: some() of a null pointer`), exactly as unwrapping a `none` aborts. The guard is elided when the payload is provably non-null (`some(&x)`, `some(alloc(T)!)`, `some(c"…")`, `some((T*) <nonzero usize literal>)`), so the common cases pay nothing.
@@ -3906,7 +3909,7 @@ let qx = &q.x       // i32*
 *qx = 10            // ok: q.x is now 10
 ```
 
-An address is the address of storage, so `&` needs an operand that has some: a binding, or a field, element or dereference reached from one or through a pointer or slice. A literal, a struct literal included, the result of a call or an operator, an enum variant and an extern constant are values stored nowhere, and `&` on one is a compile error. Bind the value with `let` first:
+An address is the address of storage, so `&` needs an operand that has some: a binding, or a field, element or dereference reached from one or through a pointer or slice. A literal, a struct or lambda literal included, the result of a call or an operator, an enum variant and an extern constant are values stored nowhere, and `&` on one is a compile error. Bind the value with `let` first:
 
 ```fc
 let limit = 5
@@ -3920,24 +3923,28 @@ Two kinds of field have no address of their own type: a field of a bit-layout st
 
 `const T*` here means no writes *through this pointer* — not that the value never changes (§The const qualifier). An immutable **global or module-level** `let` is addressable the same way, yielding a `const T*` with static provenance (so it may be returned). Taking an address **through a const path** is likewise a read-only address, not an error: `&(cp.field)` where `cp` is a `const T*` yields a `const F*`.
 
-**Taking the address of a function** — `&f` yields a plain C function pointer to a **static** function's code (§Static functions), typed `any*`: a declared function, an extern, a non-capturing lambda literal (`&((a: i32) -> a * 2)`), or a `let` bound to one. As in C, `&` of a function names its code, not a binding's storage, so a `let`'s read-only address rule plays no part, and the pointer has static lifetime: it may be returned or stored anywhere. Any other function value is an error — a `let mut` binding (it may be reassigned, even to a capturing closure), a parameter, a struct field, a call's result — because its function is known only at run time, and C has no way to call a value it cannot name. A capturing closure is rejected for the same reason: a C function pointer has no channel for its context. For an FC function the pointer is its trampoline, which drops the hidden context argument a C caller does not pass (§C Interop); for an extern it is the C symbol itself. Taking `&f` twice, or of an alias of `f`, yields the same pointer.
+**The address of a function value** is a pointer like any other. `&hook` on a `let mut hook` holding an `(A) -> R` is an `((A) -> R)*`, through which the variable is called (`(*p)(x)`) and reassigned (`*p = g`), and so is the address of a field or slice element that holds one. A parameter, or a `let` bound to a capturing closure, lives in its function's frame and gives a `const ((A) -> R)*` under the frame's lifetime rules.
 
-In practice, `&f` is rarely needed. When a function type appears in an `extern` parameter declaration, the compiler handles the C function pointer mapping automatically — the programmer passes a non-capturing lambda directly without `&`. See §C Interop.
-
-The main remaining use case for `&f` is a C struct that contains a function pointer field, accessed by FC via a raw pointer, where no `extern` function mediates the assignment:
+A **static** function (§Static functions) is a constant, so its address is a `const ((A) -> R)*` with static lifetime: it may be returned or stored anywhere, and it is the same pointer wherever it is taken, through an alias of the function too.
 
 ```fc
-// storing a function pointer into a C struct field declared `callback: any*`
-let handler = (x: i32) -> process(x)
-some_c_struct.callback = &handler
+let mut on_hit = (damage: i32) -> void()
+let set = (slot: ((i32) -> void)*, f: (i32) -> void) -> *slot = f
+
+set(&on_hit, (damage: i32) -> flash())
 ```
 
-Taking the address of a capturing lambda is always a compile error:
+`&f` is not C's `&f`: it points at an FC function value, which C cannot call. C's function pointer is a type of its own, and a static function converts to it without `&` (§C function pointers). Because the two are easy to confuse, an `any*` is not taken from a `const ((A) -> R)*` silently: `any*` is writable, so the address of a static function does not widen to it.
+
+A pointer to a function variable is what carries a closure through a C API that passes a `void*` along with its callback: the callback gets the pointer back and calls what it points at.
 
 ```fc
-let threshold = 10
-let above = (x: i32) -> x > threshold       // captures threshold
-let p = &above    // compile error — capturing lambda
+let entry = (userdata: any*, x: i32) ->
+    let f = (((i32) -> i32)*) userdata
+    (*f)(x)
+
+let mut add = (x: i32) -> x + base     // a capturing closure
+c.each(entry, &add)                    // while `add` lives
 ```
 
 ### Dereferencing
@@ -4036,7 +4043,7 @@ Because the head is a type, a `const` in it reads as it does in any type: `const
 
 The declared element type is an **anchor**: each element is checked against it and widens to it under the usual rules (§Implicit Widening), exactly as a struct literal's fields widen to their declared field types. So `i64[] { 1, 2, 3 }` takes `i32` literals, `f64[] { 1.5f32, 2.5f32 }` takes `f32`s, `(const str)[] { buf, "lit" }` mixes a `str` with a string literal, and `any*[] { &a, &b }` takes typed pointers. Widening is one-directional as always — `i32[] { 1i64, 2i64 }` and `str[] { "a", "b" }` are errors, since narrowing and stripping `const` are not widens — and it does not descend into a composite element, so a slice of tuples needs its elements spelled exactly (`{i64, i64}[] { { 1i64, 2i64 } }`). Inside a generic body a type-variable element type anchors nothing to widen toward: `'a` admits only `'a`.
 
-A view built from parts (`T[] { ptr = .., len = .. }`, see §Slice construction from raw pointer) requires a `T*` for `ptr`; since `&f` on a function value yields an opaque `any*` rather than a function pointer, a slice of functions is built by listing the functions rather than from raw parts.
+A view built from parts (`T[] { ptr = .., len = .. }`, see §Slice construction from raw pointer) requires a `T*` for `ptr`, a function type's pointer included: with `fp` an `((i32) -> i32)*` to the first of `n` function values, `((i32) -> i32)[] { ptr = fp, len = n }` views them.
 
 The backing storage for a stack slice literal is a fixed C array — its length is always known at compile time — hoisted to the top of the enclosing function. The single slot is reused on every loop iteration, so constructing a slice literal inside a loop uses bounded stack rather than growing the frame each pass. The slice it yields stays valid until the function returns or, when the literal is in a loop body, until the iteration that made it ends (§Stack frames and lifetime). For storage that must outlive that, or whose size is computed at runtime, use `alloc` (heap) instead.
 
@@ -4381,17 +4388,58 @@ A postfix type modifier (`?`, `*`, `[]`) binds to the type immediately to its le
 ((i32) -> i32)[]              // slice of functions
 ```
 
-A value of a function type is a fat function pointer — a C function pointer paired with a `void*` context pointer — in every position, so any of them may hold a closure. Only at the C boundary does a function become a plain C function pointer. See §Closures & Capture for the full transpilation treatment.
+A value of a function type is a fat function pointer — a C function pointer paired with a `void*` context pointer — in every position, so any of them may hold a closure. See §Closures & Capture for the full transpilation treatment.
+
+### C function pointers
+
+`extern (A) -> R` is the type of a C function pointer: what C writes `R (*)(A)`. It is code alone, one word, with no context, so it holds what C can call and C's own pointers fit it.
+
+```fc
+extern (i32) -> i32           // int32_t (*)(int32_t)
+extern (any*, i32) -> void    // void (*)(void*, int32_t)
+(extern (i32) -> i32)?        // one that may be NULL, which is none
+(extern (i32) -> i32)[]       // a table of them
+extern (i32) -> extern () -> void   // one that returns another
+```
+
+The postfix modifiers bind as they do for a function type, so the type is parenthesized to take one. It is a type like any other: a binding, a parameter, a field, an element, a type argument or an atomic cell may have it. Its own parameters and result are C's (§Passing FC values to C), so it names no slice, tuple, FC struct, type variable or FC function type, wherever it is written, and it is not variadic.
+
+**A static function converts to it.** Wherever a value is conformed to a written type (§Where widening applies), a static function (§Static functions) of exactly the same signature becomes its C function pointer, and so does the payload of `some(f)` where an option of one is wanted. Elsewhere a cast says it:
+
+```fc
+struct driver =
+    read: extern (i32) -> i32
+    flush: (extern () -> void)?
+
+let read_one = (port: i32) -> port + 1
+
+let d = driver { read = read_one, flush = none(extern () -> void) }
+let const handlers = (extern (i32) -> i32)[] { read_one, (port: i32) -> 0 }
+let r = (extern (i32) -> i32) read_one
+```
+
+The conversion is a constant, so tables like `handlers` are static data. A function value known only at run time, and a capturing closure, have no C function pointer: C has nowhere to keep a context, and the type `(A) -> R` does not say whether a value has one. Naming one here is a compile error.
+
+**It is called like a function**, `d.read(3)`, whether FC or C supplied it. Two compare with `==` by address, `default` is the null pointer, and calling a null one crashes; a pointer that may be null is declared an option.
+
+**It is not an FC function value.** A lambda that calls it makes one, a closure over the pointer:
+
+```fc
+let f = c.pick(1)!                // (extern (i32) -> i32)?, unwrapped
+let g = (x: i32) -> f(x)          // (i32) -> i32
+```
+
+Through casts it becomes an `any*`, a `usize` or a C function pointer of another signature (§Casting). That is how a symbol looked up by name gets its type, and how a function passes through a C parameter that is a `void*`: `(any*) (extern (i32) -> i32) read_one`.
+
+> **Transpilation**
+> `extern (A) -> R` is `typedef R (*fc_cfn_A_R)(A);`. The pointer of an FC function is its **trampoline**, a static function that supplies the null context its code takes (§C Interop); an extern's is its own symbol. A call is a plain indirect call.
 
 > **Aside — function values and slices as fat pointers**
 > Both slices and function values are two-word structs at the representation level. The similarity ends there.
 >
 > Slices are **transparent** about their internals — `.ptr` and `.len` are directly accessible, slices can be constructed from raw parts using struct literal syntax, and the fat pointer representation *is* the type from the programmer's perspective.
 >
-> Function values are **opaque** — the compiler never exposes `.fn_ptr` or `.ctx` as accessible fields. The only operation that matters is calling. This is intentional: a function value's internal layout is an implementation detail, and exposing it would be noise for the overwhelming majority of use cases and unsafe for the rest. Constructing a function value from raw parts is not supported.
->
-> The one place this opacity is pierced is `&f` on a function known at compile time, which yields a raw C function pointer for interop. This is not "address of the function value struct" — it names the function's code — which means `&f` and `&s` are subtly different operations despite using the same syntax. `&f` is a narrow C interop escape hatch and rarely appears in FC code.
-
+> Function values are **opaque** — the compiler never exposes `.fn_ptr` or `.ctx` as accessible fields. The only operation that matters is calling. This is intentional: a function value's internal layout is an implementation detail, and exposing it would be noise for the overwhelming majority of use cases and unsafe for the rest. Constructing a function value from raw parts is not supported. C's bare function pointer is a separate type (§C function pointers).
 ---
 
 ## Static Type Properties
@@ -5930,6 +5978,7 @@ Default values by type category:
 | Unions | Zero bytes — tag field is 0, which maps to the first declared variant. Payload bytes are also zero. The resulting value is a valid union of the first variant with zeroed payload memory. |
 | `T*` | Zero bytes — physically null. The programmer is responsible for initializing raw pointer fields before use. |
 | Function types | Zero bytes — null `fn_ptr` and null `ctx`. Calling a zero-initialized function value will crash. The programmer is responsible for initializing function-typed fields before calling them. |
+| `extern (A) -> R` | The null pointer. Calling it will crash; `(extern (A) -> R)?` makes it `none`. |
 
 > **Note on unions**
 > The first-variant convention means the programmer controls what `default(T)` produces for a union by ordering variants intentionally. If no variant is a sensible default, the programmer should avoid relying on `default` for that union and initialize explicitly instead.
@@ -6431,7 +6480,7 @@ Atomics order memory between threads. They are also the tool for memory a progra
 
 The atomic builtins operate **through a pointer to a plain object**, the *cell* — there is no atomic type. The cell's type must be:
 
-- for `atomic_load_acquire`, `atomic_store_release`, `atomic_exchange` and `atomic_compare_exchange`: an integer type (`i8`–`i64`, `u8`–`u64`, `isize`, `usize`), `bool`, an enum, a bit-layout struct (§Bit-layout structs), or a pointer: `T*`, `any*`, or a pointer option `T*?` or `any*?`, whose `none` is the null pointer. Each is one machine word or less, and two of its values are equal exactly when their bits are.
+- for `atomic_load_acquire`, `atomic_store_release`, `atomic_exchange` and `atomic_compare_exchange`: an integer type (`i8`–`i64`, `u8`–`u64`, `isize`, `usize`), `bool`, an enum, a bit-layout struct (§Bit-layout structs), or a pointer: `T*`, `any*`, a C function pointer, or an option of one of these, whose `none` is the null pointer. Each is one machine word or less, and two of its values are equal exactly when their bits are.
 - for `atomic_fetch_add` and `atomic_fetch_sub`: an integer type.
 
 Any other cell type — floats, ordinary structs, slices, function values, type variables — is a compile error. `atomic_load_acquire(p)` returns the cell type and `atomic_store_release(p, v)` is void; each read-modify-write returns the value the cell held immediately before it. The operands `v`, `expected` and `desired` widen to the cell type under the standard lossless-widening rules. Loading through a `const` pointer is permitted (a load is a read); every other atomic builtin writes the cell, and a `const` pointer to it is a compile error. The pointer is evaluated first, then the operands, left to right.
@@ -6788,7 +6837,7 @@ let flags = sdl_init_video | sdl_init_audio    // bitwise OR of C constants
 - Integer types: `i8` through `u64`, `isize`, `usize`
 - Float types: `f32`, `f64`
 - `bool`
-- Pointer types: `any*`, `T*`
+- Pointer types: `any*`, `T*`, and C function pointers, such as `SIG_IGN` declared `extern (i32) -> void`
 - String type: `cstr` (with `const` qualifier for string literal defines)
 
 **Rejected types** — the compiler rejects extern constants with types that have no C `#define` equivalent:
@@ -6849,7 +6898,7 @@ match ts with                                        // pattern matching
 **Rules:**
 - Extern structs can only appear inside a `module ... from "header"` block.
 - Extern structs cannot be generic (no type parameters).
-- All fields must be declared with FC types that are assignment-compatible with the actual C field types.
+- All fields must be declared with FC types that are assignment-compatible with the actual C field types. A function pointer field is a C function pointer, `extern (A) -> R`, or an option of one where C allows `NULL`.
 - The compiler always emits `struct C_name` in the generated C. This works for both `struct timespec` (no typedef) and `typedef struct SDL_Rect { ... } SDL_Rect;` (where the struct tag matches the typedef name).
 - Fields may reference other extern struct or extern union types, those of other modules included.
 - Anonymous inner structs are not supported — use `any*` for those types. Bit fields are supported; see §Bit fields above.
@@ -6981,7 +7030,7 @@ let eq = v == default(int_or_float)            // byte-level equality (memcmp)
 **Rules:**
 - Extern unions can only appear inside a `module ... from "header"` block.
 - Extern unions cannot be generic (no type parameters).
-- All fields must be declared with FC types that are assignment-compatible with the actual C field types.
+- All fields must be declared with FC types that are assignment-compatible with the actual C field types. A function pointer field is a C function pointer, `extern (A) -> R`, or an option of one where C allows `NULL`.
 - Fields may reference other extern struct or extern union types, those of other modules included. This enables mapping complex C unions like `SDL_Event` where each variant is itself a C struct.
 - Partial field declarations are supported — you only need to declare the fields you intend to access in FC. The compiler uses the C header's definition for layout and sizing, so undeclared fields still occupy their correct memory positions.
 - The compiler always emits `union C_name` in the generated C.
@@ -7012,14 +7061,14 @@ One spelling is excluded outright: an extern C name may not **begin with `fc__`*
 In practice, `extern free as c_free` is essentially never needed. FC's built-in `free` operator emits C's `free()` in the generated output and works on any heap pointer regardless of whether it was allocated via FC's `alloc` or `libc.malloc` — at the C level it is the same allocator. If a C API requires `free` as a function pointer value, a declared function suffices (or an `extern free as c_free`, which is itself a static function):
 
 ```fc
-let free_fn = (ptr: any*) -> free(ptr)   // (any*) -> void — static: addressable, passable to C
+let free_fn = (ptr: any*) -> free(ptr)   // (any*) -> void — static: has a C function pointer
 ```
 
 The `extern as` form is shown here for completeness and is more relevant when a C library has a function named `alloc`, `match`, or `loop`.
 
 ### Extern functions are values
 
-An extern function is a function like any other: it is called (`c.abs(x)`), and it is also a value, which can be bound, passed, returned, stored and compared. It is a static function (§Static functions), so C can be handed it too, as its own symbol:
+An extern function is a function like any other: it is called (`c.abs(x)`), and it is also a value, which can be bound, passed, returned, stored and compared. It is a static function (§Static functions), so it has a C function pointer too, its own symbol:
 
 ```fc
 module c from "stdlib.h" =
@@ -7029,11 +7078,11 @@ let apply = (f: (i32) -> i32, x: i32) -> f(x)
 
 let f = c.abs          // (i32) -> i32
 let y = apply(c.abs, 0 - 3)   // 3
-let p = &c.abs         // the C function pointer `abs`
+let p = (extern (i32) -> i32) c.abs   // the C function pointer `abs`
 ```
 
 > **Transpilation**
-> Every FC function value's code takes a trailing `void*` context argument (the closure channel, §Closures), which a C function's does not. So an extern used as an FC value is reached through a static wrapper, `fc_cwrap_<C name>`, emitted once per extern, that takes the context argument and calls the extern exactly as a direct call would — with the same `cstr` casts and, for an extern with an error protocol, the same mapping of its raw result into `T!`. A direct call, `&c.abs`, and an extern passed to C use the symbol itself and need no wrapper.
+> Every FC function value's code takes a trailing `void*` context argument (the closure channel, §Closures), which a C function's does not. So an extern used as an FC value is reached through a static wrapper, `fc_cwrap_<C name>`, emitted once per extern, that takes the context argument and calls the extern exactly as a direct call would — with the same `cstr` casts and, for an extern with an error protocol, the same mapping of its raw result into `T!`. A direct call and a C function pointer use the symbol itself and need no wrapper.
 
 A **variadic** extern (`printf`) has no single function type, so it is only called; wrap a call in a lambda to pass one around.
 
@@ -7106,7 +7155,7 @@ module pthreads from "pthread.h" =
 
 ### Passing FC values to C
 
-An extern names only types C has: numbers, `bool`, `char`, enums, bit-layout structs (each its integer), extern structs and unions, pointers (`cstr` and `any*` included) to anything, and an option of a pointer, whose `none` is `NULL`. A slice (`str` included), a tuple, an FC `struct` or `union` and any other option are declared by FC, not by C, so naming one as a parameter, a result, a callback's parameter or result, or the field of an extern struct or union is a compile error at the declaration:
+An extern names only types C has: numbers, `bool`, `char`, enums, bit-layout structs (each its integer), extern structs and unions, pointers (`cstr` and `any*` included) to anything, C function pointers, and an option of a pointer, whose `none` is `NULL`. A slice (`str` included), a tuple, an FC `struct` or `union`, an FC function type and any other option are declared by FC, not by C, so naming one as a parameter, a result, the field of an extern struct or union, or in the signature of a C function pointer is a compile error at the declaration (a callback parameter may leave out its `extern`, §C Interop):
 
 ```fc
 module c from "string.h" =
@@ -7129,19 +7178,22 @@ The compiler automatically inserts C-level casts at extern call boundaries to br
 
 | FC parameter type | C cast inserted | Reason |
 |---|---|---|
-| `const cstr` (`const u8*`) | `(const char*)` | C read-only string functions expect `const char*` |
-| `cstr` (`u8*`) | `(char*)` | C mutable string functions expect `char*` |
-| `cstr*` (`u8**`) | `(char**)` | Out-parameter variant (e.g. `strtol`'s `endptr`) |
+| `const cstr` (`const u8*`) | `(const void*)` | The header may say `const char*` or `const unsigned char*` |
+| `cstr` (`u8*`) | `(void*)` | The header may say `char*` or `unsigned char*` |
+| `cstr*` (`u8**`) | `(void*)` | Out-parameter variant (e.g. `strtol`'s `endptr`) |
+| a C function pointer with one of these in its signature | `(void*)` | As above, inside the signature |
 | `any**` (`void**`) | `(void*)` | `void**` doesn't implicitly convert to `T**` in C; `void*` does |
 
-The `const cstr` / `cstr` distinction maps directly to C's `const char*` / `char*`. Use `const cstr` for C functions that read a string (most of them), and `cstr` for C functions that write into a char buffer. Typed pointers (`T*`, `const T*`) implicitly widen to `any*` / `const any*` at extern boundaries, matching C's implicit `T*` → `void*` conversion.
+FC has one byte type, `u8`, which `char` names too, and C has several whose pointers do not convert to each other. A `u8*` therefore fits a header's `char*` and `unsigned char*` alike, as a parameter, a result, or a field of an extern struct (which is cast the same way when written and back to FC's type when read). For these types the C compiler does not check the declaration's pointee against the header; it does for every other type, so an `i64*` declared where the header says `int*` is an error. The address of an extern struct's field is not cast: `&s.p` compiles only where the header says `unsigned char*`.
+
+The `const cstr` / `cstr` distinction maps directly to C's `const` and non-`const` pointers. Use `const cstr` for C functions that read a string (most of them), and `cstr` for C functions that write into a char buffer. Typed pointers (`T*`, `const T*`) implicitly widen to `any*` / `const any*` at extern boundaries, matching C's implicit `T*` → `void*` conversion.
 
 ```fc
 module c from "stdlib.h" =
     extern strtol: (const cstr, cstr*, i32) -> i64
 
 let mut end = default(u8*)
-let val = c.strtol(alloca(c"%s{s}"), &end, 10)   // const cstr → (const char*), &end → (char**)
+let val = c.strtol(alloca(c"%s{s}"), &end, 10)   // const cstr → (const void*), &end → (void*)
 ```
 
 The `any**` cast covers opaque handle APIs where a C function writes a handle through a `T**` out-parameter:
@@ -7151,7 +7203,7 @@ module sqlite from "sqlite3.h" =
     extern sqlite3_open: (const cstr, any**) -> i32
 
 let mut db = default(any*)
-let rc = sqlite.sqlite3_open(c"test.db", &db)   // const cstr → (const char*), &db → (void*)
+let rc = sqlite.sqlite3_open(c"test.db", &db)   // const cstr → (const void*), &db → (void*)
 ```
 
 ### Variadic extern functions
@@ -7177,7 +7229,7 @@ module c from "stdio.h" =
 
 let val = 42i8
 c.fprintf(stdout, c"value: %d name: %s\n", val, c"hello")
-// generated C: fprintf(stdout, (const char*) "value: %d name: %s\n", (int) val, (const char*) "hello")
+// generated C: fprintf(stdout, (const void*) "value: %d name: %s\n", (int) val, (const char*) "hello")
 ```
 
 **Variadic declarations are extern-only** — FC functions cannot be variadic. The `...` syntax is only valid inside extern function type signatures. Attempting to use `...` in a regular function definition is a parse error.
@@ -7255,9 +7307,9 @@ Note that `fread` and `fwrite` take `any*` for both the data buffer and the `FIL
 
 The programmer is responsible for passing handles to the correct functions — FC's type system does not distinguish a `sqlite3*` from a `FILE*` at the `any*` level. This is an acceptable tradeoff: opaque handles are passed to a small number of known functions, and mixing them up is no more likely than passing the wrong integer argument.
 
-**Function pointer parameters in C interop**
+**C function pointers in C interop**
 
-FC functions internally carry an extra `void* _ctx` parameter for closure support. When a function known at compile time is passed to a C extern (or its address is taken with `&f`), the compiler generates a **trampoline** — a thin static wrapper that drops the `_ctx` and matches the C calling convention. This happens automatically; the programmer just passes the function:
+FC functions internally carry an extra `void* _ctx` parameter for closure support. When a static function is converted to a C function pointer (§C function pointers), the compiler generates a **trampoline** — a thin static wrapper that drops the `_ctx` and matches the C calling convention. An extern's parameter is where most conversions happen, and the programmer just passes the function:
 
 ```fc
 module libc from "stdlib.h" =
@@ -7287,16 +7339,26 @@ let main = (args: str[]) ->
     0
 ```
 
-**What can be passed to extern function parameters:**
+An extern's callback parameter is a C function pointer, and since it can be nothing else there, its `extern` may be left out: `qsort`'s last parameter above is `extern (const any*, const any*) -> i32`. Everywhere else in a declaration — a result, a struct's field, inside a callback's own signature — C function pointers are written in full:
 
-A trampoline wraps one particular function, so the compiler must know at compile time which function it is: the argument must be a **static function** (§Static functions), exactly what `&f` accepts (§Address-of):
+```fc
+module c from "signal.h" =
+    extern SIG_IGN: extern (i32) -> void
+    extern signal: (i32, (i32) -> void) -> extern (i32) -> void
+    extern struct sigaction =
+        sa_handler: extern (i32) -> void
+```
+
+**What converts to a C function pointer:**
+
+A trampoline wraps one particular function, so the compiler must know at compile time which function it is: it must be a **static function** (§Static functions):
 
 1. **A top-level or module function** — `int_compare` in the example above.
 2. **A non-capturing lambda literal** — written directly at the call site.
 3. **A `let` bound to a static function** — `by_last_digit` above. The binding is immutable, so it always names that function; a nested lambda that passes it on does not capture it.
 4. **An extern function** — passed as its own C symbol, with no trampoline: `libc.qsort(p, n, size, c.compare_ints)`.
 
-A callback C may receive as `NULL` is declared `((A) -> R)?`: `some(f)` passes the static function `f`, and `none(...)` passes `NULL`.
+A callback C may receive as `NULL` is declared `((A) -> R)?`: `some(f)` passes the static function `f`, and `none(...)` passes `NULL`. A C function pointer the program already holds, such as one C returned, is passed as it is.
 
 Anything else is a compile error. In particular:
 
@@ -7305,9 +7367,7 @@ Anything else is a compile error. In particular:
 
 The workaround is straightforward: name the function with a `let`, inline the lambda at the call site, or hoist it to a top-level `let`.
 
-A function type crosses the boundary only in these parameter positions. C function pointers in other places — a C function's result, a C struct's field, a callback's own parameters — are declared `any*`, and a C struct field is filled with `&f` (§Static functions).
-
-C APIs that need stateful callbacks typically provide a `void*` context parameter for this purpose — define a context struct, pass it as `any*`, and cast back inside a non-capturing callback.
+C APIs that need stateful callbacks typically provide a `void*` context parameter for this purpose — define a context struct, pass it as `any*`, and cast back inside a non-capturing callback. The context may be a closure: pass the address of the variable that holds it (§Address-of).
 
 **`any*` vs `void*` in C — a note on naming**
 
@@ -7405,7 +7465,7 @@ thread.yield()                     // gives up the rest of the time slice
 
 **Starting, joining and detaching.** `spawn(f: ('a) -> void, arg: 'a, opts: thread.options = default(thread.options))` runs `f(arg)` on a new thread and returns a `thread.handle!`; a failure carries the platform's code, passed through raw (`EAGAIN` when out of threads or memory). `spawn` copies `arg` into storage the new thread owns, so a value argument — an index, a small struct — is the thread's own whatever the spawning code does next. A pointer argument is a pointer: what it points at must stay live while the thread uses it, which for the address of a local means joining before the local's function returns. `f` is normally a declared function: a capturing lambda's context lives in the block that created it (§Closures & Capture), and a loop body leaves that block, and reuses it, every iteration, so state a thread needs goes in `arg`. Every spawned thread is joined or detached, exactly once, and its handle is used no further.
 
-**Options.** `opts` has two settings. Each field's zero value is the platform's default, which is what a call without `opts` gets, and a literal names only the fields it changes; a field added later keeps every literal meaning what it did. `stack_size: i64` asks for at least that many bytes of stack; the platform rounds it up to what it can give (whole pages and its minimum on POSIX, its allocation granularity on Windows), and 0 or less keeps the default. That default varies: commonly 8 MiB on Linux (the `ulimit -s` setting), 512 KiB on macOS, and on Windows what the program was linked with (2 MiB by MinGW's linker). `name: const str` names the thread for debuggers and process listings: the new thread names itself as it starts, cut to the platform's limit (15 bytes on Linux, 63 on macOS) at a whole UTF-8 character. A name the platform refuses leaves the thread unnamed rather than failing the spawn, and Windows ignores names.
+**Options.** `opts` has two settings. Each field's zero value is the platform's default, which is what a call without `opts` gets, and a literal names only the fields it changes; a field added later keeps every literal meaning what it did. `stack_size: i64` asks for at least that many bytes of stack; the platform rounds it up to what it can give (whole pages and its minimum on POSIX, its allocation granularity on Windows), and 0 or less keeps the default. That default varies: commonly 8 MiB on Linux (the `ulimit -s` setting), 512 KiB on macOS, and on Windows what the program was linked with (2 MiB by MinGW's linker). `name: const str` names the thread for debuggers and process listings: the new thread names itself as it starts, cut to the platform's limit (15 bytes on Linux, 63 on macOS and Windows) at a whole UTF-8 character. A name the platform refuses leaves the thread unnamed rather than failing the spawn, and Windows before 10 ignores names.
 
 `join` waits for the thread and then frees what the system keeps for it. `detach` has the system free that as soon as the thread finishes instead, for a thread nothing will wait for: a short task nobody collects, or a thread that runs as long as the program does. A detached thread's end is not observable, so memory it uses stays live until it signals, through a flag, a counter or a condition variable, that it is done with it. A detached thread still running when the program exits stops wherever it is.
 

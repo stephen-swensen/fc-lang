@@ -4,7 +4,9 @@
 // instance, for `&`, a C callback argument and an FC call alike.
 module c from "stdlib.h" =
     extern abs: (i32) -> i32
-    extern qsort: (any*, usize, usize, (const any*, const any*) -> i32) -> void
+
+module sort from "sort.h" =
+    extern sort_by: (any*, usize, usize, (const any*, const any*) -> i32) -> void
 
 let inc = (x: i32) -> x + 1
 
@@ -18,7 +20,7 @@ let gen = (n: 'a) ->
     let cmp = (a: const any*, b: const any*) -> (i32) size_of('a) - (i32) size_of('a)
     let cmp2 = cmp
     let mut xs = i32[] { 2, 1 }
-    c.qsort(xs.ptr, 2usize, (usize) size_of(i32), cmp2)
+    sort.sort_by(xs.ptr, 2usize, (usize) size_of(i32), cmp2)
     f(0 - 2) + g(1)
 
 let main = (args: str[]) ->

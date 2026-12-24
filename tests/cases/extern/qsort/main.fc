@@ -1,6 +1,7 @@
 module libc from "stdlib.h" =
-    // qsort comparator takes const void* pointers
-    extern qsort: (any*, usize, usize, (const any*, const any*) -> i32) -> void
+    // The comparator is an any*: it returns C's int, which i32 is not on every
+    // target (DJGPP). The cast at the call says which function type it is.
+    extern qsort: (any*, usize, usize, any*) -> void
 
 let int_compare = (a: const any*, b: const any*) ->
     let ia = *((const i32*) a)
@@ -10,7 +11,8 @@ let int_compare = (a: const any*, b: const any*) ->
 let main = (args: str[]) ->
     let mut nums = i32[] { 5, 2, 8, 1, 9 }
     // Sort ascending using a named top-level comparator function
-    libc.qsort(nums.ptr, 5usize, (usize) size_of(i32), int_compare)
+    libc.qsort(nums.ptr, 5usize, (usize) size_of(i32),
+        (any*) (extern (const any*, const any*) -> i32) int_compare)
     if nums[0] != 1 then return 1
     if nums[1] != 2 then return 1
     if nums[2] != 5 then return 1
@@ -18,8 +20,8 @@ let main = (args: str[]) ->
     if nums[4] != 9 then return 1
     // Sort descending using a non-capturing lambda comparator
     libc.qsort(nums.ptr, 5usize, (usize) size_of(i32),
-        (a: const any*, b: const any*) ->
-            *((const i32*) b) - *((const i32*) a))
+        (any*) (extern (const any*, const any*) -> i32) ((a: const any*, b: const any*) ->
+            *((const i32*) b) - *((const i32*) a)))
     if nums[0] != 9 then return 1
     if nums[1] != 8 then return 1
     if nums[2] != 5 then return 1

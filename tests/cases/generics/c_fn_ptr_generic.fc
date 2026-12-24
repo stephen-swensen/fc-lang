@@ -1,0 +1,30 @@
+// A C function pointer type is a type like any other in generic code: a type
+// argument, a field, an element and an option's payload.
+let apply = (f: 'f, call: ('f, i32) -> i32, x: i32) -> call(f, x)
+
+struct cell =
+    v: 'a
+
+let first = (xs: 'a[]) -> xs[0]
+let swap = (a: 'a*, b: 'a*) ->
+    let t = *a
+    *a = *b
+    *b = t
+
+let inc = (x: i32) -> x + 1
+let dbl = (x: i32) -> x * 2
+
+let main = (args: str[]) ->
+    let mut a = (extern (i32) -> i32) inc
+    let mut b = (extern (i32) -> i32) dbl
+    assert(apply(a, (f: extern (i32) -> i32, x: i32) -> f(x), 4) == 5)
+    swap(&a, &b)
+    assert(a(10) == 20 && b(10) == 11)
+    let c = cell { v = a }
+    assert(c.v(3) == 6)
+    assert(first((extern (i32) -> i32)[] { inc, dbl })(1) == 2)
+    // The two kinds of function are distinct type arguments.
+    let d = cell { v = inc }
+    assert(d.v(3) == 4)
+    assert("%T{a}" == "extern (i32) -> i32" && "%T{inc}" == "(i32) -> i32")
+    0

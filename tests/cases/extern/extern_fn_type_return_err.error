@@ -1,1 +1,1 @@
-extern function 'signal' cannot return a function type
+extern function 'signal' cannot return '(i32) -> void': an FC function value carries a context

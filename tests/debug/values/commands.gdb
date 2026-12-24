@@ -1,4 +1,4 @@
-break main.fc:64
+break main.fc:69
 run
 info locals
 print limit
@@ -12,3 +12,7 @@ whatis words
 ptype s
 print s.payload.rect.x
 ptype o
+print cf
+whatis cf
+print maybe_cf
+print *pf

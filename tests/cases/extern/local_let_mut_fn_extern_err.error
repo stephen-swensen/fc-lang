@@ -1,1 +1,1 @@
-cannot pass 'cmp' to an extern: its function is known only at run time
+'cmp' has no C function pointer: that takes a function known at compile time

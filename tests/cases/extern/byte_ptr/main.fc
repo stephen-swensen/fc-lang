@@ -1,0 +1,66 @@
+// FC has one byte pointer, u8* (cstr is its name for a string), and C has
+// two, char* and unsigned char*. An extern's parameters, results and struct
+// fields take either. Regression: a parameter fit only char*, a field only
+// unsigned char*, and the C failed to compile for the other.
+module c from "bytes.h" =
+    extern struct sc =
+        p: u8*
+    extern struct su =
+        p: cstr?
+    extern union uc =
+        p: cstr
+        d: f64
+    extern struct so =
+        name: const cstr
+        list: cstr*?
+        u: u8*
+        inner: sc
+        buf: u8[4]
+        arr: u8*[2]
+    extern get: () -> so*
+    extern pcc: (const cstr?) -> i32
+    extern puc: (const u8*?) -> i32
+    extern rc: () -> u8*
+    extern ru: () -> u8*
+    extern pc: (u8*) -> i32
+    extern pu: (u8*) -> i32
+    extern ppc: (cstr*) -> i32
+    extern ppu: (u8**) -> i32
+    extern ppcc: ((const cstr)*) -> i32
+let g = c.so { name = c"glob", list = none(cstr*), u = default(u8*), inner = default(c.sc) }
+let main = (args: str[]) ->
+    let b = u8[] { 97u8, 98u8, 0u8 }
+    let mut s = c.sc { p = b.ptr }
+    assert(s.p == b.ptr && *s.p == 97u8)
+    s.p = b.ptr
+    let ps = &s
+    ps.p = b.ptr
+    assert(*ps.p == 97u8)
+    match s with
+    | { p = q } -> assert(*q == 97u8)
+    let { p = r } = s
+    assert(*r == 97u8 && s == c.sc { p = b.ptr })
+    let o = c.su { p = some((cstr) b.ptr) }
+    assert((o.p!) == b.ptr)
+    match o.p with
+    | some(z) -> assert(*z == 97u8)
+    | none -> assert(false)
+    match o with
+    | { p = some(z) } -> assert(*z == 97u8)
+    | _ -> assert(false)
+    let u = c.uc { p = b.ptr }
+    assert(u.p == b.ptr)
+    let x = c.get()
+    assert(((str) (cstr) x.name) == "nm" && x.list.is_none && x.inner.p[1i64] == 98u8)
+    assert(x.buf[0] == 97u8)
+    assert(*x.arr[1] == 97u8)
+    assert(((str) (cstr) g.name).len == 4)
+    assert(c.pcc(some(c"a")) == 97 && c.pcc(none(const cstr)) == -1)
+    assert(c.pc(b.ptr) == 97 && c.pu(b.ptr) == 97)
+    let mut p = b.ptr
+    assert(c.ppc(&p) == 97 && c.ppu(&p) == 97)
+    let mut cp = c"q"
+    assert(c.ppcc(&cp) == 113)
+    assert(c.puc(some((const u8*) b.ptr)) == 97)
+    assert(*c.rc() == 97u8 && *c.ru() == 97u8)
+    0

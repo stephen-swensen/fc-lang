@@ -1,0 +1,1 @@
+argument 1: expected (i32) -> i32, got extern (i32) -> i32; a lambda that calls it makes an FC function of it

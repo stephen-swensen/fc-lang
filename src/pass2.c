@@ -14,7 +14,6 @@ typedef struct {
     const char *codegen_name;   /* unique C name for shadowing */
     Type *type;
     bool is_mut;
-    bool is_capturing;          /* true if bound to a capturing lambda */
     Provenance prov;            /* provenance of the bound value */
     Provenance elem_prov;       /* provenance of the values it holds (see Expr.elem_prov) */
     SrcLoc def_loc;             /* source loc where this name is introduced (editor
@@ -199,11 +198,6 @@ static Expr *scope_lookup_lambda_init(Scope *s, const char *name) {
 static Expr *scope_lookup_static_fn(Scope *s, const char *name) {
     LocalBinding *b = scope_find(s, name, true);
     return b && !b->is_mut ? b->static_fn : NULL;
-}
-
-static bool scope_lookup_is_capturing(Scope *s, const char *name) {
-    LocalBinding *b = scope_find(s, name, false);
-    return b && b->is_capturing;
 }
 
 static Provenance scope_lookup_prov(Scope *s, const char *name) {
@@ -569,14 +563,11 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
                prov_is_stack(scope_lookup_prov(pt->scope, e->ident.name));
     case EXPR_UNARY_PREFIX:
         if (e->unary_prefix.op == TOK_AMP) {
-            /* &x is a stack address, except &fn, a static C function pointer. */
+            /* &x is a stack address, except of a static function, whose value
+             * is a constant. */
             Expr *operand = e->unary_prefix.operand;
-            if (operand->kind == EXPR_IDENT) {
-                Type *ot = scope_lookup_capture(pt->scope, operand->ident.name,
-                    NULL, NULL, NULL, NULL, NULL, NULL);
-                if (ot && ot->kind == TYPE_FUNC) return false;
-            }
-            return true;
+            return !(operand->kind == EXPR_IDENT &&
+                     scope_lookup_static_fn(pt->scope, operand->ident.name));
         }
         if (e->unary_prefix.op == TOK_STAR)
             return expr_may_yield_stack(pt, e->unary_prefix.operand);
@@ -849,12 +840,6 @@ typedef struct {
        match subject, a destructured value, an unwrapped operand); check_expr
        reads and clears it on entry. See check_readonly_copy. */
     bool in_projection_position;
-    /* Set by a parent immediately before checking an identifier it uses only
-       as code, as a C function pointer (an & operand, an extern's function
-       argument); check_ident reads and clears it. A local `let` bound to a
-       non-capturing lambda literal is then not captured into an enclosing
-       lambda: the literal's code is named directly (resolve_c_callable). */
-    bool code_use;
     SymbolTable *module_symtab;  /* non-NULL when checking inside a module */
     ModuleScopeChain *parent_modules;  /* chain of ancestor module symtabs (nearest first) */
     const char *current_ns;      /* current namespace for namespace isolation */
@@ -2364,7 +2349,7 @@ static void canonicalize_field_stubs(CheckCtx *ctx, Type *t) {
             t->unio.qualified_name ? t->unio.qualified_name : t->unio.name,
             t->unio.type_arg_count, ctx->type_loc);
         return;
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         for (int i = 0; i < t->func.param_count; i++)
             canonicalize_field_stubs(ctx, t->func.param_types[i]);
         canonicalize_field_stubs(ctx, t->func.return_type);
@@ -3145,7 +3130,7 @@ static bool check_inst_sizes_frame(Type *t, const InstFrame *frame, SrcLoc loc,
         for (int i = 0; i < t->unio.variant_count; i++)
             if (!check_inst_sizes_frame(t->unio.variants[i].payload, frame, loc, w)) return false;
         return true;
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         for (int i = 0; i < t->func.param_count; i++)
             if (!check_inst_sizes_frame(t->func.param_types[i], frame, loc, w)) return false;
         return check_inst_sizes_frame(t->func.return_type, frame, loc, w);
@@ -3317,6 +3302,31 @@ static Type *instantiate_written(CheckCtx *ctx, Symbol *sym, const char *display
     return args ? instantiate_aggregate(ctx, sym, display, args, n, loc) : type_error();
 }
 
+static const char *type_not_in_c(CheckCtx *ctx, Type *t);
+
+/* Whether each type in the signature of `t`, if a C function pointer type, is
+ * one C has. Reports the first that is not. */
+static bool check_c_func_type(CheckCtx *ctx, Type *t) {
+    if (t->kind != TYPE_C_FUNC) return true;
+    for (int i = 0; i <= t->func.param_count; i++) {
+        bool is_ret = i == t->func.param_count;
+        Type *pt = is_ret ? t->func.return_type : t->func.param_types[i];
+        if (type_is_error(pt)) return false;
+        const char *why = type_contains_type_var(pt)
+            ? "C has no generics; write the type C has there, or any* for a void*"
+            : type_not_in_c(ctx, pt);
+        if (!why) continue;
+        if (is_ret)
+            diag_error(ctx->type_loc, "a C function pointer cannot return '%s': %s",
+                       type_name(pt), why);
+        else
+            diag_error(ctx->type_loc, "a C function pointer's parameter %d cannot have "
+                       "type '%s': %s", i + 1, type_name(pt), why);
+        return false;
+    }
+    return true;
+}
+
 /* Instantiate each generic type a field or payload type names (`kids:
  * box<i64>`, `next: list<'a>*`), judged as the same type written anywhere else
  * is. The field keeps its stub, so a type can refer to itself; but a concrete
@@ -3332,10 +3342,11 @@ static void instantiate_field_type(CheckCtx *ctx, Type *t) {
     case TYPE_RESULT:      instantiate_field_type(ctx, t->result.inner); return;
     case TYPE_SLICE:       instantiate_field_type(ctx, t->slice.elem); return;
     case TYPE_FIXED_ARRAY: instantiate_field_type(ctx, t->fixed_array.elem); return;
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         for (int i = 0; i < t->func.param_count; i++)
             instantiate_field_type(ctx, t->func.param_types[i]);
         instantiate_field_type(ctx, t->func.return_type);
+        check_c_func_type(ctx, t);
         return;
     case TYPE_STRUCT:
         if (t->struc.is_tuple)
@@ -3454,7 +3465,7 @@ static Type *resolve_type(CheckCtx *ctx, Type *t) {
             return type_fixed_array(ctx->arena, inner, t->fixed_array.size);
         return t;
     }
-    if (t->kind == TYPE_FUNC) {
+    if (t->kind == TYPE_FUNC || t->kind == TYPE_C_FUNC) {
         bool changed = false;
         Type **params = arena_alloc(ctx->arena, sizeof(Type*) * (size_t)t->func.param_count);
         for (int i = 0; i < t->func.param_count; i++) {
@@ -3463,6 +3474,7 @@ static Type *resolve_type(CheckCtx *ctx, Type *t) {
         }
         Type *ret = resolve_type(ctx, t->func.return_type);
         if (ret != t->func.return_type) changed = true;
+        if (!check_c_func_type(ctx, t)) return type_error();
         if (!changed) return t;
         Type *nf = arena_alloc(ctx->arena, sizeof(Type));
         *nf = *t;
@@ -3631,6 +3643,29 @@ static bool concrete_is_int(Type *t, void *ud) {
     return type_is_integer(t);
 }
 
+static const Expr *static_fn_of(CheckCtx *ctx, Expr *e);
+
+/* Report that function value `e` has no C function pointer: only a static
+ * function (static_fn_of) does, since C can hold only code it can name. */
+static void report_no_c_pointer(SrcLoc loc, Expr *e) {
+    if (e->kind == EXPR_FUNC) {
+        diag_error(loc, "a capturing closure has no C function pointer: C has "
+                   "nowhere to keep what it captures");
+        return;
+    }
+    char *what = e->kind == EXPR_IDENT ? str_sprintf("'%s'", e->ident.name)
+                                       : str_dup("this function value");
+    diag_error(loc, "%s has no C function pointer: that takes a function known at "
+               "compile time (a declared function, an extern, a non-capturing "
+               "lambda, or a `let` bound to one)", what);
+    free(what);
+}
+
+/* An option of a function as one of its C function pointer: `some(f)` with
+ * its function converted, or `none`. Any other option is known only at run
+ * time. */
+static Expr *widen_c_func_option(CheckCtx *ctx, Expr *e, Type *target);
+
 /* Wrap an expression in an implicit widening cast.
  *
  * Provenance must carry through: a widen either produces a fresh scalar
@@ -3645,7 +3680,12 @@ static bool concrete_is_int(Type *t, void *ud) {
  *
  * Every implicit widening in concrete code passes through here, which makes
  * it the place an integer quotient widening to a float is refused. */
-static Expr *wrap_widen(Arena *a, Expr *e, Type *target) {
+static Expr *wrap_widen(CheckCtx *ctx, Expr *e, Type *target) {
+    if (e->type && e->type->kind == TYPE_OPTION && target->kind == TYPE_OPTION &&
+        type_c_func_of(e->type->option.inner, target->option.inner))
+        return widen_c_func_option(ctx, e, target);
+    if (e->type && type_c_func_of(e->type, target) && !static_fn_of(ctx, e))
+        report_no_c_pointer(e->loc, e);
     if (e->type && type_is_integer(e->type) && type_is_float(target)) {
         const Expr *q = widened_int_quotient(e, concrete_is_int, NULL);
         if (q) {
@@ -3653,7 +3693,7 @@ static Expr *wrap_widen(Arena *a, Expr *e, Type *target) {
             diag_error(q->loc, WIDENED_QUOTIENT_MSG, type_name(q->type), to, to, to, to);
         }
     }
-    Expr *cast = arena_alloc(a, sizeof(Expr));
+    Expr *cast = arena_alloc(ctx->arena, sizeof(Expr));
     cast->kind = EXPR_CAST;
     cast->loc = e->loc;
     cast->type = target;
@@ -3662,6 +3702,20 @@ static Expr *wrap_widen(Arena *a, Expr *e, Type *target) {
     cast->cast.implicit = true;
     inherit_prov(cast, e);
     return cast;
+}
+
+static Expr *widen_c_func_option(CheckCtx *ctx, Expr *e, Type *target) {
+    if (e->kind == EXPR_SOME) {
+        e->some_expr.value = wrap_widen(ctx, e->some_expr.value, target->option.inner);
+    } else if (e->kind == EXPR_DEFAULT) {
+        e->default_expr.target = target;
+    } else {
+        diag_error(e->loc, "an optional C function pointer takes some(f), with f a "
+                   "function known at compile time, or none");
+    }
+    e->type = target;
+    e->prov = PROV_STATIC;
+    return e;
 }
 
 /* What an atomic or volatile builtin accepts behind its pointer. */
@@ -3693,7 +3747,7 @@ static bool atomic_pointee_ok(Type *pt, SrcLoc loc, const char *op_name, CellKin
         ok = ok || cell->kind == TYPE_BOOL || type_is_bits_struct(cell);
     if (kind == CELL_ATOMIC)
         ok = ok || cell->kind == TYPE_ENUM || cell->kind == TYPE_POINTER ||
-             cell->kind == TYPE_ANY_PTR ||
+             cell->kind == TYPE_ANY_PTR || cell->kind == TYPE_C_FUNC ||
              (cell->kind == TYPE_OPTION && option_inner_is_null_sentinel(cell->option.inner));
     if (!ok) {
         diag_error(loc, "%s requires a pointer to %s, got %s", op_name,
@@ -3711,7 +3765,7 @@ static bool atomic_pointee_ok(Type *pt, SrcLoc loc, const char *op_name, CellKin
 static void atomic_operand_fit(CheckCtx *ctx, Expr **slot, Type *vt, Type *cell,
                                const char *op, const char *what, SrcLoc loc) {
     if (type_eq(cell, vt)) return;
-    if (type_can_widen(vt, cell)) *slot = wrap_widen(ctx->arena, *slot, cell);
+    if (type_can_widen(vt, cell)) *slot = wrap_widen(ctx, *slot, cell);
     else diag_error(loc, "%s %s type mismatch: %s vs %s", op, what, type_name(cell), type_name(vt));
 }
 
@@ -3950,7 +4004,7 @@ static bool unify(Arena *arena, Type *param_type, Type *arg_type,
         return unify(arena, param_type->fixed_array.elem, arg_type->fixed_array.elem,
                      var_names, bindings, var_count);
     }
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         if (param_type->func.param_count != arg_type->func.param_count) return false;
         for (int i = 0; i < param_type->func.param_count; i++)
             if (!unify(arena, param_type->func.param_types[i], arg_type->func.param_types[i],
@@ -4101,7 +4155,7 @@ static Type *resolve_generic_types_in_ret(CheckCtx *ctx, Type *t) {
         }
         return t;
     }
-    case TYPE_FUNC: {
+    case TYPE_FUNC: case TYPE_C_FUNC: {
         /* A returned function value names instances in its signature. */
         int n = t->func.param_count;
         bool changed = false;
@@ -4723,7 +4777,7 @@ static const char *writable_ref_path(Arena *arena, SymbolTable *symtab, Type *t,
         return writable_ref_path(arena, symtab, st, depth + 1);
     }
     CASE_TYPE_PRIMITIVES:
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
     case TYPE_ENUM:
     case TYPE_TYPE_VAR:
     case TYPE_CONST_INT:
@@ -5568,7 +5622,9 @@ static void check_generic_call_args(Expr *e, GenericCheck *gc) {
         Type *at = type_substitute(gc->arena, at_raw, gc->type_params, gc->bindings, gc->ntp);
         Type *pt = type_substitute(gc->arena, pt_raw, gc->type_params, gc->bindings, gc->ntp);
         if (type_eq(at, pt)) continue;
-        if (type_can_widen(at, pt)) {
+        /* A value whose type is a type variable names no static function, so
+         * it has no C function pointer in any instance. */
+        if (type_can_widen(at, pt) && !type_c_func_of(at, pt)) {
             /* The instance widens here, so it refuses an integer quotient
              * as wrap_widen does for the concrete call. */
             const Expr *q = type_is_integer(at) && type_is_float(pt)
@@ -6238,7 +6294,7 @@ static Type *check_variant_call(CheckCtx *ctx, Expr *e, Type *ft) {
 
             if (!type_eq(arg_type, payload_type) && !type_contains_type_var(payload_type)) {
                 if (type_can_widen(arg_type, payload_type)) {
-                    e->call.args[0] = wrap_widen(ctx->arena, e->call.args[0], payload_type);
+                    e->call.args[0] = wrap_widen(ctx, e->call.args[0], payload_type);
                 } else {
                     diag_error(e->call.args[0]->loc,
                         "variant '%s': expected %s, got %s",
@@ -6305,10 +6361,26 @@ static bool check_arg_count(CheckCtx *ctx, Expr *e, Type *ft, Expr *fn) {
     return false;
 }
 
+/* For a function, or a pointer to one, used where C's `any*` is wanted, or a C
+ * function pointer where an FC function is: how to say it (malloc'd), else
+ * NULL. */
+static char *c_pointer_hint(Type *from, Type *want) {
+    if (from && type_c_func_of(want, from))
+        return str_dup("; a lambda that calls it makes an FC function of it");
+    if (!from || !want || want->kind != TYPE_ANY_PTR) return NULL;
+    Type *fn = from->kind == TYPE_POINTER ? from->pointer.pointee : from;
+    if (fn->kind != TYPE_FUNC && fn->kind != TYPE_C_FUNC) return NULL;
+    return str_sprintf("; to give C the function, declare the C side as a C function "
+                       "pointer, %s%s, and pass the function itself",
+                       fn->kind == TYPE_FUNC ? "extern " : "", type_name(fn));
+}
+
 /* For argument `arg`, which does not fit the function type `want`: when it
  * names a function whose defaults would make it fit, how to say so (malloc'd),
  * else NULL. */
 static char *defaults_hint(CheckCtx *ctx, Expr *arg, Type *want) {
+    char *c_hint = c_pointer_hint(arg->type, want);
+    if (c_hint) return c_hint;
     if (want->kind != TYPE_FUNC || arg->kind == EXPR_FUNC || !arg->type || arg->type->kind != TYPE_FUNC) return NULL;
     Expr *fn = defaults_dropped_by(ctx, arg);
     int n = want->func.param_count;
@@ -6445,7 +6517,7 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
             /* Unify failed: try implicit widening for a concrete param */
             Type *pt = ft->func.param_types[i];
             if (!type_contains_type_var(pt) && type_can_widen(at, pt)) {
-                e->call.args[i] = wrap_widen(ctx->arena, e->call.args[i], pt);
+                e->call.args[i] = wrap_widen(ctx, e->call.args[i], pt);
             } else {
                 /* Show the parameter type with the bindings established
                    by earlier arguments substituted in: once argument 1
@@ -6563,28 +6635,6 @@ static const Expr *static_fn_of(CheckCtx *ctx, Expr *e) {
     return fn_static_target(e);
 }
 
-/* Whether function value `e` can be handed to C as a function pointer: a
- * static function (static_fn_of), whose code C can name. */
-static bool resolve_c_callable(CheckCtx *ctx, Expr *e) {
-    return static_fn_of(ctx, e) != NULL;
-}
-
-/* Report that function value `e` cannot be used as a C function pointer
- * (resolve_c_callable was false). `use` is the attempted use, with `%s` where
- * the value is named: "take the address of %s", "pass %s to an extern". */
-static void report_not_c_callable(SrcLoc loc, const char *use, Expr *e) {
-    bool named = e->kind == EXPR_IDENT;
-    char *attempt = named ? str_sprintf("'%s'", e->ident.name)
-                          : str_sprintf("this function value");
-    char *msg = str_sprintf(use, attempt);
-    diag_error(loc, "cannot %s: %sa C function pointer needs a function known "
-               "at compile time (a top-level or module function, a "
-               "non-capturing lambda literal, or a `let` bound to one)", msg,
-               named ? "its function is known only at run time, and " : "");
-    free(msg);
-    free(attempt);
-}
-
 /* A call: a variant constructor, a generic call (inferring its type
  * arguments and checking the instance), or a plain call of a function,
  * function value or extern. */
@@ -6631,7 +6681,7 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
     if (ft->kind == TYPE_UNION && e->call.func->kind == EXPR_FIELD)
         return check_variant_call(ctx, e, ft);
 
-    if (ft->kind != TYPE_FUNC) {
+    if (ft->kind != TYPE_FUNC && ft->kind != TYPE_C_FUNC) {
         diag_error(e->loc, "cannot call non-function type %s", type_name(ft));
         return poison(e);
     }
@@ -6663,19 +6713,8 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
         return poison(e);
     }
     bool arg_err = false;
-    bool extern_callee = callee_sym && callee_sym->kind == DECL_EXTERN;
     for (int i = 0; i < e->call.arg_count; i++) {
-        Type *cpt = extern_callee && i < ft->func.param_count ? ft->func.param_types[i] : NULL;
-        Expr *carg = e->call.args[i];
-        if (cpt && cpt->kind == TYPE_OPTION && carg->kind == EXPR_SOME) {
-            cpt = cpt->option.inner;
-            carg = carg->some_expr.value;
-        }
-        /* The name inside is the argument's first identifier, which takes
-         * the flag. */
-        ctx->code_use = cpt && cpt->kind == TYPE_FUNC && carg->kind == EXPR_IDENT;
         Type *at = check_expr(ctx, e->call.args[i]);
-        ctx->code_use = false;
         if (reject_unresolved_recursive_value(ctx, e->call.args[i])) { arg_err = true; continue; }
         if (type_is_error(at)) { arg_err = true; continue; }
         /* Variadic args beyond fixed params: type-check the expr but skip param matching */
@@ -6686,7 +6725,7 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
             continue;
         if (!type_eq(at, ft->func.param_types[i])) {
             if (type_can_widen(at, ft->func.param_types[i])) {
-                e->call.args[i] = wrap_widen(ctx->arena, e->call.args[i], ft->func.param_types[i]);
+                e->call.args[i] = wrap_widen(ctx, e->call.args[i], ft->func.param_types[i]);
             } else {
                 char *hint = defaults_hint(ctx, e->call.args[i], ft->func.param_types[i]);
                 diag_error(e->call.args[i]->loc, "argument %d: expected %s, got %s%s",
@@ -6698,6 +6737,11 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
         }
     }
     if (arg_err) { return poison(e); }
+    if (ft->kind == TYPE_C_FUNC) {
+        e->call.is_indirect = true;   /* with no context argument */
+        e->type = ft->func.return_type;
+        return e->type;
+    }
     if (e->call.arg_count < ft->func.param_count &&
         !add_default_args(ctx, e, named_fn(e->call.func, callee_sym), NULL, NULL))
         return poison(e);
@@ -6717,31 +6761,6 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
     /* Extern calls skip the _ctx parameter */
     if (callee_sym && callee_sym->kind == DECL_EXTERN) {
         e->call.is_extern_call = true;
-        /* A callback argument crosses as a plain C function pointer, so it
-         * must be a static function; an optional one is `some` of one, or
-         * `none`, which crosses as NULL. */
-        for (int i = 0; i < e->call.arg_count && i < ft->func.param_count; i++) {
-            Type *pt = ft->func.param_types[i];
-            Expr *arg = e->call.args[i];
-            if (pt->kind == TYPE_OPTION && pt->option.inner &&
-                pt->option.inner->kind == TYPE_FUNC) {
-                if (arg->kind == EXPR_DEFAULT) continue;
-                if (arg->kind != EXPR_SOME) {
-                    diag_error(arg->loc, "an optional C callback takes some(f), with f "
-                        "a function known at compile time, or none");
-                    continue;
-                }
-                arg = arg->some_expr.value;
-            } else if (pt->kind != TYPE_FUNC) {
-                continue;
-            }
-            if (resolve_c_callable(ctx, arg)) continue;
-            if (arg->kind == EXPR_FUNC && arg->func.capture_count > 0)
-                diag_error(arg->loc, "cannot pass capturing closure to extern: "
-                    "C function pointers cannot represent closures");
-            else
-                report_not_c_callable(arg->loc, "pass %s to an extern", arg);
-        }
     }
 
     e->type = ft->func.return_type;
@@ -7797,7 +7816,7 @@ static Expr *check_param_default(CheckCtx *ctx, Param *p) {
                 p->name, type_name(p->type), type_name(t));
             return NULL;
         }
-        v = wrap_widen(ctx->arena, v, p->type);
+        v = wrap_widen(ctx, v, p->type);
     }
     Expr *folded = const_fold_expr(ctx, v);
     bool constant = folded && is_const_expr(folded);
@@ -8223,7 +8242,14 @@ static Type *check_address_of(CheckCtx *ctx, Expr *e, Type *ot) {
             return poison(e);
         }
     }
-    if (ot->kind != TYPE_FUNC && !is_lvalue_expr(operand)) {
+    /* A static function is a constant (its code, with no context), kept in one
+     * place: its address is that constant's, wherever the name is used. */
+    if (ot->kind == TYPE_FUNC && operand->kind != EXPR_FUNC && static_fn_of(ctx, operand)) {
+        e->type = type_make_const(ctx->arena, type_pointer(ctx->arena, ot));
+        e->prov = PROV_STATIC;
+        return e->type;
+    }
+    if (!is_lvalue_expr(operand)) {
         diag_error(e->loc, "cannot take address of a value that is not stored anywhere; "
             "bind it to a local first");
         return poison(e);
@@ -8246,21 +8272,7 @@ static Type *check_address_of(CheckCtx *ctx, Expr *e, Type *ot) {
         binding_static = true;   /* module members live in static storage */
     }
     bool make_const = false;
-    if (ot->kind == TYPE_FUNC) {
-        /* &f names the function's code, as a C function pointer, not the
-         * storage of a binding, so a binding's mutability plays no part:
-         * the function must be known at compile time. */
-        if ((operand->kind == EXPR_FUNC && operand->func.capture_count > 0) ||
-            (operand->kind == EXPR_IDENT && operand->ident.is_local &&
-             scope_lookup_is_capturing(ctx->scope, operand->ident.name))) {
-            diag_error(e->loc, "cannot take address of capturing closure");
-            return poison(e);
-        }
-        if (!resolve_c_callable(ctx, operand)) {
-            report_not_c_callable(e->loc, "take the address of %s", operand);
-            return poison(e);
-        }
-    } else if (is_binding && !binding_mut) {
+    if (is_binding && !binding_mut) {
         /* Read-only address-of an immutable binding yields const T*. */
         make_const = true;
     } else if (!is_binding && readonly_storage_root(operand)) {
@@ -8272,25 +8284,17 @@ static Type *check_address_of(CheckCtx *ctx, Expr *e, Type *ot) {
     /* An address reached through a const pointer/slice is a read-only
      * address, not an error: &cp.field yields const F*. A write through it
      * is rejected at the assignment (is_write_through_const_type). */
-    if (ot->kind != TYPE_FUNC && is_write_through_const_type(operand)) {
+    if (is_write_through_const_type(operand)) {
         make_const = true;
     }
-    /* &f on a function value yields a raw C function pointer, typed
-     * as any* (opaque) because it is only a C-interop handle, not an
-     * FC pointer that can be dereferenced or called. */
-    if (ot->kind == TYPE_FUNC) {
-        e->type = type_any_ptr();
-        e->prov = PROV_STATIC;
-    } else {
-        Type *pt = type_pointer(ctx->arena, ot);
-        if (make_const) pt = type_make_const(ctx->arena, pt);
-        e->type = pt;
-        if (is_binding)
-            e->prov = binding_static ? PROV_STATIC
-                                     : prov_stack_at(operand->ident.binding_loop_level);
-        else
-            e->prov = lvalue_storage_prov(operand);
-    }
+    Type *pt = type_pointer(ctx->arena, ot);
+    if (make_const) pt = type_make_const(ctx->arena, pt);
+    e->type = pt;
+    if (is_binding)
+        e->prov = binding_static ? PROV_STATIC
+                                 : prov_stack_at(operand->ident.binding_loop_level);
+    else
+        e->prov = lvalue_storage_prov(operand);
     return e->type;
 }
 
@@ -8330,10 +8334,7 @@ static Type *check_unary_prefix(CheckCtx *ctx, Expr *e) {
         }
     }
     ctx->in_projection_position = e->unary_prefix.op == TOK_AMP;
-    ctx->code_use = e->unary_prefix.op == TOK_AMP &&
-                    e->unary_prefix.operand->kind == EXPR_IDENT;
     Type *ot = check_expr(ctx, e->unary_prefix.operand);
-    ctx->code_use = false;
     if (reject_unresolved_recursive_value(ctx, e->unary_prefix.operand)) { return poison(e); }
     if (type_is_error(ot)) { return poison(e); }
     TokenKind op = e->unary_prefix.op;
@@ -8375,8 +8376,6 @@ static Type *check_unary_prefix(CheckCtx *ctx, Expr *e) {
 /* An identifier: a local binding (a capture when it crosses a lambda
  * boundary), else a member, import or global found by name resolution. */
 static Type *check_ident(CheckCtx *ctx, Expr *e) {
-    bool code_use = ctx->code_use;
-    ctx->code_use = false;
     /* Already rewritten as a by-reference capture (a re-check). */
     if (e->ident.is_by_ref_capture && e->type) return e->type;
     if (is_wildcard_name(e->ident.name)) {
@@ -8402,12 +8401,15 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
              * its address and each use reads or writes through it. */
             bool by_ref = is_mut && !type_is_error(t);
             Type *cap_type = by_ref ? type_pointer(ctx->arena, t) : t;
-            /* Add capture to each lambda_ctx level, unless the name is
-             * used only as code whose function is known here, or only
-             * where it is never evaluated (a `%T` operand). */
-            bool named_as_code = !by_ref && code_use &&
-                                 scope_lookup_static_fn(ctx->scope, e->ident.name) != NULL;
-            LambdaCtx *lc = named_as_code || ctx->unevaluated_depth > 0
+            /* Add capture to each lambda_ctx level, unless the name is a
+             * static function's, which is a constant and not storage, or is
+             * used only where it is never evaluated (a `%T` operand). */
+            Expr *fn = by_ref ? NULL : scope_lookup_static_fn(ctx->scope, e->ident.name);
+            if (fn) {
+                e->ident.static_fn = fn;
+                e->ident.is_outer_static_fn = true;
+            }
+            LambdaCtx *lc = fn || ctx->unevaluated_depth > 0
                           ? NULL : ctx->lambda_ctx;
             for (int bc = 0; bc < boundary_crossings && lc; bc++) {
                 bool found = false;
@@ -8698,10 +8700,13 @@ static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
                 Type *check_type = expected;
                 if (!type_eq(fval, check_type) && !type_contains_type_var(check_type)) {
                     if (type_can_widen(fval, check_type)) {
-                        fi->value = wrap_widen(ctx->arena, fi->value, check_type);
+                        fi->value = wrap_widen(ctx, fi->value, check_type);
                     } else {
-                        diag_error(fi->value->loc, "field '%s': expected %s, got %s",
-                            fi->name, type_name(check_type), type_name(fval));
+                        char *hint = c_pointer_hint(fval, check_type);
+                        diag_error(fi->value->loc, "field '%s': expected %s, got %s%s",
+                            fi->name, type_name(check_type), type_name(fval),
+                            hint ? hint : "");
+                        free(hint);
                         field_error = true;
                     }
                 }
@@ -8882,7 +8887,7 @@ static Type *check_array_lit(CheckCtx *ctx, Expr *e) {
            attempt is skipped there and a mismatch is reported. */
         if (!type_eq(et, elem_type)) {
             if (!type_contains_type_var(elem_type) && type_can_widen(et, elem_type)) {
-                e->array_lit.elems[i] = wrap_widen(ctx->arena, e->array_lit.elems[i], elem_type);
+                e->array_lit.elems[i] = wrap_widen(ctx, e->array_lit.elems[i], elem_type);
             } else {
                 diag_error(e->array_lit.elems[i]->loc,
                     "slice literal element type mismatch: expected %s, got %s",
@@ -9046,7 +9051,6 @@ static Type *check_let(CheckCtx *ctx, Expr *e) {
     /* Mark binding as capturing if init is a lambda with captures, and record
      * the lambda itself so alloc(f) can promote its context through the name. */
     if (init->kind == EXPR_FUNC) {
-        b->is_capturing = init->func.capture_count > 0;
         b->lambda_init = init;
         if (!e->let_expr.let_is_mut) b->named_fn = init;
     }
@@ -9107,9 +9111,9 @@ static Type *check_for(CheckCtx *ctx, Expr *e) {
                 var_type = type_error();
             } else {
                 if (!type_eq(iter_type, var_type))
-                    e->for_expr.iter = wrap_widen(ctx->arena, e->for_expr.iter, var_type);
+                    e->for_expr.iter = wrap_widen(ctx, e->for_expr.iter, var_type);
                 if (!type_eq(end_type, var_type))
-                    e->for_expr.range_end = wrap_widen(ctx->arena, e->for_expr.range_end, var_type);
+                    e->for_expr.range_end = wrap_widen(ctx, e->for_expr.range_end, var_type);
             }
             if (!e->for_expr.var_codegen_name)
                 e->for_expr.var_codegen_name =
@@ -9208,8 +9212,12 @@ static Type *check_cast(CheckCtx *ctx, Expr *e) {
             type_name(from), type_name(to), type_name(to), type_name(to));
         return poison(e);
     }
-    bool from_ptr = (from->kind == TYPE_POINTER || from->kind == TYPE_ANY_PTR);
-    bool to_ptr = (to->kind == TYPE_POINTER || to->kind == TYPE_ANY_PTR);
+    /* A C function pointer casts to and from any* and other C function
+     * pointers, as the pointer it is, but never to a T*: it points at code. */
+    bool from_ptr = option_inner_is_null_sentinel(from);
+    bool to_ptr = option_inner_is_null_sentinel(to);
+    bool code_as_data = (from->kind == TYPE_C_FUNC && to->kind == TYPE_POINTER) ||
+                        (from->kind == TYPE_POINTER && to->kind == TYPE_C_FUNC);
     bool from_int = type_is_integer(from);
     bool to_int = type_is_integer(to);
     /* Pointer<->integer conversions are restricted to the pointer-width
@@ -9231,6 +9239,13 @@ static Type *check_cast(CheckCtx *ctx, Expr *e) {
      * const-change cast above, of which the identical case is one. */
     bool same_type = type_eq(from, to) &&
         (from_num || from_ptr || from->kind == TYPE_BOOL);
+    /* A static function to its C function pointer: the implicit conversion,
+     * spelled out. */
+    bool fn_to_c = type_c_func_of(from, to);
+    if (fn_to_c && !static_fn_of(ctx, e->cast.operand)) {
+        report_no_c_pointer(e->loc, e->cast.operand);
+        return poison(e);
+    }
     /* A pointer<->integer cast through a fixed-width int gets a targeted
      * diagnostic pointing to the pointer-width types, rather than the
      * generic "invalid cast" below. */
@@ -9247,10 +9262,13 @@ static Type *check_cast(CheckCtx *ctx, Expr *e) {
      * pointer <-> pointer, pointer <-> usize/isize, str <-> cstr, slice
      * const cast. Not allowed: numeric -> bool (ambiguous: != 0, or 0/1?). */
     if (!(same_type || (from_num && to_num) || enum_out || bool_to_num ||
-          (from_ptr && to_ptr) ||
+          (from_ptr && to_ptr && !code_as_data) || fn_to_c ||
           (from_ptr && to_ptrwidth_int) || (from_ptrwidth_int && to_ptr) ||
           str_to_cstr || cstr_to_str || const_change_slice)) {
-        diag_error(e->loc, "invalid cast from %s to %s", type_name(from), type_name(to));
+        char *hint = c_pointer_hint(from, to);
+        diag_error(e->loc, "invalid cast from %s to %s%s", type_name(from), type_name(to),
+                   hint ? hint : "");
+        free(hint);
         return poison(e);
     }
     /* A str-to-cstr cast is rejected: the conversion is a copy, which needs
@@ -9424,9 +9442,12 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
             report_fixed_array_copy(ctx->arena, e->loc, target->field.name, vt, fixed);
     } else if (!type_eq(lt, vt)) {
         if (type_can_widen(vt, lt)) {
-            e->assign.value = wrap_widen(ctx->arena, e->assign.value, lt);
+            e->assign.value = wrap_widen(ctx, e->assign.value, lt);
         } else {
-            diag_error(e->loc, "assignment type mismatch: %s vs %s", type_name(lt), type_name(vt));
+            char *hint = c_pointer_hint(vt, lt);
+            diag_error(e->loc, "assignment type mismatch: %s vs %s%s", type_name(lt),
+                       type_name(vt), hint ? hint : "");
+            free(hint);
         }
     }
     if (target->kind == EXPR_FIELD || target->kind == EXPR_DEREF_FIELD) {
@@ -9759,8 +9780,8 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
          * operand's type. */
         if (!type_eq(lt, rt) && op != TOK_LTLT && op != TOK_GTGT) {
             Type *common = type_common_numeric(lt, rt);
-            if (!type_eq(lt, common)) e->binary.left = wrap_widen(ctx->arena, e->binary.left, common);
-            if (!type_eq(rt, common)) e->binary.right = wrap_widen(ctx->arena, e->binary.right, common);
+            if (!type_eq(lt, common)) e->binary.left = wrap_widen(ctx, e->binary.left, common);
+            if (!type_eq(rt, common)) e->binary.right = wrap_widen(ctx, e->binary.right, common);
             lt = rt = common;
         }
         bool yields_bool = op == TOK_EQEQ || op == TOK_BANGEQ || op == TOK_LT ||
@@ -10306,7 +10327,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         bool len_type_ok = true;
         if (!type_eq(lt, len_type)) {
             if (type_can_widen(lt, len_type)) {
-                e->slice_lit.len_expr = wrap_widen(ctx->arena, e->slice_lit.len_expr, len_type);
+                e->slice_lit.len_expr = wrap_widen(ctx, e->slice_lit.len_expr, len_type);
             } else {
                 diag_error(e->slice_lit.len_expr->loc,
                     "slice len field: expected i64, got %s", type_name(lt));
@@ -10409,7 +10430,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         if (type_is_error(target) || type_is_error(ct)) { return poison(e); }
         if (!type_eq(ct, type_int32())) {
             if (type_can_widen(ct, type_int32())) {
-                e->err_expr.code = wrap_widen(ctx->arena, e->err_expr.code, type_int32());
+                e->err_expr.code = wrap_widen(ctx, e->err_expr.code, type_int32());
             } else {
                 diag_error(e->loc, "err() code must be i32, got %s", type_name(ct));
                 return poison(e);
@@ -10435,7 +10456,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         if (!type_eq(ct, type_int32())) {
             if (type_can_widen(ct, type_int32())) {
                 e->error_name_expr.code =
-                    wrap_widen(ctx->arena, e->error_name_expr.code, type_int32());
+                    wrap_widen(ctx, e->error_name_expr.code, type_int32());
             } else {
                 diag_error(e->loc, "error_name() takes an i32 error code, got %s",
                     type_name(ct));
@@ -13145,6 +13166,7 @@ static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
          * value is not read. A global that is not a constant expression
          * reports that at its own declaration. */
         if (e->unary_prefix.op == TOK_AMP) {
+            if (fn_static_target(e->unary_prefix.operand)) return e;
             Expr *place = fold_const_place(ctx, e->unary_prefix.operand);
             if (!place) return NULL;
             Expr *node = copy_if_changed(ctx, e, place != e->unary_prefix.operand);
@@ -13362,6 +13384,8 @@ static bool is_const_expr(Expr *e) {
         /* Negation, boolean not and bitwise not, and the address of a
          * constant; deref (*) and any other address-of read storage. */
         if (const_address(e, NULL, NULL)) return true;
+        if (e->unary_prefix.op == TOK_AMP && fn_static_target(e->unary_prefix.operand))
+            return true;
         if (e->unary_prefix.op != TOK_MINUS && e->unary_prefix.op != TOK_BANG &&
             e->unary_prefix.op != TOK_TILDE)
             return false;
@@ -13525,7 +13549,7 @@ static void normalize_type_sizes(CheckCtx *ctx, Type *t) {
         for (int i = 0; i < t->unio.variant_count; i++)
             normalize_type_sizes(ctx, t->unio.variants[i].payload);
         return;
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         for (int i = 0; i < t->func.param_count; i++)
             normalize_type_sizes(ctx, t->func.param_types[i]);
         normalize_type_sizes(ctx, t->func.return_type);
@@ -13638,8 +13662,8 @@ static void check_packed_arrays(CheckCtx *ctx, Type *t, const char *field,
  * when C has it. The two backends disagree about such a type (the C compiler
  * rejects the emitted call, the native backend passes something C may not
  * expect), so no extern may name one. A pointer is C's whatever it points at.
- * A function type is judged where it appears: as a callback by
- * check_extern_callback, and anywhere else by pass1. */
+ * A C function pointer's own signature is judged where the type is written
+ * (check_c_func_type). */
 static const char *type_not_in_c(CheckCtx *ctx, Type *t) {
     if (t && t->kind == TYPE_STUB && t->stub.name) {
         Symbol *s = resolve_type_symbol(ctx, t->stub.name);
@@ -13653,10 +13677,14 @@ static const char *type_not_in_c(CheckCtx *ctx, Type *t) {
             : "C has no slices; declare the pointer C has there, with the length "
               "passed as C passes it";
     case TYPE_OPTION:
-        if (option_inner_is_null_sentinel(t->option.inner) ||
-            (t->option.inner && t->option.inner->kind == TYPE_FUNC)) return NULL;
+        if (option_inner_is_null_sentinel(t->option.inner)) return NULL;
+        if (t->option.inner && t->option.inner->kind == TYPE_FUNC)
+            return type_not_in_c(ctx, t->option.inner);
         return "the only option C has is a pointer that may be NULL; declare the "
                "type C has there";
+    case TYPE_FUNC:
+        return "an FC function value carries a context, which C has no place for; "
+               "write C's function pointer, extern (A) -> R";
     case TYPE_RESULT:
         return "C has no result types; declare the type C has there";
     case TYPE_UNION:
@@ -13677,22 +13705,6 @@ static const char *type_not_in_c(CheckCtx *ctx, Type *t) {
     }
 }
 
-/* Judge the parameters and result of the callback type `cb`, parameter
- * `param` of the extern function `name`: C calls the callback, so they are C's
- * types too. */
-static void check_extern_callback(CheckCtx *ctx, Type *cb, SrcLoc loc,
-                                  const char *name, int param) {
-    const char *why;
-    for (int i = 0; i < cb->func.param_count; i++)
-        if ((why = type_not_in_c(ctx, cb->func.param_types[i])))
-            diag_error(loc, "extern function '%s' parameter %d: the callback's parameter "
-                "%d cannot have type '%s': %s", name, param, i + 1,
-                type_name(cb->func.param_types[i]), why);
-    if ((why = type_not_in_c(ctx, cb->func.return_type)))
-        diag_error(loc, "extern function '%s' parameter %d: the callback cannot return "
-            "'%s': %s", name, param, type_name(cb->func.return_type), why);
-}
-
 /* Report each type in the signature of the extern function `name` that C does
  * not have. A result return is the error protocol's to judge (pass1), and so
  * is the type of an extern constant. */
@@ -13700,10 +13712,7 @@ static void check_extern_signature(CheckCtx *ctx, Type *ft, SrcLoc loc, const ch
     const char *why;
     for (int i = 0; i < ft->func.param_count; i++) {
         Type *pt = ft->func.param_types[i];
-        Type *cb = pt->kind == TYPE_OPTION ? pt->option.inner : pt;
-        if (cb && cb->kind == TYPE_FUNC)
-            check_extern_callback(ctx, cb, loc, name, i + 1);
-        else if ((why = type_not_in_c(ctx, pt)))
+        if ((why = type_not_in_c(ctx, pt)))
             diag_error(loc, "extern function '%s' parameter %d cannot have type '%s': %s",
                 name, i + 1, type_name(pt), why);
     }
@@ -14024,7 +14033,7 @@ static bool find_hidden_type(SymbolTable *symtab, Type *t, const Symbol *user,
     case TYPE_SLICE:   return find_hidden_type(symtab, t->slice.elem, user, out);
     case TYPE_FIXED_ARRAY:
         return find_hidden_type(symtab, t->fixed_array.elem, user, out);
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         return find_hidden_in(symtab, t->func.param_types, t->func.param_count, user, out) ||
                find_hidden_type(symtab, t->func.return_type, user, out);
     case TYPE_STRUCT:
@@ -14189,7 +14198,7 @@ static void note_type_refs(ModuleGraph *g, Type *t) {
         note_type_refs(g, t->fixed_array.elem);
         note_type_refs(g, t->fixed_array.size_ref);
         break;
-    case TYPE_FUNC:
+    case TYPE_FUNC: case TYPE_C_FUNC:
         for (int i = 0; i < t->func.param_count; i++)
             note_type_refs(g, t->func.param_types[i]);
         note_type_refs(g, t->func.return_type);

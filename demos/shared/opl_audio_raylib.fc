@@ -22,9 +22,9 @@ namespace shared::
 // reachable from the callback without being passed in, which means a
 // writable global, which means a decision about *whose* global. It is the
 // caller's: a program may hold more than one engine, and only the caller
-// knows which one this stream is for. So `start` takes the address of a
-// trampoline the caller supplies, and that trampoline reads the caller's own
-// global — two lines, over the public `opl_audio.render`. See
+// knows which one this stream is for. So `start` takes the
+// caller's own callback, which reads the caller's own global — two lines,
+// over the public `opl_audio.render`. See
 // `demos/fuzzel-fobble/gfx_raylib.fc` for the worked example.
 
 module opl_dev =
@@ -35,7 +35,7 @@ module opl_dev =
     // The stream handle is a local: nothing closes or pauses it later. See
     // `shutdown_note` at the foot of opl_audio.fc for why there is no
     // teardown to keep it for.
-    let start = (a: opl_audio.audio*, cb: any*) ->
+    let start = (a: opl_audio.audio*, cb: extern (any*, u32) -> void) ->
         // Sized in the stream's own frames; raylib rounds up to the
         // device's period if that is coarser. Only the pull side sees it.
         raylib.set_audio_buffer_size(opl_audio.device_frames)

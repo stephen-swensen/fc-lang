@@ -30,8 +30,8 @@ namespace std::
 // with (2 MiB by MinGW's linker). A stack_size is rounded up
 // to what the platform can give (whole pages, and its minimum), so the
 // stack is at least that big. A name shows in debuggers and process
-// listings on Linux and macOS, cut to the platform's limit (15 bytes on
-// Linux, 63 on macOS) at a whole UTF-8 character; Windows ignores it. The
+// listings, cut to the platform's limit (15 bytes on Linux, 63 on macOS and
+// Windows) at a whole UTF-8 character; Windows before 10 ignores it. The
 // new thread names itself as it starts, and a name the platform refuses
 // leaves the thread unnamed rather than failing the spawn.
 //
@@ -112,6 +112,11 @@ module thread =
         extern ALL_PROCESSOR_GROUPS as all_groups: u16
         extern SwitchToThread as switch_to_thread: () -> i32
         extern STACK_SIZE_PARAM_IS_A_RESERVATION as stack_reserve: u32
+        extern GetCurrentThread as current_thread: () -> any*
+        extern GetModuleHandleA as get_module: (const cstr) -> any*?
+        extern GetProcAddress as get_proc: (any*, const cstr) -> (extern () -> isize)?
+        extern MultiByteToWideChar as to_wide: (u32, u32, const cstr, i32, u16*, i32) -> i32
+        extern CP_UTF8 as cp_utf8: u32
 
     // _beginthreadex rather than CreateThread: it sets up the C runtime's
     // per-thread state. It returns the HANDLE as an integer, 0 on failure,
@@ -201,14 +206,12 @@ module thread =
     private let pthread_id = (t: handle) -> t.id
 #end
 
-    // The most bytes of a name the platform keeps, not counting the NUL; 0
-    // where names are ignored.
+    // The most bytes of a name the platform keeps, not counting the NUL. On
+    // Windows the limit is start.name's.
 #if os == "linux"
     private let name_limit = 15i64
-#else if os == "macos"
-    private let name_limit = 63i64
 #else
-    private let name_limit = 0i64
+    private let name_limit = 63i64
 #end
 
     // Copies as much of name as the platform keeps into dst, NUL-terminated,
@@ -230,7 +233,19 @@ module thread =
 #else if os == "macos"
         ignore pi.set_name((cstr) name.ptr)
 #else
-        return
+        // Windows 10 added SetThreadDescription, so it is looked up rather
+        // than linked: a program that names threads still starts on an older
+        // Windows. kernelbase.dll has it in every version that has it at all.
+        match w.get_module(c"kernelbase.dll") with
+        | none -> return
+        | some(dll) ->
+            match w.get_proc(dll, c"SetThreadDescription") with
+            | none -> return
+            | some(found) ->
+                let describe = (extern (any*, const u16*) -> i32) found
+                let mut wide = u16[] { len = 64 }
+                if w.to_wide(w.cp_utf8, 0u32, (cstr) name.ptr, -1, wide.ptr, 64) > 0 then
+                    ignore describe(w.current_thread(), wide.ptr)
 #end
 
 #if os == "windows"
@@ -270,6 +285,7 @@ module thread =
 #if os == "windows"
             let entry = (raw: any*) ->
                 let st = (start<'a>*) raw
+                if st.name[0] != 0u8 then set_own_name(st.name)
                 st.f(st.arg)
                 free(st)
                 0u32

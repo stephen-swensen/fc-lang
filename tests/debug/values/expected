@@ -1,10 +1,15 @@
-Breakpoint 1: file main.fc, line 64.
+Breakpoint 1: file main.fc, line 69.
 
-Breakpoint 1, main (args={...}) at main.fc:64
-64	    limit - 42
+Breakpoint 1, main (args={...}) at main.fc:69
+69	    limit - 42
 done = true
 big = 300
 ratio = 0.25
+pf = 
+add = <fun <lambda>>
+bias = 3
+maybe_cf = some(0x…)
+cf = <fc_ctramp_fc__twice>
 f = <fun twice>
 cs = "from C"
 head = {value = 1, next = some(0x…)}
@@ -47,3 +52,7 @@ type = struct i32? {
     i32 value;
     bool is_some;
 }
+$9 = (extern (i32) -> i32) <fc_ctramp_fc__twice>
+type = extern (i32) -> i32
+$10 = some(0x…)
+$11 = <fun <lambda>>

@@ -1,0 +1,5 @@
+// A C function pointer is not an FC function value: a lambda makes one of it.
+let apply = (f: (i32) -> i32) -> f(1)
+let inc = (x: i32) -> x + 1
+
+let main = (args: str[]) -> apply((extern (i32) -> i32) inc)

@@ -1,0 +1,1 @@
+invalid cast from extern (i32) -> i32 to cstr

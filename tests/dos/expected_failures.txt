@@ -2,16 +2,9 @@
 # name; the comment above a group says why. The runner reports a listed test
 # that passes. A name after ! is not run at all.
 
-# FC gap: DJGPP's int32_t is long, so an FC function passed as a C callback has the wrong pointer type for a C int.
-backtraces/callback_frame
-bindings/locals_in_registers
-extern/extern_callback_other_module_type
-extern/extern_fn_addr_c_invoke
-extern/local_let_fn_extern
-extern/module_fn_to_extern
-extern/qsort
-generics/generic_lambda_c_fn_ptr
-generics/generic_static_fn_aliases
+# DJGPP's int32_t is long, and signal's handler takes a C int. A program there
+# declares the handler any* (spec/portability-gaps.md); the test is of the typed one.
+extern/c_fn_ptr_signal
 
 # DJGPP's int32_t is long, and the test passes one to printf's %d.
 casts_widening/widen_anchor_sites
@@ -34,6 +27,7 @@ packed/layout
 
 # No execinfo backtrace().
 backtraces/basic_assert
+backtraces/callback_frame
 backtraces/err_unwrap_named
 backtraces/fixed_array_overflow
 backtraces/generic_frame

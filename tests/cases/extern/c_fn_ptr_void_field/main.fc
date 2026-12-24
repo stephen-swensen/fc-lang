@@ -1,0 +1,34 @@
+// A function handed to C through a void*, a parameter and a struct field, each
+// declared as the function pointer it carries.
+module cb from "cb_invoke.h" =
+    extern struct cb_box =
+        tag: i32
+        fn: extern (i32) -> i32
+    extern cb_invoke: (extern (i32) -> i32, i32) -> i32
+    extern cb_box_invoke: (cb_box*, i32) -> i32
+
+let triple = (x: i32) -> x * 3
+
+let main = (args: str[]) ->
+    // A void* parameter
+    let r1 = cb.cb_invoke(triple, 14)
+    assert(r1 == 42)
+
+    // A void* field, which C calls
+    let mut box = cb.cb_box { tag = 1, fn = triple }
+    let r2 = cb.cb_box_invoke(&box, 7)
+    assert(r2 == 21)
+
+    // Reassign the struct field with a non-capturing inline lambda
+    box.fn = (x: i32) -> x + 100
+    let r3 = cb.cb_box_invoke(&box, 5)
+    assert(r3 == 105)
+
+    // A local `let` bound to a non-capturing lambda literal
+    let quad = (x: i32) -> x * 4
+    assert(cb.cb_invoke(quad, 5) == 20)
+    box.fn = quad
+    assert(cb.cb_box_invoke(&box, 6) == 24)
+    // FC calls it too.
+    assert(box.fn(7) == 28)
+    0

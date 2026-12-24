@@ -1,0 +1,49 @@
+// C function pointers as FC values: bound, passed, stored, compared, matched,
+// held in a variable and an atomic, with no C declared at all.
+struct ops =
+    run: extern (i32, i32) -> i32
+    done: (extern () -> void)?
+
+let add = (a: i32, b: i32) -> a + b
+let mul = (a: i32, b: i32) -> a * b
+let mut hits = 0
+let hit = () -> hits = hits + 1
+
+let use_fn = (f: extern (i32, i32) -> i32, a: i32, b: i32) -> f(a, b)
+let choose = (m: bool) ->
+    if m then (extern (i32, i32) -> i32) mul else (extern (i32, i32) -> i32) add
+
+let main = (args: str[]) ->
+    assert(size_of(extern () -> void) == size_of(any*))
+    assert(use_fn(add, 3, 4) == 7 && use_fn(choose(true), 3, 4) == 12)
+    assert(use_fn((a: i32, b: i32) -> a - b, 3, 4) == -1)
+    let mut o = ops { run = add, done = some(hit) }
+    assert(o.run(1, 2) == 3)
+    match o.done with
+    | some(d) -> d()
+    | none -> assert(false)
+    assert(hits == 1)
+    o.done = none(extern () -> void)
+    assert(o.done.is_none)
+    let mut f = o.run
+    assert(f == add && f != mul)
+    f = mul
+    assert(f(5, 5) == 25)
+    // Operands run in order, the callee first.
+    let mut n = 0
+    let next = () ->
+        n = n + 1
+        n
+    assert(f(next(), next() * 10) == 20)
+    let heap_ops = alloc(ops { run = f, done = none(() -> void) })!
+    defer free(heap_ops)
+    assert(heap_ops.run(2, 3) == 6)
+    let mut slot = (extern (i32, i32) -> i32) add
+    atomic_store_release(&slot, mul)
+    assert(atomic_load_acquire(&slot)(6, 7) == 42)
+    let buf = alloc((extern (i32, i32) -> i32)[2])!
+    defer free(buf)
+    *buf = add
+    assert((*buf)(1, 1) == 2)
+    assert((usize) default(any*) == 0usize)
+    0

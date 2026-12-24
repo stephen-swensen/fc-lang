@@ -1,0 +1,1 @@
+a C function pointer's parameter 1 cannot have type ''a*': C has no generics
