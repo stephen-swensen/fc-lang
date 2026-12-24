@@ -1880,7 +1880,7 @@ The rule applies at every anchored position below: `s.ratio = hits / shots` into
 Widening applies only where there is a single **anchor** — a type written somewhere other than at the value itself, which the value is conformed to. The anchored positions are:
 
 - **binary expressions and comparisons** — both operands conform to the wider of the two. The shift operators `<<` and `>>` are the exception: their operands are typed independently and neither widens (see §Shift semantics)
-- **function call arguments** — the parameter type is the anchor; this covers a union variant constructor's payload and an extern variadic argument alike
+- **function call arguments** — the parameter type is the anchor; this covers a union variant constructor's payload and an extern variadic argument alike. A parameter of type `'a` is an anchor when another parameter's type fixes `'a` (below)
 - **assignment** — to a variable, a struct field, a slice or array element, or a pointer's target
 - **struct-literal fields and slice-literal elements** — the declared field or element type is the anchor
 - **slice indices and subslice bounds**
@@ -1895,11 +1895,22 @@ In positions where multiple value-producing sites symmetrically determine a resu
 - `match` arms must have the same type
 - `loop` `break value` expressions must all have the same type
 - `return value` expressions must match the function's inferred return type exactly (the function return type is itself inferred from the body's tail expression, so explicit `return`s are symmetric contributors, not values being passed to a declared slot)
-- arguments binding the **same type variable** must have the same type: `let choose = (a: 'a, b: 'a) -> a` accepts `choose(1i64, 2i64)` but not `choose(1i64, 2i32)`. A concrete `(a: i64, b: i64)` takes both, because there the anchor is *written* — `'a` is instead determined by the arguments themselves, which is what makes the position symmetric
+- arguments of parameters typed `'a` alone, when no other parameter's type fixes `'a`, must have the same type: `let choose = (a: 'a, b: 'a) -> a` accepts `choose(1i64, 2i64)` but not `choose(1i64, 2i32)`. A concrete `(a: i64, b: i64)` takes both, because there the anchor is *written* — `'a` is instead determined by the arguments themselves, which is what makes the position symmetric
 
 In these positions an explicit cast is required to bridge types: `if cond then (i64) x else y`, `return (i64) x`, `choose(1i64, (i64) 2i32)`, etc.
 
-The type-variable case is worth stating plainly, since a generic function otherwise looks like it is refusing something its concrete twin allows. Widening there would make a call's meaning depend on argument *order* — a type variable is bound by the first argument that mentions it, so `choose(1i64, 42)` would compile while `choose(42, 1i64)` would not. Removing that order-dependence means computing a common type across every site that mentions `'a`, which is whole-program unification rather than the directional inference FC uses (§Type Inference). Exact match keeps the rule order-free.
+**Type variables as anchors.** A type variable is fixed by a parameter whose type holds it inside a larger type: `array_list<'a>*`, `'a[]`, `'a?`, `('a) -> bool`. Those parameters are matched first, and exactly, wherever they stand in the list. An argument for a parameter typed `'a` alone then widens to what they fixed, as it would to a written type:
+
+```fc
+let push = (l: array_list<'a>*, v: 'a) -> array_list.add(l, v)
+
+let l = array_list.make<i64>()
+push(l, 5)                                                    // l fixes 'a = i64, and 5 widens
+array_list.fold_left(l, 0, (acc: i64, x: i64) -> acc + x)     // the lambda fixes 'b = i64, and 0 widens
+push(l, 2.5)                                                  // compile error: expected i64, got f64
+```
+
+In `choose` nothing but the arguments themselves says what `'a` is. Widening there would make a call's meaning depend on argument *order*: if the first argument decided, `choose(1i64, 42)` would compile while `choose(42, 1i64)` would not. Removing that order-dependence means computing a common type across the arguments, which is unification rather than the directional inference FC uses (§Type Inference). Exact match keeps the rule order-free, and so does looking to the signature: which parameters fix a variable does not depend on the call.
 
 #### How deep widening reaches
 
@@ -4553,7 +4564,7 @@ let swap = (p: pair<'a, 'b>) ->
     pair { first = p.second, second = p.first }
 ```
 
-When the same type variable appears more than once, the compiler unifies the types at those positions:
+When the same type variable appears more than once, the types at those positions must agree. An argument for a parameter typed `'a` alone may widen where another parameter's type fixes `'a` (§Implicit Widening); otherwise the match is exact:
 
 ```fc
 let eq_first = (a: 'a, b: 'a) -> a == b    // both arguments must be the same type
@@ -7620,7 +7631,7 @@ arena.reset(a)                                      // hits is gone, kept is not
 
 A function that returns a plain slice (`to_slice`, `keys`, `values` and those of the `slice` module) takes it from its own `mem` argument, the heap by default, whichever allocator the container has, and the caller frees it.
 
-All sequential collections (array_list, linked_list, slice) share a consistent functional API: `fold_left`, `fold_right`, `reduce`, `scan`, `map`, `mapi`, `filter`, `iter`, `iteri`, `any`, `all`, `find`, `count`. In-place mutating variants: `sort`, `reverse`, `retain`, `apply`, `applyi`.
+All sequential collections (array_list, linked_list, slice) share a consistent functional API: `fold_left`, `fold_right`, `reduce`, `scan`, `map`, `mapi`, `filter`, `iter`, `iteri`, `any`, `all`, `find`, `count`. In-place mutating variants: `sort`, `reverse`, `retain`, `apply`, `applyi`. The callback of `iter` and `iteri` is `void`, so one with a value to drop says so with `ignore`.
 
 **Two forms.** A function that hands back an element or a value comes in two forms. The `try_` name returns an option, `none` when there is nothing to hand back; the bare name aborts then. So `array_list` has `try_get` and `get`, `try_remove_at` and `remove_at`, and `try_pop` and `pop`; `linked_list` has `try_pop_first` and `pop_first`, and `try_pop_last` and `pop_last`; `hash_dict` has `try_get` and `get`, and `try_remove` and `remove`; and the sequential collections share `try_first` and `first`, `try_last` and `last`, `try_find` and `find`, and `try_reduce` and `reduce`.
 

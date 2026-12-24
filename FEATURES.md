@@ -33,7 +33,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 - **`let` / `let mut`** — `let` makes the variable's own bytes read-only (fields, tuple and inline-array elements) and `let mut` writable; the keyword stops at a pointer or slice the variable holds; the same rule for locals, parameters, loop and pattern variables, top-level and module bindings; shadowing is allowed; `let … in` is the expression form
 - **`let const`** — read-only all the way down: the type's references become `const` and every reference read out of it is too; at every scope, including destructuring
 - **Struct destructuring** in both bindings and patterns
-- **Implicit widening only where lossless** — `i32` → `i64` and `i32` → `f64` yes; `i32` → `f32`, which can round, and anything to or from `isize`/`usize` need a cast
+- **Implicit widening only where lossless** — `i32` → `i64` and `i32` → `f64` yes; `i32` → `f32`, which can round, and anything to or from `isize`/`usize` need a cast. An argument for a parameter of type `'a` widens too where another parameter fixes `'a`: `array_list.add(l, 5)` on an `i64` list
 - **Globals are computed by the compiler** — every global (a `let`, `let mut` or `let const` outside a function, at the top level or in a module) is initialized by a constant expression, naming constants and taking addresses in globals (`&name`, `&cfg.xs[2]`) in any order (cycles rejected), so nothing runs before `main`. A `let` there is a constant whose own bytes land in `.rodata`; a `let const` table lands there with everything it builds; `let mut` is the writable global. Constants naming a table share one backing
 
 ## Control flow

@@ -242,12 +242,12 @@ module data =
             result
 
         // Applies f to each element for side effects.
-        let iter = (l: array_list<'a>*, f: ('a) -> 'b) ->
+        let iter = (l: array_list<'a>*, f: ('a) -> void) ->
             for e in l.data[0..l.len] do
                 f(e)
 
         // Applies f to each (index, element) for side effects.
-        let iteri = (l: array_list<'a>*, f: (i64, 'a) -> 'b) ->
+        let iteri = (l: array_list<'a>*, f: (i64, 'a) -> void) ->
             for i, e in l.data[0..l.len] do
                 f(i, e)
 
@@ -389,12 +389,12 @@ module data =
             result
 
         // Applies f to each element for side effects.
-        let iter = (s: const 'a[], f: ('a) -> 'b) ->
+        let iter = (s: const 'a[], f: ('a) -> void) ->
             for e in s do
                 f(e)
 
         // Applies f to each (index, element) for side effects.
-        let iteri = (s: const 'a[], f: (i64, 'a) -> 'b) ->
+        let iteri = (s: const 'a[], f: (i64, 'a) -> void) ->
             for i, e in s do
                 f(i, e)
 
@@ -774,7 +774,7 @@ module data =
                     cur = ptr.next
 
         // Applies f to each element for side effects.
-        let iter = (l: linked_list<'a>*, f: ('a) -> 'b) ->
+        let iter = (l: linked_list<'a>*, f: ('a) -> void) ->
             let mut cur = l.head
             loop
                 match cur with
@@ -784,7 +784,7 @@ module data =
                     cur = ptr.next
 
         // Applies f to each (index, element) for side effects.
-        let iteri = (l: linked_list<'a>*, f: (i64, 'a) -> 'b) ->
+        let iteri = (l: linked_list<'a>*, f: (i64, 'a) -> void) ->
             let mut cur = l.head
             let mut idx = 0i64
             loop
@@ -1084,7 +1084,7 @@ module data =
             acc
 
         // Applies f to each (key, value) pair for side effects.
-        let iter = (d: hash_dict<'a, 'b>*, f: ('a, 'b) -> 'c) ->
+        let iter = (d: hash_dict<'a, 'b>*, f: ('a, 'b) -> void) ->
             for i in 0..d.buckets.len do
                 let entry = d.buckets[i]
                 if entry.state == 1 then
@@ -1282,7 +1282,7 @@ module data =
             acc
 
         // Applies f to each element for side effects.
-        let iter = (s: hash_set<'a>*, f: ('a) -> 'b) ->
+        let iter = (s: hash_set<'a>*, f: ('a) -> void) ->
             for i in 0..s.buckets.len do
                 let entry = s.buckets[i]
                 if entry.state == 1 then

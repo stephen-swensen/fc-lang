@@ -6591,12 +6591,13 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
     Expr *fn = named_fn(e->call.func, callee_sym);
     if (!check_arg_names(e, fn) || !check_arg_count(ctx, e, ft, fn)) return poison(e);
 
-    /* Type-check args and unify */
+    /* Type-check the arguments, in the order they are written */
     bool arg_err = false;
+    bool *rejected = arena_alloc(ctx->arena, sizeof(bool) * (size_t)(e->call.arg_count + 1));
+    memset(rejected, 0, sizeof(bool) * (size_t)(e->call.arg_count + 1));
     for (int i = 0; i < e->call.arg_count; i++) {
         Type *at = check_expr(ctx, e->call.args[i]);
-        Type *pt = ft->func.param_types[arg_param_index(e, fn, i)];
-        if (type_is_error(at)) { arg_err = true; continue; }
+        if (type_is_error(at)) { arg_err = rejected[i] = true; continue; }
         /* A concrete parameter rejects void by type mismatch, but a
          * type variable would bind to it and produce an instance taking
          * `void x`. Void cannot be passed as an argument. */
@@ -6604,52 +6605,76 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
             diag_error(e->call.args[i]->loc,
                 "%s is a void expression; void cannot be "
                 "passed as an argument", arg_display(e, i));
-            arg_err = true;
-            continue;
+            arg_err = rejected[i] = true;
         }
         if (at->kind == TYPE_NEVER) {
             diag_error(e->call.args[i]->loc, "%s has no value (type never): "
                 "every path through it diverges", arg_display(e, i));
-            arg_err = true;
-            continue;
+            arg_err = rejected[i] = true;
         }
-        if (!unify(ctx->arena, pt, at,
-                   callee_sym->type_params, bindings, ntp)) {
-            /* Unify failed: try implicit widening for a concrete param */
-            if (!type_contains_type_var(pt) && type_can_widen(at, pt)) {
-                e->call.args[i] = wrap_widen(ctx, e->call.args[i], pt);
-            } else {
-                /* Show the parameter type with the bindings established
-                   by earlier arguments substituted in: once argument 1
-                   has bound 'a to i32, the useful message for argument
-                   2 is "expected i32, got bool", not "expected 'a".
-                   Vars still unbound stay spelled as themselves. */
-                Type *shown = pt;
-                if (ntp > 0) {
-                    const char **bn = arena_alloc(ctx->arena, sizeof(const char *) * (size_t)ntp);
-                    Type **bt = arena_alloc(ctx->arena, sizeof(Type *) * (size_t)ntp);
-                    int nb = 0;
-                    for (int k = 0; k < ntp; k++) {
-                        if (!bindings[k]) continue;
-                        bn[nb] = callee_sym->type_params[k];
-                        bt[nb] = bindings[k];
-                        nb++;
-                    }
-                    if (nb > 0) {
-                        /* Substituting only for the message: drop a failure
-                           it stashes, but not one another site owns. */
-                        bool pending = const_eval_error_pending();
-                        Type *s = type_substitute(ctx->arena, pt, bn, bt, nb);
-                        if (!pending) (void)const_eval_take_error(NULL);
-                        if (s && !type_is_error(s)) shown = s;
-                    }
+    }
+
+    /* Match them to the parameters. One whose type is a type variable alone
+     * waits for the rest: a variable that another parameter's type fixes (the
+     * array_list<'a>* of add) is an anchor, and the argument widens to it as
+     * to a written type. One that only such parameters mention has no anchor,
+     * so their arguments must agree exactly. Which it is depends on the
+     * signature, never on the order of the arguments. */
+    bool *anchored = arena_alloc(ctx->arena, sizeof(bool) * (size_t)(ntp + 1));
+    for (int bare = 0; bare <= 1; bare++) {
+        for (int k = 0; k < ntp; k++) anchored[k] = bindings[k] != NULL;
+        for (int i = 0; i < e->call.arg_count; i++) {
+            Type *pt = ft->func.param_types[arg_param_index(e, fn, i)];
+            if (rejected[i] || (pt->kind == TYPE_TYPE_VAR) != (bare == 1)) continue;
+            Type *at = e->call.args[i]->type;
+            if (bare) {
+                Type *anchor = NULL;
+                for (int k = 0; k < ntp; k++)
+                    if (anchored[k] && callee_sym->type_params[k] == pt->type_var.name)
+                        anchor = bindings[k];
+                if (anchor && !type_eq(at, anchor) && type_can_widen(at, anchor)) {
+                    e->call.args[i] = wrap_widen(ctx, e->call.args[i], anchor);
+                    continue;
                 }
-                char *hint = defaults_hint(ctx, e->call.args[i], shown);
-                diag_error(e->call.args[i]->loc,
-                    "%s: expected %s, got %s%s", arg_display(e, i),
-                    type_name(shown), type_name(at), hint ? hint : "");
-                free(hint);
-                arg_err = true;
+            }
+            if (!unify(ctx->arena, pt, at,
+                       callee_sym->type_params, bindings, ntp)) {
+                /* Unify failed: try implicit widening for a concrete param */
+                if (!type_contains_type_var(pt) && type_can_widen(at, pt)) {
+                    e->call.args[i] = wrap_widen(ctx, e->call.args[i], pt);
+                } else {
+                    /* Show the parameter type with the bindings established
+                       by earlier arguments substituted in: once argument 1
+                       has bound 'a to i32, the useful message for argument
+                       2 is "expected i32, got bool", not "expected 'a".
+                       Vars still unbound stay spelled as themselves. */
+                    Type *shown = pt;
+                    if (ntp > 0) {
+                        const char **bn = arena_alloc(ctx->arena, sizeof(const char *) * (size_t)ntp);
+                        Type **bt = arena_alloc(ctx->arena, sizeof(Type *) * (size_t)ntp);
+                        int nb = 0;
+                        for (int k = 0; k < ntp; k++) {
+                            if (!bindings[k]) continue;
+                            bn[nb] = callee_sym->type_params[k];
+                            bt[nb] = bindings[k];
+                            nb++;
+                        }
+                        if (nb > 0) {
+                            /* Substituting only for the message: drop a failure
+                               it stashes, but not one another site owns. */
+                            bool pending = const_eval_error_pending();
+                            Type *s = type_substitute(ctx->arena, pt, bn, bt, nb);
+                            if (!pending) (void)const_eval_take_error(NULL);
+                            if (s && !type_is_error(s)) shown = s;
+                        }
+                    }
+                    char *hint = defaults_hint(ctx, e->call.args[i], shown);
+                    diag_error(e->call.args[i]->loc,
+                        "%s: expected %s, got %s%s", arg_display(e, i),
+                        type_name(shown), type_name(at), hint ? hint : "");
+                    free(hint);
+                    arg_err = true;
+                }
             }
         }
     }

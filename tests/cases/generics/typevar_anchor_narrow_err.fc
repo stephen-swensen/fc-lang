@@ -1,0 +1,6 @@
+// An anchored 'a widens and never narrows.
+let push = (xs: 'a[], v: 'a) -> xs[0] = v
+
+let main = (args: str[]) ->
+    push(i32[] { 1 }, 5i64)
+    0

@@ -1,0 +1,66 @@
+// A parameter typed 'a alone is an anchored position when another parameter's
+// type fixes 'a: its argument widens as it would to a written type, wherever
+// the two stand in the list.
+struct list =
+    items: 'a[]
+    len: i64
+
+let push = (l: list<'a>*, v: 'a) ->
+    l.items[l.len] = v
+    l.len = l.len + 1
+
+let push_both = (v: 'a, l: list<'a>*, w: 'a) ->
+    push(l, v)
+    push(l, w)
+
+let or_else = (o: 'a?, d: 'a) ->
+    match o with
+    | some(v) -> v
+    | none -> d
+
+let fold = (xs: const 'a[], init: 'b, f: ('b, 'a) -> 'b) ->
+    let mut acc = init
+    for x in xs do acc = f(acc, x)
+    acc
+
+let apply = (x: 'a, f: ('a) -> 'b) -> f(x)
+
+// Widening inside a generic body, judged per instance.
+let push_len = (l: list<i64>*, xs: 'a[]) -> push(l, (i32) xs.len)
+let push_view = (l: list<const 'a[]>*, xs: 'a[]) -> push(l, xs)
+
+let twice = (x: i32) -> x * 2
+
+let main = (args: str[]) ->
+    let mut l = list { items = i64[] { len = 4 }, len = 0 }
+    push(&l, 5)
+    push_len(&l, u8[] { 1u8, 2u8, 3u8 })
+
+    // Arguments still run in the order written.
+    let mut n = 0
+    let next = () ->
+        n = n + 1
+        n
+    push_both(next(), &l, next())
+    assert(l.items == i64[] { 5, 3, 1, 2 })
+
+    assert(or_else(none(i64), 7) == 7i64)
+    assert(fold(i32[] { 1, 2 }, 0, (acc: i64, x: i32) -> acc + x) == 3i64)
+    assert(apply(3, (x: f64) -> x / 2.0) == 1.5)
+
+    // const, any* and C function pointers, as for a written type
+    let buf = u8[] { 104u8, 105u8 }
+    let mut names = list { items = (const str)[] { len = 2 }, len = 0 }
+    push(&names, buf)
+    push(&names, "lit")
+    assert(names.items[0] == "hi" && names.items[1] == "lit")
+    let mut views = list { items = (const i32[])[] { len = 1 }, len = 0 }
+    push_view(&views, i32[] { 9 })
+    assert(views.items[0][0] == 9)
+    let mut ptrs = list { items = any*[] { len = 1 }, len = 0 }
+    push(&ptrs, &n)
+    assert(*(i32*) ptrs.items[0] == 2)
+    let mut fns = list { items = (extern (i32) -> i32)[] { (x: i32) -> x }, len = 0 }
+    push(&fns, twice)
+    assert(fns.items[0](4) == 8)
+    0

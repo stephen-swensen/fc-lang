@@ -1,0 +1,6 @@
+// The widening to an anchored 'a refuses an integer quotient, as any does.
+let push = (xs: 'a[], v: 'a) -> xs[0] = v
+
+let main = (args: str[]) ->
+    push(f64[] { 1.0 }, 7 / 2)
+    0

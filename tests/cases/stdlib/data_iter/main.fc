@@ -1,0 +1,53 @@
+import array_list from std::data
+import linked_list from std::data
+import hash_dict from std::data
+import hash_set from std::data
+import slice from std::data
+
+// iter and iteri run a void callback over every kind of container.
+let main = (args: str[]) ->
+    let mut n = 0i64
+    let add = (x: i64) -> n = n + x
+    let add_at = (i: i64, x: i64) -> n = n + i * x
+
+    slice.iter(i64[] { 1, 2 }, add)
+    slice.iteri(i64[] { 5, 6 }, add_at)
+    assert(n == 9)
+
+    let l = array_list.make<i64>()
+    defer array_list.destroy(l)
+    array_list.add(l, 10)            // the list fixes 'a, so an i32 widens
+    array_list.add(l, 20)
+    array_list.iter(l, add)
+    array_list.iteri(l, add_at)
+    assert(n == 59)
+
+    let k = linked_list.make<i64>()
+    defer linked_list.destroy(k)
+    linked_list.append(k, 100)
+    linked_list.append(k, 200)
+    linked_list.iter(k, add)
+    linked_list.iteri(k, add_at)
+    assert(n == 559)
+
+    let hash = (x: i64) -> x
+    let eq = (a: i64, b: i64) -> a == b
+    let d = hash_dict.make<i64>(hash, eq)
+    defer hash_dict.destroy(d)
+    hash_dict.put(d, 1, 1000)
+    hash_dict.iter(d, (key: i64, value: i64) -> n = n + key + value)
+    assert(n == 1560)
+
+    let s = hash_set.make(hash, eq)
+    defer hash_set.destroy(s)
+    hash_set.add(s, 40)
+    hash_set.iter(s, add)
+    assert(n == 1600)
+
+    // A callback with a value to drop says so.
+    let bump = (x: i64) ->
+        n = n + x
+        n
+    slice.iter(i64[] { 1, 2 }, (x: i64) -> ignore bump(x))
+    assert(n == 1603)
+    0

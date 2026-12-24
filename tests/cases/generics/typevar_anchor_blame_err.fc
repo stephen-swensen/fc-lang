@@ -1,0 +1,6 @@
+// The lambda's type fixes 'a, so the mismatch is the bare argument's though
+// it comes first.
+let apply = (x: 'a, f: ('a) -> 'b) -> f(x)
+
+let main = (args: str[]) ->
+    apply(true, (x: i32) -> x)

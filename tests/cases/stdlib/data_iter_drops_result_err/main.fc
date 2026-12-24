@@ -1,0 +1,6 @@
+import slice from std::data
+
+// iter takes a void callback, so a failure cannot vanish inside it.
+let main = (args: str[]) ->
+    slice.iter(i32[] { 1 }, (x: i32) -> if x > 0 then err(i32, 5) else ok(x))
+    0

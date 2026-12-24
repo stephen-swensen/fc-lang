@@ -1,0 +1,6 @@
+// With nothing but the arguments to say what 'a is, neither order widens.
+let choose = (a: 'a, b: 'a) -> a
+
+let main = (args: str[]) ->
+    assert(choose(2i32, 1i64) == 2i32)
+    0
