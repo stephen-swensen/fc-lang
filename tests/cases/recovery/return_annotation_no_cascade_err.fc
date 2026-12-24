@@ -1,0 +1,20 @@
+let a = (x: i32) i32 -> x + 1
+let b = (x: i32): i32 -> x + 1
+let c = (x: i32) i32[] ->
+    alloc(i32[] { x })!
+let d = (x: i32) -> i32 =
+    let y = x
+    y
+let e = (x: i32): i32 = x + 1
+let g = (): i32 -> 1
+let h = () i32 -> 1
+let i = (x: i32) -> i32? = some(x)
+let j = (x: i32): (i32) -> i32 -> (y: i32) -> y
+let k = (x: i32*): void -> *x = 1
+
+module m =
+    let l = (x: i32) i32 -> x
+
+let main = (args: str[]) ->
+    let n = (x: i32): i32 -> x
+    a(1) + b(1) + d(1) + e(1) + g() + h() + i(1)! + m.l(1) + n(1)

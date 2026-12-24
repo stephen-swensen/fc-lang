@@ -8706,6 +8706,10 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
              * {i32, str} in expression position instead of a value, or a
              * slice literal element type without the [] { ... } body. */
             diag_error(e->loc, "'%s' is a type, not a value", e->ident.name);
+        } else if (strcmp(n, "null") == 0 || strcmp(n, "NULL") == 0 ||
+                   strcmp(n, "nullptr") == 0) {
+            diag_error(e->loc, "FC has no '%s'; a pointer that may be absent is an option, "
+                "T*?, empty as none(T*), and a null raw pointer is default(T*)", n);
         } else {
             diag_error(e->loc, "undefined name '%s'", e->ident.name);
         }

@@ -1,0 +1,21 @@
+// A body that assigns looks like `-> T = value`; it is no return annotation.
+struct box =
+    n: i32
+
+let main = (args: str[]) ->
+    let mut total = 0
+    let mut str = 0
+    let xs = i32[] { 0 }
+    let mut b = box { n = 0 }
+    let set = (v: i32) -> total = v
+    let set_str = (v: i32) -> str = v
+    let set_first = (v: i32) -> xs[0] = v
+    let set_field = (v: i32) -> b.n = v
+    let set_ptr = (p: i32*, v: i32) -> *p = v
+    set(1)
+    set_str(2)
+    set_first(3)
+    set_field(4)
+    let mut q = 0
+    set_ptr(&q, 5)
+    total + str + xs[0] + b.n + q - 15

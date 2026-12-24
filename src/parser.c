@@ -1527,6 +1527,43 @@ static Expr *parse_guard(Parser *p, bool is_overflow_axis, bool enable, SrcLoc l
     return e;
 }
 
+/* A return type written after the parameters, as most languages have it. It is
+ * one of `: T` or a bare `T`, before the body's `->` or `=`, or `-> T =`. Say
+ * that FC has none and step over it, and over the token that introduces the
+ * body, so the body still parses. Returns whether there was one.
+ * `-> x = 1` is a body that assigns, so after a `->` only an indented block
+ * after the `=`, or a type no assignment could start with, gives one away. */
+static bool reject_return_annotation(Parser *p) {
+    SrcLoc loc = loc_from_token(current(p));
+    int save = p->pos;
+    bool after_arrow = check(p, TOK_ARROW), colon = check(p, TOK_COLON);
+    if (check(p, TOK_EQ)) return false;
+    if (after_arrow || colon) advance_p(p);
+    if (after_arrow) loc = loc_from_token(current(p));
+
+    int held = diag_speculate_begin();
+    int from = p->pos;
+    parse_type_or_void(p);
+    diag_speculate_end(held, false);
+    TokenKind last = p->tokens[p->pos > from ? p->pos - 1 : from].kind;
+    bool found = p->pos > from;
+    if (after_arrow)
+        found = found && check(p, TOK_EQ) &&
+                (peek_at(p, 1)->kind == TOK_INDENT || last == TOK_STAR ||
+                 last == TOK_QUESTION || last == TOK_GT ||
+                 (last == TOK_RBRACKET && p->tokens[p->pos - 2].kind == TOK_LBRACKET));
+    else
+        found = found && (check(p, TOK_ARROW) || check(p, TOK_EQ));
+    if (!found) {
+        restore_pos(p, save);
+        return false;
+    }
+    diag_error(loc, "a function takes no return type annotation: its return type is its "
+               "body's, so write the body right after '->', as in (x: i32) -> x * 2");
+    advance_p(p);
+    return true;
+}
+
 /* Parse a function literal: (params) -> body */
 static Expr *parse_func_literal(Parser *p) {
     SrcLoc loc = loc_from_token(current(p));
@@ -1560,7 +1597,7 @@ static Expr *parse_func_literal(Parser *p) {
         } while (1);
     }
     expect(p, TOK_RPAREN);
-    expect(p, TOK_ARROW);
+    if (!reject_return_annotation(p)) expect(p, TOK_ARROW);
 
     int body_count;
     Expr **body = parse_body(p, &body_count);
@@ -2271,8 +2308,11 @@ static Expr *parse_paren_prefix(Parser *p, SrcLoc loc) {
     }
 
     /* Disambiguate: function literal vs parenthesized expression */
-    /* () -> ... : empty-param function */
-    if (peek_at(p, 1)->kind == TOK_RPAREN && peek_at(p, 2)->kind == TOK_ARROW) {
+    /* () -> ... : empty-param function. `()` is nothing else, so a name or a
+     * ':' after it is a return annotation, reported by the function parse. */
+    if (peek_at(p, 1)->kind == TOK_RPAREN &&
+        (peek_at(p, 2)->kind == TOK_ARROW || peek_at(p, 2)->kind == TOK_COLON ||
+         peek_at(p, 2)->kind == TOK_IDENT)) {
         return parse_func_literal(p);
     }
     /* (ident : ...) -> ... : function with params. A keyword before the ':'

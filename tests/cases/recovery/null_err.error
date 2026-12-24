@@ -1,0 +1,1 @@
+FC has no 'null'; a pointer that may be absent is an option, T*?, empty as none(T*), and a null raw pointer is default(T*)

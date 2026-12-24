@@ -1,0 +1,1 @@
+a function takes no return type annotation: its return type is its body's, so write the body right after '->', as in (x: i32) -> x * 2

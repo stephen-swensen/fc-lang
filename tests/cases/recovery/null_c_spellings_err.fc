@@ -1,0 +1,5 @@
+let f = (p: i32*) -> p == NULL
+let g = (p: i32*) -> p != nullptr
+
+let main = (args: str[]) ->
+    if f(null) || g(default(i32*)) then 1 else 0

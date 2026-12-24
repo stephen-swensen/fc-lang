@@ -1,0 +1,8 @@
+// `null` is not a keyword: a program may use it as a name.
+let null = 0
+
+let main = (args: str[]) ->
+    let nullptr = none(i32*)
+    match nullptr with
+    | some(_) -> 1
+    | none -> null
