@@ -144,7 +144,7 @@ Bit-precise register fields are bit-layout structs (spec §Bit-layout structs), 
 ## Concurrency — follow-ups
 
 The atomics (loads, stores and the four read-modify-writes, on integer, `bool`, enum,
-bit-layout and pointer cells) and `std::thread` (spawn/join, mutex, condition variable) are
+bit-layout and pointer cells) and `std::thread` (spawn/join, parallel, mutex, condition variable) are
 in the spec. Left out, each to be added when a program needs it:
 
 - **Bitwise RMWs** (`fetch_and`/`fetch_or`/`fetch_xor`) — a pending-events bit mask that
@@ -157,7 +157,8 @@ in the spec. Left out, each to be added when a program needs it:
   needs hazard pointers or epochs, which in turn want sequentially consistent fences. FC
   programs use index pools with tagged heads, or take whole lists by exchange, instead.
 - **Thread results through `join`** — `spawn` takes `('a) -> void`, and results come back
-  through a pointer in the argument. Returning a value through `join` needs the handle to
+  through a pointer in the argument, or through the variables a `parallel` body captures.
+  Returning a value through `join` needs the handle to
   carry the result type, and a `void` instantiation to work.
 - **Timed waits, thread-local storage** — neither has had a use yet.
 

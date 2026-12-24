@@ -1,0 +1,76 @@
+// std::thread's parallel: runs a closure once per index, each on its own
+// thread, and returns when all have finished, so the closure writes into the
+// caller's variables; no indexes run nothing; a thread that cannot start is
+// an error, reported after the threads that did start have finished. A heap
+// closure handed to spawn as the argument is freed by its thread.
+
+import thread from std::
+
+let run_owned = (f: () -> void) ->
+    f()
+    free(f)
+
+let main = (args: str[]) ->
+    // Captured: a slice (an element per thread) and a let mut (shared).
+    let parts = i64[] { len = 4 }
+    let mut total = 0i64
+    let body = (t: i32) ->
+        let mut s = 0i64
+        for i in t * 250 .. (t + 1) * 250 do s = s + (i64) i
+        parts[t] = s
+        ignore atomic_fetch_add(&total, s)
+    thread.parallel(4, body)!
+    assert(parts[0] == 31125i64 && parts[3] == 218625i64)
+    assert(total == 499500i64)
+
+    // Shared under a mutex, and every index exactly once.
+    let mut m = default(thread.mutex)
+    let mut calls = 0
+    let seen = i32[] { len = 16 }
+    let count = (t: i32) ->
+        thread.lock(&m)
+        defer thread.unlock(&m)
+        calls = calls + 1
+        seen[t] = seen[t] + 1
+    thread.parallel(16, count, thread.options { stack_size = 1048576i64, name = "count" })!
+    assert(calls == 16)
+    for s in seen do assert(s == 1)
+
+    // A closure made in a loop body, used and done with in its iteration.
+    let mut sum = 0
+    for k in 0..3 do
+        thread.parallel(2, (t: i32) -> ignore atomic_fetch_add(&sum, k * 10 + t))!
+    assert(sum == 63)
+
+    // The threads run at the same time: each waits for the other.
+    let mut arrived = 0
+    let meet = (t: i32) ->
+        ignore atomic_fetch_add(&arrived, 1)
+        loop
+            if atomic_load_acquire(&arrived) == 2 then break
+            thread.yield()
+    thread.parallel(2, meet)!
+
+    // Nothing to run.
+    calls = 0
+    thread.parallel(0, count)!
+    thread.parallel(-3, count)!
+    assert(calls == 0)
+
+#if os == "linux"
+    // A stack larger than the address space: no thread starts.
+    match thread.parallel(4, count, thread.options { stack_size = 1i64 << 60 }) with
+    | ok -> assert(false)
+    | err(e) -> assert(e != 0)
+    assert(calls == 0)
+#end
+
+    // Heap closures from a loop, each with its own captures.
+    let out = alloc(i32[] { len = 8 })!
+    let hs = thread.handle[] { len = 8 }
+    for t in 0..8 do
+        hs[t] = thread.spawn(run_owned, alloc(() -> out[t] = t + 1)!)!
+    for h in hs do thread.join(h)
+    for t in 0..8 do assert(out[t] == t + 1)
+    free(out)
+    0

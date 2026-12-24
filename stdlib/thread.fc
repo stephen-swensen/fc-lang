@@ -1,7 +1,7 @@
 namespace std::
 
 // Threads: starting them and joining or detaching them (spawn, join, detach),
-// a mutex and a condition variable for threads that must wait for each other
+// running one function on several threads until all are done (parallel), a mutex and a condition variable for threads that must wait for each other
 // (lock, try_lock, unlock, wait, signal, broadcast), and the processor count and a yield for sizing and
 // spinning (cpu_count, yield). Memory the threads share is read and written
 // with the atomic builtins or under a mutex; see the spec's §Atomics &
@@ -11,14 +11,40 @@ namespace std::
 // owns, so a value argument (an index, a small struct) is safe however the
 // spawning code goes on. A pointer argument points where it points: the
 // thread may use it only while the memory stays live, which for the address
-// of a local means joining before the local's function returns. f should be
-// a declared function. A capturing lambda keeps its captures in the block
-// that created it, which a loop body leaves (and reuses) every iteration;
-// state a thread needs goes in arg instead. Every spawned thread is joined
-// or detached, exactly once.
+// of a local means joining before the local's function returns. Every spawned
+// thread is joined or detached, exactly once.
 //
-// A thread.options after arg says how the thread starts. Its zero value is
-// what spawn uses without one, so a literal names only what it changes:
+// f should be a declared function, with the state a thread needs in arg. A
+// capturing lambda keeps its captures on the stack of the function that made
+// it, in storage a loop body reuses every iteration, and the compiler does
+// not notice when a thread outlives them. A closure on the heap has no such
+// limit; as the argument, it can be freed by the thread that runs it:
+//
+// ```fc
+// let run_owned = (f: () -> void) ->
+//     f()
+//     free(f)
+//
+// let h = thread.spawn(run_owned, alloc(() -> decode(job))!)!
+// ```
+//
+// parallel runs body(0) to body(n - 1), each on its own thread, and returns
+// when all of them have finished. So body may be any closure: what it
+// captures is live throughout, and it can write its results straight into
+// the caller's variables. The threads share those, so two threads writing
+// one variable need an atomic or a mutex, as always:
+//
+// ```fc
+// let mut total = 0i64
+// let body = (i: i32) ->
+//     let n = count_words(chapters[i])
+//     counts[i] = n                          // each thread its own element
+//     ignore atomic_fetch_add(&total, n)     // one variable for all of them
+// thread.parallel(4, body)!
+// ```
+//
+// A thread.options as the last argument of spawn or parallel says how the
+// thread starts. Its zero value is what they use without one, so a literal names only what it changes:
 //
 // ```fc
 // let h = thread.spawn(decode, job, thread.options { stack_size = 4194304, name = "decoder" })!
@@ -337,6 +363,44 @@ module thread =
 #else
         p.pthread_detach(pthread_id(t))!
 #end
+
+    // One thread's part of a parallel call.
+    private struct share =
+        body: (i32) -> void
+        i: i32
+
+    private let run_share = (s: share) -> s.body(s.i)
+
+    // Runs body(0) to body(n - 1), each on a new thread, and returns when all
+    // of them have finished. The calling thread only waits.
+    // n: i32 — how many threads; 0 or less runs nothing.
+    // body: (i32) -> void — the work, given its thread's index; a closure may
+    //   use the caller's variables.
+    // opts: options — every thread's stack size and name, as for spawn.
+    // returns: void! — err(code), as spawn gives it, if a thread could not
+    //   start. No more are started then, and the ones already running are
+    //   waited for, so body has run for some first part of the indexes,
+    //   possibly none. A body that waits for a later index's thread would
+    //   wait forever in that case.
+    let parallel = (n: i32, body: (i32) -> void, opts: options = default(options)) ->
+        if n <= 0 then return ok
+        match alloc(handle[] { len = (i64) n }) with
+        | none -> err(void, ec.enomem)
+        | some(hs) ->
+            defer free(hs)
+            let mut started = 0
+            let mut result = default(void!)
+            loop
+                if started == n then break
+                match spawn(run_share, share { body = body, i = started }, opts) with
+                | ok(h) ->
+                    hs[started] = h
+                    started = started + 1
+                | err(e) ->
+                    result = err(void, e)
+                    break
+            for i in 0..started do join(hs[i])
+            result
 
     // Takes the lock, waiting while another thread holds it. Not reentrant:
     // a thread that locks a mutex it already holds deadlocks.

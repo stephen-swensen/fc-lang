@@ -97,7 +97,7 @@ Ten modules, written in FC ([`stdlib/`](stdlib/)). Functions that return allocat
 
 - **`std::io`** — files, directories, stdin/stdout/stderr, read/write/seek
 - **`std::sys`** — environment, exit, time, sleep, pid, temp/home directories
-- **`std::thread`** — `spawn`/`join`/`detach`, with options (stack size, thread name), a zero-initialized `mutex` (with `try_lock`) and `cond`, `cpu_count`, `yield`; POSIX threads on Linux and macOS, Win32 on Windows
+- **`std::thread`** — `spawn`/`join`/`detach`, and `parallel` to run a closure on several threads and wait for them, with options (stack size, thread name), a zero-initialized `mutex` (with `try_lock`) and `cond`, `cpu_count`, `yield`; POSIX threads on Linux and macOS, Win32 on Windows
 - **`std::math`** — the usual `<math.h>` surface plus `min`/`max`/`is_nan`/`is_finite`
 - **`std::text`** — strict whole-string parsing to `T!`, search, trim, case, split/join
 - **`std::data`** — `array_list`, `linked_list`, `hash_dict`, `hash_set` (generic, reference-semantics handles, each with a `copy` into an allocator the call names, made with a capacity and an allocator that all its memory comes from, and with lookups and removals in two forms: `try_pop` returns an option, `pop` aborts) and a `slice` module of `map`/`filter`/`fold`-style operations

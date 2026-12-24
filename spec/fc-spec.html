@@ -7476,6 +7476,7 @@ let h = thread.spawn(f, arg)!     // runs f(arg) on a new thread; h is a thread.
 let g = thread.spawn(f, arg, thread.options { stack_size = 4194304, name = "io" })!
 thread.join(h)                     // waits for it to finish
 thread.detach(h)                   // or: lets it run on unjoined
+thread.parallel(4, body)!          // runs body(0) to body(3), a thread each, and waits for them all
 thread.lock(&m)                    // m: thread.mutex
 let got = thread.try_lock(&m)      // true if it took m, false if m was held
 thread.unlock(&m)
@@ -7486,7 +7487,7 @@ let n = thread.cpu_count()         // processors available, at least 1
 thread.yield()                     // gives up the rest of the time slice
 ```
 
-**Starting, joining and detaching.** `spawn(f: ('a) -> void, arg: 'a, opts: thread.options = default(thread.options))` runs `f(arg)` on a new thread and returns a `thread.handle!`; a failure carries the platform's code, passed through raw (`EAGAIN` when out of threads or memory). `spawn` copies `arg` into storage the new thread owns, so a value argument — an index, a small struct — is the thread's own whatever the spawning code does next. A pointer argument is a pointer: what it points at must stay live while the thread uses it, which for the address of a local means joining before the local's function returns. `f` is normally a declared function: a capturing lambda's context lives in the block that created it (§Closures & Capture), and a loop body leaves that block, and reuses it, every iteration, so state a thread needs goes in `arg`. Every spawned thread is joined or detached, exactly once, and its handle is used no further.
+**Starting, joining and detaching.** `spawn(f: ('a) -> void, arg: 'a, opts: thread.options = default(thread.options))` runs `f(arg)` on a new thread and returns a `thread.handle!`; a failure carries the platform's code, passed through raw (`EAGAIN` when out of threads or memory). `spawn` copies `arg` into storage the new thread owns, so a value argument — an index, a small struct — is the thread's own whatever the spawning code does next. A pointer argument is a pointer: what it points at must stay live while the thread uses it, which for the address of a local means joining before the local's function returns. `f` is normally a declared function, with the state a thread needs in `arg`: a capturing lambda's context lives on the stack of the function that made it, in storage a loop body reuses every iteration (§Closures & Capture), and the compiler does not report a thread that outlives it (§Escape analysis). A heap closure (§Heap closures) has no such limit, and passed as `arg` to a function that calls it and frees it, it belongs to the thread. Every spawned thread is joined or detached, exactly once, and its handle is used no further.
 
 **Options.** `opts` has two settings. Each field's zero value is the platform's default, which is what a call without `opts` gets, and a literal names only the fields it changes; a field added later keeps every literal meaning what it did. `stack_size: i64` asks for at least that many bytes of stack; the platform rounds it up to what it can give (whole pages and its minimum on POSIX, its allocation granularity on Windows), and 0 or less keeps the default. That default varies: commonly 8 MiB on Linux (the `ulimit -s` setting), 512 KiB on macOS, and on Windows what the program was linked with (2 MiB by MinGW's linker). `name: const str` names the thread for debuggers and process listings: the new thread names itself as it starts, cut to the platform's limit (15 bytes on Linux, 63 on macOS and Windows) at a whole UTF-8 character. A name the platform refuses leaves the thread unnamed rather than failing the spawn, and Windows before 10 ignores names.
 
@@ -7505,6 +7506,20 @@ let mut hs = thread.handle[] { len = 4 }
 for t in 0..4 do hs[t] = thread.spawn(render, band { lo = t * 100, hi = t * 100 + 100, out = &sums[t] })!
 for t in 0..4 do thread.join(hs[t])
 ```
+
+**Running a closure on several threads.** `parallel(n: i32, body: (i32) -> void, opts: thread.options = default(thread.options))` runs `body(0)` to `body(n - 1)`, each on a new thread, and returns when all of them have finished; the calling thread only waits, and an `n` of 0 or less runs nothing. Because every thread ends before the call does, `body` may be any closure: what it captures is live throughout, and its results go straight into the caller's variables. A `let mut` it uses is one variable shared by all the threads (§Closures & Capture), so more than one thread writing it takes an atomic or a mutex. `opts` applies to each thread.
+
+```fc
+let sums = i64[] { len = 4 }
+let mut total = 0i64
+let body = (t: i32) ->
+    let s = sum_band(t * 100, t * 100 + 100)
+    sums[t] = s                             // each thread its own element
+    ignore atomic_fetch_add(&total, s)      // one variable for all of them
+thread.parallel(4, body)!
+```
+
+`parallel` returns `void!`. If a thread cannot start, no more are started, the ones already running are waited for, and the result is the error `spawn` gave: `body` has then run for some first part of the indexes, possibly none. A body that waits for a later index's thread waits forever in that case.
 
 **Mutexes and condition variables.** `thread.mutex` and `thread.cond` are plain values whose zero value is ready to use: `default(thread.mutex)`, a field of a zero-initialized struct, or a field of an `alloc`'d struct needs no setup and no teardown. Once in use, neither may be copied; threads share them by pointer. A mutex is not reentrant: locking one the calling thread already holds deadlocks. `try_lock` takes the mutex only if no thread holds it and never waits: it returns `true` when the calling thread now holds the mutex, and `false` when some thread, the caller included, already held it. `defer` releases a lock on every exit path:
 
