@@ -15,7 +15,7 @@ struct grid =
     fill: 'a
 
 // The same in a global, which the compiler computes.
-let const table = ring { last = 7, items = i64[] { 1i64, 2i64 } }
+let table = ring { last = 7, items = i64[] { 1i64, 2i64 } }
 
 // Inside a generic body, judged per instance.
 let ring_of = (xs: 'a[], v: 'a) -> ring { last = v, items = xs }

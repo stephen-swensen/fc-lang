@@ -1,0 +1,18 @@
+// A view of a fixed array reached through a read-only pointer, at any depth of
+// inline structs, is read-only.
+struct point =
+    x: i32
+
+struct node =
+    pos: point
+    cells: i32[4]
+    next: node*
+    t: {i32, i32}
+
+struct outer =
+    inner: node
+
+let fill = (xs: i32[]) -> xs[0] = 1
+let f = (o: const outer*) -> fill(o.inner.cells)
+
+let main = (args: str[]) -> 0

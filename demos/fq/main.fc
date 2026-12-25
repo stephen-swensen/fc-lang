@@ -12,7 +12,7 @@ import io from std::
 error fq_error =
     | cannot_write
 
-let const usage = (const str)[] {
+let usage = const (const str)[] {
     "usage: fq [options] <filter> [file...]",
     "",
     "  -r, --raw-output     print strings without quotes",
@@ -149,7 +149,7 @@ let gather = (s: session*, all: array_list<json>*, name: const str, text: const 
             break
 
 // Runs the filter over the files, or standard input if there are none.
-let run = (s: session*, paths: const str[]) ->
+let run = (s: session*, paths: const (const str)[]) ->
     let mem = arena.as_allocator(s.scratch)
     if s.options.null_input then
         run_on(s, json.null, mem)?

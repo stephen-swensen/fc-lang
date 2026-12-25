@@ -7,10 +7,9 @@ module counted =
     private let release = (ctx: any*, p: any*) ->
         live = live - 1
         allocator.release(heap, p)
-    private let const ops = allocator_ops { request = request, release = release }
+    private let ops = allocator_ops { request = request, release = release }
     let mem = allocator { ops = some(&ops) }
 
-// A `let const` table could not be read from: an allocator's ctx is writable.
 let pools = allocator[] { heap, counted.mem }
 
 let main = (args: str[]) ->

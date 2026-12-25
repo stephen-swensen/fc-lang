@@ -341,7 +341,7 @@ script("destructured names are typed as in a block", """\
     struct holder
     val buf: i32[] = { 1, 2 }
     val r: const holder[] = { holder { xs = { 1, 2 }, n = 7 } }
-    val t: const i32[] = { 1, 2 }
+    val t: i32[] = { 1, 2 }
     val k: i32 = 7
     val f: (i32) -> i32
     val g: (i32) -> i32
@@ -454,19 +454,25 @@ script("volatile access and inline asm", """\
     val b: u16 = 2
     """)
 
-script("let const is read-only all the way down", """\
-    let const ys = i32[] { 1, 2 }
-    let const { a, b } = { i32[] { 7 }, 8 }
-    a[0] + b + ys[1]
+script("a const slice literal is static read-only data", """\
+    let ys = const i32[] { 1, 2 }
+    let f = (b: bool) -> if b then const i32[] { 7, 8 } else ys
+    f(true)
+    f(true).ptr == f(true).ptr
+    let mut m = const i32[] { }
+    for i in 0..2 do m = const i32[] { 9, i32.bits }
+    m
     """, """\
     val ys: const i32[] = { 1, 2 }
-    val a: const i32[] = { 7 }
-    val b: i32 = 8
-    val it: i32 = 17
+    val f: (bool) -> const i32[]
+    val it: const i32[] = { 7, 8 }
+    val it: bool = true
+    val m: const i32[] = {}
+    val it: const i32[] = { 9, 32 }
     """)
 
-script("a let const cannot be written through", "let const ys = i32[] { 1, 2 }\nys[0] = 3\n", """\
-    stdin:2:7: error: cannot write through 'ys': it is declared with 'let const', so what it holds is read-only too; declare it with 'let' to write through it
+script("a const slice literal cannot be written", "let ys = const i32[] { 1, 2 }\nys[0] = 3\n", """\
+    stdin:2:7: error: cannot assign through const pointer/slice
     """, status=1)
 
 script("slices and strings", """\

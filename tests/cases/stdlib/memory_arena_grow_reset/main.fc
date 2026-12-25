@@ -21,7 +21,7 @@ module counting =
         let s = (counting.state*) ctx
         s.live = s.live - 1
         allocator.release(heap, (any*) ((u8*) p - 64))
-    private let const ops = allocator_ops { request = request, release = release }
+    private let ops = allocator_ops { request = request, release = release }
     let of = (s: counting.state*) -> allocator { ctx = (any*) s, ops = some(&ops) }
 
 let main = (args: str[]) ->

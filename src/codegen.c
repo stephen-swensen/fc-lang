@@ -162,6 +162,9 @@ static void internal_error(SrcLoc loc, const char *fmt, ...) {
  * of `some` and `err`) are left out: pass2 has proved them unnecessary for a
  * constant. */
 static bool g_const_context = false;
+/* Set while a constant slice is emitted as one whose element type gained
+ * `const`: the element type its header's pointer has. */
+static Type *g_widened_elem = NULL;
 
 /* Lexical guard context, toggled by EXPR_GUARD (guarded/unguarded). When true,
  * the value-precondition guards (float-to-int saturation, integer
@@ -604,9 +607,63 @@ static void add_fn_backing(Expr *e, const char **name) {
     DA_APPEND(g_fn_backings, g_fn_backing_count, g_fn_backing_cap, e);
 }
 
+static void collect_const_literals_child(Expr *e, void *ctx);
+
+/* The length of a slice literal in the instance being emitted. */
+static int64_t literal_len(const Expr *e) {
+    int64_t n;
+    if (slice_literal_len(e, g_subst ? g_subst->var_names : NULL,
+                          g_subst ? g_subst->concrete : NULL, g_subst ? g_subst->count : 0, &n))
+        return n;
+    diag_fatal(e->loc, "internal: a slice literal's length did not evaluate");
+}
+
+/* Is field `name` of struct literal `lit` a fixed array, which a slice literal
+ * fills in place? */
+static bool fills_fixed_array(const Expr *lit, const char *name) {
+    Type *st = lit->type;
+    if (!st || st->kind != TYPE_STRUCT) return false;
+    for (int f = 0; f < st->struc.field_count; f++)
+        if (st->struc.fields[f].name == name)
+            return st->struc.fields[f].type->kind == TYPE_FIXED_ARRAY;
+    return false;
+}
+
 static void collect_hoisted_child(Expr *child, void *ctx) {
     (void)ctx;
     collect_hoisted_bindings(child);
+}
+
+/* A function's `const` slice literals, declared at its entry as static data:
+ * those nested in `e` first, since C needs a name declared before its use. A
+ * global constant's literal (backing_of) has its backing at file scope, and one
+ * that fills a fixed-array field is written in place. */
+static void collect_const_literals(Expr *e) {
+    if (e->kind == EXPR_ARRAY_LIT) {
+        if (e->array_lit.backing_of) return;
+        for (int i = 0; i < e->array_lit.elem_count; i++)
+            collect_const_literals(e->array_lit.elems[i]);
+        if (literal_len(e) > 0) add_fn_backing(e, &e->array_lit.codegen_backing_name);
+        return;
+    }
+    if (e->kind == EXPR_STRUCT_LIT) {
+        for (int i = 0; i < e->struct_lit.field_count; i++) {
+            Expr *v = e->struct_lit.fields[i].value;
+            if (v->kind == EXPR_ARRAY_LIT && fills_fixed_array(e, e->struct_lit.fields[i].name))
+                for (int j = 0; j < v->array_lit.elem_count; j++)
+                    collect_const_literals(v->array_lit.elems[j]);
+            else
+                collect_const_literals(v);
+        }
+        return;
+    }
+    if (e->kind == EXPR_FUNC) return;
+    expr_for_each_child(e, collect_const_literals_child, NULL);
+}
+
+static void collect_const_literals_child(Expr *e, void *ctx) {
+    (void)ctx;
+    collect_const_literals(e);
 }
 
 /* Recursively collect hoist candidates (every local let), addressed names, and
@@ -639,6 +696,10 @@ static void collect_hoisted_bindings(Expr *e) {
         }
         break;
     case EXPR_ARRAY_LIT:
+        if (e->array_lit.is_const) {   /* static data of this function */
+            collect_const_literals(e);
+            return;
+        }
         /* The size N is a compile-time literal (enforced in pass2), so the array
          * gets a fixed slot reused per loop iteration. C has no zero-length
          * arrays, so an empty literal falls back to alloca at the use site. */
@@ -769,6 +830,29 @@ static void emit_hoisted_decls(FILE *out) {
     }
 }
 
+/* A slice literal's elements as a static C array, read-only when the literal
+ * is `const`, defined in const context so that nested struct, variant and
+ * option values stay aggregate initializers. */
+static void emit_static_backing(Expr *al, FILE *out) {
+    bool saved = g_const_context;
+    g_const_context = true;
+    fprintf(out, al->array_lit.is_const ? "static const " : "static ");
+    emit_elem_type(al->array_lit.elem_type, out);
+    if (al->array_lit.elem_count == 0) {
+        /* Zero-initialized form `T[] { len = N }`: N zero elements. */
+        fprintf(out, " %s[%" PRId64 "] = {0};\n", al->array_lit.codegen_backing_name,
+                literal_len(al));
+    } else {
+        fprintf(out, " %s[] = {", al->array_lit.codegen_backing_name);
+        for (int j = 0; j < al->array_lit.elem_count; j++) {
+            if (j > 0) fprintf(out, ", ");
+            emit_expr(al->array_lit.elems[j], out);
+        }
+        fprintf(out, "};\n");
+    }
+    g_const_context = saved;
+}
+
 /* Emit the function-entry backing arrays for stack slice literals and
  * constant-size interpolation buffers (see g_fn_backings).  Each is a plain
  * fixed C array whose single slot is reused on every loop iteration. */
@@ -776,7 +860,9 @@ static void emit_fn_backing_decls(FILE *out) {
     for (int i = 0; i < g_fn_backing_count; i++) {
         Expr *e = g_fn_backings[i];
         emit_indent(out);
-        if (e->kind == EXPR_ARRAY_LIT) {
+        if (e->kind == EXPR_ARRAY_LIT && e->array_lit.is_const) {
+            emit_static_backing(e, out);
+        } else if (e->kind == EXPR_ARRAY_LIT) {
             emit_elem_type(e->array_lit.elem_type, out);
             fprintf(out, " %s[%" PRIu64 "];\n",
                     e->array_lit.codegen_backing_name,
@@ -4406,7 +4492,8 @@ static void emit_unary_postfix(Expr *e, FILE *out) {
  * and enum conversions, and cstr to str. */
 static bool type_ident_eq(Type *a, Type *b);
 
-/* A widening inside an option, a result or a function type changes no bits.
+/* A widening inside an option, a result, a function type or a slice's elements
+ * changes no bits.
  * It may name another C struct, though: a slice's `const` is not in its C type
  * and a pointer's is. C has no cast between structs, so the bytes are copied,
  * except of a static function's value, which is spelled anew as a constant's
@@ -4414,8 +4501,20 @@ static bool type_ident_eq(Type *a, Type *b);
 static bool emit_in_place_widen(Expr *e, FILE *out) {
     Type *from = subst_resolve(e->cast.operand->type), *to = subst_resolve(e->cast.target);
     if (!from || !to || from->kind != to->kind ||
-        (to->kind != TYPE_OPTION && to->kind != TYPE_RESULT && to->kind != TYPE_FUNC))
+        (to->kind != TYPE_OPTION && to->kind != TYPE_RESULT && to->kind != TYPE_FUNC &&
+         to->kind != TYPE_SLICE))
         return false;
+    if (to->kind == TYPE_SLICE) {
+        /* Another struct only where the elements' own pointers gain `const`. */
+        if (type_ident_eq(from, to) || !type_eq_ignore_const(from, to)) return false;
+        if (g_const_context) {   /* the header is an initializer, with no type of its own */
+            Type *saved = g_widened_elem;
+            g_widened_elem = to->slice.elem;
+            emit_expr(e->cast.operand, out);
+            g_widened_elem = saved;
+            return true;
+        }
+    }
     if (to->kind == TYPE_OPTION && is_null_sentinel(to)) return false;   /* a pointer */
     if (type_ident_eq(from, to)) {
         emit_expr(e->cast.operand, out);
@@ -4884,23 +4983,29 @@ static void emit_array_lit(Expr *e, FILE *out) {
      * Only zero-length literals have no backing (C rejects zero-length
      * arrays); those emit a NULL/0 slice.  The zero-initialized form
      * `T[] { len = n }` with n > 0 references a `{0}`-initialized backing. */
-    if (g_const_context) {
+    if (g_const_context || e->array_lit.is_const) {
         Expr *own = e->array_lit.backing_of ? e->array_lit.backing_of : e;
-        if (!own->array_lit.codegen_backing_name) {
-            fprintf(out, "{ .ptr = 0, .len = ");
-            emit_expr(e->array_lit.size_expr, out);
-            fprintf(out, " }");
-        } else {
-            fprintf(out, "{ .ptr = ");
-            if (own->array_lit.codegen_backing_rodata) {
-                fprintf(out, "(");
-                emit_elem_type(e->array_lit.elem_type, out);
-                fprintf(out, "*)");
-            }
-            fprintf(out, "%s, .len = ", own->array_lit.codegen_backing_name);
-            emit_expr(e->array_lit.size_expr, out);
-            fprintf(out, " }");
+        if (!g_const_context) {     /* a function's static data */
+            fprintf(out, "(");
+            emit_type(e->type, out);
+            fprintf(out, ")");
         }
+        if (literal_len(e) == 0) {
+            fprintf(out, "{ .ptr = 0, .len = 0 }");
+            return;
+        }
+        fprintf(out, "{ .ptr = ");
+        if (own->array_lit.is_const) {
+            fprintf(out, "(");
+            if (g_widened_elem) emit_elem_type(g_widened_elem, out);
+            else emit_elem_type(e->array_lit.elem_type, out);
+            fprintf(out, "*)");
+        } else if (g_widened_elem) {
+            fprintf(out, "(void*)");
+        }
+        fprintf(out, "%s, .len = ", own->array_lit.codegen_backing_name);
+        emit_expr(e->array_lit.size_expr, out);
+        fprintf(out, " }");
         return;
     }
     /* Stack slice literal: a slice over backing storage.
@@ -6722,9 +6827,8 @@ static void trampolineset_add(TrampolineSet *ts, const char *name, Type *type) {
  * name to every EXPR_ARRAY_LIT inside a constant initializer, and appends
  * the node to g_const_backings so the file-scope emission pass can emit
  * `static T _fc_const_backing_N[] = {...};` before the module-member defs.
- * pass2 has already restricted the initializer to constant forms, and marked
- * the backings of `let const` constants (codegen_backing_rodata), which are
- * emitted `static const`. A struct field whose type is a fixed array takes an
+ * pass2 has already restricted the initializer to constant forms. A `const`
+ * literal's backing is emitted `static const`. A struct field whose type is a fixed array takes an
  * inline aggregate initializer at the use site rather than a backing array. */
 static void collect_const_backings(Expr *e, void *u) {
     if (!e) return;
@@ -8478,7 +8582,7 @@ static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode
     /* The backings an address names, declared with their size first. */
     for (int i = 0; i < addressed.backings.count; i++) {
         const Expr *al = addressed.backings.lits[i];
-        fprintf(out, al->array_lit.codegen_backing_rodata ? "static const " : "static ");
+        fprintf(out, al->array_lit.is_const ? "static const " : "static ");
         emit_elem_type(al->array_lit.elem_type, out);
         fprintf(out, " %s[%" PRIu64 "];\n", al->array_lit.codegen_backing_name,
                 al->array_lit.size_expr->int_lit.value);
@@ -8489,31 +8593,10 @@ static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode
      * { e0, e1, ... };`; elements are emitted in const context so nested
      * struct/variant/some stay on the aggregate-initializer path. */
     if (g_const_backing_count > 0) {
-        g_const_context = true;
         for (int i = 0; i < g_const_backing_count; i++) {
             Expr *al = g_const_backings[i];
-            /* A `let const` constant's backing is emitted `static const` so
-             * it can live in read-only memory. pass2 rejects every write
-             * through it, so the .ptr cast at the use site casts away a const
-             * nothing can reach. */
-            fprintf(out, al->array_lit.codegen_backing_rodata
-                         ? "static const " : "static ");
-            emit_elem_type(al->array_lit.elem_type, out);
-            if (al->array_lit.elem_count == 0) {
-                /* Zero-initialized form `T[] { len = N }`: N zero elements. */
-                fprintf(out, " %s[%" PRIu64 "] = {0};\n",
-                        al->array_lit.codegen_backing_name,
-                        al->array_lit.size_expr->int_lit.value);
-            } else {
-                fprintf(out, " %s[] = {", al->array_lit.codegen_backing_name);
-                for (int j = 0; j < al->array_lit.elem_count; j++) {
-                    if (j > 0) fprintf(out, ", ");
-                    emit_expr(al->array_lit.elems[j], out);
-                }
-                fprintf(out, "};\n");
-            }
+            emit_static_backing(al, out);
         }
-        g_const_context = false;
         fprintf(out, "\n");
     }
 

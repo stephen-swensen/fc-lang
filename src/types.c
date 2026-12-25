@@ -265,23 +265,6 @@ Type *type_strip_const(Arena *a, Type *t) {
     return c;
 }
 
-/* A read-only slice or pointer hands back what it holds read-only, so `const`
- * on its element adds nothing: `const (const str)[]` is `const str[]`. The
- * canonical form drops it, so the two spellings are one type. */
-static Type *strip_redundant_elem_const(Arena *a, Type *t) {
-    Type **slot = t->kind == TYPE_SLICE ? &t->slice.elem
-                : t->kind == TYPE_POINTER ? &t->pointer.pointee : NULL;
-    Type *el = slot ? *slot : NULL;
-    if (!el || !el->is_const ||
-        (el->kind != TYPE_POINTER && el->kind != TYPE_SLICE && el->kind != TYPE_ANY_PTR))
-        return t;
-    Type *plain = arena_alloc(a, sizeof(Type));
-    *plain = *el;
-    plain->is_const = false;
-    *slot = plain;
-    return t;
-}
-
 Type *type_make_const(Arena *a, Type *t) {
     if (!t) return NULL;
     if (t->is_const) return t;
@@ -289,48 +272,7 @@ Type *type_make_const(Arena *a, Type *t) {
     Type *c = arena_alloc(a, sizeof(Type));
     *c = *t;
     c->is_const = true;
-    return strip_redundant_elem_const(a, c);
-}
-
-Type *type_read_only(Arena *a, Type *t) {
-    if (!t) return NULL;
-    switch (t->kind) {
-    case TYPE_POINTER: case TYPE_SLICE: case TYPE_ANY_PTR:
-        return type_make_const(a, t);
-    case TYPE_OPTION: {
-        Type *inner = type_read_only(a, t->option.inner);
-        return inner == t->option.inner ? t : type_option(a, inner);
-    }
-    case TYPE_RESULT: {
-        Type *inner = type_read_only(a, t->result.inner);
-        if (inner == t->result.inner) return t;
-        Type *c = arena_alloc(a, sizeof(Type));
-        *c = *t;
-        c->result.inner = inner;
-        return c;
-    }
-    CASE_TYPE_PRIMITIVES:
-    case TYPE_FUNC: case TYPE_C_FUNC:
-    case TYPE_STRUCT:
-    case TYPE_UNION:
-    case TYPE_ENUM:
-    case TYPE_TYPE_VAR:
-    case TYPE_FIXED_ARRAY:
-    case TYPE_CONST_INT:
-    case TYPE_CONST_EXPR:
-    case TYPE_STUB:
-    case TYPE_ERROR:
-    case TYPE_NEVER:
-    case TYPE_UNRESOLVED:
-    case TYPE_COUNT:
-        break;
-    }
-    return t;
-}
-
-Type *type_slice_elem_read(Arena *a, Type *slice) {
-    Type *elem = slice->slice.elem;
-    return slice->is_const ? type_read_only(a, elem) : elem;
+    return c;
 }
 
 bool is_str_type(Type *t) {
@@ -581,7 +523,7 @@ static char *const_expr_print(char *acc, Expr *e) {
  * suffixes, so a const-qualified inner type is parenthesized under a suffix:
  * `(const str)[]`, a slice whose elements are read-only strings, is a
  * different type from `const str[]`, a read-only slice of strings (spec:
- * "Deep const"). Printing both the same way would give diagnostics like
+ * "Const on the container, const on the element"). Printing both the same way would give diagnostics like
  * "expected const str[], got const str[]". Options and results need no
  * parens: `const` in an annotation distributes into them (`const str?` is the
  * option of `const str`), so there is no second reading to separate. */
@@ -718,27 +660,30 @@ const char *type_name(Type *t) {
     return "?";
 }
 
-/* Adding `const` to the container lets the element drop its own `const`:
- * `(const T)[]` -> `const T[]`, and the pointer analogue `(const T)*` ->
- * `const T*`. The target grants a subset of the source's permissions: it
- * forbids writing the slot, and deep const re-adds the qualifier on every load
- * out of a read-only view (spec: "Deep const"), so the element still reads
- * back as `const T`. Without this edge the more-const value would be the one
- * rejected: `str[]` widens to `const str[]`, so `(const str)[]` (the type of a
- * slice of string literals) must too.
- *
- * The reverse direction is not a widen: `T[]` -> `(const T)[]` would let a
- * read-only element be stored in a slot that another holder still reads as
- * writable, which is C's `char**` -> `const char**` hole. */
-static bool elem_const_absorbed(Type *from_elem, Type *to_elem) {
-    if (type_eq(from_elem, to_elem)) return true;
-    if (!from_elem || !to_elem) return false;
-    if (!from_elem->is_const || to_elem->is_const) return false;
-    Type bare = *from_elem;
-    bare.is_const = false;
-    return type_eq(&bare, to_elem);
-}
+static bool widens_in_place(Type *from, Type *to, bool to_any);
 
+/* Behind a read-only reference what is held may gain `const` too, at any
+ * depth: `str[]` widens to `const (const str)[]`. No slot can be written
+ * through the result, so nothing read-only can be stored where another holder
+ * reads it as writable, which is C's `char**` -> `const char**` hole and why
+ * `str[]` does not widen to `(const str)[]`. Dropping an element's `const` is
+ * never a widen: `(const str)[]` read as a `const str[]` would hand out its
+ * strings as writable. Only references and options of them gain it here: a
+ * result's or a function's C type is another struct when its parts are, and
+ * the elements stay where they are. */
+static bool elem_gains_const(Type *from, Type *to) {
+    if (!from || !to) return false;
+    if (type_eq(from, to)) return true;
+    if (from->kind != to->kind) return false;
+    switch (from->kind) {
+    case TYPE_POINTER: case TYPE_SLICE: case TYPE_ANY_PTR:
+        return widens_in_place(from, to, false);
+    case TYPE_OPTION:
+        return elem_gains_const(from->option.inner, to->option.inner);
+    default:
+        return false;
+    }
+}
 static bool widens_in_place(Type *from, Type *to, bool to_any);
 
 /* A function widens to one of a type that promises less: it is called with
@@ -777,13 +722,13 @@ static bool widens_in_place(Type *from, Type *to, bool to_any) {
         if (from->kind == TYPE_FUNC) return func_widens_in_place(from, to);
     }
 
-    /* non-const pointer/slice/any* -> const pointer/slice/any* */
-    if (to->is_const && !from->is_const) {
+    /* pointer/slice/any* -> const pointer/slice/any* */
+    if (to->is_const) {
         if (from->kind == TYPE_POINTER && to->kind == TYPE_POINTER &&
-            elem_const_absorbed(from->pointer.pointee, to->pointer.pointee))
+            elem_gains_const(from->pointer.pointee, to->pointer.pointee))
             return true;
         if (from->kind == TYPE_SLICE && to->kind == TYPE_SLICE &&
-            elem_const_absorbed(from->slice.elem, to->slice.elem))
+            elem_gains_const(from->slice.elem, to->slice.elem))
             return true;
         if (from->kind == TYPE_ANY_PTR && to->kind == TYPE_ANY_PTR)
             return true;
@@ -1240,6 +1185,18 @@ static bool const_expr_eval(Expr *e, bool typed, const char **var_names,
         const_eval_fail(e, "expression not allowed in a const-generic argument");
         return false;
     }
+}
+
+bool slice_literal_len(const Expr *lit, const char **var_names, Type **concrete,
+                       int count, int64_t *out) {
+    Expr *n = lit->array_lit.size_expr;
+    if (n->kind == EXPR_INT_LIT) {
+        *out = (int64_t)n->int_lit.value;
+        return true;
+    }
+    Type size = { .kind = TYPE_CONST_EXPR };
+    size.const_expr.expr = n;
+    return const_type_eval(&size, var_names, concrete, count, out);
 }
 
 bool const_eval_typed(Expr *e, const char **var_names, Type **concrete,

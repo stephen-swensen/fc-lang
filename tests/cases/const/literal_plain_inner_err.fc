@@ -1,0 +1,9 @@
+// In a function a plain literal is made on the stack, which static data cannot
+// refer to. One that fills a fixed-array field is copied, so it may be plain.
+struct cell =
+    v: i32[2]
+
+let main = (args: str[]) ->
+    let cells = const cell[] { cell { v = i32[] { 1, 2 } } }
+    let rows = const (const i32[])[] { const i32[] { 1 }, i32[] { 2 } }
+    rows[0][0] + cells[0].v[0]

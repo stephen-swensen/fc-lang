@@ -1,0 +1,80 @@
+// `const` covers the memory its reference points at, and stops at the next
+// reference: a field, element, payload or pointee has the type it was declared
+// with, by every route, and a value read is an ordinary value.
+struct node =
+    data: i32
+    next: node*?
+    link: node*
+    s: str
+    pair: {str, i32}
+
+union shape =
+    | named(node)
+    | empty
+
+struct box =
+    maybe: node?
+    names: str[1]
+
+let by_field = (n: const node*) ->
+    n.link.data = n.link.data + 1
+    n.s[0] = 1u8
+    n.pair[0][1] = 2u8
+    match n.next with
+    | some(p) -> p.data = 9
+    | none -> void()
+
+let by_copy = (n: const node*) ->
+    let c = *n
+    c.s[0] = 3u8
+    c
+
+let pass = (n: node) -> n.s[1] = 4u8
+
+let first = (xs: const 'a[]) -> xs[0]
+let deref = (p: const 'a*) -> *p
+
+let main = (args: str[]) ->
+    let mut buf = alloc(u8[] { len = 2 })!
+    defer free(buf)
+    let mut far = node { data = 1, next = none(node*), link = default(node*), s = buf, pair = { buf, 0 } }
+    let near = node { data = 0, next = some(&far), link = &far, s = buf, pair = { buf, 1 } }
+    by_field(&near)
+    assert(far.data == 9 && buf[0] == 1u8 && buf[1] == 2u8)
+    let c = by_copy(&near)
+    assert(buf[0] == 3u8 && c.link.data == 9)
+
+    let ro = (const node[]) node[] { near }
+    pass(ro[0])
+    assert(buf[1] == 4u8)
+    let e = ro[0]
+    e.s[0] = 5u8
+    for n in ro do n.s[1] = n.s[0]
+    assert(buf[1] == 5u8)
+    let { data = _, next = _, link = l, s = t, pair = _ } = ro[0]
+    l.data = 10
+    t[0] = 6u8
+    assert(far.data == 10 && first(ro).s[0] == 6u8 && deref(&ro[0]).s[0] == 6u8)
+
+    let boxes = (const box[]) box[] { box { maybe = some(near), names = (const str[]) str[] { buf } } }
+    match boxes[0].maybe with
+    | some(h) -> h.s[0] = 7u8
+    | none -> assert(false)
+    boxes[0].maybe!.s[1] = 8u8
+    boxes[0].names[0][0] = 9u8         // the elements of names are declared str
+    assert(buf[0] == 9u8 && buf[1] == 8u8)
+    let shapes = (const shape[]) shape[] { shape.named(near), shape.empty }
+    match shapes[0] with
+    | named(h) -> h.s[0] = 11u8
+    | empty -> assert(false)
+
+    let strs = (const str[]) str[] { buf }
+    for w in strs do w[1] = 12u8
+    for i, w in strs do w[i] = 13u8
+    first(strs)[1] = 14u8
+    assert(buf[0] == 13u8 && buf[1] == 14u8)
+    let copy = alloc_copy(strs)!
+    defer free(copy)
+    copy[0] = buf[..1]
+    assert(copy[0].len == 1 && strs[0].len == 2)
+    0

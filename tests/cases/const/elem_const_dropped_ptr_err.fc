@@ -1,0 +1,6 @@
+// The same through a pointer, and inside an option.
+let read = (p: const str*) -> (i32) (*p).len
+
+let main = (args: str[]) ->
+    let s = "ab"
+    read(&s)

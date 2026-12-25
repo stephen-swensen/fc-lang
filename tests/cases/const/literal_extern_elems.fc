@@ -1,0 +1,23 @@
+// Elements only the C compiler knows, an extern constant and an extern
+// function, in a function's `const` literal: still one static table.
+module c from "limits.h" =
+    extern INT_MAX: i32
+    extern CHAR_BIT: i32
+module d from "stdlib.h" =
+    extern abs: (i32) -> i32
+struct s =
+    a: i32
+    n: const str
+let k = c.INT_MAX
+let get = (g: bool) -> if g then const i32[] { c.INT_MAX, 1, k } else const i32[] { 1 }
+let gen = <'n>() -> const {i32, i64}[] { { c.CHAR_BIT, (i64) 'n }, { 1, 2i64 } }
+let main = (args: str[]) ->
+    let a = get(true)
+    let b = get(true)
+    assert(a.ptr == b.ptr && a[0] == 2147483647 && a[1] == 1 && a[2] == a[0])
+    assert(gen<4>()[0][0] == 8 && gen<4>()[0][1] == 4i64 && gen<5>()[0][1] == 5i64 && gen<5>()[1][1] == 2i64)
+    let xs = const s[] { s { a = c.CHAR_BIT, n = "q" } }
+    assert(xs[0].a == 8 && xs[0].n == "q")
+    let fs = const (extern (i32) -> i32)[] { d.abs }
+    assert(fs[0](-3) == 3)
+    0

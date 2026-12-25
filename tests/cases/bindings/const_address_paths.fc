@@ -19,7 +19,7 @@ let mut counter = 0
 let pcount = &counter
 let mut state = grid { tag = 2u8 }
 let ps = &state.inr.a
-let const table = i32[] { 7, 8, 9 }
+let table = const i32[] { 7, 8, 9 }
 let pt = &table[1]
 let early = &later[2]
 let later = i64[] { 1i64, 2i64, 3i64 }

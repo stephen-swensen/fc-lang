@@ -1,0 +1,25 @@
+// A `const` slice literal at every scope: static read-only data that reads like
+// any slice.
+let sum = (xs: const i32[]) ->
+    let mut t = 0
+    for x in xs do t = t + x
+    t
+
+module tables =
+    let steps = const i32[] { 1, 2, 4, 8 }
+    let nested = const (i32[])[] { i32[] { 1 }, i32[] { 2, 3 } }
+
+let file_level = const i32[] { 5, 6 }
+
+let main = (args: str[]) ->
+    let local = const i32[] { 10, 20 }
+    assert(sum(tables.steps) == 15)
+    assert(sum(tables.nested[1]) == 5)
+    // Each literal speaks for itself: the inner ones are writable storage.
+    tables.nested[1][0] = 7
+    assert(sum(tables.nested[1]) == 10)
+    assert(sum(file_level) == 11)
+    assert(sum(local) == 30)
+    let f = () -> local[1] + tables.steps[3]
+    assert(f() == 28)
+    0

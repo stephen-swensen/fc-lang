@@ -336,32 +336,58 @@ check("definition of a shared 'let mut' inside a closure finds its let",
       isinstance(cdef, dict) and cdef.get("range", {}).get("start", {}).get("line") == 1,
       json.dumps(cdef))
 
-# --- `let const`: hover on the name, and the inlay hint after it, find the
-# name past the `const` word (hover shows the read-only type it binds). ---
-kdir = tmpdir("fc_lsp_letconst_")
+# --- Hover says where the data a `let` names is kept: read-only data for a
+# `const` slice literal wherever it is written, writable data for a global's
+# plain one, and nothing where there is nothing to say. ---
+kdir = tmpdir("fc_lsp_storage_")
 kuri = "file://" + os.path.join(kdir, "doc.fc")
-LETCONST = (
+STORAGE = (
+    "struct box =\n"
+    "    xs: i32[]\n"
+    "let table = const i32[] { 1, 2 }\n"       # line 2
+    "let buf = i32[] { 1, 2 }\n"               # line 3
+    "let held = box { xs = i32[] { 1 } }\n"    # line 4
+    "let flat = { 1, 2 }\n"                    # line 5
+    "let mut state = { 1, 2 }\n"               # line 6
+    "let count = 3\n"                          # line 7
     "let main = (args: str[]) ->\n"
-    "    let const steps = i32[] { 1, 2 }\n"   # line 1: 'steps' cols 14-19
-    "    steps[1]\n"
+    "    let steps = const i32[] { 1, 2 }\n"   # line 9: 'steps' cols 8-13
+    "    let local = i32[] { 1, 2 }\n"         # line 10
+    "    steps[1] + local[0] + table[0]\n"     # line 11: 'table' at col 26
 )
+def storage_hover(i, line, col):
+    return req(i, "textDocument/hover",
+               {"textDocument": {"uri": kuri}, "position": {"line": line, "character": col}})
+STORAGE_CASES = [
+    ("a const table", 2, 4, "table: const i32[]", "*Read-only data*"),
+    ("a writable table", 3, 4, "buf: i32[]", "*Writable data*"),
+    ("a struct holding a plain literal", 4, 4, "held: box",
+     "*Read-only data, holding a slice of writable data*"),
+    ("a tuple", 5, 4, "flat: {i32, i32}", "*Read-only data*"),
+    ("a let mut", 6, 8, "state: {i32, i32}", "*Writable data*"),
+    ("a number", 7, 4, "count: i32", None),
+    ("a const literal in a function", 9, 9, "steps: const i32[]", "*Read-only data*"),
+    ("a literal on the stack", 10, 9, "local: i32[]", None),
+    ("a use of a table", 11, 27, "table: const i32[]", "*Read-only data*"),
+]
 kresp, _, _, _, _ = run_session([
     req(1, "initialize", {"capabilities": {}}),
     note("initialized", {}),
     note("textDocument/didOpen", {"textDocument": {"uri": kuri, "languageId": "fc",
-         "version": 1, "text": LETCONST}}),
-    req(2, "textDocument/hover",
-        {"textDocument": {"uri": kuri}, "position": {"line": 1, "character": 15}}),
+         "version": 1, "text": STORAGE}}),
+    *[storage_hover(10 + i, line, col) for i, (_, line, col, _, _) in enumerate(STORAGE_CASES)],
     req(3, "textDocument/inlayHint", {"textDocument": {"uri": kuri},
-        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 3, "character": 0}}}),
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 12, "character": 0}}}),
     req(9, "shutdown", None),
     note("exit", None),
 ])
+for i, (what, _, _, shown, where) in enumerate(STORAGE_CASES):
+    text = hover_text(kresp, 10 + i)
+    check("hover on " + what + (" says where it is kept" if where else " shows its type alone"),
+          shown in text and (where in text if where else "data*" not in text), text)
 khints = kresp.get(3, {}).get("result") or []
-check("hover on a 'let const' name shows its read-only type",
-      "steps: const i32[]" in hover_text(kresp, 2), hover_text(kresp, 2))
-check("inlayHint for a 'let const' sits after the name",
-      any(h.get("position") == {"line": 1, "character": 19} and
+check("inlayHint for a const literal shows the read-only type",
+      any(h.get("position") == {"line": 9, "character": 13} and
           "const i32[]" in json.dumps(h.get("label")) for h in khints),
       json.dumps(khints))
 
@@ -3329,7 +3355,7 @@ dr, dd, _, _, _ = run_session([
 check("a program using parameter defaults has no diagnostics",
       not any(dd), json.dumps(dd)[:300])
 check("hover on a call shows the function's parameter names and defaults",
-      "add: (x: i32, by: i32 = base, s: const str[] = (const str)[] { \"a\" }, "
+      "add: (x: i32, by: i32 = base, s: const (const str)[] = (const str)[] { \"a\" }, "
       "mem: allocator = heap) -> i32" in hover_text(dr, 2) and "Adds." in hover_text(dr, 2),
       hover_text(dr, 2))
 check("hover on a generic function shows its type parameters and defaults",

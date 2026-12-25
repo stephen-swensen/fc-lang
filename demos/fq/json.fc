@@ -29,8 +29,8 @@ struct object =
     members: array_list<member>*
     index: hash_dict<const str, i64>*?
 
-// A value is read-only all the way down once it is built, so filters share
-// parts of their input instead of copying them.
+// A value is read-only once it is built, so filters share parts of their input
+// instead of copying them.
 union json =
     | null
     | boolean(bool)
@@ -60,13 +60,11 @@ module object =
     let make = (mem: allocator, cap: i64 = 4) ->
         alloc(object { members = array_list.make<member>(cap, mem) }, mem)!
 
-    let members = (o: const object*) -> o.members.data[..o.members.len]
+    let members = (o: const object*) -> (const member[]) array_list.to_slice(o.members)
 
     private let find = (o: const object*, key: const str) ->
         match o.index with
-        | some(index) ->
-            // try_get only reads, but takes a dictionary it could write to.
-            hash_dict.try_get((hash_dict<const str, i64>*) index, key)
+        | some(index) -> hash_dict.try_get(index, key)
         | none ->
             for i, m in members(o) do
                 if m.key == key then return some(i)

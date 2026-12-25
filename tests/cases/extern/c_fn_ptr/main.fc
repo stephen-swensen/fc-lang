@@ -28,7 +28,7 @@ let inc = (x: i32) -> x + 1
 let mut logged = 0
 let start = c.default_op
 let mut slot = c.default_op
-let const slots = (extern (i32) -> i32)[] { c.default_op, inc }
+let slots = const (extern (i32) -> i32)[] { c.default_op, inc }
 
 let main = (args: str[]) ->
     // From C, called from FC; an ordinary closure makes an FC function of it.

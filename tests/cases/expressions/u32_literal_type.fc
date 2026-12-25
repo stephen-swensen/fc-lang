@@ -1,6 +1,6 @@
 // A u32 literal is 32 bits and unsigned in every operation, whatever C type
 // a bare constant of its value would have.
-let const table = u32[] { ~0u32, 5u32 - 6u32, 0x9e3779b1u32 }
+let table = const u32[] { ~0u32, 5u32 - 6u32, 0x9e3779b1u32 }
 
 let hash = (a: u32) -> (a * 0x9e3779b1u32) >> 22
 

@@ -31,10 +31,10 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 - **Directional inference** — bottom-up and inside-out, never global unification. Bindings never carry type annotations; function parameters always do
 - **`let` / `let mut`** — `let` makes the variable's own bytes read-only (fields, tuple and inline-array elements) and `let mut` writable; the keyword stops at a pointer or slice the variable holds; the same rule for locals, parameters, loop and pattern variables, top-level and module bindings; shadowing is allowed; `let … in` is the expression form
-- **`let const`** — read-only all the way down: the type's references become `const` and every reference read out of it is too; at every scope, including destructuring
+- **Read-only slice literals** — `const i32[] { 1, 2 }` is static read-only data wherever it is written, inside functions too: built by the compiler, free to be returned, the same memory each time
 - **Struct destructuring** in both bindings and patterns
 - **Implicit widening only where lossless** — `i32` → `i64` and `i32` → `f64` yes; `i32` → `f32`, which can round, and anything to or from `isize`/`usize` need a cast. An argument for a parameter of type `'a` widens too where another parameter fixes `'a`: `array_list.add(l, 5)` on an `i64` list. A generic struct literal's fields do the same
-- **Globals are computed by the compiler** — every global (a `let`, `let mut` or `let const` outside a function, at the top level or in a module) is initialized by a constant expression, naming constants and taking addresses in globals (`&name`, `&cfg.xs[2]`) in any order (cycles rejected), so nothing runs before `main`. A `let` there is a constant whose own bytes land in `.rodata`; a `let const` table lands there with everything it builds; `let mut` is the writable global. Constants naming a table share one backing
+- **Globals are computed by the compiler** — every global (a `let` or `let mut` outside a function, at the top level or in a module) is initialized by a constant expression, naming constants and taking addresses in globals (`&name`, `&cfg.xs[2]`) in any order (cycles rejected), so nothing runs before `main`. A `let` there is a constant whose own bytes land in `.rodata`; a table lands there with a `const` literal (`const i32[] { 1, 2 }`); `let mut` is the writable global. Constants naming a table share one backing
 
 ## Control flow
 
@@ -51,7 +51,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 - **No overloading** — a name resolves to exactly one function
 - **Default arguments** — a trailing parameter of a `let` function may have a constant default (`mem: allocator = heap`), copied in by calls that leave it out; it belongs to the declaration, so a function value takes every argument
 - **Named arguments** — a call may name a parameter that has a default, after the arguments passed by position and in any order (`make<i32>(mem = mem)`); arguments still run in written order
-- **Closures see the variables around them** — a `let` or `let const` is read-only inside as outside (copied into the context), a `let mut` is shared by reference; `alloc` builds a capturing closure on the heap, and `alloc_copy` copies one there, so it can outlive its creator
+- **Closures see the variables around them** — a `let` is read-only inside as outside (copied into the context), a `let mut` is shared by reference; `alloc` builds a capturing closure on the heap, and `alloc_copy` copies one there, so it can outlive its creator
 
 ## Generics
 
@@ -117,7 +117,7 @@ Ten modules, written in FC ([`stdlib/`](stdlib/)). Functions that return allocat
 - **`--backtraces`** — opt-in FC-level stack traces on abort, with no linker flags and zero cost when off
 - **`--len-repr 16|32|64`** — the stored width of slice lengths, so 16- and 32-bit targets keep slices small and bounds checks cheap. `.len` is an `i64` in the language at every width; a narrower width caps a slice at 32767 or 2^31−1 elements
 - **`.errcodes`** — a name/code map for `error` declarations emitted alongside every build
-- **`fcc --lsp`** — an in-process language server, fairly robust on Linux. It runs the compiler's own passes (through monomorphization) on every edit, so the editor reports what the command line reports. It provides project-wide live diagnostics, including stdlib errors that the user's code causes, plus hover with doc comments, go-to-definition, scope-aware completion, and inferred-type inlay hints or CodeLens. A project pins its own compilation unit with an `lsp.rsp` file. The known gaps are listed in [`spec/TODO.md`](spec/TODO.md)
+- **`fcc --lsp`** — an in-process language server, fairly robust on Linux. It runs the compiler's own passes (through monomorphization) on every edit, so the editor reports what the command line reports. It provides project-wide live diagnostics, including stdlib errors that the user's code causes, plus hover with doc comments and, for a table or other aggregate, whether its data is read-only, go-to-definition, scope-aware completion, and inferred-type inlay hints or CodeLens. A project pins its own compilation unit with an `lsp.rsp` file. The known gaps are listed in [`spec/TODO.md`](spec/TODO.md)
 - **Editor support** — a VSCode extension in [`editors/vscode/`](editors/vscode/) (`make install-vscode`, Linux only for now) and a Vim syntax file at [`editors/vim/fc.vim`](editors/vim/fc.vim)
 - **`run.sh`** — compile, link with the stdlib, run, and report the exit code in one shot
 - **Test suite** — `make check`, the quick tier, runs every case through gcc under `-Wall -Werror` and through the native backend, plus the language server, interactive-session and debugger tests; `make check-full` adds clang and 16-bit slice lengths. The emitted C is warning-clean by contract. `make test-wine` runs the suite as Windows programs from Linux, `make test-dos` the runtime tests as 32-bit DOS programs under DOSBox, and CI runs on Linux and macOS (Apple Silicon), under clang at both `-O0` and `-O2`, and on Windows (MSYS2 UCRT64)

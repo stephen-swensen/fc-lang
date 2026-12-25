@@ -1,0 +1,1 @@
+write ''a[] { ... }', which converts to 'const 'a[]'

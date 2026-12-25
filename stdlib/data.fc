@@ -77,50 +77,50 @@ module data =
         // Returns a copy whose memory all comes from mem (l.mem for l's own
         // allocator). Elements are copied as they are, so heap data they point to
         // is shared. Caller must destroy.
-        let copy = (l: array_list<'a>*, mem: allocator) ->
+        let copy = (l: const array_list<'a>*, mem: allocator) ->
             let new_data = alloc('a[] { len = l.data.len }, mem)!
             for i, e in l.data[0..l.len] do
                 new_data[i] = e
             alloc(array_list { data = new_data, len = l.len, mem = mem }, mem)!
 
         // Returns element at index as option, or none if index is out of range.
-        let try_get = (l: array_list<'a>*, index: i64) ->
+        let try_get = (l: const array_list<'a>*, index: i64) ->
             if index < 0 || index >= l.len then default('a?)
             else some(l.data[index])
 
         // Returns element at index. Aborts if index is out of range.
-        let get = (l: array_list<'a>*, index: i64) ->
+        let get = (l: const array_list<'a>*, index: i64) ->
             array_list.to_slice(l)[index]
 
         // Returns the number of elements.
-        let len = (l: array_list<'a>*) ->
+        let len = (l: const array_list<'a>*) ->
             l.len
 
         // True if no elements.
-        let is_empty = (l: array_list<'a>*) ->
+        let is_empty = (l: const array_list<'a>*) ->
             l.len == 0
 
         // Returns the first element as option.
-        let try_first = (l: array_list<'a>*) ->
+        let try_first = (l: const array_list<'a>*) ->
             if l.len == 0 then default('a?)
             else some(l.data[0])
 
         // Returns the first element. Aborts if empty.
-        let first = (l: array_list<'a>*) ->
+        let first = (l: const array_list<'a>*) ->
             array_list.try_first(l)!
 
         // Returns the last element as option.
-        let try_last = (l: array_list<'a>*) ->
+        let try_last = (l: const array_list<'a>*) ->
             if l.len == 0 then default('a?)
             else some(l.data[l.len - 1])
 
         // Returns the last element. Aborts if empty.
-        let last = (l: array_list<'a>*) ->
+        let last = (l: const array_list<'a>*) ->
             array_list.try_last(l)!
 
         // Returns non-owning subslice of active elements.
         // Valid only while array_list is live and not mutated.
-        let to_slice = (l: array_list<'a>*) ->
+        let to_slice = (l: const array_list<'a>*) ->
             l.data[0..l.len]
 
         // Appends element. Grows if needed.
@@ -181,14 +181,14 @@ module data =
             l.len = 0
 
         // Left fold (first to last).
-        let fold_left = (l: array_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
+        let fold_left = (l: const array_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
             let mut acc = init
             for e in l.data[0..l.len] do
                 acc = f(acc, e)
             acc
 
         // Right fold (last to first).
-        let fold_right = (l: array_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
+        let fold_right = (l: const array_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
             let mut acc = init
             let mut i = l.len - 1
             loop
@@ -197,7 +197,7 @@ module data =
                 i = i - 1
 
         // Fold using first element as init. Returns none if empty.
-        let try_reduce = (l: array_list<'a>*, f: ('a, 'a) -> 'a) ->
+        let try_reduce = (l: const array_list<'a>*, f: ('a, 'a) -> 'a) ->
             if l.len == 0 then default('a?)
             else
                 let mut acc = l.data[0]
@@ -206,12 +206,12 @@ module data =
                 some(acc)
 
         // Fold using first element as init. Aborts if empty.
-        let reduce = (l: array_list<'a>*, f: ('a, 'a) -> 'a) ->
+        let reduce = (l: const array_list<'a>*, f: ('a, 'a) -> 'a) ->
             array_list.try_reduce(l, f)!
 
         // Like fold, returns all intermediate accumulator values.
         // Result has length(l) + 1 elements. Caller must destroy.
-        let scan = (l: array_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
+        let scan = (l: const array_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
             let result = array_list.make<'b>(l.len + 1, l.mem)
             let mut acc = init
             array_list.add(result, acc)
@@ -221,60 +221,60 @@ module data =
             result
 
         // Transforms each element. Returns new array_list. Caller must destroy.
-        let map = (l: array_list<'a>*, f: ('a) -> 'b) ->
+        let map = (l: const array_list<'a>*, f: ('a) -> 'b) ->
             let result = array_list.make<'b>(l.len, l.mem)
             for e in l.data[0..l.len] do
                 array_list.add(result, f(e))
             result
 
         // Transforms each element with index. Caller must destroy.
-        let mapi = (l: array_list<'a>*, f: (i64, 'a) -> 'b) ->
+        let mapi = (l: const array_list<'a>*, f: (i64, 'a) -> 'b) ->
             let result = array_list.make<'b>(l.len, l.mem)
             for i, e in l.data[0..l.len] do
                 array_list.add(result, f(i, e))
             result
 
         // Returns new array_list with matching elements. Caller must destroy.
-        let filter = (l: array_list<'a>*, pred: ('a) -> bool) ->
+        let filter = (l: const array_list<'a>*, pred: ('a) -> bool) ->
             let result = array_list.make<'a>(mem = l.mem)
             for e in l.data[0..l.len] do
                 if pred(e) then array_list.add(result, e)
             result
 
         // Applies f to each element for side effects.
-        let iter = (l: array_list<'a>*, f: ('a) -> void) ->
+        let iter = (l: const array_list<'a>*, f: ('a) -> void) ->
             for e in l.data[0..l.len] do
                 f(e)
 
         // Applies f to each (index, element) for side effects.
-        let iteri = (l: array_list<'a>*, f: (i64, 'a) -> void) ->
+        let iteri = (l: const array_list<'a>*, f: (i64, 'a) -> void) ->
             for i, e in l.data[0..l.len] do
                 f(i, e)
 
         // True if any element matches predicate.
-        let any = (l: array_list<'a>*, pred: ('a) -> bool) ->
+        let any = (l: const array_list<'a>*, pred: ('a) -> bool) ->
             for e in l.data[0..l.len] do
                 if pred(e) then return true
             false
 
         // True if all elements match predicate.
-        let all = (l: array_list<'a>*, pred: ('a) -> bool) ->
+        let all = (l: const array_list<'a>*, pred: ('a) -> bool) ->
             for e in l.data[0..l.len] do
                 if !pred(e) then return false
             true
 
         // Returns first element matching predicate, or none.
-        let try_find = (l: array_list<'a>*, pred: ('a) -> bool) ->
+        let try_find = (l: const array_list<'a>*, pred: ('a) -> bool) ->
             for e in l.data[0..l.len] do
                 if pred(e) then return some(e)
             default('a?)
 
         // Returns first element matching predicate. Aborts if none.
-        let find = (l: array_list<'a>*, pred: ('a) -> bool) ->
+        let find = (l: const array_list<'a>*, pred: ('a) -> bool) ->
             array_list.try_find(l, pred)!
 
         // Number of elements matching predicate.
-        let count = (l: array_list<'a>*, pred: ('a) -> bool) ->
+        let count = (l: const array_list<'a>*, pred: ('a) -> bool) ->
             let mut n = 0i64
             for e in l.data[0..l.len] do
                 if pred(e) then n = n + 1
@@ -675,31 +675,31 @@ module data =
             free(l, l.mem)
 
         // Number of elements.
-        let len = (l: linked_list<'a>*) ->
+        let len = (l: const linked_list<'a>*) ->
             l.len
 
         // True if no elements.
-        let is_empty = (l: linked_list<'a>*) ->
+        let is_empty = (l: const linked_list<'a>*) ->
             l.len == 0
 
         // Returns first element as option.
-        let try_first = (l: linked_list<'a>*) ->
+        let try_first = (l: const linked_list<'a>*) ->
             match l.head with
             | none -> default('a?)
             | some(ptr) -> some(ptr.value)
 
         // Returns first element. Aborts if empty.
-        let first = (l: linked_list<'a>*) ->
+        let first = (l: const linked_list<'a>*) ->
             linked_list.try_first(l)!
 
         // Returns last element as option.
-        let try_last = (l: linked_list<'a>*) ->
+        let try_last = (l: const linked_list<'a>*) ->
             match l.tail with
             | none -> default('a?)
             | some(ptr) -> some(ptr.value)
 
         // Returns last element. Aborts if empty.
-        let last = (l: linked_list<'a>*) ->
+        let last = (l: const linked_list<'a>*) ->
             linked_list.try_last(l)!
 
         // Inserts at head. O(1).
@@ -753,7 +753,7 @@ module data =
         // Returns a copy whose memory all comes from mem (l.mem for l's own
         // allocator). Elements are copied as they are, so heap data they point to
         // is shared. Caller must destroy.
-        let copy = (l: linked_list<'a>*, mem: allocator) ->
+        let copy = (l: const linked_list<'a>*, mem: allocator) ->
             let result = linked_list.make<'a>(mem)
             let mut cur = l.head
             loop
@@ -814,7 +814,7 @@ module data =
             l.len = 0
 
         // Left fold (head to tail).
-        let fold_left = (l: linked_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
+        let fold_left = (l: const linked_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
             let mut acc = init
             let mut cur = l.head
             loop
@@ -825,7 +825,7 @@ module data =
                     cur = ptr.next
 
         // Right fold (tail to head).
-        let fold_right = (l: linked_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
+        let fold_right = (l: const linked_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
             let mut acc = init
             let mut cur = l.tail
             loop
@@ -836,7 +836,7 @@ module data =
                     cur = ptr.prev
 
         // Fold using first element as init. Returns none if empty.
-        let try_reduce = (l: linked_list<'a>*, f: ('a, 'a) -> 'a) ->
+        let try_reduce = (l: const linked_list<'a>*, f: ('a, 'a) -> 'a) ->
             match l.head with
             | none -> default('a?)
             | some(ptr) ->
@@ -850,12 +850,12 @@ module data =
                         cur = p.next
 
         // Fold using first element as init. Aborts if empty.
-        let reduce = (l: linked_list<'a>*, f: ('a, 'a) -> 'a) ->
+        let reduce = (l: const linked_list<'a>*, f: ('a, 'a) -> 'a) ->
             linked_list.try_reduce(l, f)!
 
         // Like fold, returns all intermediate accumulator values, in a new
         // linked_list of length(l) + 1 elements. Caller must destroy.
-        let scan = (l: linked_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
+        let scan = (l: const linked_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
             let result = linked_list.make<'b>(l.mem)
             let mut acc = init
             linked_list.append(result, acc)
@@ -869,7 +869,7 @@ module data =
                     cur = ptr.next
 
         // Transforms each element. Returns new linked_list. Caller must destroy.
-        let map = (l: linked_list<'a>*, f: ('a) -> 'b) ->
+        let map = (l: const linked_list<'a>*, f: ('a) -> 'b) ->
             let result = linked_list.make<'b>(l.mem)
             let mut cur = l.head
             loop
@@ -880,7 +880,7 @@ module data =
                     cur = ptr.next
 
         // Transforms each element with index. Returns new linked_list. Caller must destroy.
-        let mapi = (l: linked_list<'a>*, f: (i64, 'a) -> 'b) ->
+        let mapi = (l: const linked_list<'a>*, f: (i64, 'a) -> 'b) ->
             let result = linked_list.make<'b>(l.mem)
             let mut cur = l.head
             let mut idx = 0i64
@@ -893,7 +893,7 @@ module data =
                     cur = ptr.next
 
         // Returns new linked_list with matching elements. Caller must destroy.
-        let filter = (l: linked_list<'a>*, pred: ('a) -> bool) ->
+        let filter = (l: const linked_list<'a>*, pred: ('a) -> bool) ->
             let result = linked_list.make<'a>(l.mem)
             let mut cur = l.head
             loop
@@ -904,7 +904,7 @@ module data =
                     cur = ptr.next
 
         // Applies f to each element for side effects.
-        let iter = (l: linked_list<'a>*, f: ('a) -> void) ->
+        let iter = (l: const linked_list<'a>*, f: ('a) -> void) ->
             let mut cur = l.head
             loop
                 match cur with
@@ -914,7 +914,7 @@ module data =
                     cur = ptr.next
 
         // Applies f to each (index, element) for side effects.
-        let iteri = (l: linked_list<'a>*, f: (i64, 'a) -> void) ->
+        let iteri = (l: const linked_list<'a>*, f: (i64, 'a) -> void) ->
             let mut cur = l.head
             let mut idx = 0i64
             loop
@@ -926,7 +926,7 @@ module data =
                     cur = ptr.next
 
         // True if any element matches predicate.
-        let any = (l: linked_list<'a>*, pred: ('a) -> bool) ->
+        let any = (l: const linked_list<'a>*, pred: ('a) -> bool) ->
             let mut cur = l.head
             loop
                 match cur with
@@ -936,7 +936,7 @@ module data =
                     cur = ptr.next
 
         // True if all elements match predicate.
-        let all = (l: linked_list<'a>*, pred: ('a) -> bool) ->
+        let all = (l: const linked_list<'a>*, pred: ('a) -> bool) ->
             let mut cur = l.head
             loop
                 match cur with
@@ -946,7 +946,7 @@ module data =
                     cur = ptr.next
 
         // Returns first element matching predicate, or none.
-        let try_find = (l: linked_list<'a>*, pred: ('a) -> bool) ->
+        let try_find = (l: const linked_list<'a>*, pred: ('a) -> bool) ->
             let mut cur = l.head
             loop
                 match cur with
@@ -956,11 +956,11 @@ module data =
                     cur = ptr.next
 
         // Returns first element matching predicate. Aborts if none.
-        let find = (l: linked_list<'a>*, pred: ('a) -> bool) ->
+        let find = (l: const linked_list<'a>*, pred: ('a) -> bool) ->
             linked_list.try_find(l, pred)!
 
         // Number of elements matching predicate.
-        let count = (l: linked_list<'a>*, pred: ('a) -> bool) ->
+        let count = (l: const linked_list<'a>*, pred: ('a) -> bool) ->
             let mut n = 0i64
             let mut cur = l.head
             loop
@@ -971,7 +971,7 @@ module data =
                     cur = ptr.next
 
         // Copies the elements to a new slice. Caller must free.
-        let to_slice = (l: linked_list<'a>*, mem: allocator = heap) ->
+        let to_slice = (l: const linked_list<'a>*, mem: allocator = heap) ->
             let result = alloc('a[] { len = l.len }, mem)!
             let mut cur = l.head
             let mut j = 0i64
@@ -1101,7 +1101,7 @@ module data =
         // Returns a copy with the same hash and eq, whose memory all comes from
         // mem (d.mem for d's own allocator). Keys and values are copied as they
         // are, so heap data they point to is shared. Caller must destroy.
-        let copy = (d: hash_dict<'a, 'b>*, mem: allocator) ->
+        let copy = (d: const hash_dict<'a, 'b>*, mem: allocator) ->
             alloc(hash_dict { buckets = alloc_copy(d.buckets, mem)!, len = d.len, used = d.used, hash = d.hash, eq = d.eq, mem = mem }, mem)!
 
         // Moves the live entries to fresh buckets without the tombstones: twice as
@@ -1156,7 +1156,7 @@ module data =
                 idx = (idx + 1) % cap
 
         // Returns value for key, or none.
-        let try_get = (d: hash_dict<'a, 'b>*, key: 'a) ->
+        let try_get = (d: const hash_dict<'a, 'b>*, key: 'a) ->
             let cap = d.buckets.len
             let h = d.hash(key)
             let mut idx = h % cap
@@ -1169,19 +1169,19 @@ module data =
                 idx = (idx + 1) % cap
 
         // Returns value for key. Aborts if not found.
-        let get = (d: hash_dict<'a, 'b>*, key: 'a) ->
+        let get = (d: const hash_dict<'a, 'b>*, key: 'a) ->
             hash_dict.try_get(d, key)!
 
         // True if key exists.
-        let has = (d: hash_dict<'a, 'b>*, key: 'a) ->
+        let has = (d: const hash_dict<'a, 'b>*, key: 'a) ->
             hash_dict.try_get(d, key).is_some
 
         // Number of entries.
-        let len = (d: hash_dict<'a, 'b>*) ->
+        let len = (d: const hash_dict<'a, 'b>*) ->
             d.len
 
         // True if no entries.
-        let is_empty = (d: hash_dict<'a, 'b>*) ->
+        let is_empty = (d: const hash_dict<'a, 'b>*) ->
             d.len == 0
 
         // Removes entry for key. Returns value or none.
@@ -1205,7 +1205,7 @@ module data =
             hash_dict.try_remove(d, key)!
 
         // Folds over all (key, value) pairs.
-        let fold = (d: hash_dict<'a, 'b>*, init: 'c, f: ('c, 'a, 'b) -> 'c) ->
+        let fold = (d: const hash_dict<'a, 'b>*, init: 'c, f: ('c, 'a, 'b) -> 'c) ->
             let mut acc = init
             for i in 0..d.buckets.len do
                 let entry = d.buckets[i]
@@ -1214,14 +1214,14 @@ module data =
             acc
 
         // Applies f to each (key, value) pair for side effects.
-        let iter = (d: hash_dict<'a, 'b>*, f: ('a, 'b) -> void) ->
+        let iter = (d: const hash_dict<'a, 'b>*, f: ('a, 'b) -> void) ->
             for i in 0..d.buckets.len do
                 let entry = d.buckets[i]
                 if entry.state == 1 then
                     f(entry.key, entry.value)
 
         // Returns all keys as a new slice. Caller must free.
-        let keys = (d: hash_dict<'a, 'b>*, mem: allocator = heap) ->
+        let keys = (d: const hash_dict<'a, 'b>*, mem: allocator = heap) ->
             let result = alloc('a[] { len = d.len }, mem)!
             let mut j = 0i64
             for i in 0..d.buckets.len do
@@ -1232,7 +1232,7 @@ module data =
             result
 
         // Returns all values as a new slice. Caller must free.
-        let values = (d: hash_dict<'a, 'b>*, mem: allocator = heap) ->
+        let values = (d: const hash_dict<'a, 'b>*, mem: allocator = heap) ->
             let result = alloc('b[] { len = d.len }, mem)!
             let mut j = 0i64
             for i in 0..d.buckets.len do
@@ -1243,7 +1243,7 @@ module data =
             result
 
         // Number of entries matching predicate.
-        let count = (d: hash_dict<'a, 'b>*, pred: ('a, 'b) -> bool) ->
+        let count = (d: const hash_dict<'a, 'b>*, pred: ('a, 'b) -> bool) ->
             let mut n = 0i64
             for i in 0..d.buckets.len do
                 let entry = d.buckets[i]
@@ -1252,7 +1252,7 @@ module data =
             n
 
         // True if any entry matches predicate.
-        let any = (d: hash_dict<'a, 'b>*, pred: ('a, 'b) -> bool) ->
+        let any = (d: const hash_dict<'a, 'b>*, pred: ('a, 'b) -> bool) ->
             for i in 0..d.buckets.len do
                 let entry = d.buckets[i]
                 if entry.state == 1 && pred(entry.key, entry.value) then
@@ -1260,7 +1260,7 @@ module data =
             false
 
         // True if all entries match predicate.
-        let all = (d: hash_dict<'a, 'b>*, pred: ('a, 'b) -> bool) ->
+        let all = (d: const hash_dict<'a, 'b>*, pred: ('a, 'b) -> bool) ->
             for i in 0..d.buckets.len do
                 let entry = d.buckets[i]
                 if entry.state == 1 && !pred(entry.key, entry.value) then
@@ -1309,7 +1309,7 @@ module data =
         // Returns a copy with the same hash and eq, whose memory all comes from
         // mem (s.mem for s's own allocator). Elements are copied as they are, so
         // heap data they point to is shared. Caller must destroy.
-        let copy = (s: hash_set<'a>*, mem: allocator) ->
+        let copy = (s: const hash_set<'a>*, mem: allocator) ->
             alloc(hash_set { buckets = alloc_copy(s.buckets, mem)!, len = s.len, used = s.used, hash = s.hash, eq = s.eq, mem = mem }, mem)!
 
         // Moves the live entries to fresh buckets without the tombstones: twice as
@@ -1361,7 +1361,7 @@ module data =
                 idx = (idx + 1) % cap
 
         // True if key exists.
-        let has = (s: hash_set<'a>*, key: 'a) ->
+        let has = (s: const hash_set<'a>*, key: 'a) ->
             let cap = s.buckets.len
             let h = s.hash(key)
             let mut idx = h % cap
@@ -1388,11 +1388,11 @@ module data =
                 idx = (idx + 1) % cap
 
         // Number of elements.
-        let len = (s: hash_set<'a>*) ->
+        let len = (s: const hash_set<'a>*) ->
             s.len
 
         // True if no elements.
-        let is_empty = (s: hash_set<'a>*) ->
+        let is_empty = (s: const hash_set<'a>*) ->
             s.len == 0
 
         // Removes all elements.
@@ -1403,7 +1403,7 @@ module data =
             s.used = 0
 
         // Folds over all elements.
-        let fold = (s: hash_set<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
+        let fold = (s: const hash_set<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
             let mut acc = init
             for i in 0..s.buckets.len do
                 let entry = s.buckets[i]
@@ -1412,14 +1412,14 @@ module data =
             acc
 
         // Applies f to each element for side effects.
-        let iter = (s: hash_set<'a>*, f: ('a) -> void) ->
+        let iter = (s: const hash_set<'a>*, f: ('a) -> void) ->
             for i in 0..s.buckets.len do
                 let entry = s.buckets[i]
                 if entry.state == 1 then
                     f(entry.key)
 
         // Returns new hash_set with matching elements. Caller must destroy.
-        let filter = (s: hash_set<'a>*, pred: ('a) -> bool) ->
+        let filter = (s: const hash_set<'a>*, pred: ('a) -> bool) ->
             let result = hash_set.make(s.hash, s.eq, 16, s.mem)
             for i in 0..s.buckets.len do
                 let entry = s.buckets[i]
@@ -1428,7 +1428,7 @@ module data =
             result
 
         // Returns all elements as a new slice. Caller must free.
-        let to_slice = (s: hash_set<'a>*, mem: allocator = heap) ->
+        let to_slice = (s: const hash_set<'a>*, mem: allocator = heap) ->
             let result = alloc('a[] { len = s.len }, mem)!
             let mut j = 0i64
             for i in 0..s.buckets.len do
@@ -1439,21 +1439,21 @@ module data =
             result
 
         // True if any element matches predicate.
-        let any = (s: hash_set<'a>*, pred: ('a) -> bool) ->
+        let any = (s: const hash_set<'a>*, pred: ('a) -> bool) ->
             for i in 0..s.buckets.len do
                 let entry = s.buckets[i]
                 if entry.state == 1 && pred(entry.key) then return true
             false
 
         // True if all elements match predicate.
-        let all = (s: hash_set<'a>*, pred: ('a) -> bool) ->
+        let all = (s: const hash_set<'a>*, pred: ('a) -> bool) ->
             for i in 0..s.buckets.len do
                 let entry = s.buckets[i]
                 if entry.state == 1 && !pred(entry.key) then return false
             true
 
         // Number of elements matching predicate.
-        let count = (s: hash_set<'a>*, pred: ('a) -> bool) ->
+        let count = (s: const hash_set<'a>*, pred: ('a) -> bool) ->
             let mut n = 0i64
             for i in 0..s.buckets.len do
                 let entry = s.buckets[i]

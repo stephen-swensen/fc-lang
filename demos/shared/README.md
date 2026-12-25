@@ -150,9 +150,10 @@ branch to write.
 
 **Put the data inside a `module`.** A game's sound file should be one
 `module snd = …`, not top-level `let`s, so that names like `sounds` and
-`script` stay out of the global scope every file sees. Declare the tables
-`let const`: that puts them in read-only memory and gives them the
-`const i32[]` / `const instrument[]` types the `bank` and `song` fields expect.
+`script` stay out of the global scope every file sees. Write the tables as
+`const` literals (`let riff = const i32[] { … }`): that puts them in read-only
+memory and gives them the `const i32[]` / `const instrument[]` types the `bank`
+and `song` fields expect.
 A table may name the module's other constants (`instr = i_shoot`).
 
 ### Supplying a device

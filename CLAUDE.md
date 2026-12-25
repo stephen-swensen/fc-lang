@@ -69,9 +69,12 @@ assistant.
 - A `let` is read-only all through its own bytes: `p.x = 1` and `t[0] = 1`
   need `let mut`. Writes through a pointer or slice the variable holds follow
   that reference's type, so `xs[0] = 1` after `let xs = i32[] { ... }` is
-  fine. `let const` is read-only all the way down (`let const xs = i32[] {
-  ... }` is a `const i32[]`); module lookup tables are `let const`, which
-  also puts them in `.rodata`. Parameters, `for` variables and pattern
+  fine. There is no `let const`: read-only data is written at the value,
+  `let xs = const i32[] { 1, 2 }`, which is static data (in `.rodata`) in a
+  function too, so its elements are constants. Module lookup tables are
+  written so, and a table of strings is `const (const str)[] { "a" }`.
+  `const` covers the one reference it is written on, never what lies behind
+  a field or element. Parameters, `for` variables and pattern
   bindings are `let`s too. A closure shares a `let mut` with its creator (by
   reference).
 - Functions have no return type annotation. `->` introduces the body:

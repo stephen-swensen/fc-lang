@@ -11,7 +11,7 @@ struct node =
 
 let p = &later
 let q = p
-let const later = 42
+let later = 42
 
 module m =
     let origin = point { x = 1, y = 2 }
@@ -20,7 +20,7 @@ let there = &m.origin
 
 let a = 1
 let b = 2
-let const ptrs = (const i32*)[] { &a, &b }
+let ptrs = const (const i32*)[] { &a, &b }
 
 let tail = node { v = 2, next = none(const node*) }
 let head = node { v = 1, next = some(&tail) }

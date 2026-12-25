@@ -1,0 +1,14 @@
+// The pointer stored in the node cannot be replaced, though what it points at
+// can be written.
+struct point =
+    x: i32
+
+struct node =
+    pos: point
+    cells: i32[4]
+    next: node*
+    t: {i32, i32}
+
+let f = (n: const node*) -> n.next = n.next.next
+
+let main = (args: str[]) -> 0

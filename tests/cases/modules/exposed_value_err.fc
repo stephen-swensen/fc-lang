@@ -2,6 +2,6 @@ module m =
     private struct conn =
         fd: i32
 
-    let const table = conn[] { conn { fd = 3 } }
+    let table = const conn[] { conn { fd = 3 } }
 
 let main = (args: str[]) -> 0

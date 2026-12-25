@@ -221,12 +221,13 @@ Besides typing, pass2 does:
   inline array on it is a const slice. One walker, `readonly_storage_root`,
   finds that binding for all three, at every scope: a local, a session
   binding, or a constant named bare or qualified. Keep it the only
-  one; a second copy for module constants once drifted from it. A `let const` is a read-only root: its type goes through
-  `type_make_const`, and every reference read out of it is const
-  (`binding_is_const` on a local's ident, `let.is_const` on a global;
-  `reads_frozen_const_storage`). `type_make_const` keeps a read-only
-  reference's element const-free (`const (const T)[]` is `const T[]`), so
-  build const types through it rather than setting `is_const` directly.
+  one; a second copy for module constants once drifted from it.
+- **`const` covers one reference.** Reading a field, element or pointee
+  gives its declared type; nothing is re-qualified on the way out. A write is
+  refused when its path crosses a const pointer or slice before leaving that
+  reference's memory (`is_write_through_const_type`), which is also what makes
+  a view of an inline array const. Const is added inside a reference only
+  behind a const one (`elem_gains_const` in types.c).
 - **Constants.** Every `let` outside a function, at the top level or in a
   module, is a constant (`decl_is_static`; the one exception is a session
   binding): `check_static_let` folds its initializer, which must be a
@@ -237,8 +238,14 @@ Besides typing, pass2 does:
   trees of the constants it names; a cloned slice literal points at the
   original through `array_lit.backing_of`, so both backends emit one backing
   and every constant naming a table aliases it. A backing is placed in
-  read-only data only when its owning declaration is a `let const`
-  (`codegen_backing_rodata`, set by pass2 when it folds the declaration).
+  read-only data only when the literal's head is `const`
+  (`array_lit.is_const`).
+- **`const` literals in functions.** `check_const_array_lit` requires constant
+  elements and folds them in place, so the literal is static data of the
+  function: a block-scope `static const` array in C, a label of its own in the
+  native backend, one for each instance of a generic. Elements only the C
+  compiler knows (an extern constant) are stored at the literal instead by the
+  native backend.
 - **Captures.** A closure copies the `let`s it uses into its context. A
   `let mut` is captured by reference: `check_ident` rewrites each use inside
   the closure to `*ref`, where `ref` is a context field of type `T*` filled

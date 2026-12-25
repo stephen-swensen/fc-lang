@@ -1,0 +1,10 @@
+// `const` belongs to a value's type, not to a binding, with or without `mut`,
+// for a name and for a destructuring.
+module m =
+    let const t = i32[] { 1, 2 }
+
+let main = (args: str[]) ->
+    let const mut x = 1
+    let mut const y = 2
+    let const { a, b } = { 1, 2 }
+    x

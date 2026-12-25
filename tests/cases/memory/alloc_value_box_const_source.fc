@@ -1,10 +1,10 @@
 // A heap copy of a struct is new storage, so it is writable even when its
-// source is a `let const` or is read through a const pointer.
+// source is a constant or is read through a const pointer.
 struct pt =
     x: i32
     y: i32
 
-let const origin = pt { x = 1, y = 2 }
+let origin = pt { x = 1, y = 2 }
 
 let copy_of = (p: const pt*) -> alloc_copy(*p)!
 

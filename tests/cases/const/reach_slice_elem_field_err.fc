@@ -1,0 +1,13 @@
+// An element of a read-only slice is in the memory the slice covers.
+struct point =
+    x: i32
+
+struct node =
+    pos: point
+    cells: i32[4]
+    next: node*
+    t: {i32, i32}
+
+let f = (ns: const node[]) -> ns[0].pos.x = 1
+
+let main = (args: str[]) -> 0

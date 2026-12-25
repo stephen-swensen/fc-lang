@@ -1,0 +1,4 @@
+// The same for the dynamic stack, with elements listed.
+let main = (args: str[]) ->
+    let xs = alloca(const i32[] { 1, 2 })
+    xs[0]

@@ -1,0 +1,29 @@
+// Const on the slots and const on the elements are separate, and four types.
+// `const (const str)[]` is what each of the others widens to.
+module tbl =
+    let names = const (const str)[] { "a", "bb" }
+
+let total = (xs: const (const str)[]) ->
+    let mut n = 0i64
+    for x in xs do n = n + x.len
+    n
+
+let first_ptr = (xs: const (const str)[]) -> xs.ptr
+
+let main = (args: str[]) ->
+    assert(total(tbl.names) == 3i64)
+    let mut words = (const str)[] { "ccc" }
+    assert(total(words) == 3i64)
+    words[0] = "dddd"                   // the slot is writable
+    assert(total(words) == 4i64)
+    let mut buf = u8[] { 'x', 'y' }
+    let strs = str[] { buf }
+    assert(total(strs) == 2i64)
+    let ro = (const str[]) strs
+    assert(total(ro) == 2i64)
+    ro[0][1] = 'z'                      // an element of a const str[] is a str
+    assert(buf[1] == 'z')
+    let p = first_ptr(tbl.names)
+    let v = const (const str)[] { ptr = p, len = 2 }
+    assert(v[1].len == 2)
+    0

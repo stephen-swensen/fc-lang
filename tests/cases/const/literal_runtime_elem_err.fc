@@ -1,0 +1,6 @@
+// A `const` literal is laid out before the program runs, so its elements are
+// constants. The message gives the plain literal, which converts.
+let main = (args: str[]) ->
+    let n = (i32) args.len
+    let xs = const i32[] { 1, n }
+    xs[0]

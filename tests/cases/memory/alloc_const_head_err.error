@@ -1,1 +1,1 @@
-cannot be the read-only slice 'const str[]'
+alloc makes new storage, which is writable, and a 'const' slice literal is static read-only data; write alloc((const str)[] { ... })

@@ -16,7 +16,7 @@ module m =
     let copied = plain
     let one = step { r = ok, n = 1 }
     let two = { one, ok }
-    let const table = void![] { ok, err(void, 3), plain }
+    let table = const void![] { ok, err(void, 3), plain }
     let maybe = some(ok)
     let event_done = event.done(ok)
     let nested = ok(step { r = ok, n = 2 })

@@ -233,6 +233,7 @@ typedef struct {
     int count;
 } SubstCtx;
 
+static int g_fn_serial;             /* counts the functions generated in this unit */
 static SubstCtx *g_subst = NULL;
 static const char *g_lambda_suffix = NULL;
 static MonoTable *g_mono = NULL;
@@ -402,6 +403,16 @@ static int64_t fixarr_size(Type *t) {
         internal_error(loc, "fixed array size did not evaluate (%s)", msg ? msg : "not a constant");
     }
     return t->fixed_array.size;
+}
+
+/* The length of a slice literal in the instance being generated. */
+static int64_t literal_len(const Expr *e) {
+    int64_t n;
+    if (slice_literal_len(e, g_subst ? g_subst->var_names : NULL,
+                          g_subst ? g_subst->concrete : NULL, g_subst ? g_subst->count : 0, &n))
+        return n;
+    internal_error(e->loc, "a slice literal's length did not evaluate");
+    return 0;
 }
 
 static Expr *widen_for_instance(Expr **slot, Type *target) {
@@ -4119,9 +4130,37 @@ static void dyn_alloca_zeroed_rax(void) {
     movq(fp(mem), R(RAX));
 }
 
+static int static_literal_label(Expr *e, bool *build);
+
+/* `const T[] {...}`: a slice over static read-only data. Elements only the C
+ * compiler knows (an extern constant) are stored into static memory each time
+ * the literal is reached; they are constants, so each time the same. */
+static void gen_const_array_lit(Expr *e) {
+    Type *elem = conc(e->array_lit.elem_type);
+    int64_t N = literal_len(e), es = ty_size(elem);
+    int32_t hdr = slot_alloc(16, 8);
+    if (N == 0) {
+        zero_mem(RBP, hdr, 16);
+        leaq(fp(hdr), R(RAX));
+        return;
+    }
+    bool build;
+    int l = static_literal_label(e, &build);
+    for (int i = 0; build && i < e->array_lit.elem_count; i++) {
+        gen_expr(e->array_lit.elems[i]);
+        leaq(RIPREL(l, 0), R(RDX));
+        store_val(elem, RDX, i * es);
+    }
+    leaq(RIPREL(l, 0), R(RAX));
+    movq(R(RAX), fp(hdr));
+    movq(IMM(N), fp(hdr + 8));
+    leaq(fp(hdr), R(RAX));
+}
+
 /* T[] {...}: a slice over a frame slot (fixed size), or over fresh stack
  * memory each evaluation (`dynamic`, the alloca form). */
 static void gen_array_lit(Expr *e, bool dynamic) {
+    if (e->array_lit.is_const) { gen_const_array_lit(e); return; }
     Type *elem = conc(e->array_lit.elem_type);
     int64_t es = ty_size(elem);
     Expr *se = e->array_lit.size_expr;
@@ -6316,7 +6355,9 @@ static bool frame_escapes(Expr *e) {
             fe_root_local(e->unary_prefix.operand))
             return true;
         break;
-    case EXPR_ARRAY_LIT: case EXPR_INTERP_STRING:
+    case EXPR_ARRAY_LIT:
+        return !e->array_lit.is_const;   /* a `const` one is static data */
+    case EXPR_INTERP_STRING:
         return true;
     case EXPR_ALLOC: {
         if (e->alloc_expr.is_stack) return true;
@@ -6823,6 +6864,7 @@ static void assign_registers(FnSpec *f) {
 static SrcLoc g_fn_def;             /* under -g: where the function is defined */
 
 static void begin_function(void) {
+    g_fn_serial++;
     g_fn_def = (SrcLoc){ 0 };
     g_dbg_nopen = 0;
     hmap_clear(&g_locals);
@@ -7605,14 +7647,21 @@ typedef struct { Backing *items; int count, cap; } Backings;
 
 /* The label of each slice literal backing emitted in this unit, so a module
  * constant's copy of another constant's literal (backing_of) names the same
- * memory: they are one slice. */
-typedef struct { const Expr *lit; int label; } BackingLabel;
+ * memory: they are one slice. A literal in a function is that function's own,
+ * one for each instance of a generic (`fn`, a g_fn_serial; 0 for a global's).
+ * `built`: it was laid out empty, to be filled where the literal is reached. */
+typedef struct { const Expr *lit; int label; int fn; bool built; } BackingLabel;
 static BackingLabel *g_bk_labels;
 static int g_bk_n, g_bk_cap;
 
+static int literal_fn(const Expr *lit) {
+    return lit->array_lit.in_function ? g_fn_serial : 0;
+}
+
 static int backing_label_of(const Expr *lit) {
     for (int i = g_bk_n - 1; i >= 0; i--)
-        if (g_bk_labels[i].lit == lit) return g_bk_labels[i].label;
+        if (g_bk_labels[i].lit == lit && g_bk_labels[i].fn == literal_fn(lit))
+            return g_bk_labels[i].label;
     return -1;
 }
 
@@ -7763,7 +7812,7 @@ static bool ser(Expr *e, Type *t, DataImg *img, int64_t off, Backings *sec);
 static int ser_backing(Expr *al, Backings *sec) {
     Type *elem = conc(al->array_lit.elem_type);
     int64_t es = ty_size(elem);
-    int64_t N = al->array_lit.size_expr->int_lit.value;
+    int64_t N = literal_len(al);
     DataImg img = { 0 };
     img.size = N * es;
     img.data = xcalloc((size_t)(img.size > 0 ? img.size : 1), 1);
@@ -7775,9 +7824,9 @@ static int ser_backing(Expr *al, Backings *sec) {
         free(img.rel);
         return -1;
     }
-    Backing b = { new_label(), img, ty_align(elem), al->array_lit.codegen_backing_rodata };
+    Backing b = { new_label(), img, ty_align(elem), al->array_lit.is_const };
     DA_APPEND(sec->items, sec->count, sec->cap, b);
-    DA_APPEND(g_bk_labels, g_bk_n, g_bk_cap, ((BackingLabel){ al, b.label }));
+    DA_APPEND(g_bk_labels, g_bk_n, g_bk_cap, ((BackingLabel){ al, b.label, literal_fn(al), false }));
     return b.label;
 }
 
@@ -7914,9 +7963,7 @@ static bool ser(Expr *e, Type *t, DataImg *img, int64_t off, Backings *sec) {
         return true;
     }
     case EXPR_ARRAY_LIT: {
-        int64_t N = e->array_lit.size_expr && e->array_lit.size_expr->kind == EXPR_INT_LIT
-            ? (int64_t)e->array_lit.size_expr->int_lit.value : -1;
-        if (N < 0) return false;
+        int64_t N = literal_len(e);
         if (e->array_lit.elem_count > 0 || N > 0) {
             Expr *own = e->array_lit.backing_of ? e->array_lit.backing_of : e;
             int l = backing_label_of(own);
@@ -8006,6 +8053,55 @@ static bool ser(Expr *e, Type *t, DataImg *img, int64_t off, Backings *sec) {
     return false;
 }
 
+static void emit_backings(const Backings *bk) {
+    for (int i = 0; i < bk->count; i++) {
+        Backing *b = &bk->items[i];
+        int sec = !b->rodata ? ASM_DATA : b->img.nrel ? ASM_RELRO : ASM_RODATA;
+        emit_img(sec, b->label, &b->img, b->align);
+    }
+}
+
+static void free_backings(Backings *bk) {
+    for (int i = 0; i < bk->count; i++) {
+        free(bk->items[i].img.data);
+        free(bk->items[i].img.rel);
+    }
+    free(bk->items);
+}
+
+/* The label of a `const` slice literal's elements, laid out the first time it
+ * is asked for. *build is set when they are not data this backend can lay out,
+ * and the caller stores them. */
+static int static_literal_label(Expr *e, bool *build) {
+    Expr *own = e->array_lit.backing_of ? e->array_lit.backing_of : e;
+    *build = false;
+    int l = backing_label_of(own);
+    if (l >= 0) {
+        for (int i = 0; i < g_bk_n; i++)
+            if (g_bk_labels[i].label == l) *build = g_bk_labels[i].built;
+        return l;
+    }
+    Backings bk = { 0 };
+    int labels_before = g_bk_n;
+    l = ser_backing(own, &bk);
+    if (l >= 0) {
+        emit_backings(&bk);
+    } else {
+        g_bk_n = labels_before;   /* none of them was emitted */
+        Type *elem = conc(own->array_lit.elem_type);
+        int64_t size = literal_len(own) * ty_size(elem), align = ty_align(elem);
+        l = new_label();
+        d_align(ASM_BSS, align >= 16 ? 16 : align >= 8 ? 8 : align >= 4 ? 4 : align >= 2 ? 2 : 1);
+        d_def(ASM_BSS, l);
+        d_zero(ASM_BSS, size > 0 ? size : 1);
+        BackingLabel bl = { own, l, literal_fn(own), true };
+        DA_APPEND(g_bk_labels, g_bk_n, g_bk_cap, bl);
+        *build = true;
+    }
+    free_backings(&bk);
+    return l;
+}
+
 static Decl **g_runtime_globals;
 static int g_rg_n, g_rg_cap;
 
@@ -8027,21 +8123,14 @@ static void emit_global(Decl *d) {
         bool ok = ser(d->let.init, t, &img, 0, &bk);
         if (ok) {
             /* The constant's own bytes are read-only unless it is a `let mut`;
-             * a slice literal's backing only when the constant that wrote it
-             * is a `let const` (pass2 marked it), since through a plain
-             * `let`'s slice it stays writable. */
+             * a slice literal's backing only when the literal is `const`. */
             int sec = d->let.is_mut ? ASM_DATA : (g_img_has_reloc ? ASM_RELRO : ASM_RODATA);
-            for (int i = 0; i < bk.count; i++) {
-                Backing *b = &bk.items[i];
-                int bsec = !b->rodata ? ASM_DATA : b->img.nrel ? ASM_RELRO : ASM_RODATA;
-                emit_img(bsec, b->label, &b->img, b->align);
-            }
+            emit_backings(&bk);
             emit_img(sec, asm_sym(name), &img, align);
         } else {
             g_bk_n = labels_before;   /* none of them was emitted */
         }
-        for (int i = 0; i < bk.count; i++) { free(bk.items[i].img.data); free(bk.items[i].img.rel); }
-        free(bk.items);
+        free_backings(&bk);
         free(img.data);
         free(img.rel);
         if (ok) return;

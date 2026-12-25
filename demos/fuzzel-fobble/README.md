@@ -961,8 +961,8 @@ numbers are this demo's own.
   exactly three places in the whole program, and never in the game.
 - **Module-level `let mut` as a writable global** — the SDL2 renderer handle
   and raylib's audio-engine pointer, each in the module that owns it. (A
-  module-level `let const` is the opposite: read-only all the way down, in
-  read-only memory.)
+  module-level table written `const T[] { … }` is the opposite: read-only
+  data, in read-only memory.)
 - **Cross-file name resolution without imports** — `struct world` and `module
   gfx` are top-level declarations, so every file in `global::` sees them;
   `art.fc` pulls the game's constants in with `import * from game`.

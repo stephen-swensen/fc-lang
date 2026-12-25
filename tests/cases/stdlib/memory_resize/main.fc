@@ -17,7 +17,7 @@ module plain =
             s.requests = s.requests + 1
             allocator.request(heap, size, align)
     private let release = (ctx: any*, p: any*) -> allocator.release(heap, p)
-    private let const ops = allocator_ops { request = request, release = release }
+    private let ops = allocator_ops { request = request, release = release }
     let of = (s: plain_state*) -> allocator { ctx = (any*) s, ops = some(&ops) }
 
 // Puts a pattern in n bytes, and checks it.

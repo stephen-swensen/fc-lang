@@ -28,7 +28,7 @@ module moving =
             some(q)
         | none -> none(any*)
 
-    private let const ops = allocator_ops {
+    private let ops = allocator_ops {
         request = moving.request,
         release = moving.release,
         resize = some(moving.resize)

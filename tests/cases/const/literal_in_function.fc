@@ -1,0 +1,81 @@
+// A `const` slice literal in a function is that function's static data: it is
+// built once, can be returned, and gives the same slice each time.
+struct point =
+    x: i32
+    y: i32
+
+struct holder =
+    p: point
+    cells: i32[3]
+    name: const str
+    xs: const i32[]
+    o: i32?
+
+union shape =
+    | circle(i32)
+    | dot
+
+let steps = const i32[] { 1, 2, 4 }
+let plain = i32[] { 9, 8 }
+let base = 40
+
+let sum = (xs: const i32[]) ->
+    let mut n = 0
+    for x in xs do n = n + x
+    n
+
+let weights = (wide: bool) ->
+    if wide then const i32[] { 1, 4, 6 } else const i32[] { 1, 2 }
+
+let inc = (x: i32) -> x + 1
+
+let zeros = <'n>() -> const u8[] { len = 'n }
+let sizes = <'n>() -> const i64[] { (i64) 'n, 7 }
+let blank = (x: 'a) ->
+    ignore x
+    const 'a[] { len = 2 }
+
+let pick = (i: i32, table: const i32[] = const i32[] { 5, 6, 7 }) -> table[i]
+
+let main = (args: str[]) ->
+    let a = weights(true)
+    assert(sum(a) == 11 && sum(weights(false)) == 3)
+    assert(a.ptr == weights(true).ptr)
+
+    // Every constant form, inner literals included.
+    let hs = const holder[] {
+        holder { p = point { x = base + 2, y = 2 }, cells = i32[] { 1, 2 }, name = "hi",
+                 xs = const i32[] { 5, 6 }, o = some(3) },
+        holder { p = default(point), cells = i32[] { len = 3 }, name = "", xs = steps, o = none(i32) } }
+    assert(hs[0].p.x == 42 && hs[0].cells[1] == 2 && hs[0].cells[2] == 0 && hs[0].name == "hi")
+    assert(sum(hs[0].xs) == 11 && hs[1].xs.ptr == steps.ptr && hs[0].o! == 3 && hs[1].o.is_none)
+    let rows = const (const i32[])[] { const i32[] { 1, 2 }, steps, plain, const i32[] { } }
+    assert(sum(rows[0]) == 3 && rows[3].len == 0)
+    plain[0] = 1                        // another constant's own storage
+    assert(rows[2][0] == 1)
+    let fns = const ((i32) -> i32)[] { inc, (x: i32) -> x * 2 }
+    assert(fns[0](10) == 11 && fns[1](10) == 20)
+    let shapes = const shape[] { shape.circle(4), shape.dot }
+    assert(shapes[0] == shape.circle(4) && shapes[1] == shape.dot)
+    let tuples = const {i32, const str}[] { { 1, "x" }, { 2, "yz" } }
+    assert(tuples[1][1].len == 2)
+    let codes = const void![] { ok, err(void, 3) }
+    assert(codes[0] == ok && codes[1] == err(void, 3))
+    let wide = const f64[] { 1.5, 2 }
+    assert(wide[1] == 2.0)
+
+    // One for each instance of a generic function.
+    assert(zeros<5>().len == 5 && zeros<3>().len == 3 && zeros<5>()[4] == 0u8)
+    assert(sizes<5>()[0] == 5i64 && sizes<6>()[0] == 6i64 && sizes<6>()[1] == 7i64)
+    assert(blank(3)[1] == 0 && blank(point { x = 1, y = 2 })[1].x == 0)
+
+    // Kept past the loop iteration that reached it.
+    let mut kept = const i32[] { }
+    for i in 0..3 do
+        defer assert((const i32[] { 3, 4, 5 })[i] == i + 3)
+        kept = const i32[] { 7, 8 }
+    assert(sum(kept) == 15)
+    let f = () -> const i32[] { 1, 1 }
+    assert(sum(f()) == 2)
+    assert(pick(1) == 6 && pick(0, steps) == 1)
+    0

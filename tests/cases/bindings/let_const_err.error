@@ -1,0 +1,1 @@
+a binding is 'let' or 'let mut'; read-only data is written at the value, as in 'let xs = const i32[] { 1, 2 }'

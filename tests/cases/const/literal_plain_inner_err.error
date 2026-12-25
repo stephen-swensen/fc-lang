@@ -1,0 +1,1 @@
+in a function a plain slice literal is made on the stack, so a 'const' literal, which is static data, cannot refer to it; write 'const i32[] { ... }' here

@@ -1,9 +1,5 @@
-// What stays legal around read-only storage: a value holding no writable
-// reference copies freely, members are read in place (a reference comes out
-// read-only), comparison and address-of do not copy, and destructuring binds
-// read-only references. A plain `let` module constant that holds a
-// program-supplied address leaves it its own type, so a copy of it keeps its
-// writable address.
+// Reading out of read-only storage: by copy, in place, by comparison, by
+// address, through a `for`, a `match` and a destructuring.
 struct point =
     x: i32
     y: i32
@@ -35,7 +31,6 @@ let first = (xs: const 'a[]) -> xs[0]
 let takes_writable = (p: u8*) -> (usize) p
 
 let main = (args: str[]) ->
-    // Values holding no writable reference copy freely.
     let pts = (const point[]) point[] { point { x = 1, y = 2 }, point { x = 3, y = 4 } }
     let mut sum = 0
     for p in pts do
@@ -48,7 +43,6 @@ let main = (args: str[]) ->
     assert(n0.name.len == 1 && n0.at.x == 3)
     assert(first(pts).y == 2 && first(ns).name[0] == 'a')
 
-    // A struct holding a writable reference is read in place.
     let mut buf = alloc(u8[] { 7u8, 8u8 })!
     defer free(buf)
     let hs = (const holder[]) holder[] { holder { s = buf, n = 5, maybe = some(buf) } }

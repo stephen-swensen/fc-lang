@@ -1124,13 +1124,12 @@ Overflow detection is **deterministic**, independent of optimization level — F
 |---------|-------------|-----------|----------------------------------|----------------------------|--------------|
 | let | let binding | read-only: no reassignment, no field or element write | as the reference's type says | `const T*` | read-only, as outside |
 | let mut | mutable let binding | writable | as the reference's type says | `T*` | shared: the closure uses the variable itself |
-| let const | const let binding | read-only | read-only | `const T*` | read-only, as outside |
 
 **`let` makes the bytes stored in the variable read-only; `let mut` makes them writable.** The bytes stored in the variable are its whole value: every field of a struct, every element of a tuple or an inline (fixed) array, at any depth (§What a `let` freezes). **The keyword stops at a reference:** what a pointer or slice the variable holds refers to is not stored in the variable, and whether it can be written follows the reference's own type — `T*` and `T[]` are writable through, `const T*` and `const T[]` are not — whatever keyword bound the variable. A slice literal is a reference like any other: `let xs = i32[] { 1, 2, 3 }` holds an `i32[]`, a slice the `let` freezes, over three elements that are writable through it.
 
-**`let const` is read-only all the way down.** It freezes the variable's bytes as `let` does and does not stop at a reference: its type is the initializer's with the reference made read-only, so `let const xs = i32[] { 1, 2, 3 }` holds a `const i32[]`, and every reference read out of it, at any depth, is read-only too (§`let const`).
+**There is no third keyword for read-only data.** What a reference may write is part of its type, so a read-only table is a `let` holding a read-only slice, and the value says so: `let xs = const i32[] { 1, 2, 3 }` (§Read-only slice literals).
 
-The rule is the same for every binding. `let` and `let mut` bind a local, a parameter (§Parameters are let bindings), a `for` loop's variables, a pattern binding, a top-level binding, and a module-level one, where a `let` is a constant (§Constants); `let const` binds a local, a top-level binding, a module-level one, and the names a destructuring `let` takes. Everything else in the table follows from it: the address of a `let`, or of anything stored in one, is read-only, because `&` grants what the path grants (§Address-of); and a closure sees the variables around it themselves, so a `let` or `let const` is read-only inside it and a `let mut` is shared with it (§Closures & Capture).
+The rule is the same for every binding. `let` and `let mut` bind a local, a parameter (§Parameters are let bindings), a `for` loop's variables, a pattern binding, a top-level binding, and a module-level one, where a `let` is a constant (§Constants). Everything else in the table follows from it: the address of a `let`, or of anything stored in one, is read-only, because `&` grants what the path grants (§Address-of); and a closure sees the variables around it themselves, so a `let` is read-only inside it and a `let mut` is shared with it (§Closures & Capture).
 
 A function value follows the same table: `let mut hook = f` is a variable holding one, and `&hook` is a pointer to that variable. A *static* function (§Static functions), whose value is a constant, has an address of static lifetime (§Address-of).
 
@@ -1139,11 +1138,11 @@ All bindings must be initialized at declaration. Types are always inferred — t
 ```fc
 let x = 42
 let mut y = 42
-let const t = i32[] { 1, 2 }
+let t = const i32[] { 1, 2 }
 
 y = y + 1           // ok — reassigning a mutable let binding
 x = x + 1           // compile error — x is a let binding, cannot be reassigned
-t[0] = 3            // compile error — t is read-only all the way down
+t[0] = 3            // compile error — t holds a read-only slice, const i32[]
 ```
 
 Assigning a binding to itself — `x = x` — is a compile error, since it is always a no-op. This is detected for a **bare-identifier** target only; an assignment through a field or index (`p.x = p.x`, `buf[i] = buf[i]`) is not flagged, because the target path may involve a side-effecting subexpression and is not necessarily a no-op.
@@ -1215,8 +1214,8 @@ let buf = u8[] { len = 64 }         // u8[]: the slice is fixed, the bytes are n
 buf[0] = 7u8                        // ok
 buf = u8[] { len = 8 }              // compile error: buf is a let
 
-let const primes = i32[] { 2, 3, 5 }   // const i32[]: a read-only table
-primes[0] = 1                          // compile error: primes is a let const
+let primes = const i32[] { 2, 3, 5 }   // const i32[]: a read-only table
+primes[0] = 1                          // compile error: the slice's own type is read-only
 ```
 
 **A copy is a new variable.** A parameter, a `for` loop's variables and a pattern binding are copies of a value someone else holds, and each is a `let`: changing the copy would change nothing anyone else sees, so it is rejected, and the diagnostic says where the original is. To work on a copy, shadow it: `let mut p = p` (§Shadowing).
@@ -1230,41 +1229,16 @@ A binding has three properties that look separate — whether it can be reassign
 
 Where the variable's bytes end, the keyword's reach ends too. Writability past a pointer or slice is the business of that reference's type and the `const` qualifier (§The const qualifier) — a separate question answered at the reference, since the memory behind it may be shared with other holders the binding knows nothing about.
 
-This is the split C, Rust, Zig and Swift share for a value they hold directly. A C `const struct point p` rejects `p.x = 3`, while a `struct node *const n` still writes `n->next->data`; Rust's `let` and `let mut` freeze a whole owned value including its fields, while writing through a `&mut T` the value holds is governed by the reference; Zig's `const` and `var` and Swift's `let` and `var` divide the same way between a struct's own fields and what a pointer or class reference reaches. FC uses the binding keyword for the first half and the reference's type for the second, with the same answer at every scope. `let const` is the one keyword that reaches past a reference, and it says so where it does.
-
-### `let const`
-
-`let const` is a `let` that is read-only all the way down: nothing reached through the variable can be written through it. Its type is the initializer's with the reference made read-only — a `T*` becomes a `const T*`, a `T[]` a `const T[]` — and a reference read out of it at any depth is read-only too, through struct fields, tuple and array elements, options and union payloads (§Deep const). It is a `let` in every other way: its own bytes are read-only, `&` of it is a `const T*`, and a closure sees it as a read-only copy.
-
-```fc
-let mut v = 1
-let const p = &v                 // const i32*
-*p = 2                           // compile error: p is a let const
-v = 2                            // ok: v is a let mut; p only cannot write it
-
-let const h = holder { xs = i32[] { 1, 2 }, at = &v }
-h.xs[0] = 9                      // compile error: what h holds is read-only
-let n = h.xs[1]                  // ok: reading is unchanged
-```
-
-The read-only type is the value's, so it travels with every copy: `let mut ys = xs` of a `let const` slice is a variable that can be pointed elsewhere, but its view of those elements is still a `const i32[]`. A value that cannot take a read-only type — a struct, tuple or union holding a writable reference — cannot be copied out of a `let const` at all, since the copy would hand that reference out writable; read the member in place instead (§Deep const). In a destructuring `let const`, each name takes its piece read-only the same way.
-
-`let const` is a declaration form, used where a `let` declares a name: a local, a top-level binding, a module-level one, and a destructuring `let`. Outside a function it is how a table is placed in read-only memory (§Constants). Parameters, `for` variables and match bindings have no `let const` form; a parameter that should only read through a reference says so in its type (`xs: const i32[]`).
-
-In a generic function, `let const` makes read-only what its type shows: a `let const` of a slice of `'a` holds a `const 'a[]`. A value of a bare type variable `'a` has nothing the function could write through — generic code cannot index, dereference or take a field of an `'a` — so it goes back to the caller with the access the caller gave it (§Generics).
-
-D is the precedent: its `const` and `immutable`, used as a declaration's storage class (`immutable table = [1, 2, 3];`), infer the type and make everything reached through the name read-only. Nim (`var`, `let`, `const`) and Kotlin (`var`, `val`, `const val`) also have three binding forms, though their third is a compile-time constant rather than a freeze that reaches through references.
+This is the split C, Rust, Zig and Swift share for a value they hold directly. A C `const struct point p` rejects `p.x = 3`, while a `struct node *const n` still writes `n->next->data`; Rust's `let` and `let mut` freeze a whole owned value including its fields, while writing through a `&mut T` the value holds is governed by the reference; Zig's `const` and `var` and Swift's `let` and `var` divide the same way between a struct's own fields and what a pointer or class reference reaches. FC uses the binding keyword for the first half and the reference's type for the second, with the same answer at every scope.
 
 ### The const qualifier
 
-`let` vs `let mut` controls whether the variable's own bytes can change. The `const` qualifier controls whether data can be *written through* a pointer or slice. For a variable holding a reference the two are orthogonal, and `let const` is the binding that sets both:
+`let` vs `let mut` controls whether the variable's own bytes can change. The `const` qualifier controls whether data can be *written through* a pointer or slice. For a variable holding a reference the two are orthogonal:
 
 | | `let` binding | `let mut` binding |
 |--|--|--|
 | Non-const pointer/slice | Can't reassign binding, can write through pointer | Can reassign and write through pointer |
 | Const pointer/slice | Can't reassign binding, can't write through pointer | Can reassign binding, can't write through pointer |
-
-A `let const` binding is a `let` whose reference is always the const one: it can't be reassigned or written through.
 
 `const` is a prefix on pointer, slice, and `any*` types:
 
@@ -1276,7 +1250,9 @@ const cstr       // read-only C string (alias for const u8*)
 const any*       // read-only opaque pointer (maps to const void* in C)
 ```
 
-`const` is not valid on bare value types — `const i32` is a compile error. A value binding needs no qualifier: `let` already makes its value read-only, fields and elements included (§What a `let` freezes). On a binding, `let const` applies the qualifier to every reference the value holds (§`let const`); in a type, `const` qualifies the memory one reference reaches.
+A slice is a pointer and a length, and `const` applies to that pointer: a `const T[]` is a slice whose `.ptr` is a `const T*`. An option or a result is not a reference, so a `const` before one applies to the reference inside: `const T*?` is an option of a `const T*`, and `const T[]?` an option of a `const T[]`. In each case `const` says what may be written through the pointer. Whether the pointer itself may be replaced is a matter of where it is stored, as for any value.
+
+`const` is not valid on bare value types — `const i32` is a compile error. A value binding needs no qualifier: `let` already makes its value read-only, fields and elements included (§What a `let` freezes). In a type, `const` qualifies the memory that one reference points at, and no more (§How far `const` reaches).
 
 #### Const sources
 
@@ -1286,13 +1262,13 @@ Const enters the type system at five sites and propagates from there through inf
 - **Function parameter annotations**: `let f = (s: const str) -> ...` declares that `f` will not modify `s`.
 - **Struct field declarations**: `struct config = name: const str` declares a read-only field.
 - **Address-of a `let`'s storage**: `&p`, `&p.x`, `&p.cells[i]` and `&t[0]`, where `p` or `t` is a `let` binding (a local, a parameter, a loop or pattern variable, a global), have type `const T*`, and an inline array of a `let` is viewed as a `const T[]`. A write through the address would change the `let`'s bytes, so it is read-only (§Address-of).
-- **A `let const` binding**: `let const xs = i32[] { 1, 2 }` has type `const i32[]`, and a pointer or slice read out of a `let const` — at any depth — is `const`-qualified, so the freeze cannot escape as a writable view (§`let const`).
+- **Read-only slice literals**: `const i32[] { 1, 2 }` has type `const i32[]`. Its data lives in static read-only memory, as a string literal's does (§Read-only slice literals).
 
 Since FC has no type annotations on `let` bindings, local variable types are always inferred from the right-hand side. A binding inherits whatever constness the expression produces.
 
 #### Implicit coercion
 
-Non-const implicitly widens to const (the safe direction), and a container that gains const may drop it from its element type — `(const str)[]` widens to `const str[]` (§Deep const). Const to non-const requires an explicit cast:
+Non-const implicitly widens to const (the safe direction), and a reference that is read-only may gain const in what it points at too — `str[]` widens to `const (const str)[]` (§Const on the container, const on the element). Const to non-const requires an explicit cast:
 
 ```fc
 let f = (s: const str) -> s.len
@@ -1335,70 +1311,69 @@ let mp = (i32*) cp           // strip const (unsafe, for C interop escape hatche
 
 Slice const casts also work: `(const str) s` to freeze, `(str) const_s` to strip.
 
-#### Deep const
+#### How far `const` reaches
 
-Accessing a field through a const pointer preserves const on pointer and slice fields. Value fields are simply not writable — no type change needed:
+**`const` covers the memory its reference points at, and stops at the next reference.** Through a `const node*` no byte of that `node` can be written: not its fields, not the fields of a struct stored inside it, not the elements of a fixed array stored inside it. A pointer or slice stored in the `node` can be read, and what it points at is separate memory, written as that reference's own type allows. It is the rule a `let` follows (§What a `let` freezes), applied to memory reached through a reference:
 
 ```fc
 struct node =
     data: i32
-    next: node*?
+    pos: point
+    cells: i32[4]
+    next: node*
+    name: const str
 
 let f = (n: const node*) ->
-    n.data              // i32 — readable, not writable
-    n.next              // const node*? — deep const propagated
+    n.data = 1          // compile error: n is read-only
+    n.pos.x = 1.0       // compile error: pos is stored in the node
+    n.cells[0] = 1      // compile error: so are the elements of cells
+    n.next = other      // compile error: so is the pointer itself
+    n.next.data = 1     // ok: next is a node*, and points at another node
+    n.name[0] = 'x'     // compile error: name is declared const str
 ```
 
-Deep const chains naturally: `const_ptr.a.b.c.d.e` — every pointer dereference in the chain preserves const, and every value field access inherits the write restriction from the enclosing const dereference.
+**A field, element or pointee has the type it was declared with, however it is reached.** `n.next` is a `node*`, whether `n` is a `node*` or a `const node*`. An element of a `const str[]` is a `str`, by indexing, as a `for` loop's element or in a pattern, and `*p` where `p` is a `const str*` is a `str`. So a value read through a read-only reference is an ordinary value: it can be bound, passed, returned and stored like any other, whatever references it holds.
 
-`.ptr` on a const slice gives a const pointer: if `s` is `const i32[]`, then `s.ptr` is `const i32*`. Loading a reference *out of* a read-only slice is const too — by indexing or as a `for` loop's element — so an element cannot be laundered into a writable view: over `s: const str[]`, both `s[0]` and the `w` of `for w in s` are `const str`. A dereference obeys the same rule: `*p` where `p` is `const str*` is a `const str`, and where `p` is `const i32*` it is an ordinary `i32`, since a value pointee needs no type change to be unwritable.
+What is not a value read is an address or a view, and it keeps the access of the path: through a `const node*`, `&n.data` is a `const i32*` and `n.cells` is a `const i32[]`; if `s` is a `const i32[]`, then `s.ptr` is a `const i32*` and `s[1..]` a `const i32[]`.
 
-The same chain runs from a `let const`, which is a read-only **root** rather than a read-only view: `cfg.a.b.c` and `cfg.rows[i].data` are frozen at every depth, and any pointer or slice they yield is const. Past a dereference the chain goes on through the pointer it read, which was const already (§`let const`).
+**To make more of a structure read-only, declare it.** A type that lends out memory it does not want written says so where the reference is declared: `next: const node*`, `name: const str`, or `const (const str)[]` for a parameter. A `const T*` parameter promises that the function does not write the `T` through it. It does not promise that nothing reachable from the `T` changes.
 
-##### Const on the container, const on the element
+> **Design rationale: one reference at a time**
+> C, C++ and Zig use the same rule: a `const struct node *` in C and a `*const Node` in Zig still give `next` its declared, writable type. D's `const` and Rust's `&` reach through every reference. The deeper promise is stronger, and it costs a second type for every declared one: a field declared `node*` reads as a different type depending on the route to it, a struct holding a writable reference cannot be copied out of a read-only slice, and code that only reads a container cannot hand its elements on as they are. In FC a declared type is the type, everywhere it is read.
 
-`const` is a prefix over the type that follows it, and a slice is a type that has an element type, so the qualifier can land in either of two places — and they mean different things:
+#### Const on the container, const on the element
+
+`const` is a prefix over the type that follows it, and a slice is a type that has an element type, so the qualifier can land in either place, or in both, and each says a different thing:
 
 | Type | Slots | An element reads as |
 | --- | --- | --- |
 | `str[]` | writable | `str` |
 | `(const str)[]` | writable | `const str` |
-| `const str[]` | read-only | `const str` |
+| `const str[]` | read-only | `str` |
+| `const (const str)[]` | read-only | `const str` |
 
-`const str[]` is the read-only *view*: no slot may be assigned. `(const str)[]` is a writable array **of** read-only views — the shape a table of string literals takes, since a string literal is a `const str` and does not narrow to `str`. Parenthesizing the element is what separates the two, exactly as it does for an element that is a function type (`((i32) -> i32)[]`); without parens the `const` binds to the whole slice. The same pair exists one level down for pointers (`(const str)*` versus `const str*`) and for any element type that is itself a reference.
+Without parentheses the `const` binds to the whole slice; parenthesizing the element is what puts it there, exactly as it does for an element that is a function type (`((i32) -> i32)[]`). A string literal is a `const str` and does not narrow to `str`, so a slice of them is a `(const str)[]`, or a `const (const str)[]` when its slots are read-only too. The same four exist for pointers (`(const str)*`, `const str*`) and for any element type that is itself a reference.
 
-Both writable forms widen to the read-only one, and neither widens to the other:
+**A `const` on the outside is what allows one to be added inside.** `const T[]` widens to `const U[]` where `T` is a pointer, a slice or an option of one, and widens to `U` by gaining `const` alone, at any depth, and `const T*` to `const U*` likewise. Combined with the first step, `T[]` to `const T[]`, this makes `const (const str)[]` the type for a parameter that only reads a slice of strings, since each of the others widens to it:
 
 ```fc
-let read_only = (s: const str[]) -> s.len
+let total = (names: const (const str)[]) ->
+    let mut n = 0i64
+    for name in names do n = n + name.len
+    n
 
 let mut words = (const str)[] { "a", "bc", "def" }
 words[0] = "wxyz"          // ok — the slot is writable
-read_only(words)           // ok — widens to const str[]
+total(words)               // ok — (const str)[] widens
+total(args)                // ok — so does str[]
 ```
 
-Adding const to the container is what permits dropping it from the element: the read-only slice forbids the slot write and still hands the element back as `const str`, so it grants strictly less. The reverse — `str[]` to `(const str)[]` — is **not** a widen, and is rejected: it would park a read-only element in a slot another holder still reads as writable. An explicit cast spells either direction, as it does for every const conversion.
+Two conversions are not widens, and are rejected:
 
-##### Copying out of read-only storage
+- `str[]` to `(const str)[]`. The slots are still writable, so a `const str` could be stored in one, and another holder of the `str[]` would read it as a writable `str`.
+- `(const str)[]` to `const str[]`. Its elements would read as `str`, which drops their `const`.
 
-*Read-only storage* is memory reached through a read-only view — an element of a `const T[]`, the pointee of a `const T*`, a field of either — or through a `let const`. Two rules keep it read-only however it is read:
-
-- **A reference read out of it is read-only**, whatever the route: a field, a tuple element, an index, a dereference, an unwrap (`x!`, `x?`), a pattern binding, a `for` element. A reference wrapped in an option or result reads with the reference read-only (`n.next` above is `const node*?`).
-- **A value holding a writable reference cannot be copied out of it.** A struct, tuple, union, option or result with a writable pointer or slice anywhere in its own bytes has no read-only form a copy could take, so binding, passing, returning or storing such a value straight out of read-only storage is a compile error. A copy out of a module `let const` would otherwise hand out a writable view of memory that is read-only at run time.
-
-```fc
-struct holder =
-    s: str
-
-let f = (hs: const holder[]) ->
-    let s = hs[0].s          // ok: const str, read in place
-    let { s = t } = hs[0]    // ok: destructuring binds t as const str
-    let same = hs[0] == hs[0]    // ok: comparison does not copy
-    // let h = hs[0]         // ERROR: cannot copy holder out of read-only storage
-    s.len
-```
-
-A value that holds no writable reference — only values, or references declared `const` — copies freely, so a table meant to be read-only should declare its reference fields `const` (`s: const str`). Taking the address (`&hs[0]`) gives a read-only pointer and copies nothing. In generic code the rule is judged per instance: `(xs: const 'a[]) -> xs[0]` is rejected for an `'a` holding a writable reference, as the same code written for that type would be.
+An explicit cast spells either, as it does for every const conversion.
 
 #### Write rejection
 
@@ -1415,6 +1390,8 @@ free(cp)                 // compile error: cannot free const pointer/slice
 
 Taking an *address* through a const pointer is not itself an error — it is a read-only address. `&(cp.field)` has type `const F*`, and writing through the result (`*(&(cp.field)) = 10`) is rejected just the same. This mirrors `&<a let binding>`: an address inherits the write permission of the path it names.
 
+`free` is in the list because a `const` parameter usually borrows what it is given, and freeing that is a mistake. The owner of a heap object it holds as read-only strips the `const` to release it: `free((i32*) cp)`.
+
 These are `diag_error` (non-fatal) — the compiler reports all const violations in a single pass.
 
 #### Generics
@@ -1422,12 +1399,12 @@ These are `diag_error` (non-fatal) — the compiler reports all const violations
 Type variables can bind to const types. `const` composes with type variable syntax:
 
 ```fc
-let deref = (p: const 'a*) -> *p    // const preserved through monomorphization; *p copies, so 'a must hold no writable reference
+let deref = (p: const 'a*) -> *p    // const preserved through monomorphization
 
 deref(&x)                            // 'a = i32, param is const i32*
 ```
 
-When a `const 'a[]` or `const 'a*` parameter meets its argument, `'a` binds to the element (or pointee) **as the argument hands it out**: `str` from a `str[]`, but `const str` from a `const str[]`, from a `(const str)[]` such as a table of string literals, or through a `const str*`. Generic code cannot write through a value of type `'a`, so such a value can only flow back to the caller, and it comes back with the access the caller had — a generic function returns exactly what the same function written for the concrete type would:
+When a `const 'a[]` or `const 'a*` parameter meets its argument, `'a` binds to the element (or pointee) type as it is written: `str` from a `str[]` or a `const str[]`, and `const str` from a `(const str)[]`, such as a table of string literals, or a `const (const str)[]`. A value of type `'a` comes back to the caller with the type the caller's own slice gives it:
 
 ```fc
 let first = (xs: const 'a[]) -> xs[0]
@@ -1444,13 +1421,13 @@ let s = "hello"              // const str
 let copy = alloc_copy(s)!    // str (non-const — new heap memory)
 ```
 
-The copy is one level deep, so each element is what the source hands out: a reference read from a read-only slice stays read-only (§Deep const). `alloc_copy` of a `const str[]` is a `(const str)[]` — its slots are writable, but the strings they hold are the source's read-only ones.
+The copy is one level deep, so its elements have the source's element type: `alloc_copy` of a `const str[]` is a `str[]`, and of a `const (const str)[]` a `(const str)[]`, whose slots are writable while the strings they hold are the source's read-only ones.
 
 ### Statements vs. expressions
 
-At the top level of a file, `let`, `let mut`, `let const`, `struct`, `union`, `enum`, `error`, `module`, `import`, and `namespace` are **statements** — they are processed by the first compiler pass, have no type, and produce no value. Inside module bodies, the same applies to all of these but `namespace`, and to `extern` in a module with a `from` clause (§C Interop).
+At the top level of a file, `let`, `let mut`, `struct`, `union`, `enum`, `error`, `module`, `import`, and `namespace` are **statements** — they are processed by the first compiler pass, have no type, and produce no value. Inside module bodies, the same applies to all of these but `namespace`, and to `extern` in a module with a `from` clause (§C Interop).
 
-**A global's initializer is a constant expression.** A non-function `let`, `let mut` or `let const` at the top level of a file or in a module body — a *global* — is computed by the compiler, so it must be initialized with a **constant expression** — literals (string and `cstr` literals included), operators on constant scalars, casts of constants, `size_of`, `align_of`, `default`, static type properties (`i32.min`, `f64.nan`, `isize.bits`, …), enum variants and `E.count`, error codes, extern constants, struct and tuple literals with constant members, slice literals (backed and raw-part forms) with constant elements, `some(...)`, `ok(...)` and `err(T, ...)` of a constant, `none(T)`, union variant constructors with constant payloads, and **functions** — the name of a static function, or a non-capturing lambda literal (§Static functions), so a table of functions is a constant. A constant may also **reference other constants by name**; references are resolved using FC's normal lookup rules (same module, imports, parent modules, and the top level), so forward and cross-module references are both fine as long as the target is itself a constant. `let mut` targets and local bindings cannot be referenced. Value cycles (`let a = b`, `let b = a`) are rejected. **An address in a global is a constant** too, as it is in C: the address of a `let`, `let const` or `let mut` outside a function (`&name`, `&module.name`), and of a part of one, reached by fields (`&o.x`), tuple elements (`&t[1]`), elements of a fixed array in a struct (`&g.cells[2]`) and elements of a constant slice (`&table[1]`), which are in its slice literal's backing. The type is what `&` gives anywhere: `const T*` into a `let`'s own bytes or a `let const`, `T*` into a `let mut` or the elements of a plain `let`'s slice (§What a `let` freezes). Each index is a constant expression, and one out of range is a compile error. An address reads no value but the slices its path passes through, so it may name a global declared later, or a `let mut`; a path that reads a variable (an element of a `let mut` slice, a variable index) or follows a pointer (`&p.x`) is not a constant expression, and neither is an address in a string literal's bytes or in a slice over a raw address. A constant that reaches its own address, directly or through others, is rejected as a cycle. `&f` of a static function is a constant too, and so is its C function pointer (§C function pointers). Function calls, `alloc`, option unwrap (`!`), and string interpolation are not constant expressions. Neither are `if` and `match`, `bit_cast` and `enum_of`, `==` on structs and other compound values, or taking a constant apart: an element of a constant slice, a field of a constant struct, the `.len` of a constant string (though the address of an element or a field is a constant, above). This matches C's requirement that file-scope variable initializers be constant expressions; slice literals are lifted to a `static` backing array at file scope, and referenced constants are folded into the initializer at compile time.
+**A global's initializer is a constant expression.** A non-function `let` or `let mut` at the top level of a file or in a module body — a *global* — is computed by the compiler, so it must be initialized with a **constant expression** — literals (string and `cstr` literals included), operators on constant scalars, casts of constants, `size_of`, `align_of`, `default`, static type properties (`i32.min`, `f64.nan`, `isize.bits`, …), enum variants and `E.count`, error codes, extern constants, struct and tuple literals with constant members, slice literals (backed and raw-part forms) with constant elements, `some(...)`, `ok(...)` and `err(T, ...)` of a constant, `none(T)`, union variant constructors with constant payloads, and **functions** — the name of a static function, or a non-capturing lambda literal (§Static functions), so a table of functions is a constant. A constant may also **reference other constants by name**; references are resolved using FC's normal lookup rules (same module, imports, parent modules, and the top level), so forward and cross-module references are both fine as long as the target is itself a constant. `let mut` targets and local bindings cannot be referenced. Value cycles (`let a = b`, `let b = a`) are rejected. **An address in a global is a constant** too, as it is in C: the address of a `let` or `let mut` outside a function (`&name`, `&module.name`), and of a part of one, reached by fields (`&o.x`), tuple elements (`&t[1]`), elements of a fixed array in a struct (`&g.cells[2]`) and elements of a constant slice (`&table[1]`), which are in its slice literal's backing. The type is what `&` gives anywhere: `const T*` into a `let`'s own bytes or the elements of a `const T[]`, `T*` into a `let mut` or the elements of a `T[]` (§What a `let` freezes). Each index is a constant expression, and one out of range is a compile error. An address reads no value but the slices its path passes through, so it may name a global declared later, or a `let mut`; a path that reads a variable (an element of a `let mut` slice, a variable index) or follows a pointer (`&p.x`) is not a constant expression, and neither is an address in a string literal's bytes or in a slice over a raw address. A constant that reaches its own address, directly or through others, is rejected as a cycle. `&f` of a static function is a constant too, and so is its C function pointer (§C function pointers). Function calls, `alloc`, option unwrap (`!`), and string interpolation are not constant expressions. Neither are `if` and `match`, `bit_cast` and `enum_of`, `==` on structs and other compound values, or taking a constant apart: an element of a constant slice, a field of a constant struct, the `.len` of a constant string (though the address of an element or a field is a constant, above). This matches C's requirement that file-scope variable initializers be constant expressions; slice literals are lifted to a `static` backing array at file scope, and referenced constants are folded into the initializer at compile time.
 
 **Nothing runs before `main`.** No initializer outside a function runs code, so the program starts at `main` with every global already in place, and code that must run, such as an allocation, is written in a function, where its order is visible. A global the program fills at run time starts empty and is assigned there:
 
@@ -1464,28 +1441,36 @@ let main = (args: str[]) ->
 
 #### Constants
 
-Because a global is initialized from a constant expression, it is a single object the compiler lays out once and initializes once. A `let` or `let const` there is a **constant** (a *module constant* when a module declares it): its value is fixed when the program is built, and it follows the binding rules as every binding does. A `let`'s own bytes are read-only everywhere it is named (§What a `let` freezes), and they are placed in read-only memory. A `let const` is read-only all the way down (§`let const`), and everything its initializer builds is placed in read-only memory with it. A `let mut` is not a constant: it is the writable global, and its initializer gives only its starting value.
+Because a global is initialized from a constant expression, it is a single object the compiler lays out once and initializes once. A `let` there is a **constant** (a *module constant* when a module declares it): its value is fixed when the program is built, and it follows the binding rules as every binding does. A `let`'s own bytes are read-only everywhere it is named (§What a `let` freezes), and they are placed in read-only memory. A slice literal in its initializer is read-only data where it is written `const`, and a writable static buffer where it is not (§Read-only slice literals). A `let mut` is not a constant: it is the writable global, and its initializer gives only its starting value.
 
-**`const` and *constant* are two words.** `const` marks what cannot be written through: a `const T*`, a `const T[]`, and a `let const`, every reference of which is one of those. A *constant* is a value fixed when the program is built: a constant expression, and a `let` outside a function. A constant that holds a slice is fixed, and so is the slice, but the elements behind it are not part of the constant; they are written as the slice's type allows. `cfg.scratch` below is a constant whose bytes are writable, and `cfg.steps` a `let const` whose bytes are not.
+**`const` and *constant* are two words.** `const` marks what cannot be written through: a `const T*` or a `const T[]`. A *constant* is a value fixed when the program is built: a constant expression, and a `let` outside a function. A constant that holds a slice is fixed, and so is the slice, but the elements behind it are not part of the constant; they are written as the slice's type allows. `cfg.scratch` below is a constant whose bytes are writable, and `cfg.steps` one whose bytes are not.
 
 ```fc
 module cfg =
     let origin = point { x = 1, y = 2 }
-    let const steps = i32[] { 1, 2, 4, 8 }
+    let steps = const i32[] { 1, 2, 4, 8 }
     let scratch = u8[] { len = 64 }
     let mut hits = 0                  // the writable global
 
 cfg.origin.x = 30       // compile error — cannot change constant 'origin'
 cfg.origin = other      // compile error — reassignment through the qualified name
-cfg.steps[0] = 99       // compile error — steps is a let const
+cfg.steps[0] = 99       // compile error — steps is a const i32[]
 cfg.scratch[0] = 7u8    // ok — the bytes behind a let's slice are writable
 cfg.scratch = other     // compile error — the slice itself is the constant
 cfg.hits = 1            // ok — let mut is the writable global
 ```
 
-**A lookup table is a `let const`.** Its bytes, at every depth, are placed in read-only memory; on targets where read-only data is genuinely read-only (ROM, `.rodata`), this is what makes a table cost no RAM. A reference read out of it is `const`-qualified — `cfg.steps` has type `const i32[]` — so it cannot be handed to a function that could write it. Since a plain `T[]` coerces to `const T[]`, marking such a parameter `const` accepts both and breaks no existing caller. Value reads need no qualification: a copy of a constant is an ordinary value the recipient owns.
+**A lookup table is a `const` slice literal.** `cfg.steps` has type `const i32[]`, and its elements are placed in read-only memory; on targets where read-only data is genuinely read-only (ROM, `.rodata`), this is what makes a table cost no RAM. It cannot be handed to a function that could write it. Since a `T[]` widens to `const T[]`, marking such a parameter `const` accepts both and breaks no existing caller.
 
-**A plain `let` stops at a reference**, outside a function as everywhere. A slice literal it holds is a static buffer, writable through the slice and placed in writable memory. A pointer value or a slice built over a raw address is the same: what it points at is the program's memory, written as the reference's type allows. This is what keeps memory-mapped I/O expressible:
+A table that holds slices writes `const` on each one, since each literal is its own storage, and the inner `const` appears in the table's type:
+
+```fc
+let names = const (const str)[] { "north", "south" }
+let rows  = const (const i32[])[] { const i32[] { 1, 2 }, const i32[] { 3 } }   // all of it read-only data
+let banks = const (i32[])[] { i32[] { 1, 2 }, i32[] { 3 } }     // a read-only list of writable buffers
+```
+
+**A `let` stops at a reference**, outside a function as everywhere. A plain slice literal it holds is a static buffer, writable through the slice and placed in writable memory. A pointer value or a slice built over a raw address is the same: what it points at is the program's memory, written as the reference's type allows. This is what keeps memory-mapped I/O expressible:
 
 ```fc
 module hw =
@@ -1497,7 +1482,7 @@ hw.vram[1] = 9u8        // ok — a slice over an address hw does not own
 hw.vga = other_ptr      // compile error — the pointer itself is the constant
 ```
 
-**A constant that names another holds the same reference.** `let alias = steps`, or a struct literal with a field `xs = steps`, copies the slice, not the elements it points at, as a copy of any `let` does: both name the same table. A write through one plain-`let` table is seen through every constant that names it, and a `let const` table stays read-only however it is reached.
+**A constant that names another holds the same reference.** `let alias = steps`, or a struct literal with a field `xs = steps`, copies the slice, not the elements it points at, as a copy of any `let` does: both name the same table. A write to a writable table through one name is seen through every constant that names it, and a `const` table is `const` under each name.
 
 None of this changes constant evaluation: a constant still folds in a fixed-array size slot (`u8[cfg.words]`), in `static_assert`, and in another constant's initializer.
 
@@ -1516,7 +1501,8 @@ let span = i32.max / 2 + 1    // ok — type property in const arithmetic
 let nan64 = f64.nan         // ok — float property (emitted as its C macro)
 // let bad = 1 / 0              // ERROR — division by zero in constant expression
 let origin = point { x = 0, y = 0 }       // ok — struct literal with constant fields
-let primes = i32[] { 2, 3, 5 }            // ok — slice literal with constant elements
+let primes = i32[] { 2, 3, 5 }            // ok — slice literal with constant elements (writable)
+let squares = const i32[] { 1, 4, 9 }     // ok — the same, as read-only data
 let answer = some(42)                     // ok — some wrapping a constant
 let flag = color.green                    // ok — no-payload variant constructor
 let tagged = shape.circle(5)              // ok — variant with constant payload
@@ -2810,7 +2796,7 @@ The call is the one with every argument written: the default is copied in where 
 - **Defaults are trailing.** A parameter after one with a default has a default too (a compile error otherwise). Arguments passed by position are left out from the end; to pass a later one and leave out an earlier one, a call names it (§Named arguments).
 - **A default is a constant expression** (§Statements vs. expressions) of the parameter's type, or one that widens to it: a literal, `none(T)`, `default(T)`, a struct, tuple or slice literal, a `let` outside a function, a function's name, a lambda that captures nothing, an address `&g` of a global. It cannot call a function, or read a local variable, a `let mut` or a session binding (§Interactive sessions).
 - **Its names are looked up where the function is declared**, not where it is called. A default may be a private member of the function's module, and a name of the caller's never changes it. The other parameters are not in scope in it.
-- **A slice literal is a new slice for each call**, with its storage in the caller's frame, as if it were written at the call. A default that names a global slice is that slice, and shares its storage.
+- **A slice literal is a new slice for each call**, with its storage in the caller's frame, as if it were written at the call. A `const` one is static data (§Read-only slice literals) (§Read-only slice literals). A default that names a global slice is that slice, and shares its storage.
 
 ```fc
 module log =
@@ -2936,7 +2922,7 @@ let f = () ->
 
 A pointer to a local binding is valid for the entire function call. It must not escape the function — storing it in a heap-allocated struct, returning it, or passing it to something that outlives the call will result in a dangling pointer. Use heap allocation for data that must outlive a function call.
 
-**A loop body's storage lasts one iteration.** What a loop body makes on the stack — a variable declared in the body whose address is taken, the elements of a slice literal, an interpolated string or bounded C-string copy, a capturing closure's context — is made in storage that every iteration reuses, as C reuses a block's storage. A pointer, slice or closure made from it is valid until the iteration that made it ends: it can be used and passed within the iteration, stored in variables declared in the same loop body (at any depth), and leave the loop as a `break` value, but storing it in a variable declared outside the loop body is a compile error, since the next iteration would overwrite what it refers to. Copy it to the heap with `alloc_copy` to keep it.
+**A loop body's storage lasts one iteration.** What a loop body makes on the stack — a variable declared in the body whose address is taken, the elements of a slice literal (unless it is `const`, §Read-only slice literals), an interpolated string or bounded C-string copy, a capturing closure's context — is made in storage that every iteration reuses, as C reuses a block's storage. A pointer, slice or closure made from it is valid until the iteration that made it ends: it can be used and passed within the iteration, stored in variables declared in the same loop body (at any depth), and leave the loop as a `break` value, but storing it in a variable declared outside the loop body is a compile error, since the next iteration would overwrite what it refers to. Copy it to the heap with `alloc_copy` to keep it.
 
 ```fc
 let mut rows = (i32[])[] { len = 3 }
@@ -2955,7 +2941,7 @@ The compiler performs **escape analysis** on pointer and slice expressions, trac
 
 A lambda may use the local variables of the functions around it. **A closure sees those variables themselves**, under the rule they have outside it:
 
-- **A `let` is read-only**, inside the closure as outside it, its fields and elements included (§What a `let` freezes). It can never change, so the closure keeps a copy of it, and every read of the copy gives the variable's value; only an address tells the two apart (below). A `let const` is the same, and the copy is read-only all the way down, as the variable is.
+- **A `let` is read-only**, inside the closure as outside it, its fields and elements included (§What a `let` freezes). It can never change, so the closure keeps a copy of it, and every read of the copy gives the variable's value; only an address tells the two apart (below).
 - **A `let mut` is shared.** The closure uses the variable itself: each call reads its current value, and its writes are seen by the enclosing function and by every other closure that uses it.
 
 ```fc
@@ -4093,13 +4079,13 @@ A written `len` must be a compile-time constant — under `alloc` and `alloca` t
 
 The element type may be any type — a primitive, struct, union, tuple (`{i32, i32}[] { … }`), or a parenthesized function type (`((i32) -> i32)[] { dbl, inc }`). Inside a generic function or type body the element type may also be a **type variable** (`'a[] { x, x, x, x }`, and the suffixed forms `'a*[]` / `'a?[]`): each monomorphized instance emits its own correctly-typed backing array. A generic instantiation is equally usable as the element type, whether its arguments are types or const values (`box<i32>[] { … }`, `wide<64>[] { len = 2 }`).
 
-Because the head is a type, a `const` in it reads as it does in any type: `const str[]` is a read-only slice of `str`, and `(const str)[]` is a slice whose writable slots hold read-only views (§Deep const). A literal that creates storage creates writable slots, so its head is never a read-only slice type. A slice of string literals — which are `const str` and do not narrow to `str` — is therefore written `(const str)[] { "a", "bc", "def" }`, which is also what `alloc((const str)[] { len = n })` allocates, and it widens to `const str[]` wherever a read-only slice is wanted. `const str[] { "a" }` and `const i32[] { 1, 2 }` are compile errors (write `(const str)[]` and `i32[]`). A view creates no storage, so it may be read-only: `const u8[] { ptr = p, len = n }` (§Slice construction from raw pointer).
+Because the head is a type, a `const` in it reads as it does in any type (§Const on the container, const on the element). `(const str)[] { "a", "bc" }` is a slice whose writable slots hold read-only strings, which is how a slice of string literals is written, since they are `const str` and do not narrow to `str`. `const i32[] { 1, 2 }` is a read-only slice, and its elements are read-only data (§Read-only slice literals).
 
 The declared element type is an **anchor**: each element is checked against it and widens to it under the usual rules (§Implicit Widening), exactly as a struct literal's fields widen to their declared field types. So `i64[] { 1, 2, 3 }` takes `i32` literals, `f64[] { 1.5f32, 2.5f32 }` takes `f32`s, `(const str)[] { buf, "lit" }` mixes a `str` with a string literal, and `any*[] { &a, &b }` takes typed pointers. Widening is one-directional as always — `i32[] { 1i64, 2i64 }` and `str[] { "a", "b" }` are errors, since narrowing and stripping `const` are not widens — and it does not descend into a composite element, so a slice of tuples needs its elements spelled exactly (`{i64, i64}[] { { 1i64, 2i64 } }`). Inside a generic body a type-variable element type anchors nothing to widen toward: `'a` admits only `'a`.
 
 A view built from parts (`T[] { ptr = .., len = .. }`, see §Slice construction from raw pointer) requires a `T*` for `ptr`, a function type's pointer included: with `fp` an `((i32) -> i32)*` to the first of `n` function values, `((i32) -> i32)[] { ptr = fp, len = n }` views them.
 
-The backing storage for a stack slice literal is a fixed C array — its length is always known at compile time — hoisted to the top of the enclosing function. The single slot is reused on every loop iteration, so constructing a slice literal inside a loop uses bounded stack rather than growing the frame each pass. The slice it yields stays valid until the function returns or, when the literal is in a loop body, until the iteration that made it ends (§Stack frames and lifetime). For storage that must outlive that, or whose size is computed at runtime, use `alloc` (heap) instead.
+The backing storage for a slice literal in a function, unless it is `const`, is a fixed C array — its length is always known at compile time — hoisted to the top of the enclosing function. The single slot is reused on every loop iteration, so constructing a slice literal inside a loop uses bounded stack rather than growing the frame each pass. The slice it yields stays valid until the function returns or, when the literal is in a loop body, until the iteration that made it ends (§Stack frames and lifetime). For storage that must outlive that, or whose size is computed at runtime, use `alloc` (heap) instead.
 
 `free` accepts a slice directly — the compiler emits `free(buf.ptr)`. Only free slices returned by `alloc`. The compiler's escape analysis detects and rejects `free` on stack-allocated slices and string literals at compile time. Freeing a sub-slice or other non-heap memory that escapes detection is undefined behavior.
 
@@ -4107,6 +4093,32 @@ The backing storage for a stack slice literal is a fixed C array — its length 
 free(buf)       // free heap-allocated slice
 free(buf.ptr)   // equivalent, explicit
 ```
+
+### Read-only slice literals
+
+**A slice literal whose head is `const` is static read-only data, as a string literal is.** `const T[] { v1, v2, ... }` and `const T[] { len = n }` have type `const T[]`. Their elements are laid out by the compiler in read-only memory (`.rodata`, or ROM on a target that has it), inside a function as outside one, and take no stack and no RAM of their own on such a target:
+
+```fc
+let days = const i32[] { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
+
+let weights = (wide: bool) ->
+    if wide then const i32[] { 1, 4, 6, 4, 1 } else const i32[] { 1, 2, 1 }   // ok: may be returned
+```
+
+**The head alone decides.** The elements are read-only data exactly when the literal says `const`; how its value is used afterwards changes nothing. A plain `i32[] { 1, 2 }` is writable storage, on the stack in a function and static outside one, and stays so where it widens to `const i32[]` or is cast to it: the result is a read-only view of writable storage.
+
+- **Its elements are constant expressions** (§Statements vs. expressions), wherever it is written, since the data exists before the program runs. They cannot read a parameter or a local variable. A read-only slice of values computed at run time is a plain literal, which widens where a `const T[]` is wanted: `sum(i32[] { x, y })`.
+- **Each literal speaks for itself.** A `const` slice of slices holds read-only data all through only if the inner literals are `const` too. Outside a function an inner plain literal is a static writable buffer (§Constants). Inside a function a plain literal is made on the stack each time it is reached, so static data cannot refer to it, and one inside a `const` literal is a compile error that suggests `const`. A literal that fills a fixed-array field is copied into the field, so it has no storage of its own and needs no `const`.
+- **It has one address.** The literal gives the same slice each time it is evaluated, in a loop or in another call, and it can be returned and stored anywhere. Whether two literals with equal elements share storage is unspecified.
+- **It cannot be freed.** Casting its `const` away and writing to it is undefined behavior, as for a string literal.
+
+A view, `const T[] { ptr = p, len = n }`, is not static data: it creates no storage, and its elements are at `p` (§Slice construction from raw pointer). `alloc` and `alloca` make new storage, which is always writable, so a `const` literal as their operand is a compile error (§alloc forms summary).
+
+> **Transpilation**
+> `const i32[] { 1, 2 }` transpiles to `static const int32_t _backing[] = {1, 2};` at file scope, and the slice struct points at it.
+
+> **Design rationale: said at the literal**
+> C places a `static const` array in read-only memory, and Zig's `&[_]i32{ 1, 2 }` and Rust's `&[1, 2]` give a reference to constant data that may be returned from a function. In all of these the reader has to know from context whether a literal is static or made on the stack. In FC the literal's own head says it, once, and the type it gives says the same.
 
 ### Slice operations
 
@@ -4287,7 +4299,7 @@ The object must be an lvalue (a named binding, not a temporary). Accessing a fix
 
 ### Assignment
 
-Assigning a slice to a fixed-array field copies data via `memcpy`. Because the source is only read, it may be read-only: a string literal or a `const u8[]` fills a `u8[N]` field. What must fit is each element as the source hands it out — a reference read from a read-only slice is read-only (§Deep const) — and it must convert to the field's element type without changing representation (the same type, one that only adds `const`, or a typed pointer to `any*`). So a `const str[]` fills a `(const str)[N]` field but not a `str[N]` one, and an `i32[]` never fills an `i64[N]` field.
+Assigning a slice to a fixed-array field copies data via `memcpy`. Because the source is only read, it may be read-only: a string literal or a `const u8[]` fills a `u8[N]` field. What must fit is the element type, which must convert to the field's without changing representation (the same type, one that only adds `const`, or a typed pointer to `any*`). So a `const str[]` fills a `str[N]` field and a `(const str)[N]` one, a `const (const str)[]` fills only the second, and an `i32[]` never fills an `i64[N]` field.
 
 - If `src.len > N`: runtime abort (prevents data loss).
 - If `src.len <= N`: copy `src.len` elements, zero-fill the remaining `N - src.len` elements.
@@ -4468,11 +4480,11 @@ struct driver =
 let read_one = (port: i32) -> port + 1
 
 let d = driver { read = read_one, flush = none(extern () -> void) }
-let const handlers = (extern (i32) -> i32)[] { read_one, (port: i32) -> 0 }
+let handlers = const (extern (i32) -> i32)[] { read_one, (port: i32) -> 0 }
 let r = (extern (i32) -> i32) read_one
 ```
 
-The conversion is a constant, so tables like `handlers` are static data. A function value known only at run time, and a capturing closure, have no C function pointer: C has nowhere to keep a context, and the type `(A) -> R` does not say whether a value has one. Naming one here is a compile error.
+The conversion is a constant, so a table like `handlers` can be read-only data. A function value known only at run time, and a capturing closure, have no C function pointer: C has nowhere to keep a context, and the type `(A) -> R` does not say whether a value has one. Naming one here is a compile error.
 
 **It is called like a function**, `d.read(3)`, whether FC or C supplied it. Two compare with `==` by address, `default` is the null pointer, and calling a null one crashes; a pointer that may be null is declared an option.
 
@@ -4793,7 +4805,7 @@ let r = default(ring<u8, 64>)
 
 Using one variable in both kinds of position within a declaration is an error. When a variable is passed along to another generic's parameter (`inner: wide<'k>`), it inherits that parameter's kind.
 
-**Const arguments.** Where a const parameter expects an argument, any expression that folds to a compile-time integer is accepted. Directly, that is: an integer literal (`wide<256>`), a const parameter (`wide<'n>`), a named constant — a `let` or `let const` outside a function, bare or dotted (`wide<cfg.block_bits>`) — a static type property, meaning an enum's variant count (`wide<dir.count>`, `wide<gfx.mode.count>`) or a fixed-width integer type's `bits`/`min`/`max` (`wide<i32.bits>`, `wide<u8.max>`) — and bare arithmetic over these with `+ - * / %` and unary minus (`wide<'n * 2>`, `wide<cfg.block_bits + 32>`, `wide<dir.count * 4>`). Shift, comparison, and bitwise operators require parentheses — `wide<('n >> 2)>` — inside which the full constant-expression grammar applies. Const arguments are evaluated in the 64-bit signed integer domain with two's-complement wraparound and masked shifts; division or modulo by zero in a const expression is a compile-time error. That domain also fixes the type of an unsuffixed integer literal written inside a const expression — it is `i64` there, not the `i32` default of ordinary expressions, so `wide<4000000000 / 10>` is accepted just as the lone literal `wide<4000000000>` is. A written suffix still wins. The same holds in a fixed-array size slot, which uses the same constant-expression grammar. Only integer const parameters exist; there are no type-level floats, bools, or strings.
+**Const arguments.** Where a const parameter expects an argument, any expression that folds to a compile-time integer is accepted. Directly, that is: an integer literal (`wide<256>`), a const parameter (`wide<'n>`), a named constant — a `let` outside a function, bare or dotted (`wide<cfg.block_bits>`) — a static type property, meaning an enum's variant count (`wide<dir.count>`, `wide<gfx.mode.count>`) or a fixed-width integer type's `bits`/`min`/`max` (`wide<i32.bits>`, `wide<u8.max>`) — and bare arithmetic over these with `+ - * / %` and unary minus (`wide<'n * 2>`, `wide<cfg.block_bits + 32>`, `wide<dir.count * 4>`). Shift, comparison, and bitwise operators require parentheses — `wide<('n >> 2)>` — inside which the full constant-expression grammar applies. Const arguments are evaluated in the 64-bit signed integer domain with two's-complement wraparound and masked shifts; division or modulo by zero in a const expression is a compile-time error. That domain also fixes the type of an unsuffixed integer literal written inside a const expression — it is `i64` there, not the `i32` default of ordinary expressions, so `wide<4000000000 / 10>` is accepted just as the lone literal `wide<4000000000>` is. A written suffix still wins. The same holds in a fixed-array size slot, which uses the same constant-expression grammar. Only integer const parameters exist; there are no type-level floats, bools, or strings.
 
 The same expression forms serve as fixed-array sizes — `u32['n]`, `u32['n / 32]`, `u32[('n + 31) / 32]` inside a generic definition, and equally in non-generic ones, where a constant expression folds up front: `u8[4 * 2]`, `u8[cfg.word]` (a named module constant), `u8[dir.count]`, `u8[i32.bits]`, `u8[(1 << 4)]`. The two slots accept exactly the same expressions. A size that folds to zero or negative is a compile error.
 
@@ -5279,7 +5291,7 @@ A namespace and a module both group names, and they divide the work:
 
 ### Top-level declarations
 
-`module`, `struct`, `union`, `enum`, `error` and `let` (with `let mut` and `let const`) may be declared at the top level of any file under any namespace — including the implicit `global::`. Every program must have exactly one `let main`, and it must live in `global::` (a namespace may not declare a top-level `main`); the file that holds it is the **entry-point file**, and is otherwise like any other.
+`module`, `struct`, `union`, `enum`, `error` and `let` (with `let mut`) may be declared at the top level of any file under any namespace — including the implicit `global::`. Every program must have exactly one `let main`, and it must live in `global::` (a namespace may not declare a top-level `main`); the file that holds it is the **entry-point file**, and is otherwise like any other.
 
 ```fc
 // main.fc — the entry-point file
@@ -5963,7 +5975,7 @@ A program that uses none of these features gets a 7-header preamble (the seven c
 
 ## Memory Management
 
-FC's memory model is manual — no garbage collector, no borrow checker. Memory lives on the stack, on the heap, or in **static storage**, and the programmer is responsible for managing heap allocations explicitly. Static storage is not allocated or freed: it is laid out by the compiler and lives for the whole program. Globals (every `let`, `let mut` and `let const` outside a function), the slice-literal backing arrays their initializers build, and string literals live there. What cannot be written is placed in *read-only* static storage — `.rodata` on a hosted target, ROM on a target that has one: a constant's own bytes, everything a `let const` builds, and string literals (§Constants). A slice-literal backing that a plain `let` builds, and a `let mut` outside a function, are static storage too, but writable.
+FC's memory model is manual — no garbage collector, no borrow checker. Memory lives on the stack, on the heap, or in **static storage**, and the programmer is responsible for managing heap allocations explicitly. Static storage is not allocated or freed: it is laid out by the compiler and lives for the whole program. Globals (every `let` and `let mut` outside a function), the slice-literal backing arrays their initializers build, `const` slice literals wherever they are written, and string literals live there. What cannot be written is placed in *read-only* static storage — `.rodata` on a hosted target, ROM on a target that has one: a constant's own bytes, the elements of `const` slice literals, and string literals (§Constants). The elements of a plain slice literal in a global's initializer, and a `let mut` outside a function, are static storage too, but writable.
 
 Eight built-in compile-time operators handle memory and runtime checking operations that require compiler participation to resolve:
 
@@ -6167,7 +6179,7 @@ The same judgment covers every way `alloc` and `alloc_copy` perform that store i
 
 ##### Containers and their contents
 
-A container's provenance describes its **backing store**; the provenance of the values it *holds* is tracked separately. A slice literal always lives on the stack, but what it holds may be static, heap, or stack data — and it is that second tag an element load carries:
+A container's provenance describes its **backing store**; the provenance of the values it *holds* is tracked separately. A plain slice literal in a function lives on the stack, but what it holds may be static, heap, or stack data — and it is that second tag an element load carries:
 
 ```fc
 let mut bufs = (i32[])[] { len = 2 }   // the container is stack-backed…
@@ -6297,9 +6309,11 @@ The `alloc` forms in full:
 
 **`alloc` builds.** Its operand is a type, or a literal that spells what it builds: a struct or tuple literal, a union constructor (options and results included), a slice literal, a string or `cstr` literal or interpolation, or a capturing lambda. A literal is built in place, in the new storage, as C++'s `new T{...}` and Go's `&T{...}` build one. A name in the operand, bare or module-qualified, is read as a type, even where a value of the same name is in scope (§Types and values with one name). A value that already exists — a variable, a field, a call's result, `*p` — is a compile error whose message names `alloc_copy`. So is a scalar literal (a number, `true`, a character): `alloc(256)` reads like C's `malloc(256)` but would hold one `i32`, so a buffer is `alloc(T[n])` or `alloc(T[] { len = n })`, and a heap number is `alloc(i32)` and a store through the pointer. `default(T)` and `none(T)` are values as well; `alloc(T)` is already zeroed, and the zero option is `none`. A view literal (`T[] { ptr = p, len = n }`) makes no storage of its own, so it is not built either.
 
+**New storage is always writable.** `alloc`, `alloca` and `alloc_copy` each give the caller memory it owns, so the reference they return is never `const` and what `alloc` returns can be given to `free` as it is. A `const` slice literal is static data (§Read-only slice literals), so `alloc(const i32[] { 1, 2 })` is a compile error whose message gives `alloc(i32[] { 1, 2 })`, and `alloc_copy` of a `const i32[]` is an `i32[]`. Memory that is filled once and then only read is lent out as `const`: the owner keeps the `i32[]`, which widens wherever a `const i32[]` is wanted. The elements keep their own type, so `alloc((const str)[] { "a", "b" })` is a `(const str)[]?`.
+
 **`alloc_copy` copies.** Its operand is a value that already exists, however it is written — a name, a field, a subslice `s[a..b]`, an element, a call's result, `*p` — and the result is what `alloc` gives for a literal of its type:
 
-- **A slice or string** keeps its type, and its elements are copied one level deep: an element that is itself a reference still refers where it did. The copy's slots are writable even when the source is read-only (§Deep const).
+- **A slice or string** keeps its type, and its elements are copied one level deep: an element that is itself a reference still refers where it did. The copy's slots are writable even when the source is read-only.
 - **A closure** keeps its type, and its context is copied. The operand is an immutable `let` bound directly to a capturing lambda, the one function value whose context size is in view (§Heap closures).
 - **Any other value** is copied into a new heap object of its type, returned as `T*?`: `alloc_copy(p)` for a struct variable `p` is a `point*?` holding a copy of `p`. The value keeps its type.
 
@@ -6493,7 +6507,7 @@ module counted =
         *live = *live - 1
         allocator.release(heap, p)
 
-    private let const ops = allocator_ops { request = request, release = release }
+    private let ops = allocator_ops { request = request, release = release }
 
     let of = (live: i32*) -> allocator { ctx = (any*) live, ops = some(&ops) }
 ```
@@ -6508,7 +6522,7 @@ let grown = allocator.resize(mem, (any*) xs.ptr, old, old * 2usize, (usize) alig
 
 On the heap this is C's `realloc`. An allocator's own `resize` function takes the same arguments after its `ctx`, and returns `none` whenever it can do no better than a new request: `allocator.resize` then requests the new size, copies the contents and releases `p`, or leaves `p` where it is if the size shrinks. An allocator without the function gets that every time.
 
-An allocator with no state of its own is a constant, since the address of its table is one: `let mem = allocator { ops = some(&ops) }` beside `ops`. A `let const` table of allocators cannot be read from, because an allocator's `ctx` is a writable reference (§`let const`), so such a table is a plain `let`.
+An allocator with no state of its own is a constant, since the address of its table is one: `let mem = allocator { ops = some(&ops) }` beside `ops`.
 
 `release` is not told the size of what it is given, as C's `free` is not; an allocator that needs the size keeps it.
 
@@ -8061,7 +8075,7 @@ hljs.registerLanguage('fc', function(hljs) {
       return a;
     }
 
-    // A title can run across elements ("§`let const`"), so match on the text of
+    // A title can run across elements ("§What a `let` freezes"), so match on the text of
     // the whole block and map the match back onto its text nodes.
     content.querySelectorAll('p, li, td, th').forEach(block => {
       const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);

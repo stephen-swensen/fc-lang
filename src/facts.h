@@ -152,7 +152,7 @@ bool expr_has_side_effects(Expr *e);
 Expr *custom_allocator(Expr *operand);
 
 /* Whether `e` is an address fixed when the program is built, and so itself a
- * constant: `&place` for a place in a global (a `let`, `let const` or `let
+ * constant: `&place` for a place in a global (a `let` or `let
  * mut` outside a function, not a function) reached by fields, tuple elements
  * and elements of an in-struct fixed array, or an element of a slice
  * literal's backing array. This is the form pass2 folds such an address to

@@ -131,7 +131,7 @@ union filter =
     | call({builtin, filter*[]})
 
 module filter =
-    private let const functions = function[] {
+    private let functions = const function[] {
         function { name = "add", arity = 0, op = builtin.add_all },
         function { name = "all", arity = 0, op = builtin.all },
         function { name = "all", arity = 1, op = builtin.all_by },

@@ -1,6 +1,6 @@
-// The read-only head under alloc: the allocation's slots are writable too.
+// New storage is writable, and a `const` literal is static data.
 let main = (args: str[]) ->
     let n = (i64) args.len
-    let names = alloc(const str[] { len = n })!
+    let names = alloc(const (const str)[] { len = n })!
     free(names)
     0

@@ -21,6 +21,12 @@ Symbol *pass2_companion_module_at(SymbolTable *symtab, FileImportScopes *file_sc
                                   ImportTable *file_imports, const char *ns,
                                   Symbol *type_sym, const char *name);
 
+/* The first plain (not `const`) slice literal in the folded constant `e`, or
+ * NULL: writable storage that static data built from `e` refers to. One that
+ * fills a fixed-array field is copied into it, an empty one has no elements,
+ * and a global constant's own literal (backing_of) is that constant's. */
+Expr *find_plain_literal(Expr *e);
+
 /* Free the state a compilation's front end built (the tables pass1 and pass2
  * fill, the instance list, the intern hash array) and then the arena, which
  * holds the AST, the types and the interned names. fcc and the language

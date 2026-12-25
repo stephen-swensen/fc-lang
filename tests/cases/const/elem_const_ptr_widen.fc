@@ -1,10 +1,15 @@
-// The container-const-absorbs-element-const widen is not slice-only: a
-// pointer to a read-only view widens to a read-only pointer, since a load out
-// of the read-only one is const again (deep const).
-let read_only = (p: const str*) ->
-    (i32) (*p).len
+// The widen is not slice-only: behind a read-only pointer the pointee may gain
+// const too, at any depth.
+let read_only = (p: const (const str)*) -> (i32) (*p).len
+let two = (p: const (const (const i32*)*)*) -> ***p
 
 let main = (args: str[]) ->
     let mut s = (const str) "abcd"
     assert(read_only(&s) == 4)
+    let mut t = u8[] { 1u8, 2u8 }
+    assert(read_only(&t) == 2)
+    let mut n = 5
+    let mut p = &n
+    let mut pp = &p
+    assert(two(&pp) == 5)
     0

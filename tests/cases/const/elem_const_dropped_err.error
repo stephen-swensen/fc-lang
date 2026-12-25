@@ -1,0 +1,1 @@
+its elements are read-only, and 'const str[]' would hand them out as writable: 'const (const str)[]' takes both

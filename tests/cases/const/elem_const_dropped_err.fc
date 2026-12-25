@@ -1,0 +1,6 @@
+// `(const str)[]` does not widen to `const str[]`, whose elements read as
+// writable strings. The message names the type that takes both.
+let read = (s: const str[]) -> (i32) s.len
+
+let main = (args: str[]) ->
+    read((const str)[] { "a", "bc" })

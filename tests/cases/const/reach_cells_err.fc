@@ -1,0 +1,13 @@
+// So are the elements of a fixed array stored in it.
+struct point =
+    x: i32
+
+struct node =
+    pos: point
+    cells: i32[4]
+    next: node*
+    t: {i32, i32}
+
+let f = (n: const node*) -> n.cells[0] = 1
+
+let main = (args: str[]) -> 0

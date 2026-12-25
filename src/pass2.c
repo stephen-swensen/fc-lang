@@ -30,7 +30,6 @@ typedef struct {
     int decl_level;             /* loop depth (within its function) of the scope
                                    that declared it */
     uint8_t kind;               /* BindingKind */
-    bool is_const;              /* a `let const`: read-only all the way down */
 } LocalBinding;
 
 typedef struct Scope Scope;
@@ -555,6 +554,7 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
     switch (e->kind) {
     /* Stack-backed temporaries. */
     case EXPR_ARRAY_LIT:
+        return !e->array_lit.is_const;   /* a `const` one is static data */
     case EXPR_INTERP_STRING:
         return true;
     case EXPR_ALLOC:
@@ -837,17 +837,6 @@ typedef struct {
      * pattern checkers by their callers; unknown everywhere else. Without it
      * every non-`let` binding form launders its source's tags. */
     ProvPair bind_prov;
-    /* Set with bind_prov when the value being destructured or iterated is read
-       from read-only storage (reads_readonly_storage): each binding then takes
-       its piece read-only (bound_type). bind_owner is the for/match/let node,
-       marked readonly_copy when a piece's type involves type variables. */
-    bool bind_readonly;
-    Expr *bind_owner;
-    /* Set by a parent immediately before checking a child it uses without
-       copying it (a field or index object, an & operand, an ==/!= operand, a
-       match subject, a destructured value, an unwrapped operand); check_expr
-       reads and clears it on entry. See check_readonly_copy. */
-    bool in_projection_position;
     SymbolTable *module_symtab;  /* non-NULL when checking inside a module */
     ModuleScopeChain *parent_modules;  /* chain of ancestor module symtabs (nearest first) */
     const char *current_ns;      /* current namespace for namespace isolation */
@@ -862,6 +851,8 @@ typedef struct {
                                     branches that consume a self-recursive call's result */
     LetToFunc pending;           /* hand-off from a `let` to its lambda initializer */
     LambdaCtx *lambda_ctx;       /* capture tracking for lambdas, NULL outside lambdas */
+    bool in_static_init;         /* checking the initializer of a global that is
+                                    static data, outside any function in it */
     bool is_top_level_init;      /* true when checking the init of a top-level DECL_LET */
     /* Type variables bound by the enclosing generic function while its body is
        being checked (param vars + explicit <> vars). A lambda's parameter types
@@ -3862,7 +3853,6 @@ static Type *check_atomic_rmw(CheckCtx *ctx, Expr *e) {
 }
 
 static Type *check_match(CheckCtx *ctx, Expr *e);
-static Type *bound_type(CheckCtx *ctx, Type *t, SrcLoc loc);
 static Type *check_asm(CheckCtx *ctx, Expr *e);
 static bool may_fold_const(Expr *e);
 /* A scalar integer value read from a literal, normalized to 64 bits. */
@@ -3872,75 +3862,39 @@ static Expr *const_make_int(CheckCtx *ctx, Type *t, uint64_t v, SrcLoc loc);
 
 /* ---- Generic unification ---- */
 
-/* The argument element (or pointee) a parameter element binds against.
- *
- * When the parameter element is a bare type variable (`const 'a[]`,
- * `const 'a*`), the variable takes the element as the argument hands it out:
- * `str` from a `str[]`, but `const str` from a `const str[]` or a
- * `(const str)[]`. Generic code cannot write through a value of type 'a, so
- * such a value can only flow back to the caller, and the caller must get it
- * with the access it had: a writable view of a read-only string (a string
- * literal in read-only memory, say) would otherwise come back out.
- *
- * Otherwise a const container absorbs a const element: matching
- * `(const i32*)[]` against `const 'a*[]` must still bind 'a = i32. This is the
- * inference-side form of the rule type_can_widen applies to concrete types
- * (the target forbids writing the slot, and deep const hands the element back
- * const on every load, since the parameter element spells the reference
- * itself); the two must agree or a generic callee rejects an argument its
- * non-generic twin accepts. Only the element's own qualifier is dropped, and
- * only when the container adds one. */
-static Type *absorbed_elem(Arena *arena, Type *container, Type *param_elem,
-                           Type *arg_container, Type *arg_elem) {
-    if (param_elem && param_elem->kind == TYPE_TYPE_VAR)
-        return arg_container->is_const ? type_read_only(arena, arg_elem) : arg_elem;
-    if (container->is_const && arg_elem && arg_elem->is_const &&
-        param_elem && !param_elem->is_const)
-        return type_strip_const(arena, arg_elem);
-    return arg_elem;
-}
-
 /* The type of a fresh one-level copy of `t` (alloc or alloca of a slice or
- * string): its slots are writable, and each element is what the source hands
- * out, so a reference read from a read-only slice stays read-only. */
+ * string): the storage is new, so its slots are writable. */
 static Type *fresh_copy_type(Arena *arena, Type *t) {
-    if (!t->is_const) return t;
-    Type *rt = arena_alloc(arena, sizeof(Type));
-    *rt = *t;
-    rt->is_const = false;
-    if (t->kind == TYPE_SLICE) rt->slice.elem = type_slice_elem_read(arena, t);
-    return rt;
+    return type_strip_const(arena, t);
 }
 
 /* A fixed-array field is assigned by copying the source slice's elements, so
- * the source itself may be read-only. What must fit is each element as the
- * source hands it out (a reference read from a read-only slice is read-only),
- * and it must convert to the field's element type without changing
- * representation, since the copy is a memcpy. */
-static bool fixed_array_copy_ok(Arena *arena, Type *src, Type *fixed) {
-    if (src->kind != TYPE_SLICE) return false;
-    return type_widen_repr_preserving(type_slice_elem_read(arena, src),
-                                      fixed->fixed_array.elem);
+ * the source itself may be read-only. What must fit is the element type, which
+ * must convert to the field's without changing representation, since the copy
+ * is a memcpy. */
+static bool fixed_array_copy_ok(Type *src, Type *fixed) {
+    return src->kind == TYPE_SLICE &&
+           type_widen_repr_preserving(src->slice.elem, fixed->fixed_array.elem);
 }
 
-/* Report why `src` cannot fill fixed-array field `field` of type `fixed`. When
- * only the read-only source is in the way, say that its elements read as
- * const. */
+/* Report why `src` cannot fill fixed-array field `field` of type `fixed`. */
 static void report_fixed_array_copy(Arena *arena, SrcLoc loc, const char *field,
                                     Type *src, Type *fixed) {
     Type *want = fixed->fixed_array.elem;
-    if (src->kind == TYPE_SLICE &&
-        type_widen_repr_preserving(src->slice.elem, want)) {
-        diag_error(loc, "field '%s': the elements of %s read as %s, which cannot "
-            "be copied into %s",
-            field, arena_sprintf(arena, "%s", type_name(src)),
-            arena_sprintf(arena, "%s", type_name(type_slice_elem_read(arena, src))),
-            arena_sprintf(arena, "%s", type_name(fixed)));
-        return;
-    }
     diag_error(loc, "field '%s': expected %s, got %s", field,
         arena_sprintf(arena, "%s", type_name(type_slice(arena, want))),
         arena_sprintf(arena, "%s", type_name(src)));
+}
+
+/* The argument's element (or pointee) as a parameter's element is matched
+ * against it. Behind a read-only reference the element may gain `const`, as in
+ * the widening of concrete types (elem_gains_const), so a `const (const 'a*)[]`
+ * takes an `i32*[]` and binds 'a = i32. */
+static Type *elem_arg(Arena *arena, bool readonly, Type *param_elem, Type *arg_elem) {
+    if (readonly && param_elem && arg_elem && param_elem->is_const &&
+        param_elem->kind == arg_elem->kind)
+        return type_make_const(arena, arg_elem);
+    return arg_elem;
 }
 
 /* Unify a (possibly generic) parameter type against a concrete argument type.
@@ -3999,11 +3953,10 @@ static bool unify(Arena *arena, Type *param_type, Type *arg_type,
             return na == nb;
         }
         /* A fixed-array field is filled by copying a slice's elements, so it
-         * binds to the element as the slice hands it out (see
-         * fixed_array_copy_ok). */
+         * binds to the element (see fixed_array_copy_ok). */
         if (param_type->kind == TYPE_FIXED_ARRAY && arg_type->kind == TYPE_SLICE)
             return unify(arena, param_type->fixed_array.elem,
-                         type_slice_elem_read(arena, arg_type),
+                         arg_type->slice.elem,
                          var_names, bindings, var_count);
         return false;
     }
@@ -4015,8 +3968,8 @@ static bool unify(Arena *arena, Type *param_type, Type *arg_type,
             else return false;
         }
         return unify(arena, param_type->pointer.pointee,
-                     absorbed_elem(arena, param_type, param_type->pointer.pointee,
-                                   arg_type, arg_type->pointer.pointee),
+                     elem_arg(arena, param_type->is_const, param_type->pointer.pointee,
+                              arg_type->pointer.pointee),
                      var_names, bindings, var_count);
     case TYPE_SLICE:
         if (param_type->is_const != arg_type->is_const) {
@@ -4024,8 +3977,8 @@ static bool unify(Arena *arena, Type *param_type, Type *arg_type,
             else return false;
         }
         return unify(arena, param_type->slice.elem,
-                     absorbed_elem(arena, param_type, param_type->slice.elem,
-                                   arg_type, arg_type->slice.elem),
+                     elem_arg(arena, param_type->is_const, param_type->slice.elem,
+                              arg_type->slice.elem),
                      var_names, bindings, var_count);
     case TYPE_OPTION:
         return unify(arena, param_type->option.inner, arg_type->option.inner,
@@ -4380,7 +4333,7 @@ static void bind_unbound_after_error(CheckCtx *ctx, Pattern *p, int errs_before)
 }
 
 /* Add a binding introduced by a pattern or for-loop header. Its type is the
- * piece as read (bound_type), and it inherits both provenance tags of the value
+ * piece's own, and it inherits both provenance tags of the value
  * it is taken out of (ctx->bind_prov, set by the caller), since a field,
  * payload or element read passes both through. Only provenance-carrying types
  * take the tags: a plain i32 destructured out of a stack tuple holds nothing
@@ -4388,8 +4341,7 @@ static void bind_unbound_after_error(CheckCtx *ctx, Pattern *p, int errs_before)
  * gate on the type themselves. */
 static void add_pattern_binding(CheckCtx *ctx, const char *name, const char *codegen_name,
                                 Type *t, bool is_mut, SrcLoc loc) {
-    LocalBinding *b = scope_add(ctx->scope, name, codegen_name, bound_type(ctx, t, loc),
-                                is_mut, loc);
+    LocalBinding *b = scope_add(ctx->scope, name, codegen_name, t, is_mut, loc);
     if (type_has_provenance(t)) {
         b->prov = ctx->bind_prov.prov;
         b->elem_prov = ctx->bind_prov.elem_prov;
@@ -4679,13 +4631,9 @@ static void report_readonly_binding_write(SrcLoc loc, Expr *root, bool whole) {
             n, n, n);
         break;
     default:
-        if (root->ident.binding_is_const)
-            diag_error(loc, "cannot change '%s': it is declared with 'let const', so it "
-                "is read-only all the way down; declare it with 'let mut'", n);
-        else
-            diag_error(loc, "cannot change '%s': it is declared with 'let', so its value "
-                "is read-only%s; declare it with 'let mut'",
-                n, whole ? "" : ", fields and elements included");
+        diag_error(loc, "cannot change '%s': it is declared with 'let', so its value "
+            "is read-only%s; declare it with 'let mut'",
+            n, whole ? "" : ", fields and elements included");
         break;
     }
 }
@@ -4698,204 +4646,37 @@ static void report_constant_write(SrcLoc loc, const char *name, bool whole) {
         name, whole ? "" : ", fields and elements included");
 }
 
-/* Does this expression name a `let const` binding, at any scope? A local or
- * a bare global name carries it on the ident; a qualified or imported module
- * member on its Symbol. */
-static bool names_const_binding(Expr *e) {
-    if (!e) return false;
-    if (e->kind == EXPR_IDENT && e->ident.binding_is_const) return true;
-    Symbol *s = expr_symbol(e);
-    return s && s->decl && s->decl->kind == DECL_LET && s->decl->let.is_const;
-}
-
-/* Does this read reach inside a `let const` binding's storage? Descends the
- * value path (field, index, slice) so a reference read out of any depth of it
- * is const-qualified: everything a `let const` holds is read-only. Past a
- * dereference the path has left the binding's own bytes, but the pointer it
- * went through was read out of the binding, so it is const already and deep
- * const covers the rest. */
-static bool reads_frozen_const_storage(Expr *e) {
-    if (!e) return false;
-    if (names_const_binding(e)) return true;
-    if (ro_const_sym(e)) return false;
-    switch (e->kind) {
-    case EXPR_FIELD: return reads_frozen_const_storage(e->field.object);
-    case EXPR_INDEX: return reads_frozen_const_storage(e->index.object);
-    case EXPR_SLICE: return reads_frozen_const_storage(e->slice.object);
-    default:         return false;
-    }
-}
-
-/* Writes rejected because a type on the access path is const-qualified (the
- * const-view rule). Kept separate from the read-only-root check
- * (readonly_storage_root), and self-recursive, so that reaching an element or
- * a pointee asks only whether the reference it went through was const: a
- * module constant's slice header is its own storage (read-only), while what
- * that slice points at is read-only only when the slice's type says so, as it
- * does for every reference read out of a `let const`. */
+/* Does the storage `e` names lie behind a read-only reference? The path goes
+ * back through the value fields, tuple elements and inline-array elements that
+ * lie in the same memory, to the pointer or slice that reaches it, whose type
+ * says whether that memory may be written. `const` covers one reference: what
+ * it was itself read from does not matter (spec: "How far `const` reaches"). A
+ * path that crosses no reference is in a binding's own bytes, which
+ * readonly_storage_root judges. */
 static bool is_write_through_const_type(Expr *target) {
     if (!target) return false;
     switch (target->kind) {
     case EXPR_UNARY_PREFIX:
-        if (target->unary_prefix.op == TOK_STAR)
-            return target->unary_prefix.operand->type &&
-                   target->unary_prefix.operand->type->is_const;
-        return false;
+        return target->unary_prefix.op == TOK_STAR && type_is_const(target->unary_prefix.operand->type);
     case EXPR_DEREF_FIELD:
-        return (target->field.object->type &&
-                target->field.object->type->is_const) ||
-               is_write_through_const_type(target->field.object);
-    case EXPR_FIELD:
+        return type_is_const(target->field.object->type);
+    case EXPR_FIELD: {
+        Type *ot = target->field.object->type;
+        if (ot && ot->kind == TYPE_POINTER) return ot->is_const;   /* `.` on a pointer */
         return is_write_through_const_type(target->field.object);
-    case EXPR_INDEX:
-        return (target->index.object->type &&
-                target->index.object->type->is_const) ||
-               is_write_through_const_type(target->index.object);
+    }
+    case EXPR_INDEX: {
+        /* An inline array is viewed as a slice whose constness is already the
+         * path's; a tuple is a value in the same memory. */
+        Type *ot = target->index.object->type;
+        if (ot && ot->kind == TYPE_STRUCT) return is_write_through_const_type(target->index.object);
+        return type_is_const(ot);
+    }
+    case EXPR_GUARD:
+        return is_write_through_const_type(target->guard.body);
     default:
         return false;
     }
-}
-
-/* Does reading `e` read storage the program may only read? That is storage
- * reached through a const view (a const slice's element, a const pointer's
- * pointee, a field of either) or emitted for a frozen module constant. A
- * reference read out of it is read-only (type_read_only), and a value holding
- * a writable reference may not be copied out of it (check_readonly_copy).
- * An unwrap (`x!`, `x?`) reads what `x` reads. A module constant that holds a
- * program-supplied address is not frozen, and writes through what it holds
- * stay legal, so it is not read-only storage here. */
-static bool reads_readonly_storage(Expr *e) {
-    if (!e) return false;
-    switch (e->kind) {
-    case EXPR_UNARY_POSTFIX:
-        return (e->unary_postfix.op == TOK_BANG ||
-                e->unary_postfix.op == TOK_QUESTION) &&
-               reads_readonly_storage(e->unary_postfix.operand);
-    case EXPR_FIELD:
-        if (reads_readonly_storage(e->field.object)) return true;
-        break;
-    case EXPR_INDEX:   /* a tuple element; a slice element is judged below */
-        if (e->index.object->type && e->index.object->type->kind == TYPE_STRUCT &&
-            reads_readonly_storage(e->index.object))
-            return true;
-        break;
-    default:
-        break;
-    }
-    return is_write_through_const_type(e) || reads_frozen_const_storage(e);
-}
-
-/* The first writable reference `t` holds by value, as a member path from `t`
- * ("s", "inner.s", "circle.p"), or NULL when it holds none; "" means `t` is
- * itself one. Options, results and fixed arrays are looked through; pointers
- * are not followed, since what they point at is not part of the value. A
- * field type named by a stub is looked up in the global table, which has
- * every type under its mangled name once pass 0 has canonicalized them.
- * Unlike type_has_provenance, a const reference or a function value does not
- * count, and an unknown stub counts as holding nothing. */
-static const char *writable_ref_path(Arena *arena, SymbolTable *symtab, Type *t,
-                                     int depth) {
-    if (!t || depth > 32) return NULL;
-    switch (t->kind) {
-    case TYPE_POINTER: case TYPE_SLICE: case TYPE_ANY_PTR:
-        return t->is_const ? NULL : "";
-    case TYPE_OPTION:
-        return writable_ref_path(arena, symtab, t->option.inner, depth + 1);
-    case TYPE_RESULT:
-        return writable_ref_path(arena, symtab, t->result.inner, depth + 1);
-    case TYPE_FIXED_ARRAY:
-        return writable_ref_path(arena, symtab, t->fixed_array.elem, depth + 1);
-    case TYPE_STRUCT:
-        for (int i = 0; i < t->struc.field_count; i++) {
-            const char *sub = writable_ref_path(arena, symtab,
-                                                t->struc.fields[i].type, depth + 1);
-            if (!sub) continue;
-            const char *name = t->struc.is_tuple
-                ? arena_sprintf(arena, "%d", i) : t->struc.fields[i].name;
-            return *sub ? arena_sprintf(arena, "%s.%s", name, sub) : name;
-        }
-        return NULL;
-    case TYPE_UNION:
-        for (int i = 0; i < t->unio.variant_count; i++) {
-            const char *sub = writable_ref_path(arena, symtab,
-                                                t->unio.variants[i].payload, depth + 1);
-            if (!sub) continue;
-            const char *name = t->unio.variants[i].name;
-            return *sub ? arena_sprintf(arena, "%s.%s", name, sub) : name;
-        }
-        return NULL;
-    case TYPE_STUB: {
-        Symbol *sym = t->stub.name ? symtab_lookup_type(symtab, t->stub.name) : NULL;
-        if (!sym || !sym->type) return NULL;
-        Type *st = sym->type;
-        if (t->stub.type_arg_count > 0 && sym->is_generic &&
-            sym->type_param_count == t->stub.type_arg_count)
-            st = type_substitute(arena, st, sym->type_params, t->stub.type_args,
-                                 sym->type_param_count);
-        return writable_ref_path(arena, symtab, st, depth + 1);
-    }
-    CASE_TYPE_PRIMITIVES:
-    case TYPE_FUNC: case TYPE_C_FUNC:
-    case TYPE_ENUM:
-    case TYPE_TYPE_VAR:
-    case TYPE_CONST_INT:
-    case TYPE_CONST_EXPR:
-    case TYPE_ERROR:
-    case TYPE_NEVER:
-    case TYPE_UNRESOLVED:
-    case TYPE_COUNT:
-        break;
-    }
-    return NULL;
-}
-
-/* The diagnostic for a copy out of read-only storage of a value of type `t`
- * whose member `path` is a writable reference. */
-static char *readonly_copy_error(Type *t, const char *path) {
-    if (!*path)
-        return str_sprintf("cannot copy a writable %s out of read-only storage",
-                           type_name(t));
-    return str_sprintf("cannot copy %s out of read-only storage: its member '%s' "
-        "is a writable reference; read the member in place, or declare it const",
-        type_name(t), path);
-}
-
-/* A value read out of read-only storage (reads_readonly_storage) may not be
- * copied when it holds a writable reference: the copy would give write access
- * to memory the program may only read, and FC has no read-only struct type to
- * give the copy instead. A reference itself is loaded read-only by the access
- * that reads it, so in practice this rejects structs, tuples and unions. When
- * the type involves type variables the answer depends on the instance, so the
- * node is marked for validate_generic_expr. */
-static void check_readonly_copy(CheckCtx *ctx, Expr *e, Type *t) {
-    if (!reads_readonly_storage(e)) return;
-    if (type_contains_type_var(t)) { e->readonly_copy = true; return; }
-    const char *path = writable_ref_path(ctx->arena, ctx->symtab, t, 0);
-    if (!path) return;
-    char *msg = readonly_copy_error(t, path);
-    diag_error(e->loc, "%s", msg);
-    free(msg);
-}
-
-/* The type a pattern or loop binding takes for its piece of the value being
- * destructured or iterated. When that value is read from read-only storage
- * (ctx->bind_readonly), a reference comes out read-only, and a piece holding
- * a writable reference cannot be bound, for the reason a copy of it cannot
- * (check_readonly_copy). */
-static Type *bound_type(CheckCtx *ctx, Type *t, SrcLoc loc) {
-    if (!ctx->bind_readonly || !t) return t;
-    Type *ro = type_read_only(ctx->arena, t);
-    if (type_contains_type_var(ro)) {
-        if (ctx->bind_owner) ctx->bind_owner->readonly_copy = true;
-        return ro;
-    }
-    const char *path = writable_ref_path(ctx->arena, ctx->symtab, ro, 0);
-    if (path) {
-        char *msg = readonly_copy_error(ro, path);
-        diag_error(loc, "%s", msg);
-        free(msg);
-    }
-    return ro;
 }
 
 /* Provenance of the storage an lvalue names: where a write to it lands, and
@@ -5720,31 +5501,6 @@ static void check_generic_type_operand(Expr *e, Type *t, GenericCheck *gc) {
         gc->ok = false;
 }
 
-/* A copy out of read-only storage deferred at template time (check_readonly_copy
- * and bound_type mark the node): judge it under this instance's bindings, as
- * the concrete code would be judged. For a for, match or destructuring let the
- * copied value is the element, subject or initializer. */
-static void check_generic_readonly_copy(Expr *e, GenericCheck *gc) {
-    Type *t = e->type;
-    if (e->kind == EXPR_FOR) {
-        Type *it = e->for_expr.iter->type;
-        t = it && it->kind == TYPE_SLICE ? it->slice.elem : NULL;
-    } else if (e->kind == EXPR_MATCH) {
-        t = e->match_expr.subject->type;
-    } else if (e->kind == EXPR_LET_DESTRUCT) {
-        t = e->let_destruct.init->type;
-    }
-    if (!t) return;
-    Type *ct = type_read_only(gc->arena,
-        type_substitute(gc->arena, t, gc->type_params, gc->bindings, gc->ntp));
-    const char *path = writable_ref_path(gc->arena, gc->run->g->symtab, ct, 0);
-    if (!path) return;
-    char *msg = readonly_copy_error(ct, path);
-    gen_inst_diag(gc->frame, e->loc, "%s", msg);
-    free(msg);
-    gc->ok = false;
-}
-
 /* Walk a generic function body under concrete type bindings and validate the
  * operations that were deferred during template type-checking: operators and
  * properties on type variables, const params read as values, sizes that use
@@ -5765,7 +5521,6 @@ static void validate_generic_expr(Expr *e, void *check) {
         break;
     }
     expr_for_each_child(e, validate_generic_expr, check);
-    if (e->readonly_copy) check_generic_readonly_copy(e, gc);
     switch (e->kind) {
     case EXPR_BINARY:       check_generic_binary(e, gc); break;
     case EXPR_UNARY_PREFIX: check_generic_unary(e, gc); break;
@@ -6044,7 +5799,6 @@ static Type *check_pointer_field(CheckCtx *ctx, Expr *e, Type *ptr_type) {
                 inherit_prov(e, e->field.object);
             } else {
                 e->type = ft;
-                if (through_const) e->type = type_read_only(ctx->arena, e->type);
                 /* Propagate provenance from the pointed-to struct. */
                 if (type_has_provenance(ft)) {
                     inherit_prov(e, e->field.object);
@@ -6176,10 +5930,8 @@ static Type *check_expr(CheckCtx *ctx, Expr *e) {
     /* Callee and reflection positions are not value positions, so the two
      * function-value checks below are skipped there. */
     bool in_value_position = !(ctx->in_callee_position || ctx->in_reflection_position);
-    bool projected = ctx->in_projection_position;
     ctx->in_callee_position = false;
     ctx->in_reflection_position = false;
-    ctx->in_projection_position = false;
     /* Track conditional context for static_assert placement (see the
      * CheckCtx field). */
     bool saved_cond_ctx = ctx->in_conditional;
@@ -6201,8 +5953,6 @@ static Type *check_expr(CheckCtx *ctx, Expr *e) {
     Type *t = check_expr_inner(ctx, e);
     ctx->in_value_position = saved_vp;
     ctx->in_conditional = saved_cond_ctx;
-    if (in_value_position && !projected && t && !type_is_error(t))
-        check_readonly_copy(ctx, e, t);
     /* Reject a generic function declaration used as a value: it has no single
      * concrete type until instantiated, so the fix is a wrapper lambda that
      * instantiates it. The test is the resolved symbol's is_generic flag plus
@@ -6505,7 +6255,20 @@ static bool check_arg_count(CheckCtx *ctx, Expr *e, Type *ft, Expr *fn) {
 static char *c_pointer_hint(Type *from, Type *want) {
     if (from && type_c_func_of(want, from))
         return str_dup("; a lambda that calls it makes an FC function of it");
-    if (!from || !want || want->kind != TYPE_ANY_PTR) return NULL;
+    if (!from || !want) return NULL;
+    /* The one that would drop its elements' const: say which type takes both. */
+    if (want->kind == from->kind && (want->kind == TYPE_SLICE || want->kind == TYPE_POINTER)) {
+        Type *fe = from->kind == TYPE_SLICE ? from->slice.elem : from->pointer.pointee;
+        Type *we = want->kind == TYPE_SLICE ? want->slice.elem : want->pointer.pointee;
+        if (want->is_const && type_is_const(fe) && !type_is_const(we) &&
+            type_eq_ignore_const(fe, we)) {
+            const char *en = type_name(fe);
+            return str_sprintf("; its elements are read-only, and '%s' would hand them out as "
+                "writable: 'const (%s)%s' takes both", type_name(want), en,
+                want->kind == TYPE_SLICE ? "[]" : "*");
+        }
+    }
+    if (want->kind != TYPE_ANY_PTR) return NULL;
     Type *fn = from->kind == TYPE_POINTER ? from->pointer.pointee : from;
     if (fn->kind != TYPE_FUNC && fn->kind != TYPE_C_FUNC) return NULL;
     return str_sprintf("; to give C the function, declare the C side as a C function "
@@ -7231,9 +6994,11 @@ static Type *check_value_field(CheckCtx *ctx, Expr *e, Type *obj_type) {
                 }
                 e->field.fixed_array_type = ft;
                 e->type = type_slice(ctx->arena, ft->fixed_array.elem);
-                /* A view of an inline array inside an immutable binding's
-                 * own storage is a read-only view, at every scope. */
-                if (readonly_storage_root(e->field.object))
+                /* A view of an inline array lies in the struct's own memory,
+                 * so it is read-only where that is: in an immutable binding,
+                 * or behind a read-only reference. */
+                if (readonly_storage_root(e->field.object) ||
+                    is_write_through_const_type(e->field.object))
                     e->type = type_make_const(ctx->arena, e->type);
                 /* The view points into the struct's own storage: stack
                  * for a local (or by-value parameter), static for a
@@ -7249,13 +7014,6 @@ static Type *check_value_field(CheckCtx *ctx, Expr *e, Type *obj_type) {
                     e->prov = prov_loaded(e->prov);
                 }
             }
-            /* Deep const: a reference read out of read-only storage (through
-               a const view, or from a frozen module constant) is read-only,
-               so it cannot be handed on as a writable view of memory the
-               program may only read. Value fields need no type change; a
-               write to one is rejected on the path. */
-            if (reads_readonly_storage(e->field.object))
-                e->type = type_read_only(ctx->arena, e->type);
             return e->type;
         }
     }
@@ -7352,7 +7110,6 @@ static Type *check_field(CheckCtx *ctx, Expr *e) {
         return e->type;
     }
 
-    ctx->in_projection_position = true;
     Type *obj_type = check_operand(ctx, e->field.object);
     if (type_is_error(obj_type)) { return poison(e); }
 
@@ -8111,6 +7868,8 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     if (e->type) return e->type;
     bool is_top = ctx->is_top_level_init;
     ctx->is_top_level_init = false;
+    bool saved_static = ctx->in_static_init;
+    ctx->in_static_init = false;
 
     /* Create function type from params */
     int pc = e->func.param_count;
@@ -8351,6 +8110,7 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
 
     /* Pop lambda context */
     ctx->lambda_ctx = saved_lambda;
+    ctx->in_static_init = saved_static;
 
     /* Transfer captures to the AST node. lctx.entries is a malloc'd DA_APPEND
      * array; copy it into the arena so it is reclaimed with the AST (the
@@ -8577,7 +8337,6 @@ static Type *check_unary_prefix(CheckCtx *ctx, Expr *e) {
             return check_expr(ctx, e);
         }
     }
-    ctx->in_projection_position = e->unary_prefix.op == TOK_AMP;
     Type *ot = check_expr(ctx, e->unary_prefix.operand);
     if (reject_unresolved_recursive_value(ctx, e->unary_prefix.operand)) { return poison(e); }
     if (type_is_error(ot)) { return poison(e); }
@@ -8605,11 +8364,6 @@ static Type *check_unary_prefix(CheckCtx *ctx, Expr *e) {
             return poison(e);
         }
         e->type = ot->pointer.pointee;
-        /* Deep const through the dereference (spec: Deep const): a
-         * reference loaded out of a read-only pointer stays read-only,
-         * the rule indexing a `const T[]` applies to its elements. A value
-         * pointee is not writable anyway and needs no type change. */
-        if (ot->is_const) e->type = type_read_only(ctx->arena, e->type);
     } else {
         diag_error(e->loc, "unsupported unary operator");
         return poison(e);
@@ -8711,7 +8465,6 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
             e->ident.binding_loop_level =
                 (lb && !is_global_binding && boundary_crossings == 0) ? lb->decl_level : 0;
             e->ident.binding_kind = !lb ? BIND_LET : lb->is_param ? BIND_PARAM : lb->kind;
-            e->ident.binding_is_const = lb && lb->is_const;
             lb = is_global_binding ? NULL : scope_find(ctx->scope, e->ident.name, true);
             e->ident.local_fn = lb ? lb->named_fn : NULL;
         }
@@ -8937,7 +8690,7 @@ static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
                 Type *expected = resolve_type(ctx, st->struc.fields[j].type);
                 if (expected->kind == TYPE_FIXED_ARRAY) {
                     if (!type_contains_type_var(expected) &&
-                        !fixed_array_copy_ok(ctx->arena, fval, expected)) {
+                        !fixed_array_copy_ok(fval, expected)) {
                         report_fixed_array_copy(ctx->arena, fi->value->loc, fi->name,
                                                 fval, expected);
                         field_error = true;
@@ -9051,6 +8804,90 @@ static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
     return e->type;
 }
 
+Expr *find_plain_literal(Expr *e) {
+    if (e->kind == EXPR_ARRAY_LIT) {
+        if (e->array_lit.backing_of) return NULL;
+        bool empty = e->array_lit.elem_count == 0 &&
+                     e->array_lit.size_expr->kind == EXPR_INT_LIT &&
+                     e->array_lit.size_expr->int_lit.value == 0;
+        if (!e->array_lit.is_const && !empty) return e;
+        for (int i = 0; i < e->array_lit.elem_count; i++) {
+            Expr *f = find_plain_literal(e->array_lit.elems[i]);
+            if (f) return f;
+        }
+    } else if (e->kind == EXPR_STRUCT_LIT) {
+        for (int i = 0; i < e->struct_lit.field_count; i++) {
+            Expr *v = e->struct_lit.fields[i].value;
+            Type *ft = struct_field_type(e->type, e->struct_lit.fields[i].name);
+            if (ft && ft->kind == TYPE_FIXED_ARRAY && v->kind == EXPR_ARRAY_LIT) {
+                for (int j = 0; j < v->array_lit.elem_count; j++) {
+                    Expr *f = find_plain_literal(v->array_lit.elems[j]);
+                    if (f) return f;
+                }
+                continue;
+            }
+            Expr *f = find_plain_literal(v);
+            if (f) return f;
+        }
+    } else if (e->kind == EXPR_TUPLE_LIT) {
+        for (int i = 0; i < e->tuple_lit.elem_count; i++) {
+            Expr *f = find_plain_literal(e->tuple_lit.elems[i]);
+            if (f) return f;
+        }
+    } else if (e->kind == EXPR_CALL) {
+        for (int i = 0; i < e->call.arg_count; i++) {
+            Expr *f = find_plain_literal(e->call.args[i]);
+            if (f) return f;
+        }
+    } else if (e->kind == EXPR_CAST) {
+        return find_plain_literal(e->cast.operand);
+    } else if (e->kind == EXPR_SOME) {
+        return find_plain_literal(e->some_expr.value);
+    } else if (e->kind == EXPR_OK && e->ok_expr.value) {
+        return find_plain_literal(e->ok_expr.value);
+    }
+    return NULL;
+}
+
+/* A `const` slice literal, whose type and elements are checked: static
+ * read-only data, wherever it is written (spec: "Read-only slice literals").
+ * In a global's initializer the global's own fold judges the elements. In a
+ * function they are folded here, once, into what is emitted as the function's
+ * static data. */
+static Type *check_const_array_lit(CheckCtx *ctx, Expr *e) {
+    e->type = type_make_const(ctx->arena, e->type);
+    e->prov = PROV_STATIC;
+    e->elem_prov = PROV_STATIC;
+    if (ctx->in_static_init) return e->type;
+    e->array_lit.in_function = true;
+    for (int i = 0; i < e->array_lit.elem_count; i++) {
+        Expr *v = e->array_lit.elems[i];
+        int errs = diag_error_count();
+        Expr *folded = const_fold_expr(ctx, v);
+        if (!folded || !is_const_expr(folded)) {
+            if (diag_error_count() == errs) {
+                const char *head = type_name(type_slice(ctx->arena, e->array_lit.elem_type));
+                diag_error(v->loc, "a 'const' slice literal is static read-only data, so "
+                    "each element is a constant expression; for values computed at run "
+                    "time write '%s { ... }', which converts to '%s'", head,
+                    type_name(e->type));
+            }
+            return poison(e);
+        }
+        Expr *plain = find_plain_literal(folded);
+        if (plain) {
+            diag_error(plain->loc, "in a function a plain slice literal is made on the "
+                "stack, so a 'const' literal, which is static data, cannot refer to it; "
+                "write '%s { ... }' here",
+                type_name(type_make_const(ctx->arena,
+                    type_slice(ctx->arena, plain->array_lit.elem_type))));
+            return poison(e);
+        }
+        e->array_lit.elems[i] = folded;
+    }
+    return e->type;
+}
+
 /* A slice literal T[] { ... } that creates storage: its length (the written
  * `len` or the element count), which must be a compile-time constant, and its
  * elements against the element type. */
@@ -9155,6 +8992,7 @@ static Type *check_array_lit(CheckCtx *ctx, Expr *e) {
     }
     if (elem_error) { return poison(e); }
     e->type = type_slice(ctx->arena, elem_type);
+    if (e->array_lit.is_const) return check_const_array_lit(ctx, e);
     /* The backing array lives in the function frame, so the slice itself
      * is stack. What it holds is a separate question: `(const str)[] { "a", "b" }`
      * is a stack slice of static strings, and only the element provenance
@@ -9293,16 +9131,12 @@ static Type *check_let(CheckCtx *ctx, Expr *e) {
         *self_placeholder = *actual_ret;
     }
 
-    /* A `let const` is read-only all the way down: whatever reference it
-     * holds is a read-only one (spec: "let and let mut"). */
-    if (e->let_expr.let_is_const) t = type_make_const(ctx->arena, t);
     e->let_expr.let_type = t;
     if (e == ctx->recursive_tail_let)
         maybe_anchor_recursive(ctx, t);   /* the variable the function ends with */
     Expr *init = e->let_expr.let_init;
     LocalBinding *b = scope_add(ctx->scope, e->let_expr.let_name, cg, t,
                                 e->let_expr.let_is_mut, e->let_expr.let_name_loc);
-    b->is_const = e->let_expr.let_is_const;
     b->prov = init->prov;
     b->elem_prov = init->elem_prov;
     /* Mark binding as capturing if init is a lambda with captures, and record
@@ -9387,22 +9221,12 @@ static Type *check_for(CheckCtx *ctx, Expr *e) {
              * `for p in i32*[] { &a }` yields a stack pointer, while
              * iterating a stack slice of heap slices does not. */
             ProvPair saved_bind = ctx->bind_prov;
-            bool saved_ro = ctx->bind_readonly;
-            Expr *saved_owner = ctx->bind_owner;
             /* Contents are tracked one level deep, so the element takes the
              * container's element tag for what it holds too (as indexing does). */
             ctx->bind_prov = (ProvPair){ prov_loaded(e->for_expr.iter->elem_prov),
                                          e->for_expr.iter->elem_prov };
-            /* The element reads as indexing reads it: read-only through a
-             * read-only slice, where a copy of it is judged like any other
-             * (bound_type). */
-            ctx->bind_readonly = iter_type->is_const ||
-                                 reads_frozen_const_storage(e->for_expr.iter);
-            ctx->bind_owner = e;
             bind_for_element(ctx, e, iter_type->slice.elem);
             ctx->bind_prov = saved_bind;
-            ctx->bind_readonly = saved_ro;
-            ctx->bind_owner = saved_owner;
             if (e->for_expr.index_var) {
                 if (!e->for_expr.index_codegen_name)
                     e->for_expr.index_codegen_name =
@@ -9563,26 +9387,6 @@ static Type *check_cast(CheckCtx *ctx, Expr *e) {
     return e->type;
 }
 
-/* For a diagnostic only: the `let const` binding a write path runs through
- * (`xs[i] = v`, `cfg.tbl[i].f = v`, `*p = v`), or NULL. */
-static Expr *const_binding_on_path(Expr *t) {
-    while (t) {
-        if (names_const_binding(t)) return t;
-        switch (t->kind) {
-        case EXPR_FIELD: case EXPR_DEREF_FIELD: t = t->field.object; break;
-        case EXPR_SLICE: t = t->slice.object; break;
-        case EXPR_INDEX: t = t->index.object; break;
-        case EXPR_GUARD: t = t->guard.body; break;
-        case EXPR_UNARY_PREFIX:
-            if (t->unary_prefix.op != TOK_STAR) return NULL;
-            t = t->unary_prefix.operand;
-            break;
-        default: return NULL;
-        }
-    }
-    return NULL;
-}
-
 /* Does this assignment target lie in an enclosing function's frame, reached
  * from inside a closure through a captured pointer: a `let mut` the closure
  * captured by reference, or a captured pointer or slice to stack storage?
@@ -9697,7 +9501,7 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
     Type *fixed = (target->kind == EXPR_FIELD || target->kind == EXPR_DEREF_FIELD)
         ? target->field.fixed_array_type : NULL;
     if (fixed) {
-        if (!fixed_array_copy_ok(ctx->arena, vt, fixed))
+        if (!fixed_array_copy_ok(vt, fixed))
             report_fixed_array_copy(ctx->arena, e->loc, target->field.name, vt, fixed);
     } else if (!type_eq(lt, vt)) {
         if (type_can_widen(vt, lt)) {
@@ -9717,14 +9521,7 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
     /* A write through a const reference (a read-only root was reported
      * above, with the binding's own wording). */
     if (!ro_root && is_write_through_const_type(e->assign.target)) {
-        Expr *cb = const_binding_on_path(e->assign.target);
-        if (cb)
-            diag_error(e->loc, "cannot write through '%s': it is declared with "
-                "'let const', so what it holds is read-only too; declare it with "
-                "'let' to write through it",
-                cb->kind == EXPR_IDENT ? cb->ident.name : cb->field.name);
-        else
-            diag_error(e->loc, "cannot assign through const pointer/slice");
+        diag_error(e->loc, "cannot assign through const pointer/slice");
     }
     /* A slice's, option's or result's built-in members are read-only. */
     if (e->assign.target->kind == EXPR_FIELD) {
@@ -9966,11 +9763,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         return check_ident(ctx, e);
 
     case EXPR_BINARY: {
-        /* Comparing for equality reads its operands without copying them. */
-        bool eq = e->binary.op == TOK_EQEQ || e->binary.op == TOK_BANGEQ;
-        ctx->in_projection_position = eq;
         Type *lt = check_expr(ctx, e->binary.left);
-        ctx->in_projection_position = eq;
         Type *rt = check_expr(ctx, e->binary.right);
         if (reject_unresolved_recursive_value(ctx, e->binary.left) ||
             reject_unresolved_recursive_value(ctx, e->binary.right)) {
@@ -10055,18 +9848,13 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         return check_unary_prefix(ctx, e);
 
     case EXPR_UNARY_POSTFIX: {
-        ctx->in_projection_position = true;
         Type *ot = check_operand(ctx, e->unary_postfix.operand);
         if (type_is_error(ot)) { return poison(e); }
-        /* The payload is read out of the operand's storage, read-only when
-         * that is (the result's copy, if any, is judged where it is used). */
-        bool ro = reads_readonly_storage(e->unary_postfix.operand);
         if (e->unary_postfix.op == TOK_BANG) {
             /* Option unwrap T? -> T; result unwrap T! -> T (aborts with the code) */
             if (ot->kind == TYPE_RESULT) {
                 e->type = ot->result.inner;
-                if (ro) e->type = type_read_only(ctx->arena, e->type);
-                inherit_prov(e, e->unary_postfix.operand);
+                    inherit_prov(e, e->unary_postfix.operand);
                 return e->type;
             }
             if (ot->kind != TYPE_OPTION) {
@@ -10074,7 +9862,6 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
                 return poison(e);
             }
             e->type = ot->option.inner;
-            if (ro) e->type = type_read_only(ctx->arena, e->type);
             inherit_prov(e, e->unary_postfix.operand);
             return e->type;
         }
@@ -10094,7 +9881,6 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
                 return poison(e);
             }
             e->type = ot->kind == TYPE_RESULT ? ot->result.inner : ot->option.inner;
-            if (ro) e->type = type_read_only(ctx->arena, e->type);
             inherit_prov(e, e->unary_postfix.operand);
             LambdaCtx *lc = ctx->lambda_ctx;
             DA_APPEND(lc->props, lc->prop_count, lc->prop_cap, e);
@@ -10246,7 +10032,6 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         return check_let(ctx, e);
 
     case EXPR_LET_DESTRUCT: {
-        ctx->in_projection_position = true;   /* its pieces are judged as bound */
         Type *t = check_operand(ctx, e->let_destruct.init);
         e->type = type_void();
         if (!type_is_error(t) && t->kind == TYPE_NEVER) {
@@ -10271,12 +10056,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
          * it inherits that value's provenance; otherwise `let {p, n} = {&x, 1}`
          * would drop the stack tag and let `p` escape the frame. */
         ProvPair saved_bind = ctx->bind_prov;
-        bool saved_ro = ctx->bind_readonly;
-        Expr *saved_owner = ctx->bind_owner;
         ctx->bind_prov = prov_of(e->let_destruct.init);
-        ctx->bind_readonly = e->let_destruct.is_const ||
-                             reads_readonly_storage(e->let_destruct.init);
-        ctx->bind_owner = e;
         int errs = diag_error_count();
         if (e->let_destruct.pattern->kind == PAT_TUPLE)
             check_tuple_destruct(ctx, e->let_destruct.pattern, t, e->let_destruct.is_mut, e->loc);
@@ -10284,8 +10064,6 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
             check_destruct_pattern(ctx, e->let_destruct.pattern, t, e->let_destruct.is_mut, e->loc);
         bind_unbound_after_error(ctx, e->let_destruct.pattern, errs);
         ctx->bind_prov = saved_bind;
-        ctx->bind_readonly = saved_ro;
-        ctx->bind_owner = saved_owner;
         check_dup_bindings(ctx->scope, first_local, "pattern");
 
         e->type = type_void();
@@ -10445,7 +10223,6 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
     case EXPR_DEREF_FIELD: {
         /* Produced only by check_field, which rewrites a `.`-on-pointer
            EXPR_FIELD to this kind; the parser never emits it. */
-        ctx->in_projection_position = true;
         Type *obj_type = check_operand(ctx, e->field.object);
         if (type_is_error(obj_type)) { return poison(e); }
         if (obj_type->kind != TYPE_POINTER) {
@@ -10456,7 +10233,6 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
     }
 
     case EXPR_INDEX: {
-        ctx->in_projection_position = true;
         Type *obj_type = check_expr(ctx, e->index.object);
         Type *idx_type = check_expr(ctx, e->index.index);
         if (reject_unresolved_recursive_value(ctx, e->index.object) ||
@@ -10487,8 +10263,6 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
                 return poison(e);
             }
             e->type = obj_type->struc.fields[(int)idx].type;
-            if (reads_readonly_storage(e->index.object))
-                e->type = type_read_only(ctx->arena, e->type);
             if (type_has_provenance(e->type))
                 inherit_prov(e, e->index.object);
             return e->type;
@@ -10504,12 +10278,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         }
 
         if (obj_type->kind == TYPE_SLICE) {
-            /* Const reaches through the element: a reference loaded out of a
-             * read-only slice is read-only too, whether the slice is a const
-             * view or a frozen module constant. */
-            e->type = type_slice_elem_read(ctx->arena, obj_type);
-            if (reads_frozen_const_storage(e->index.object))
-                e->type = type_read_only(ctx->arena, e->type);
+            e->type = obj_type->slice.elem;
             /* A load yields the stored value, whose provenance is the
              * container's element provenance, not the backing store's. A heap
              * slice kept in a stack slice stays freeable; a stack pointer kept
@@ -12630,7 +12399,6 @@ static Type *check_asm(CheckCtx *ctx, Expr *e) {
 
 static Type *check_match(CheckCtx *ctx, Expr *e) {
     bool is_result = ctx->result_expr == e;
-    ctx->in_projection_position = true;   /* its pieces are judged as bound */
     Type *subj_type = check_expr(ctx, e->match_expr.subject);
     if (reject_unresolved_recursive_value(ctx, e->match_expr.subject)) { return poison(e); }
     subj_type = resolve_type(ctx, subj_type);
@@ -12697,18 +12465,12 @@ static Type *check_match(CheckCtx *ctx, Expr *e) {
          * subject, so it inherits the subject's provenance: returning p from
          * `match some(&x) with | some(p) -> p` is rejected as `some(&x)!` is. */
         ProvPair saved_bind = ctx->bind_prov;
-        bool saved_ro = ctx->bind_readonly;
-        Expr *saved_owner = ctx->bind_owner;
         ctx->bind_prov = prov_of(e->match_expr.subject);
-        ctx->bind_readonly = reads_readonly_storage(e->match_expr.subject);
-        ctx->bind_owner = e;
         int errs = diag_error_count();
         check_match_pattern(ctx, pat, subj_type, /*reject_bindings=*/false);
         bind_unbound_after_error(ctx, pat, errs);
         if (diag_error_count() > errs) patterns_clean = false;
         ctx->bind_prov = saved_bind;
-        ctx->bind_readonly = saved_ro;
-        ctx->bind_owner = saved_owner;
         check_dup_bindings(arm_scope, 0, "pattern");
         for (int bi = 0; bi < arm_scope->local_count; bi++)
             arm_scope->locals[bi].kind = BIND_PATTERN;
@@ -12804,22 +12566,8 @@ enum {
 };
 
 
-/* Mark the backings of the slice literals a constant writes itself
- * read-only when it is a `let const`. A copy of another constant's literal
- * (backing_of) is that constant's to place. */
-static void mark_backing_placement(Expr *e, void *is_const) {
-    if (!e) return;
-    if (e->kind == EXPR_ARRAY_LIT) {
-        if (e->array_lit.backing_of) return;
-        e->array_lit.codegen_backing_rodata = *(bool *)is_const;
-    }
-    expr_for_each_child(e, mark_backing_placement, is_const);
-}
-
 /* Replace a constant's initializer with its folded form. */
 static void set_folded_init(Decl *d, Expr *folded) {
-    bool is_const = d->let.is_const;
-    mark_backing_placement(folded, &is_const);
     if (!d->let.written_init) d->let.written_init = d->let.init;
     d->let.init = folded;
     d->let.const_fold_value = folded;
@@ -13052,6 +12800,16 @@ static Expr *const_clone_expr(CheckCtx *ctx, Expr *src, const ArgCopy *as) {
         return n;
     }
 
+    case EXPR_TYPE_VAR_REF: {   /* a const parameter: what the call binds it to */
+        if (!as) return src;
+        Type *b = arg_copy_type(ctx, type_type_var(ctx->arena, src->type_var_ref.name), as);
+        if (b->kind == TYPE_CONST_INT)
+            return const_make_int(ctx, src->type, (uint64_t)b->const_int.value, as->loc);
+        Expr *n = arg_copy_node(ctx, src, as);
+        if (b->kind == TYPE_TYPE_VAR) n->type_var_ref.name = b->type_var.name;
+        return n;
+    }
+
     /* const_fold_expr produces none of these, so a module constant never
      * holds one. */
     case EXPR_UNARY_POSTFIX:
@@ -13075,7 +12833,6 @@ static Expr *const_clone_expr(CheckCtx *ctx, Expr *src, const ArgCopy *as) {
     case EXPR_DEREF_FIELD:
     case EXPR_LET:
     case EXPR_LET_DESTRUCT:
-    case EXPR_TYPE_VAR_REF:
     case EXPR_ASSERT:
     case EXPR_STATIC_ASSERT:
     case EXPR_DEFER:
@@ -13447,6 +13204,9 @@ static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
     case EXPR_ALIGN_OF:
     case EXPR_DEFAULT:
         return e;
+    case EXPR_TYPE_VAR_REF:
+        /* A const parameter is a constant of each instance. */
+        return e->type_var_ref.is_const_param ? e : NULL;
     case EXPR_FUNC:
         /* A lambda's code is a constant; a capture is not. */
         return e->func.capture_count == 0 ? e : NULL;
@@ -13684,6 +13444,8 @@ static bool is_const_expr(Expr *e) {
         /* A static function's name is its code, a constant; any other name
          * reads a variable. */
         return fn_static_target(e) != NULL;
+    case EXPR_TYPE_VAR_REF:
+        return e->type_var_ref.is_const_param;
     case EXPR_FUNC:
         return e->func.capture_count == 0;
     case EXPR_UNARY_PREFIX:
@@ -13794,7 +13556,10 @@ static void check_decl_let(CheckCtx *ctx, Decl *d) {
        so scopes it to that body. */
     ctx->pending.recursive_ret = recursive_ret;
     ctx->pending.recursive_self = recursive_ret ? d->let.name : NULL;
+    bool saved_static = ctx->in_static_init;
+    ctx->in_static_init = decl_is_static(d) && !decl_is_function(d);
     Type *t = check_let_init(ctx, d->let.init);
+    ctx->in_static_init = saved_static;
     if (unbound) sym->name = unbound;
     ctx->pending = saved_handoff;
     ctx->is_top_level_init = saved_top;
@@ -13809,13 +13574,6 @@ static void check_decl_let(CheckCtx *ctx, Decl *d) {
         *recursive_ret = *actual_ret;
     }
 
-    /* A `let const` is read-only all the way down. Its type is const-qualified
-     * here, before the decl, its Symbol and the scope entry below each take a
-     * copy of `t`, so every way of naming it (bare, qualified `m.x`, imported,
-     * cross-namespace) sees the const. type_make_const affects only a
-     * pointer, slice or any*; a reference read from inside a struct is made
-     * const on the access path (reads_frozen_const_storage). */
-    if (d->let.is_const) t = type_make_const(ctx->arena, t);
     d->let.resolved_type = t;
     if (sym) sym->type = t;
     /* An immutable binding to a static function stands for that function. */
@@ -13825,8 +13583,7 @@ static void check_decl_let(CheckCtx *ctx, Decl *d) {
     const char *cg_name = d->let.codegen_name ? d->let.codegen_name : d->let.name;
     /* Global binding: go-to-def resolves via the Symbol, so the def_loc is unused
      * here, but pass the decl loc for consistency. */
-    LocalBinding *gb = scope_add(ctx->scope, d->let.name, cg_name, t, d->let.is_mut, d->loc);
-    gb->is_const = d->let.is_const;
+    scope_add(ctx->scope, d->let.name, cg_name, t, d->let.is_mut, d->loc);
 }
 
 /* Fold every fixed-array size expression in a field type, wherever it sits:
@@ -15276,6 +15033,7 @@ void pass2_check(Program *prog, SymbolTable *symtab, InternTable *intern_tbl, Mo
         .recursive_ret = NULL,
         .lambda_ctx = NULL,
         .is_top_level_init = false,
+        .in_static_init = false,
         .mono_table = mono,
         .intern = intern_tbl,
         .import_scope = NULL,

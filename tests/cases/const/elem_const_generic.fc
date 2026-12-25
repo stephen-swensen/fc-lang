@@ -1,10 +1,10 @@
-// Generic inference sees the same rule: a const container absorbs a const
-// element, so a generic callee accepts what its non-generic twin accepts. A
-// bare 'a binds the element as read (`const str` for the string literals).
+// Generic inference sees the same rule as widening: behind a read-only slice
+// the element may gain const, so a generic callee accepts what its non-generic
+// twin accepts. A bare 'a binds the element as the slice's type spells it.
 let elem_const = (s: (const 'a*)[]) ->
     (i32) s.len
 
-let read_only = (s: const 'a*[]) ->
+let read_only = (s: const (const 'a*)[]) ->
     (i32) s.len
 
 let read_only_val = (s: const 'a[]) ->
@@ -17,5 +17,7 @@ let main = (args: str[]) ->
 
     assert(elem_const(ps) == 2)
     assert(read_only(ps) == 2)
+    assert(read_only(i32*[] { &x }) == 1)
+    assert(read_only((const i32*[]) i32*[] { &x }) == 1)
     assert(read_only_val((const str)[] { "a", "bc", "def" }) == 3)
     0

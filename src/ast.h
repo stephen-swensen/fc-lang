@@ -214,12 +214,6 @@ struct Expr {
      * so an element load must not inherit the backing's tag. PROV_UNKNOWN
      * means "not tracked here" (function results, raw-parts slices, params). */
     Provenance elem_prov;
-    /* Set by pass2 when this node copies a value out of read-only storage and
-     * the value's type involves type variables: whether the copy is allowed
-     * depends on the instance, so validate_generic_expr decides it there. For
-     * a `for`, `match` or destructuring `let` it is the element, subject or
-     * initializer that is copied into bindings. */
-    bool readonly_copy;
     union {
         /* EXPR_INT_LIT */
         struct { uint64_t value; Type *lit_type; bool out_of_range;
@@ -272,9 +266,6 @@ struct Expr {
                                                   it captured by reference; pass2 wrapped this
                                                   ident in the dereference that stands for the
                                                   variable (see Capture.by_ref) */
-            bool binding_is_const;             /* names a `let const`: read-only all the
-                                                  way down, so every reference read out of
-                                                  it is const */
         } ident;
 
         /* EXPR_BINARY */
@@ -428,12 +419,12 @@ struct Expr {
                                                  static (const context) or a
                                                  function-entry local (stack context,
                                                  reused per loop iteration) */
-            bool codegen_backing_rodata;      /* the lifted backing belongs to a
-                                                 `let const` module constant (set by pass2
-                                                 when it folds that constant), so it is
-                                                 emitted `static const` and the slice header
-                                                 casts its .ptr; FC has already
-                                                 rejected every write through it */
+            bool is_const;      /* the head is `const T[]`: the elements are static
+                                   read-only data (spec: "Read-only slice literals"),
+                                   emitted `static const`; the slice header casts its
+                                   .ptr, and FC rejects every write through it */
+            bool in_function;   /* a `const` literal written in a function: its folded
+                                   elements are that function's static data */
             struct Expr *backing_of;          /* a module constant's copy of a slice
                                                  literal another constant wrote, made when
                                                  that constant's value was substituted
@@ -550,7 +541,6 @@ struct Expr {
             const char *let_name;
             const char *codegen_name;   /* unique C name for shadowing */
             bool let_is_mut;
-            bool let_is_const;          /* `let const`: read-only all the way down */
             Expr *let_init;
             Type *let_type;     /* filled by pass2 */
             SrcLoc let_name_loc;        /* source loc of the binding name (editor go-to-def) */
@@ -560,7 +550,6 @@ struct Expr {
         struct {
             Pattern *pattern;       /* PAT_STRUCT (named) or PAT_TUPLE (positional) */
             bool is_mut;
-            bool is_const;          /* `let const { ... } =` */
             Expr *init;
             Type *init_type;        /* filled by pass2 */
             const char *tmp_name;   /* codegen temp name for the RHS */
@@ -773,12 +762,6 @@ struct Decl {
             const char *codegen_name;   /* mangled C name for module members */
             bool is_mut;
             bool is_module_member;      /* true if declared inside a module body */
-            /* `let const`: read-only all the way down. Its type is const-qualified,
-             * every reference read out of it is const, and a module member's
-             * lifted backing arrays are emitted `static const`. A plain `let`
-             * makes only its own bytes read-only, which keeps
-             * `let vga = (u8*) 0xA0000usize` writable through. */
-            bool is_const;
             Expr *init;
             /* An immutable non-function `let` bound to a static function
              * (fn_static_target), such as `let alias = inc`: the expression

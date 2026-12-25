@@ -1,0 +1,10 @@
+// `const` is in the type, so it travels with the value: a `let mut` copy of a
+// read-only slice can point elsewhere, but its view of the elements is still
+// read-only.
+let main = (args: str[]) ->
+    let xs = const i32[] { 1, 2, 3 }
+    let mut ys = xs
+    ys = i32[] { 4 }
+    ys = xs
+    ys[0] = 9
+    ys[0]

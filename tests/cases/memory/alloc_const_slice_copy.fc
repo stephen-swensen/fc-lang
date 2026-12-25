@@ -1,13 +1,13 @@
-// A heap copy of a read-only slice has writable slots, and each element is what
-// the source hands out: bytes of a string are plain values, while the strings
-// in a read-only slice of strings stay read-only.
+// A heap copy of a read-only slice has writable slots, and its elements
+// keep their type: bytes of a string are plain values, while the strings in a
+// slice of read-only strings stay read-only.
 let main = (args: str[]) ->
     let copy = alloc("hello")!
     defer free(copy)
     copy[0] = 'j'
     assert(copy[0] == 'j')
 
-    let ro = (const str[]) (const str)[] { "a", "b" }
+    let ro = const (const str)[] { "a", "b" }
     let h = alloc_copy(ro)!
     defer free(h)
     h[1] = "zz"

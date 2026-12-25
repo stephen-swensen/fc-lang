@@ -5,9 +5,9 @@
 // unrelated C structs. Every place that spells a slice's element ident has to
 // blind the element's const the same way, including the wrapper typedefs
 // (option, result, function type) that name a slice in turn.
-let ro_slice = (s: const i32*[]) -> (i32) s.len
-let ro_opt = (o: const i32*[]?) -> (i32) o!.len
-let ro_fn = (f: (const i32*[]) -> i32, s: const i32*[]) -> f(s)
+let ro_slice = (s: const (const i32*)[]) -> (i32) s.len
+let ro_opt = (o: const (const i32*)[]?) -> (i32) o!.len
+let ro_fn = (f: (const (const i32*)[]) -> i32, s: const (const i32*)[]) -> f(s)
 
 struct holder =
     views: (const i32*)[]
@@ -17,7 +17,7 @@ let main = (args: str[]) ->
     let mut y = 9
     let cs = (const i32*)[] { (const i32*) &x, (const i32*) &y }
 
-    // the widen itself: read-only slots absorb into a read-only slice
+    // the widen itself: writable slots to read-only ones
     assert(ro_slice(cs) == 2)
 
     // and through each wrapper that names the slice's typedef

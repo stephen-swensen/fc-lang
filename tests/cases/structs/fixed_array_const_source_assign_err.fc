@@ -5,7 +5,7 @@ struct box =
 
 let main = (args: str[]) ->
     let mut buf = alloc(u8[] { len = 2 })!
-    let ro = (const str[]) str[] { buf }
+    let ro = (const (const str)[]) str[] { buf }
     let mut b = box { }
     b.names = ro
     (i32) b.names.len

@@ -221,7 +221,7 @@ module memory =
                     some(a.newest)
                 | none -> none(any*)
 
-        private let const ops = allocator_ops {
+        private let ops = allocator_ops {
             request = arena.request,
             release = arena.release,
             resize = some(arena.resize)
@@ -334,7 +334,7 @@ module memory =
             let p = (pool*) ctx
             if size > p.slot then none(any*) else some(s)
 
-        private let const ops = allocator_ops {
+        private let ops = allocator_ops {
             request = pool.request,
             release = pool.release,
             resize = some(pool.resize)
@@ -405,7 +405,7 @@ module memory =
                     some((any*) q)
                 | none -> none(any*)
 
-        private let const ops = allocator_ops {
+        private let ops = allocator_ops {
             request = tracking.request,
             release = tracking.release,
             resize = some(tracking.resize)

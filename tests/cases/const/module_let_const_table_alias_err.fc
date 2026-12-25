@@ -1,6 +1,6 @@
-// A constant that names a `let const` table holds the same read-only slice.
+// A constant that names a read-only table holds the same read-only slice.
 module m =
-    let const tbl = i32[] { 1, 2, 3 }
+    let tbl = const i32[] { 1, 2, 3 }
     let alias = tbl
 
 let main = (args: str[]) ->

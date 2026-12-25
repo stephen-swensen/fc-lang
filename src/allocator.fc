@@ -1,5 +1,5 @@
 // The functions an allocator is made of, shared by every allocator of one
-// kind. Keep the table in a `let const`, and point allocator values at it.
+// kind. Keep the table in a global `let`, and point allocator values at it.
 struct allocator_ops =
     request: (any*, usize, usize) -> any*?      // (ctx, size, align): that many bytes at that alignment, or none
     release: (any*, any*) -> void               // (ctx, p): p came from request on the same ctx; may do nothing

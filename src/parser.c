@@ -1666,16 +1666,18 @@ static Expr *parse_let_in(Parser *p, Expr *letnode) {
     return blk;
 }
 
-/* After `let`: `mut`, `const` or neither. */
-static void parse_let_modifier(Parser *p, bool *is_mut, bool *is_const) {
-    *is_mut = check(p, TOK_MUT);
-    *is_const = !*is_mut && check(p, TOK_CONST);
-    if (*is_mut || *is_const) advance_p(p);
-    if ((*is_mut && check(p, TOK_CONST)) || (*is_const && check(p, TOK_MUT))) {
-        diag_error(loc_from_token(current(p)), "a binding is 'let', 'let mut' or "
-                   "'let const'; it cannot be both 'mut' and 'const'");
+/* After `let`: `mut` or nothing. `const` is not part of a binding: it says what
+ * a reference may write, so it goes on the value. */
+static bool parse_let_mut(Parser *p) {
+    bool is_mut = check(p, TOK_MUT);
+    if (is_mut) advance_p(p);
+    if (check(p, TOK_CONST)) {
+        diag_error(loc_from_token(current(p)), "a binding is 'let' or 'let mut'; read-only "
+                   "data is written at the value, as in 'let xs = const i32[] { 1, 2 }'");
         advance_p(p);
+        if (check(p, TOK_MUT)) advance_p(p);
     }
+    return is_mut;
 }
 
 /* `let x: i32 = ...`, as most languages write it. Say where the type goes and
@@ -1688,7 +1690,7 @@ static void reject_let_annotation(Parser *p) {
     parse_type(p);
 }
 
-/* Parse a let-binding: `let [mut|const] <target> = <init>`. When an explicit `in`
+/* Parse a let-binding: `let [mut] <target> = <init>`. When an explicit `in`
    follows (required if require_in), `let x = v in body` desugars to an
    EXPR_BLOCK of the `let` followed by `body`, which gives the binding an inner
    scope and yields body's value. Without `in` (the offside form) the bare let
@@ -1696,8 +1698,7 @@ static void reject_let_annotation(Parser *p) {
 static Expr *parse_let_binding(Parser *p, bool require_in) {
     SrcLoc loc = loc_from_token(current(p));
     advance_p(p); /* consume 'let' */
-    bool is_mut, is_const;
-    parse_let_modifier(p, &is_mut, &is_const);
+    bool is_mut = parse_let_mut(p);
 
     Expr *letnode;
     /* Struct destructuring: let { field = name, ... } = expr */
@@ -1709,7 +1710,6 @@ static Expr *parse_let_binding(Parser *p, bool require_in) {
         letnode = alloc_expr(p, EXPR_LET_DESTRUCT, loc);
         letnode->let_destruct.pattern = pat;
         letnode->let_destruct.is_mut = is_mut;
-        letnode->let_destruct.is_const = is_const;
         letnode->let_destruct.init = init;
     } else {
         Token *name_tok = expect_name(p);
@@ -1731,7 +1731,6 @@ static Expr *parse_let_binding(Parser *p, bool require_in) {
         letnode->let_expr.let_name = name;
         letnode->let_expr.let_name_loc = name_loc;
         letnode->let_expr.let_is_mut = is_mut;
-        letnode->let_expr.let_is_const = is_const;
         letnode->let_expr.let_init = init;
     }
 
@@ -1853,6 +1852,9 @@ static Expr *parse_block_item(Parser *p) {
  * the token just past it, or -1 if no type expression starts there. Covers the
  * heads that can front a slice literal in expression position:
  *   const* (IDENT (.IDENT)* <args>? | 'a) (? | * | !)*
+ *   const+ (( ... ) | { ... } | error | void) (? | * | !)*
+ * A parenthesized or tuple type is a head only after `const`, which no value
+ * starts with; without it, such a head has its own path in parse_prefix.
  * `void!` and `error` have their own paths in parse_prefix; a bare
  * `void`/`error` head is a diagnostic, not a type expression. An unbalanced or
  * non-type-argument `<...>` leaves `off` at the '<', which no caller accepts,
@@ -1873,6 +1875,12 @@ static int scan_type_head(Parser *p) {
             int end = typearg_scan(p, p->pos + off + 1);
             if (end >= 0) off = end - p->pos;
         }
+    } else if (off > 0 && k == TOK_LPAREN) {
+        off = skip_group(p, off, TOK_LPAREN, TOK_RPAREN);
+    } else if (off > 0 && k == TOK_LBRACE) {
+        off = skip_group(p, off, TOK_LBRACE, TOK_RBRACE);
+    } else if (off > 0 && (k == TOK_ERROR_KW || k == TOK_VOID)) {
+        off++;
     } else {
         return -1;
     }
@@ -1931,8 +1939,8 @@ static Expr **parse_slice_elems(Parser *p, int *count) {
  *   { len = n, e0, ... }   elements, exactly n of them EXPR_ARRAY_LIT
  *   { ptr = p, len = n }   a view of n elements at p   EXPR_SLICE_LIT
  * The named fields come first. `const_head` says the head was written
- * `const T[]`, the read-only slice type, which only a view can have: the other
- * forms create storage, and the slots they create are writable. */
+ * `const T[]`, the read-only slice type: a view through which nothing is
+ * written, and otherwise a slice of static read-only data. */
 static Expr *parse_slice_lit_braces(Parser *p, Type *elem_type, SrcLoc loc,
                                     bool const_head) {
     expect(p, TOK_LBRACE);
@@ -1983,17 +1991,6 @@ static Expr *parse_slice_lit_braces(Parser *p, Type *elem_type, SrcLoc loc,
         e->slice_lit.len_first = len_first;
         return e;
     }
-    if (const_head) {
-        const char *en = type_name(elem_type);
-        if (const_applies(elem_type))
-            diag_error(loc, "a slice literal creates writable slots, so its type "
-                       "cannot be the read-only slice 'const %s[]'; for slots "
-                       "holding read-only views write '(const %s)[] { ... }'", en, en);
-        else
-            diag_error(loc, "a slice literal creates writable slots, so its type "
-                       "cannot be the read-only slice 'const %s[]'; write "
-                       "'%s[] { ... }', which converts to 'const %s[]'", en, en, en);
-    }
     Expr *size = len_val;
     if (!size) {
         size = alloc_expr(p, EXPR_INT_LIT, loc);
@@ -2005,6 +2002,7 @@ static Expr *parse_slice_lit_braces(Parser *p, Type *elem_type, SrcLoc loc,
     e->array_lit.size_expr = size;
     e->array_lit.elems = elems;
     e->array_lit.elem_count = elem_count;
+    e->array_lit.is_const = const_head;
     return e;
 }
 
@@ -2044,6 +2042,21 @@ static Expr *parse_array_lit_body(Parser *p, Type *elem_type, SrcLoc loc,
     return e;
 }
 
+/* New storage is writable, and a `const` literal is static data, so one cannot
+ * be the operand of alloc or alloca. The literal is read as if it said nothing. */
+static void reject_const_alloc_operand(Expr *init, bool is_stack) {
+    if (init->kind != EXPR_ARRAY_LIT || !init->array_lit.is_const) return;
+    const char *en = type_name(init->array_lit.elem_type);
+    const char *open = const_applies(init->array_lit.elem_type) &&
+                       strncmp(en, "const ", 6) == 0 ? "(" : "";
+    diag_error(init->loc, "%s makes new storage, which is writable, and a 'const' slice "
+               "literal is static read-only data; write %s(%s%s%s[] { ... }), which converts "
+               "to a read-only slice where one is wanted",
+               is_stack ? "alloca" : "alloc", is_stack ? "alloca" : "alloc",
+               open, en, *open ? ")" : "");
+    init->array_lit.is_const = false;
+}
+
 /* An alloc/alloca operand that is a zero-initialized slice literal with a
  * runtime length, `alloc(T[] { len = n })`, allocates n elements: it becomes
  * alloc_type T with size_expr n, since only the heap and the dynamic stack can
@@ -2051,6 +2064,7 @@ static Expr *parse_array_lit_body(Parser *p, Type *elem_type, SrcLoc loc,
 static Expr *alloc_of_operand(Parser *p, Expr *init, bool is_stack, SrcLoc loc) {
     Expr *e = alloc_expr(p, EXPR_ALLOC, loc);
     e->alloc_expr.is_stack = is_stack;
+    reject_const_alloc_operand(init, is_stack);
     if (init->kind == EXPR_ARRAY_LIT && init->array_lit.elem_count == 0 &&
         init->array_lit.size_expr->kind != EXPR_INT_LIT) {
         e->alloc_expr.alloc_type = init->array_lit.elem_type;
@@ -3285,8 +3299,7 @@ static Expr *parse_prefix(Parser *p) {
     case TOK_CONST:
         /* `const T[] { ... }` and `const str { ... }`: a slice literal headed
          * by the read-only slice type. The `const` qualifies the whole head,
-         * as in any type, so the element type is what follows it;
-         * parse_slice_lit_braces admits only a view under such a head. A
+         * as in any type, so the element type is what follows it. A
          * `const` anywhere else in expression position is not a value and
          * gets the default diagnostic. */
         if (at_slice_literal(p)) {
@@ -4048,8 +4061,7 @@ static Decl *parse_let_decl(Parser *p) {
     SrcLoc loc = tok_loc(p, current(p));
     expect(p, TOK_LET);
 
-    bool is_mut, is_const;
-    parse_let_modifier(p, &is_mut, &is_const);
+    bool is_mut = parse_let_mut(p);
 
     const char *name = tok_intern(p, expect_name(p));
     reject_let_annotation(p);
@@ -4076,7 +4088,6 @@ static Decl *parse_let_decl(Parser *p) {
     d->loc = loc;
     d->let.name = name;
     d->let.is_mut = is_mut;
-    d->let.is_const = is_const;
     d->let.init = init;
     int n = p->ref_count - refs_from;
     int field_from = p->ref_field_count;
@@ -5131,7 +5142,7 @@ Program *parse_files(Token **tokens, const int *counts, const char **filenames, 
 
 /* ---- Interactive input ---- */
 
-/* `let`, then `mut`, `const` or neither, a name and `=`: a binding of a name, which the
+/* `let`, then `mut` or not, a name and `=`: a binding of a name, which the
  * prompt reads as a declaration, unless an `in` follows it (a destructuring
  * `let { ... } =` is read as a statement). */
 static bool at_let_binding_decl(Parser *p) {
@@ -5174,7 +5185,6 @@ SessionItem *parse_session_input(Token *tokens, int count, const char *filename,
                 Expr *let = alloc_expr(p, EXPR_LET, d->loc);
                 let->let_expr.let_name = d->let.name;
                 let->let_expr.let_is_mut = d->let.is_mut;
-                let->let_expr.let_is_const = d->let.is_const;
                 let->let_expr.let_init = d->let.init;
                 item = (SessionItem){ .stmt = parse_let_in(p, let) };
             }

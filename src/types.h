@@ -219,13 +219,6 @@ Type *type_copy(Arena *a, Type *t);
 Type *type_deep_copy(Arena *a, Type *t);
 Type *type_make_const(Arena *a, Type *t);
 Type *type_strip_const(Arena *a, Type *t);
-/* `t` as read out of read-only storage: a reference (pointer, slice or any*)
- * is const-qualified, also inside an option or result. Other types are
- * returned unchanged; a struct, tuple or union has no read-only form. */
-Type *type_read_only(Arena *a, Type *t);
-/* The type of an element loaded from `slice`: read-only (type_read_only)
- * when the slice is. */
-Type *type_slice_elem_read(Arena *a, Type *slice);
 
 /* Queries */
 bool type_is_integer(Type *t);
@@ -392,6 +385,12 @@ bool const_type_eval(Type *t, const char **var_names, Type **concrete,
  * fit. Same failure contract as const_type_eval. */
 bool const_eval_typed(struct Expr *e, const char **var_names, Type **concrete,
                       int count, int64_t *out);
+
+/* The length of slice literal `lit` (EXPR_ARRAY_LIT) under an instance's
+ * bindings: the literal pass2 folded it to, or a size over const parameters.
+ * Same failure contract as const_type_eval. */
+bool slice_literal_len(const struct Expr *lit, const char **var_names, Type **concrete,
+                       int count, int64_t *out);
 
 /* Take (and clear) the last const-generic evaluation error, or NULL if none.
  * The caller owning a diagnostic site reports it with the returned loc. */

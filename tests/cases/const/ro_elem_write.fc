@@ -1,5 +1,5 @@
 module tbl =
-    let const steps = i32[] { 1, 2, 4, 8 }
+    let steps = const i32[] { 1, 2, 4, 8 }
 
 let main = (args: str[]) ->
     tbl.steps[0] = 99

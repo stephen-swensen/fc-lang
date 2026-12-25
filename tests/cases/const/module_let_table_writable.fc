@@ -14,7 +14,7 @@ module m =
     let h = holder { xs = tbl }
     let alias = tbl
     let tbl = i32[] { 1, 2, 3 }
-    let const deep = ro_holder { xs = tbl }
+    let deep = ro_holder { xs = tbl }
     let buf = u8[] { len = 4 }
 
 let fill = (xs: u8[], v: u8) -> for i in 0..xs.len do xs[i] = v

@@ -122,10 +122,10 @@ module point =
     // a static backing array at C file scope.  Const-expr lets may reference
     // other const-expr lets by name (order-independent, including imports).
     let zero = point { x = 0, y = 0 }
-    let const steps = i32[] { 1, 2, 4, 8 }
+    let steps = const i32[] { 1, 2, 4, 8 }
     let first = some(0)
     let base = 10
-    let const offsets = i32[] { base, base + 1, base + 2 }     // refs `base`
+    let offsets = const i32[] { base, base + 1, base + 2 }     // refs `base`
     // Fixed-width integer arithmetic is evaluated at compile time, so integer
     // division/modulo/shift fold to literals (div-by-zero is a compile error).
     let half = base / 2                                     // folds to 5
@@ -139,11 +139,11 @@ module point =
 
     // A module-level `let` is a module *constant*: its own bytes are read-only
     // everywhere, so `zero.x = 3` and `point.zero = other` are compile errors
-    // from any module.  As for any `let`, the freeze stops at a reference it
-    // holds: a `let` table is writable through its slice, and lives in
-    // writable memory.  `let const` is read-only all the way down and placed
-    // in read-only memory: `steps[0] = 9` is an error, and `steps` has type
-    // `const i32[]`, so it only passes to a `const i32[]` parameter.  A
+    // from any module.  As for any `let`, that stops at a reference it
+    // holds: what is behind it is as writable as the reference's type says.
+    // A `const` slice literal is read-only data: `steps[0] = 9` is an error,
+    // and `steps` has type `const i32[]`, so it only passes to a `const i32[]`
+    // parameter.  A
     // writable global says `let mut`.
     let scratch = u8[] { len = 16 }                       // writable elements
     let mut hits = 0                                      // the writable global
@@ -200,7 +200,7 @@ module c_files from "stdio.h" =
 
 // A read-only slice parameter: `const str[]` takes both a plain `str[]` and a
 // slice whose elements are themselves read-only (see Const, below).
-let count_titles = (ts: const str[]) ->
+let count_titles = (ts: const (const str)[]) ->
     (i32) ts.len
 
 // ============================================================
@@ -248,8 +248,7 @@ let main = (args: str[]) ->
     assert(three == 3.0)
 
     // --------------------------------------------------------
-    // Bindings: let (read-only), let mut (writable), let const (read-only
-    // all the way down)
+    // Bindings: let (read-only), let mut (writable)
     // --------------------------------------------------------
 
     let x = 10                  // read-only; &x gives const T*
@@ -270,10 +269,9 @@ let main = (args: str[]) ->
     pq.y = 20
     assert(q.y == 20)
 
-    // let const doesn't stop at a reference: everything reached through it
-    // is read-only, and a reference read out of it is const
-    let const cq = &q
-    // cq.y = 30                // error: cq is a let const
+    // so read-only access is a matter of the reference's type
+    let cq = (const point*) &q
+    // cq.y = 30                // error: cq is a const point*
     assert(cq.y == 20)
 
     // Shadowing — any combination of let/let mut
@@ -1104,7 +1102,7 @@ let main = (args: str[]) ->
     // a width failing the struct's static_assert would not compile at all
 
     // --------------------------------------------------------
-    // Const — deep immutability for pointers and slices
+    // Const — read-only pointers and slices
     // --------------------------------------------------------
 
     let v = 42
@@ -1115,25 +1113,25 @@ let main = (args: str[]) ->
     // String literals are already const str
     // A let freezes the slice it holds, not the elements behind it: those
     // have the writability of the slice's own type (const T[] or T[]).
-    // `let const` freezes them too: its slice has type const T[].
     let mbuf = i32[] { 1, 2 }
     mbuf[0] = 99
     assert(mbuf[0] == 99)
-    let const table = i32[] { 3, 4 }
+    // A `const` literal is static read-only data, here as at module level.
+    let table = const i32[] { 3, 4 }
     // table[0] = 7              // would be a compile error
     assert(table[1] == 4)
     let cmbuf = (const i32[]) mbuf
     // cmbuf[0] = 7              // would be a compile error
     assert(cmbuf[0] == 99)
 
-    // `const` on the container and `const` on the element are two types.
-    // A slice-literal head names an *element* type, so this is a writable
+    // `const` on the slots and `const` on the elements are separate.  This is a
+    // writable
     // array of read-only views — the shape a table of string literals takes,
     // since a literal is a `const str` and does not narrow to `str`.
     let mut titles = (const str)[] { "alpha", "beta" }   // (const str)[]
     titles[0] = "gamma"          // the slot is writable...
     // titles[0][0] = 65u8       // ...the string it holds is not
-    assert(count_titles(titles) == 2)                  // widens to const str[]
+    assert(count_titles(titles) == 2)                  // widens to const (const str)[]
 
     // --------------------------------------------------------
     // Escape analysis — the compiler rejects dangling pointers

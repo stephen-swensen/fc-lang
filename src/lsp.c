@@ -570,6 +570,10 @@ typedef struct {
     const Expr *fn;                 /* the function a hit with no sym names (a local `let` of a
                                        lambda, or a declaration site), whose parameter names and
                                        defaults hover shows. Cleared by every consider() win. */
+    const Expr *local_init;         /* the initializer of a function's own `let`, at its
+                                       declaration. Cleared by every consider() win. */
+    const Decl *global;             /* the global `let` declared at the winning token.
+                                       Cleared by every consider() win. */
     const BuiltinDoc *builtin;      /* set when the winning node is a built-in intrinsic
                                        (alloc/some/.../stdin); hover renders its doc instead
                                        of a `name: type` line. Cleared by every consider() win. */
@@ -633,6 +637,8 @@ static bool consider(FindCtx *c, int line, int col, int span, Type *type,
     c->no_doc = false;   /* post-set by the EXPR_IDENT winner for parameters */
     c->builtin = NULL;   /* a plain node wins; consider_builtin re-sets this when it wins */
     c->fn = NULL;             /* post-set by the EXPR_IDENT and `let` winners */
+    c->local_init = NULL;     /* post-set by the `let` winners, as is global */
+    c->global = NULL;
     c->type_ref_sym = NULL;   /* post-set by the EXPR_IDENT/EXPR_FIELD/decl-site winners */
     c->companion = NULL;
     c->decl_site = NULL;
@@ -998,9 +1004,11 @@ static void find_in_expr(Expr *e, void *find_ctx) {
             int col = let_name_col(c->idx, c->src, e->loc.line, e->loc.col);
             if (consider(c, e->loc.line, col, (int)strlen(e->let_expr.let_name),
                          e->let_expr.let_type, e->let_expr.let_name, NULL,
-                         NO_LOC, e->let_expr.let_name_loc, false) &&
-                e->let_expr.let_init && e->let_expr.let_init->kind == EXPR_FUNC)
-                c->fn = e->let_expr.let_init;
+                         NO_LOC, e->let_expr.let_name_loc, false)) {
+                c->local_init = e->let_expr.let_init;
+                if (c->local_init && c->local_init->kind == EXPR_FUNC)
+                    c->fn = c->local_init;
+            }
             break;
         }
         /* Nothing of their own to hover (literals, operators, control flow),
@@ -1100,9 +1108,10 @@ static void find_in_decl(Decl *d, FindCtx *c) {
             if (d->let.name) {
                 int col = let_name_col(c->idx, c->src, d->loc.line, d->loc.col);
                 if (consider(c, d->loc.line, col, (int)strlen(d->let.name),
-                             d->let.resolved_type, d->let.name, NULL, NO_LOC, d->loc, false) &&
-                    decl_is_function(d))
-                    c->fn = d->let.init;
+                             d->let.resolved_type, d->let.name, NULL, NO_LOC, d->loc, false)) {
+                    c->global = d;
+                    if (decl_is_function(d)) c->fn = d->let.init;
+                }
             }
             find_in_expr(d->let.init, c);
             break;
@@ -2202,6 +2211,24 @@ static char *doc_comment_at(LspServer *S, LspDoc *doc, const LineIndex *idx, Are
     return md;
 }
 
+/* Where the data a hovered `let` names is kept, or NULL where the type says
+ * all there is to say: a function, a number, a pointer, or a value on the
+ * stack. For a slice literal it is the elements that are placed. */
+static const char *storage_note(const FindCtx *hit) {
+    const Expr *lit = hit->local_init;
+    if (lit)
+        return lit->kind == EXPR_ARRAY_LIT && lit->array_lit.is_const ? "Read-only data" : NULL;
+    const Decl *d = hit->global ? hit->global : hit->sym ? hit->sym->decl : NULL;
+    if (!d || d->kind != DECL_LET || !decl_is_static(d) || !d->let.init || !hit->type) return NULL;
+    if (d->let.init->kind == EXPR_ARRAY_LIT)
+        return d->let.init->array_lit.is_const ? "Read-only data" : "Writable data";
+    TypeKind k = hit->type->kind;
+    if (k != TYPE_STRUCT && k != TYPE_UNION) return NULL;
+    if (d->let.is_mut) return "Writable data";
+    return find_plain_literal(d->let.init) ? "Read-only data, holding a slice of writable data"
+                                           : "Read-only data";
+}
+
 static void handle_hover(LspServer *S, JsonValue *id, JsonValue *params) {
     Arena *a = &S->msg_arena;
     JsonValue *td = json_get(params, "textDocument");
@@ -2297,8 +2324,10 @@ static void handle_hover(LspServer *S, JsonValue *id, JsonValue *params) {
             }
         } else {
             const char *tn = decl_type_name(a, hit.type, hit.fn ? hit.fn : sym_fn(hit.sym));
+            const char *note = storage_note(&hit);
             md = doc_md ? arena_sprintf(a, "```fc\n%s: %s\n```\n\n%s", nm, tn, doc_md)
                         : arena_sprintf(a, "```fc\n%s: %s\n```", nm, tn);
+            if (note) md = arena_sprintf(a, "%s\n\n*%s*", md, note);
         }
     }
 

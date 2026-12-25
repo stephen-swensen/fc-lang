@@ -19,7 +19,7 @@ let fail = (msg: const str, e: i32) ->
 // Sends the full HTTP request. Every send propagates its failure upward with
 // `?`, so the first broken write surfaces at the call site as this void!.
 let send_request = (fd: i32, method: const str, path: const str, host: const str,
-                    hdrs: const str[], body: const str, verbose: bool) ->
+                    hdrs: const (const str)[], body: const str, verbose: bool) ->
     // Request line + Host header
     let req_line = alloc("%s{method} %s{path} HTTP/1.0\r\nHost: %s{host}\r\n")!
     defer free(req_line)

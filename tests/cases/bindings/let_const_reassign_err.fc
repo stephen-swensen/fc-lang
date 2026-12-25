@@ -1,5 +1,0 @@
-// Reassigning a `let const` names its keyword, as a write into it does.
-let main = (args: str[]) ->
-    let const c = 3
-    c = 4
-    c

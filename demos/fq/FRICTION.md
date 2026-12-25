@@ -60,6 +60,9 @@ accepted. This turned up in fixing item 7.
 
 ### 4. `slice` functions refuse most structs
 
+**Fixed.** `const` now covers only the reference it is written on, so an
+element read out of a `const 'a[]` is an ordinary value.
+
 ```fc
 struct person =
     name: str
@@ -75,17 +78,19 @@ pointer field. The same call works for a `str[]`, and for an
 
 ### 5. `array_list` and `hash_dict` refuse a read-only container
 
+**Fixed.** The functions that only read take a `const` container, and the cast
+in `object.find` is gone.
+
 ```fc
 let find = (d: const hash_dict<i32, i32>*) -> hash_dict.try_get(d, 1)
 // error: expected hash_dict<'a, 'b>*, got const hash_dict<i32, i32>*
 ```
 
-Nor does `array_list.len` take one. Items 4 and 5 close in from both sides:
-writable data does not go through `slice`, and read-only data does not go
-through the containers. fq's values are read-only, with a cast in
-`object.find`.
+Nor did `array_list.len` take one. Items 4 and 5 closed in from both sides:
+writable data did not go through `slice`, and read-only data did not go
+through the containers.
 
-Two conversions that lose nothing were refused as well, and are **fixed**:
+Two conversions that lose nothing were refused as well:
 `str!` to `const str!`, though `str?` to `const str?` was accepted, and a
 callback that takes a `const str` where one taking a `str` is expected.
 

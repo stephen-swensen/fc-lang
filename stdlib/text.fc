@@ -297,7 +297,7 @@ module text =
 
     // Joins an array of strings with a delimiter. Returns a new string.
     // Caller must free the returned string.
-    let join = (parts: const str[], delim: const str, mem: allocator = heap) ->
+    let join = (parts: const (const str)[], delim: const str, mem: allocator = heap) ->
         let mut total = 0i64
         let mut pi = 0i64
         loop

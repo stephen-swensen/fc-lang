@@ -1,9 +1,0 @@
-struct table =
-    rows: i32[]
-
-module data =
-    let const t = table { rows = i32[] { 1, 2, 3 } }
-
-let main = (args: str[]) ->
-    data.t.rows[0] = 9
-    data.t.rows[0]

@@ -9,7 +9,7 @@ struct samples =
 
 module m =
     let k = samples { v = i32[] { 1, 2, 3, 4 } }
-    let const kc = samples { v = i32[] { 1, 2, 3, 4 } }
+    let kc = samples { v = i32[] { 1, 2, 3, 4 } }
     let mut km = samples { v = i32[] { 1, 2, 3, 4 } }
     let bare = () -> assert("%T{k.v}" == "const i32[]")
 
