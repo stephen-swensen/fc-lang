@@ -85,8 +85,6 @@ let read_stream = (f: any*) ->
     | none -> void()
     ok((const str) array_list.to_slice(text))
 
-let read_file = (path: const str) -> ok((const str) io.read_all(path)?)
-
 let flush = (s: session*) ->
     let text = array_list.to_slice(s.out)
     if io.write(text, stdout) != text.len then return err(void, fq_error.cannot_write)
@@ -172,7 +170,7 @@ let run = (s: session*, paths: const str[]) ->
             free((str) t)
             r
     if paths.len == 0 then take("<stdin>", read_stream(stdin))?
-    for path in paths do take(path, read_file(path))?
+    for path in paths do take(path, io.read_all(path))?
     if s.options.slurp && !s.failed then run_on(s, json.array(array_list.to_slice(all)), mem)?
     flush(s)
 
@@ -285,7 +283,7 @@ let main = (args: str[]) ->
 
     if array_list.is_empty(words) then return bad_usage("no filter given")
     let words = array_list.to_slice(words)
-    let source = if !o.from_file then ok((const str) words[0]) else read_file(words[0])
+    let source = if !o.from_file then ok(words[0]) else io.read_all(words[0])
     let source = match source with
                  | ok(text) -> text
                  | err(e) ->

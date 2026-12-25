@@ -1,0 +1,5 @@
+// Nor may a read-only result pass for a writable one.
+let call = (f: () -> str) -> f().len
+let main = (args: str[]) ->
+    let _ = call(() -> "literal")
+    0

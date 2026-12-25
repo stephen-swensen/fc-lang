@@ -1,0 +1,82 @@
+// Adding const, or making a T* an any*, changes no bits, so it reaches inside
+// an option, a result and (const alone) a function's parameters and result.
+// Pointers and slices are both tried: only a pointer's const shows in C.
+struct person =
+    age: i32
+
+let opt = (x: const person*?) -> match x with
+                                 | some(p) -> p.age
+                                 | none -> 0
+let res = (x: const person*!) -> match x with
+                                 | ok(p) -> p.age
+                                 | err(e) -> e
+let res_str = (x: const str!) -> match x with
+                                 | ok(s) -> s.len
+                                 | err(_) -> 0i64
+let nested = (x: (const person*)?!) -> match x with
+                                     | ok(some(p)) -> p.age
+                                     | _ -> 0
+let res_any = (x: any*!) -> x.is_ok
+
+// The function may be called with what the slot's type takes.
+let call = (f: (person*) -> i32, p: person*) -> f(p)
+let call_str = (f: (str) -> i64, s: str) -> f(s)
+let call_res = (f: (person*) -> const person*!, p: person*) -> f(p)!.age
+// A parameter that is itself a function goes the other way.
+let call_outer = (f: ((const person*) -> i32) -> i32) -> f((p: const person*) -> p.age)
+
+let age = (p: const person*) -> p.age
+let find = (p: person*) -> if p.age > 0 then ok(p) else err(person*, 7)
+let maybe = (p: person*) -> if p.age > 0 then ok(some(p)) else err(person*?, 7)
+
+// Constants are built as the type they widen to.
+let mut alice = person { age = 30 }
+struct table =
+    get: (person*) -> i32
+    len: (str) -> i64
+    who: const person*!
+    failed: const person*!
+    name: const str!
+    maybe: (const person*)?!
+    none_yet: (const person*)?!
+let text_len = (s: const str) -> s.len
+let entries = table {
+    get = age, len = text_len, who = ok(&alice), failed = err(person*, 3),
+    name = ok("alice"), maybe = ok(some(&alice)), none_yet = ok(none(person*)),
+}
+
+let main = (args: str[]) ->
+    let mut p = person { age = 4 }
+    assert(opt(some(&p)) == 4 && opt(none(person*)) == 0)
+    assert(res(find(&p)) == 4)
+    p.age = -1
+    assert(res(find(&p)) == 7)
+    p.age = 5
+    assert(nested(maybe(&p)) == 5)
+    let buf = alloc("abc")!
+    defer free(buf)
+    let r = ok(buf)
+    assert(res_str(r) == 3)
+    assert(res_any(find(&p)))
+
+    assert(call(age, &p) == 5)
+    let k = 10
+    assert(call((q: const person*) -> q.age + k, &p) == 15)      // a closure
+    let f = (q: const person*) -> q.age * k
+    assert(call(f, &p) == 50)
+    assert(call_str((s: const str) -> s.len, buf) == 3)
+    assert(call_res(find, &p) == 5)
+    assert(call_outer((g: (person*) -> i32) -> g(&p) + 1) == 6)
+
+    // An assignment, and a cast where two branches must agree.
+    let mut slot = (q: person*) -> 1
+    slot = age
+    assert(slot(&p) == 5)
+    let picked = if k > 3 then (const person*!) find(&p) else ok((const person*) &p)
+    assert(res(picked) == 5)
+
+    assert(entries.get(&alice) == 30 && entries.len(buf) == 3)
+    assert(res(entries.who) == 30 && res(entries.failed) == 3)
+    assert(res_str(entries.name) == 5)
+    assert(nested(entries.maybe) == 30 && nested(entries.none_yet) == 0)
+    0

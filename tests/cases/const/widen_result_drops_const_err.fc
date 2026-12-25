@@ -1,0 +1,3 @@
+let f = (r: str!) -> r.is_ok
+let g = (s: const str) -> f(ok(s))
+let main = (args: str[]) -> 0

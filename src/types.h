@@ -293,7 +293,8 @@ int type_arg_depth(Type *t);
  * inside an option; which values do is pass2's to judge (wrap_widen). */
 bool type_can_widen(Type *from, Type *to);
 /* The widenings that change no bits: identical types, added const, and a
- * typed pointer to any*. */
+ * typed pointer to any*; inside an option or a result too, and (const alone)
+ * in a function's parameters and result. */
 bool type_widen_repr_preserving(Type *from, Type *to);
 
 /* Find the common (wider) numeric type for two types, or NULL if no widening possible */

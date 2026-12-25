@@ -1303,7 +1303,7 @@ f(buf)                     // ok — str widens to const str
 
 Typed pointers implicitly widen to `any*`, respecting const: `T*` widens to `any*`, and `const T*` widens to `const any*`. However, `const T*` does **not** widen to `any*` — that would silently drop the const guarantee.
 
-An option type widens only when its inner type widens **representation-preservingly** — that is, by one of the conversions just described (adding `const`, or `T*` → `any*`), which change no bits. So `i32*?` widens to `const i32*?` and to `any*?`, and `i32[]?` widens to `const i32[]?`. A *numeric* option does **not** widen, even though its inner type would: `i32?` does not widen to `i64?`, because the two are distinct option representations and the conversion would have to rebuild the option rather than reinterpret it. To bridge numeric options, re-wrap through a match:
+An option or a result widens only when its inner type widens **representation-preservingly** — that is, by one of the conversions just described (adding `const`, or `T*` → `any*`), which change no bits. So `i32*?` widens to `const i32*?` and to `any*?`, and `str!` to `const str!`. A *numeric* option or result does **not** widen, even though its inner type would: `i32?` does not widen to `i64?`, because the two are distinct representations and the conversion would have to rebuild the option rather than reinterpret it. To bridge numeric options, re-wrap through a match:
 
 ```fc
 match x with
@@ -1311,7 +1311,17 @@ match x with
 | none -> none(i64)
 ```
 
-As with all widening, this applies only in the asymmetric anchor positions listed in §Implicit Widening; `if`/`match`/`loop`/`return` joins require an exact match either way.
+A **function type** widens where only `const` differs, to one that promises less. The function is called with what the wider type takes, so each of *those* parameters must widen to the function's own; its result widens the usual way. A callback that only reads can therefore say so, whatever its caller holds:
+
+```fc
+let each = (xs: str[], f: (str) -> void) -> for x in xs do f(x)
+
+each(names, (s: const str) -> show(s))    // ok — f is given a str, which widens to const str
+```
+
+The reverse is an error: a function that takes a `str` may write to it, so it cannot stand where one is given a `const str`. `T*` → `any*` does not reach into a function type, since C does not promise that the two are passed alike, and neither does a numeric widening.
+
+As with all widening, this applies only in the asymmetric anchor positions listed in §Implicit Widening; `if`/`match`/`loop`/`return` joins require an exact match either way. An explicit cast spells any of these conversions there: `(const str!) r`.
 
 #### Explicit casts
 
@@ -1899,7 +1909,7 @@ In positions where multiple value-producing sites symmetrically determine a resu
 
 In these positions an explicit cast is required to bridge types: `if cond then (i64) x else y`, `return (i64) x`, `choose(1i64, (i64) 2i32)`, etc.
 
-**Type variables as anchors.** A type variable is fixed by a parameter whose type holds it inside a larger type: `array_list<'a>*`, `'a[]`, `'a?`, `('a) -> bool`. Those parameters are matched first, and exactly, wherever they stand in the list. An argument for a parameter typed `'a` alone then widens to what they fixed, as it would to a written type:
+**Type variables as anchors.** A type variable is fixed by a parameter whose type holds it inside a larger type: `array_list<'a>*`, `'a[]`, `'a?`, `('a) -> bool`. Those parameters are matched first, and exactly, wherever they stand in the list, those of a function type after the rest. A function may also differ by `const` from what the others fixed, as it may for a written type (§The const qualifier): where a `str[]` fixes `'a = str`, an `('a) -> bool` takes a `(const str) -> bool`. An argument for a parameter typed `'a` alone then widens to what they fixed, as it would to a written type:
 
 ```fc
 let push = (l: array_list<'a>*, v: 'a) -> array_list.add(l, v)
@@ -1924,7 +1934,7 @@ In `choose` nothing but the arguments themselves says what `'a` is. Widening the
 
 #### How deep widening reaches
 
-**Widening reinterprets a value; it never rebuilds one.** Every widen either leaves the bits exactly as they are (adding `const`, `T*` → `any*`) or rewrites a single scalar in place (the numeric table above). It therefore reaches a value's own type and no further — never the types *inside* it. The elements of a tuple, the fields of a struct, and the payload of a result do not widen:
+**Widening reinterprets a value; it never rebuilds one.** Every widen either leaves the bits exactly as they are (adding `const`, `T*` → `any*`) or rewrites a single scalar in place (the numeric table above). It therefore reaches a value's own type and no further — never the types *inside* it. The elements of a tuple and the fields of a struct do not widen, and neither does a number in an option or a result:
 
 ```fc
 let f = (t: {i32, const str}) -> t[0]
@@ -1940,7 +1950,7 @@ Converting any of those would mean *constructing a second aggregate* and copying
 
 This is consistent with element and field widening rather than in tension with it, because building and converting are different acts. A struct or slice literal *places* each value into a slot whose type is written right at the literal, so every element is an ordinary anchored position and widens there — `i64[] { 1, 2 }` and `point { x = small }` are fine. An aggregate that already exists has no such slots left to fill.
 
-The one place a widen does reach inward is the **option niche**, where it costs nothing: an option widens when its inner type widens *representation-preservingly*, changing no bits at all. So `i32*?` widens to `const i32*?` and to `any*?`, and `i32[]?` to `const i32[]?`. A *numeric* option still does not widen — `i32?` to `i64?` would have to rebuild the option (see §Option Types).
+A widen does reach inward through an **option**, a **result** and a **function type**, where it costs nothing: only a widen that changes no bits at all does. So `i32*?` widens to `const i32*?` and to `any*?`, `str!` to `const str!`, and `(const str) -> bool` to `(str) -> bool`. `i32?` to `i64?` would have to rebuild the option, so it does not (see §The const qualifier).
 
 ### Overloaded Tokens
 

@@ -1,0 +1,4 @@
+// Only const reaches into a function type: C does not say that an i32* and a
+// void* argument are passed alike.
+let call = (f: (i32*) -> bool) -> 0
+let main = (args: str[]) -> call((p: any*) -> true)

@@ -1,0 +1,4 @@
+// A number's widening changes its size, so the result would be rebuilt.
+let f = (r: i64!) -> r.is_ok
+let g = (n: i32) -> f(ok(n))
+let main = (args: str[]) -> 0

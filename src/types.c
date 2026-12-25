@@ -739,19 +739,43 @@ static bool elem_const_absorbed(Type *from_elem, Type *to_elem) {
     return type_eq(&bare, to_elem);
 }
 
+static bool widens_in_place(Type *from, Type *to, bool to_any);
+
+/* A function widens to one of a type that promises less: it is called with
+ * what `to` takes, so each of those must widen to its own parameter, and its
+ * result to `to`'s. Only by adding `const`, which C says never changes how a
+ * pointer is represented; it does not say so of `T*` and `void*`. */
+static bool func_widens_in_place(Type *from, Type *to) {
+    if (from->func.param_count != to->func.param_count ||
+        from->func.is_variadic != to->func.is_variadic ||
+        from->func.type_param_count != to->func.type_param_count) return false;
+    for (int i = 0; i < from->func.param_count; i++)
+        if (!widens_in_place(to->func.param_types[i], from->func.param_types[i], false))
+            return false;
+    return widens_in_place(from->func.return_type, to->func.return_type, false);
+}
+
 /* A representation-preserving widen changes no bits: it only adds `const`, or
  * widens a typed pointer to `any*` (a plain pointer cast), and never changes a
  * value's size. These are the pointer/slice/`any*` cases of widening; the
- * numeric and float widenings below change a scalar's width. This is also the
- * only widening permitted on an option's inner type. A struct option is a
- * distinct `fc_option_<T>` per representation, so a size-changing inner widen
- * (e.g. `i32?` -> `i64?`) would emit an invalid struct-to-struct C cast. A
- * null-sentinel option (`T*?`, `any*?`, `cstr?`) is a bare pointer, for which
- * const-add and `T*` -> `any*` are valid pointer casts, and a slice/`str`
- * option's const-add is a no-op (const is display-only in the option's C
- * type). */
+ * numeric and float widenings below change a scalar's width. It is the only
+ * widening that reaches inside a type: an option's or a result's payload, and
+ * a function's parameters and result. A size-changing one there
+ * (`i32?` -> `i64?`) would have to build another value. */
 bool type_widen_repr_preserving(Type *from, Type *to) {
+    return widens_in_place(from, to, true);
+}
+
+/* type_widen_repr_preserving, with `T*` -> `any*` only when `to_any`. */
+static bool widens_in_place(Type *from, Type *to, bool to_any) {
     if (type_eq(from, to)) return true;
+    if (from->kind == to->kind) {
+        if (from->kind == TYPE_OPTION)
+            return widens_in_place(from->option.inner, to->option.inner, to_any);
+        if (from->kind == TYPE_RESULT)
+            return widens_in_place(from->result.inner, to->result.inner, to_any);
+        if (from->kind == TYPE_FUNC) return func_widens_in_place(from, to);
+    }
 
     /* non-const pointer/slice/any* -> const pointer/slice/any* */
     if (to->is_const && !from->is_const) {
@@ -766,7 +790,7 @@ bool type_widen_repr_preserving(Type *from, Type *to) {
     }
 
     /* T* -> any* (like C's T* -> void*), respecting const */
-    if (to->kind == TYPE_ANY_PTR && from->kind == TYPE_POINTER) {
+    if (to_any && to->kind == TYPE_ANY_PTR && from->kind == TYPE_POINTER) {
         /* const T* -> const any* and T* -> any* are fine; const T* -> any* is not */
         if (from->is_const && !to->is_const) return false;
         return true;
@@ -786,22 +810,14 @@ bool type_can_widen(Type *from, Type *to) {
     if (from->kind == TYPE_ERROR || to->kind == TYPE_ERROR) return true;
     if (type_eq(from, to)) return true;
 
-    /* Representation-preserving widens: const-add and T* -> any*. */
+    /* Representation-preserving widens: const-add and T* -> any*, also inside
+     * an option, a result or a function type. */
     if (type_widen_repr_preserving(from, to)) return true;
 
     /* A function to a C function pointer, also inside an option. */
     if (type_c_func_of(from, to)) return true;
     if (from->kind == TYPE_OPTION && to->kind == TYPE_OPTION &&
         type_c_func_of(from->option.inner, to->option.inner)) return true;
-
-    /* Option inner widening (e.g. i32*? -> const i32*?, i32*? -> any*?),
-     * limited to representation-preserving inner widens: a size-changing
-     * numeric inner widen (i32? -> i64?) would need an invalid struct-to-struct
-     * cast between distinct fc_option_<T> types. This matches if/match joins,
-     * which require an exact type match. */
-    if (from->kind == TYPE_OPTION && to->kind == TYPE_OPTION &&
-        from->option.inner && to->option.inner)
-        return type_widen_repr_preserving(from->option.inner, to->option.inner);
 
     TypeKind f = from->kind, t = to->kind;
 

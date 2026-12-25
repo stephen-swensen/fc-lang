@@ -7834,6 +7834,8 @@ static bool ser(Expr *e, Type *t, DataImg *img, int64_t off, Backings *sec) {
     if (e->kind == EXPR_CAST && val_kind(conc(e->cast.operand->type)) == VK_AGG &&
         k == VK_AGG)
         return ser(e->cast.operand, t, img, off, sec);
+    if (e->kind == EXPR_CAST && t->kind == TYPE_FUNC)   /* adds const, moves no bits */
+        return ser(e->cast.operand, t, img, off, sec);
     if (k == VK_INT || k == VK_FLOAT) {
         if (k == VK_INT && fn_static_target(e) == NULL && e->kind == EXPR_CSTRING_LIT) {
             int n;

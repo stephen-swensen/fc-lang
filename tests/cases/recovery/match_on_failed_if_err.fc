@@ -1,0 +1,9 @@
+// The match's first arm has no type, since its subject has none. That does not
+// make every path diverge.
+let f = (b: bool, t: i32, u: i64) ->
+    let source = if b then ok(t) else ok(u)
+    let v = match source with
+            | ok(x) -> x
+            | err(e) -> return 1
+    0
+let main = (args: str[]) -> 0

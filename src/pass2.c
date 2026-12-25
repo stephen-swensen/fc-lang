@@ -6616,6 +6616,9 @@ static bool complete_args(CheckCtx *ctx, Expr *e, Expr *fn, Symbol *sym, Type **
  * type is `t`, and returns true. A variable that only slots typed 'a mention
  * has no anchor, and their values must agree exactly. Which it is depends on
  * the declaration, never on the order the values are written in. */
+static Type *with_bindings_so_far(CheckCtx *ctx, Type *t, const char **names,
+                                  Type **bindings, int count);
+
 static bool widen_to_anchor(CheckCtx *ctx, Expr **slot, const Type *t, const char **names,
                             Type **bindings, const bool *anchored, int count) {
     Type *from = (*slot)->type;
@@ -6626,6 +6629,54 @@ static bool widen_to_anchor(CheckCtx *ctx, Expr **slot, const Type *t, const cha
         return true;
     }
     return false;
+}
+
+/* The order a generic call's parameters or a generic struct's fields are
+ * matched in: a function last but for those typed 'a alone, since it may widen
+ * to what the others fix (unify_function). */
+enum { MATCH_FIRST, MATCH_FUNCTION, MATCH_BARE, MATCH_COUNT };
+
+static int match_turn(const Type *t) {
+    return t->kind == TYPE_TYPE_VAR ? MATCH_BARE : t->kind == TYPE_FUNC ? MATCH_FUNCTION
+                                                                        : MATCH_FIRST;
+}
+
+/* Match one part of a function type, a parameter or the result: exactly, or,
+ * when what is bound already fixes the slot's side, by a widening that keeps
+ * its bits (`inward`: from the slot's type to the value's, as a parameter's
+ * goes). */
+static bool unify_function_part(CheckCtx *ctx, Type *slot, Type *value, bool inward,
+                                const char **names, Type **bindings, int count) {
+    Type **trial = arena_dup(ctx->arena, bindings, count, sizeof(Type *));
+    if (unify(ctx->arena, slot, value, names, trial, count)) {
+        memcpy(bindings, trial, sizeof(Type *) * (size_t)count);
+        return true;
+    }
+    slot = with_bindings_so_far(ctx, slot, names, bindings, count);
+    return inward ? type_widen_repr_preserving(slot, value)
+                  : type_widen_repr_preserving(value, slot);
+}
+
+/* Unify the function type `t` with the function value in *slot, widening the
+ * value when only `const` is between them: where xs, a str[], fixes 'a = str,
+ * an ('a) -> bool takes a (const str) -> bool. */
+static bool unify_function(CheckCtx *ctx, Expr **slot, Type *t, const char **names,
+                           Type **bindings, int count) {
+    Type *from = (*slot)->type;
+    if (from->kind != TYPE_FUNC || from->func.param_count != t->func.param_count) return false;
+    Type **trial = arena_dup(ctx->arena, bindings, count, sizeof(Type *));
+    for (int i = 0; i < t->func.param_count; i++)
+        if (!unify_function_part(ctx, t->func.param_types[i], from->func.param_types[i], true,
+                                 names, trial, count)) return false;
+    if (!unify_function_part(ctx, t->func.return_type, from->func.return_type, false,
+                             names, trial, count)) return false;
+    Type *to = with_bindings_so_far(ctx, t, names, trial, count);
+    if (!type_eq(from, to)) {
+        if (!type_widen_repr_preserving(from, to)) return false;
+        *slot = wrap_widen(ctx, *slot, to);
+    }
+    memcpy(bindings, trial, sizeof(Type *) * (size_t)count);
+    return true;
 }
 
 /* `t` for a mismatch message, with the variables bound so far substituted:
@@ -6717,13 +6768,17 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
      * widen_to_anchor). */
     const char **tps = callee_sym->type_params;
     bool *anchored = arena_alloc(ctx->arena, sizeof(bool) * (size_t)(ntp + 1));
-    for (int bare = 0; bare <= 1; bare++) {
+    for (int turn = 0; turn < MATCH_COUNT; turn++) {
         for (int k = 0; k < ntp; k++) anchored[k] = bindings[k] != NULL;
         for (int i = 0; i < e->call.arg_count; i++) {
             Type *pt = ft->func.param_types[arg_param_index(e, fn, i)];
-            if (rejected[i] || (pt->kind == TYPE_TYPE_VAR) != (bare == 1)) continue;
+            if (rejected[i] || match_turn(pt) != turn) continue;
             Type *at = e->call.args[i]->type;
-            if (bare && widen_to_anchor(ctx, &e->call.args[i], pt, tps, bindings, anchored, ntp))
+            if (turn == MATCH_BARE &&
+                widen_to_anchor(ctx, &e->call.args[i], pt, tps, bindings, anchored, ntp))
+                continue;
+            if (turn == MATCH_FUNCTION &&
+                unify_function(ctx, &e->call.args[i], pt, tps, bindings, ntp))
                 continue;
             if (unify(ctx->arena, pt, at, tps, bindings, ntp)) continue;
             /* Unify failed: try implicit widening for a concrete param */
@@ -8940,16 +8995,20 @@ static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
         Type **bindings = arena_alloc(ctx->arena, sizeof(Type*) * (size_t)ntp);
         memset(bindings, 0, sizeof(Type*) * (size_t)ntp);
         bool unify_err = false;
-        /* Fields typed 'a alone last, as for a call's arguments. */
+        /* In the order a call's arguments are matched in. */
         bool *anchored = arena_alloc(ctx->arena, sizeof(bool) * (size_t)(ntp + 1));
-        for (int bare = 0; bare <= 1; bare++) {
+        for (int turn = 0; turn < MATCH_COUNT; turn++) {
             for (int k = 0; k < ntp; k++) anchored[k] = bindings[k] != NULL;
             for (int i = 0; i < e->struct_lit.field_count; i++) {
                 FieldInit *fi = &e->struct_lit.fields[i];
                 Type *ft = struct_field_type(st, fi->name);
-                if ((ft->kind == TYPE_TYPE_VAR) != (bare == 1)) continue;
-                if (bare && widen_to_anchor(ctx, &fi->value, ft, sym->type_params,
-                                            bindings, anchored, ntp))
+                if (match_turn(ft) != turn) continue;
+                if (turn == MATCH_BARE &&
+                    widen_to_anchor(ctx, &fi->value, ft, sym->type_params,
+                                    bindings, anchored, ntp))
+                    continue;
+                if (turn == MATCH_FUNCTION &&
+                    unify_function(ctx, &fi->value, ft, sym->type_params, bindings, ntp))
                     continue;
                 if (unify(ctx->arena, ft, fi->value->type, sym->type_params, bindings, ntp))
                     continue;
@@ -9459,11 +9518,12 @@ static Type *check_cast(CheckCtx *ctx, Expr *e) {
     }
     /* Allowed: identity, numeric <-> numeric, bool -> numeric (0/1),
      * pointer <-> pointer, pointer <-> usize/isize, str <-> cstr, slice
-     * const cast. Not allowed: numeric -> bool (ambiguous: != 0, or 0/1?). */
+     * const cast, and any widening that keeps the bits. Not allowed: numeric -> bool (ambiguous: != 0, or 0/1?). */
     if (!(same_type || (from_num && to_num) || enum_out || bool_to_num ||
           (from_ptr && to_ptr && !code_as_data) || fn_to_c ||
           (from_ptr && to_ptrwidth_int) || (from_ptrwidth_int && to_ptr) ||
-          str_to_cstr || cstr_to_str || const_change_slice)) {
+          str_to_cstr || cstr_to_str || const_change_slice ||
+          type_widen_repr_preserving(from, to))) {
         char *hint = c_pointer_hint(from, to);
         diag_error(e->loc, "invalid cast from %s to %s%s", type_name(from), type_name(to),
                    hint ? hint : "");
@@ -12620,6 +12680,7 @@ static Type *check_match(CheckCtx *ctx, Expr *e) {
 
     bool anchors = branches_anchor(ctx, e, is_result);
     bool patterns_clean = true;   /* no arm's pattern reported an error */
+    bool arm_failed = false;      /* an arm's value is an error, already reported */
     for (int k = 0; k < arm_count; k++) {
         int i = order[k];
         MatchArm *arm = &e->match_expr.arms[i];
@@ -12672,7 +12733,10 @@ static Type *check_match(CheckCtx *ctx, Expr *e) {
         }
         ctx->scope = saved;
 
-        if (type_is_error(arm_type)) continue;
+        if (type_is_error(arm_type)) {
+            arm_failed = true;
+            continue;
+        }
 
         if (!result_type || type_is_error(result_type)) {
             /* First arm (may be `never` if it diverges; a concrete arm overtakes
@@ -12709,6 +12773,8 @@ static Type *check_match(CheckCtx *ctx, Expr *e) {
         check_match_patterns(ctx, e, subj_type, patterns_clean);
     }
 
+    /* Beside a failed arm, arms that all diverge do not make the match do so. */
+    if (arm_failed && result_type && type_is_never(result_type)) result_type = NULL;
     e->type = result_type ? result_type : type_error();
     e->prov = result_prov;
     e->elem_prov = result_elem_prov;
@@ -13339,6 +13405,34 @@ static Expr *fold_const_place(CheckCtx *ctx, Expr *place) {
     return n;
 }
 
+/* A constant option or result, folded to the literal `e` that builds it,
+ * widened to `target` without changing its bits: built as a `target` in the
+ * first place, since C has no constant that converts one struct to another.
+ * NULL when `e` is no such literal. */
+static Expr *retype_const_wrapper(CheckCtx *ctx, Expr *e, Type *target) {
+    if (!e->type || e->type->kind != target->kind ||
+        (target->kind != TYPE_OPTION && target->kind != TYPE_RESULT) ||
+        !type_widen_repr_preserving(e->type, target))
+        return NULL;
+    Expr *n = arena_alloc(ctx->arena, sizeof(Expr));
+    *n = *e;
+    n->type = target;
+    Expr **payload = NULL;
+    switch (e->kind) {
+    case EXPR_SOME:    payload = &n->some_expr.value; break;
+    case EXPR_OK:      payload = &n->ok_expr.value; break;
+    case EXPR_ERR:     n->err_expr.target = target->result.inner; break;
+    case EXPR_DEFAULT: n->default_expr.target = target; break;
+    default:           return NULL;
+    }
+    Type *inner = target->kind == TYPE_OPTION ? target->option.inner : target->result.inner;
+    if (payload && *payload && !type_eq((*payload)->type, inner)) {
+        Expr *w = retype_const_wrapper(ctx, *payload, inner);
+        *payload = w ? w : wrap_widen(ctx, *payload, inner);
+    }
+    return n;
+}
+
 static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
     if (!e) return e;
     switch (e->kind) {
@@ -13405,6 +13499,8 @@ static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
         if (!op) return NULL;
         Expr *node = copy_if_changed(ctx, e, op != e->cast.operand);
         node->cast.operand = op;
+        Expr *w = retype_const_wrapper(ctx, op, e->cast.target);
+        if (w) return w;
         Expr *v = try_eval_const(ctx, node);
         return v ? v : node;
     }

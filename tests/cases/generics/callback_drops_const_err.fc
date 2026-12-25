@@ -1,0 +1,4 @@
+// The strings of a const str[] are read-only, so the callback must say so.
+let first = (xs: const 'a[], f: ('a) -> 'b) -> f(xs[0])
+let g = (xs: const str[]) -> first(xs, (s: str) -> s.len)
+let main = (args: str[]) -> 0

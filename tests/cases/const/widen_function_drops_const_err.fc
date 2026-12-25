@@ -1,0 +1,5 @@
+// A function that writes to its argument is not one that takes a const.
+let call = (f: (const str) -> i64) -> f("literal")
+let main = (args: str[]) ->
+    let _ = call((s: str) -> s.len)
+    0

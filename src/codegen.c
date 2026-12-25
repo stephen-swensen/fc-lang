@@ -486,11 +486,14 @@ static void emit_fn_value(Type *ft, const char *code, FILE *out) {
 /* A static function as an FC value: its code with a null context. An extern
  * is reached through its wrapper, `fc_cwrap_` and its C name, which adds the
  * context argument; an alias through the function it names. */
-static void emit_static_fn_value(Expr *e, FILE *out) {
+static const char *static_fn_code(const Expr *e) {
     bool is_extern;
     const char *name = static_fn_c_name(e, &is_extern);
-    emit_fn_value(e->type, is_extern ? arena_sprintf(g_arena, "fc_cwrap_%s", name) : name,
-                  out);
+    return is_extern ? arena_sprintf(g_arena, "fc_cwrap_%s", name) : name;
+}
+
+static void emit_static_fn_value(Expr *e, FILE *out) {
+    emit_fn_value(e->type, static_fn_code(e), out);
 }
 
 /* The constant holding a static function's FC value, for its address: named
@@ -4401,6 +4404,41 @@ static void emit_unary_postfix(Expr *e, FILE *out) {
 
 /* A cast: numeric conversions (range-checked in a checked context), pointer
  * and enum conversions, and cstr to str. */
+static bool type_ident_eq(Type *a, Type *b);
+
+/* A widening inside an option, a result or a function type changes no bits.
+ * It may name another C struct, though: a slice's `const` is not in its C type
+ * and a pointer's is. C has no cast between structs, so the bytes are copied,
+ * except of a static function's value, which is spelled anew as a constant's
+ * initializer needs. Returns false for any other cast. */
+static bool emit_in_place_widen(Expr *e, FILE *out) {
+    Type *from = subst_resolve(e->cast.operand->type), *to = subst_resolve(e->cast.target);
+    if (!from || !to || from->kind != to->kind ||
+        (to->kind != TYPE_OPTION && to->kind != TYPE_RESULT && to->kind != TYPE_FUNC))
+        return false;
+    if (to->kind == TYPE_OPTION && is_null_sentinel(to)) return false;   /* a pointer */
+    if (type_ident_eq(from, to)) {
+        emit_expr(e->cast.operand, out);
+        return true;
+    }
+    if (fn_static_target(e->cast.operand)) {
+        emit_literal_type(to, out);
+        fprintf(out, "{ .fn_ptr = (__typeof__(((");
+        emit_type(to, out);
+        fprintf(out, "*)0)->fn_ptr))%s, .ctx = NULL }", static_fn_code(e->cast.operand));
+        return true;
+    }
+    int tid = g_temp_counter++;
+    fprintf(out, "({ ");
+    emit_type(from, out);
+    fprintf(out, " _wf%d = ", tid);
+    emit_expr(e->cast.operand, out);
+    fprintf(out, "; ");
+    emit_type(to, out);
+    fprintf(out, " _wt%d; memcpy(&_wt%d, &_wf%d, sizeof _wt%d); _wt%d; })", tid, tid, tid, tid, tid);
+    return true;
+}
+
 static void emit_cast(Expr *e, FILE *out) {
     if (cast_makes_c_pointer(e)) {
         /* An extern's symbol has the header's type, which may spell the
@@ -4416,6 +4454,7 @@ static void emit_cast(Expr *e, FILE *out) {
         if (is_extern) fprintf(out, ")");
         return;
     }
+    if (emit_in_place_widen(e, out)) return;
     F2iInfo f2i_info;
     /* cstr -> str: wrap pointer with strlen-computed length */
     if (e->cast.operand->type && is_cstr_type(e->cast.operand->type) &&
