@@ -1,0 +1,509 @@
+// JSON values: the type, a parser, a writer, and the ordering jq gives them.
+//
+// Every function that builds something takes the allocator to build it in.
+// Nothing here frees: fq gives each input document an arena and resets it.
+
+import array_list from std::data
+import hash_dict from std::data
+import text from std::
+
+// What a JSON function fails with. The code is all a result carries, so the
+// reader keeps the position and the words beside it.
+error json_error =
+    | syntax
+
+// `text` is the number as the input spelled it, so that a value fq only passes
+// along prints as it came, a 64-bit id included. A computed number has none.
+struct number =
+    value: f64
+    text: const str
+
+struct member =
+    key: const str
+    value: json
+
+// Members in the order they were added. `index`, from key to position, is
+// built when there are enough of them that a search from the front would show.
+struct object =
+    members: array_list<member>*
+    index: hash_dict<const str, i64>*?
+
+// A value is read-only all the way down once it is built, so filters share
+// parts of their input instead of copying them.
+union json =
+    | null
+    | boolean(bool)
+    | number(number)
+    | string(const str)
+    | array(const json[])
+    | object(const object*)
+
+module sorting =
+    let compare_str = (a: const str, b: const str) ->
+        let shared = if a.len < b.len then a.len else b.len
+        for i in 0..shared do
+            if a[i] != b[i] then return if a[i] < b[i] then -1 else 1
+        if a.len == b.len then 0 else if a.len < b.len then -1 else 1
+
+    // Merge sort: equal elements stay in the order they came in, which jq's
+    // sort_by and group_by promise and slice.sort does not.
+    let stable_sort = (xs: 'a[], cmp: ('a, 'a) -> i32, mem: allocator) ->
+        if xs.len > 1 then merge_sort(xs, alloc('a[] { len = xs.len }, mem)!, cmp)
+
+    private let merge_sort = (xs: 'a[], scratch: 'a[], cmp: ('a, 'a) -> i32) ->
+        if xs.len < 2 then return
+        let mid = xs.len / 2
+        merge_sort(xs[..mid], scratch[..mid], cmp)
+        merge_sort(xs[mid..], scratch[mid..], cmp)
+        for i, x in xs do scratch[i] = x
+        let mut l = 0i64
+        let mut r = mid
+        for i in 0..xs.len do
+            if r == xs.len || (l < mid && cmp(scratch[l], scratch[r]) <= 0) then
+                xs[i] = scratch[l]
+                l = l + 1
+            else
+                xs[i] = scratch[r]
+                r = r + 1
+
+module object =
+    private let index_from = 12
+
+    // FNV-1a.
+    private let hash = (s: const str) ->
+        let mut h = 0xcbf29ce484222325u64
+        for b in s do h = (h ^ b) * 0x100000001b3u64
+        (i64) h
+
+    private let same = (a: const str, b: const str) -> a == b
+
+    let make = (mem: allocator, cap: i64 = 4) ->
+        alloc(object { members = array_list.make<member>(cap, mem) }, mem)!
+
+    let members = (o: const object*) -> o.members.data[..o.members.len]
+
+    private let find = (o: const object*, key: const str) ->
+        match o.index with
+        | some(index) ->
+            // try_get only reads, but takes a dictionary it could write to.
+            hash_dict.try_get((hash_dict<const str, i64>*) index, key)
+        | none ->
+            for i, m in members(o) do
+                if m.key == key then return some(i)
+            none(i64)
+
+    let try_get = (o: const object*, key: const str) ->
+        match find(o, key) with
+        | some(i) -> some(members(o)[i].value)
+        | none -> none(json)
+
+    // Adds a member, or replaces the value of the one that has the key.
+    let put = (o: object*, key: const str, value: json) ->
+        match find(o, key) with
+        | some(i) -> array_list.update(o.members, i, member { key = key, value = value })
+        | none ->
+            let at = array_list.len(o.members)
+            array_list.add(o.members, member { key = key, value = value })
+            match o.index with
+            | some(index) -> hash_dict.put(index, key, at)
+            | none -> if at + 1 == index_from then build_index(o)
+
+    private let build_index = (o: object*) ->
+        let index = hash_dict.make<i64>(hash, same, 32, o.members.mem)
+        for i, m in members(o) do hash_dict.put(index, m.key, i)
+        o.index = some(index)
+
+    let copy = (o: const object*, mem: allocator) ->
+        let new = make(mem, members(o).len + 1)
+        for m in members(o) do put(new, m.key, m.value)
+        new
+
+    // The members in key order.
+    let sorted = (o: const object*, mem: allocator) ->
+        let out = alloc_copy(members(o), mem)!
+        sorting.stable_sort(out, (a: member, b: member) -> sorting.compare_str(a.key, b.key), mem)
+        (const member[]) out
+
+module json =
+    // ------------------------------------------------------------
+    // Values
+    // ------------------------------------------------------------
+
+    let of_f64 = (x: f64) -> json.number(number { value = x })
+    let of_i64 = (n: i64) -> of_f64((f64) n)
+
+    let type_name = (j: json) ->
+        match j with
+        | null -> "null"
+        | boolean(_) -> "boolean"
+        | number(_) -> "number"
+        | string(_) -> "string"
+        | array(_) -> "array"
+        | object(_) -> "object"
+
+    let is_truthy = (j: json) ->
+        match j with
+        | null | boolean(false) -> false
+        | _ -> true
+
+    // null < false < true < numbers < strings < arrays < objects
+    private let rank = (j: json) ->
+        match j with
+        | null -> 0
+        | boolean(false) -> 1
+        | boolean(true) -> 2
+        | number(_) -> 3
+        | string(_) -> 4
+        | array(_) -> 5
+        | object(_) -> 6
+
+    // Negative, zero or positive, as a sorts before, with or after b. Objects
+    // compare by their sets of keys, then by value, key by key; `mem` is for
+    // putting those in order.
+    let compare = (a: json, b: json, mem: allocator) ->
+        match { a, b } with
+        | { number(x), number(y) } -> if x.value < y.value then -1 else if x.value == y.value then 0 else 1
+        | { string(x), string(y) } -> sorting.compare_str(x, y)
+        | { array(x), array(y) } ->
+            for i, v in x do
+                if i == y.len then return 1
+                let c = compare(v, y[i], mem)
+                if c != 0 then return c
+            if x.len < y.len then -1 else 0
+        | { object(x), object(y) } ->
+            let xs = object.sorted(x, mem)
+            let ys = object.sorted(y, mem)
+            for i, m in xs do
+                if i == ys.len then return 1
+                let c = sorting.compare_str(m.key, ys[i].key)
+                if c != 0 then return c
+            if xs.len < ys.len then return -1
+            for i, m in xs do
+                let c = compare(m.value, ys[i].value, mem)
+                if c != 0 then return c
+            0
+        | _ -> rank(a) - rank(b)
+
+    // ------------------------------------------------------------
+    // Reading
+    // ------------------------------------------------------------
+
+    // Reads the values of `text` one after another. Strings without escapes
+    // are slices of it, so the text must outlive what is read from it.
+    struct reader =
+        text: const str
+        at: i64
+        depth: i32
+        mem: allocator
+        message: const str      // what was wrong, after a failure
+
+    let read_from = (text: const str, mem: allocator) -> reader { text = text, mem = mem }
+
+    // Arrays and objects in the input may nest this deep. The parser and
+    // everything that walks a value recurse, so this bounds their stack.
+    private let max_depth = 1000
+
+    // The line and column of the reader, both from 1.
+    let position = (r: reader*) ->
+        let mut line = 1
+        let mut col = 1
+        for b in r.text[..r.at] do
+            if b == '\n' then
+                line = line + 1
+                col = 1
+            else col = col + 1
+        { line, col }
+
+    private let bad = (r: reader*, message: const str) ->
+        r.message = if r.at < r.text.len then message else "the input ends too soon"
+        json_error.syntax
+
+    // The byte at the reader, or 0 at the end. No valid JSON has a 0 outside
+    // of a string.
+    private let peek = (r: reader*) -> if r.at < r.text.len then r.text[r.at] else 0u8
+
+    private let skip_space = (r: reader*) ->
+        loop
+            match peek(r) with
+            | ' ' | '\t' | '\n' | '\r' -> r.at = r.at + 1
+            | _ -> break
+
+    // The next value, or none when only white space is left.
+    let read = (r: reader*) ->
+        skip_space(r)
+        if r.at == r.text.len then ok(none(json))
+        else ok(some(value(r)?))
+
+    private let value = (r: reader*) ->
+        skip_space(r)
+        match peek(r) with
+        | '{' -> nested(r, read_object)
+        | '[' -> nested(r, read_array)
+        | '"' -> ok(json.string(read_string(r)?))
+        | 't' -> word(r, "true", json.boolean(true))
+        | 'f' -> word(r, "false", json.boolean(false))
+        | 'n' -> word(r, "null", json.null)
+        | c when c == '-' || is_digit(c) -> read_number(r)
+        | _ -> err(json, bad(r, "expected a value"))
+
+    private let nested = (r: reader*, read_body: (reader*) -> json!) ->
+        if r.depth == max_depth then return err(json, bad(r, "nested too deeply"))
+        r.depth = r.depth + 1
+        r.at = r.at + 1
+        let v = read_body(r)?
+        r.depth = r.depth - 1
+        ok(v)
+
+    private let word = (r: reader*, spelling: const str, v: json) ->
+        if !text.starts_with(r.text[r.at..], spelling) then return err(json, bad(r, "expected a value"))
+        r.at = r.at + spelling.len
+        ok(v)
+
+    private let read_array = (r: reader*) ->
+        let items = array_list.make<json>(mem = r.mem)
+        skip_space(r)
+        if peek(r) == ']' then
+            r.at = r.at + 1
+            return ok(json.array(array_list.to_slice(items)))
+        loop
+            array_list.add(items, value(r)?)
+            skip_space(r)
+            match peek(r) with
+            | ',' -> r.at = r.at + 1
+            | ']' -> break
+            | _ -> return err(json, bad(r, "expected ',' or ']'"))
+        r.at = r.at + 1
+        ok(json.array(array_list.to_slice(items)))
+
+    private let read_object = (r: reader*) ->
+        let o = object.make(r.mem)
+        skip_space(r)
+        if peek(r) == '}' then
+            r.at = r.at + 1
+            return ok(json.object(o))
+        loop
+            skip_space(r)
+            if peek(r) != '"' then return err(json, bad(r, "expected a key in quotes"))
+            let key = read_string(r)?
+            skip_space(r)
+            if peek(r) != ':' then return err(json, bad(r, "expected ':'"))
+            r.at = r.at + 1
+            object.put(o, key, value(r)?)
+            skip_space(r)
+            match peek(r) with
+            | ',' -> r.at = r.at + 1
+            | '}' -> break
+            | _ -> return err(json, bad(r, "expected ',' or '}'"))
+        r.at = r.at + 1
+        ok(json.object(o))
+
+    let is_digit = (c: u8) -> c >= '0' && c <= '9'
+
+    private let digits = (r: reader*) ->
+        let start = r.at
+        loop
+            if !is_digit(peek(r)) then break
+            r.at = r.at + 1
+        r.at > start
+
+    // JSON's number grammar is narrower than what parse_f64 takes (no hex, no
+    // "inf", no leading '+' or '.'), so the extent is found here.
+    private let read_number = (r: reader*) ->
+        let start = r.at
+        if peek(r) == '-' then r.at = r.at + 1
+        let leading_zero = peek(r) == '0'
+        let int_at = r.at
+        if !digits(r) then return err(json, bad(r, "expected a digit"))
+        if leading_zero && r.at > int_at + 1 then
+            r.at = int_at
+            return err(json, bad(r, "a number cannot start with 0"))
+        if peek(r) == '.' then
+            r.at = r.at + 1
+            if !digits(r) then return err(json, bad(r, "expected a digit after '.'"))
+        if peek(r) == 'e' || peek(r) == 'E' then
+            r.at = r.at + 1
+            if peek(r) == '+' || peek(r) == '-' then r.at = r.at + 1
+            if !digits(r) then return err(json, bad(r, "expected a digit in the exponent"))
+        let spelling = r.text[start..r.at]
+        match text.parse_f64(spelling) with
+        | ok(x) -> ok(json.number(number { value = x, text = spelling }))
+        | err(text.parse.overflow) ->
+            let x = if spelling[0] == '-' then -f64.max else f64.max
+            ok(json.number(number { value = x, text = spelling }))
+        | err(_) -> err(json, bad(r, "the number is too long"))
+
+    private let read_string = (r: reader*) ->
+        r.at = r.at + 1
+        let start = r.at
+        loop
+            if r.at >= r.text.len then return err(const str, bad(r, "unterminated string"))
+            match r.text[r.at] with
+            | '"' ->
+                r.at = r.at + 1
+                return ok(r.text[start..r.at - 1])
+            | '\\' -> break
+            | c when c < ' ' -> return err(const str, bad(r, "a control character must be escaped"))
+            | _ -> r.at = r.at + 1
+        // An escape: build the string instead.
+        let out = array_list.make<u8>(r.at - start + 16, r.mem)
+        put_str(out, r.text[start..r.at])
+        loop
+            if r.at >= r.text.len then return err(const str, bad(r, "unterminated string"))
+            let c = r.text[r.at]
+            if c < ' ' then return err(const str, bad(r, "a control character must be escaped"))
+            r.at = r.at + 1
+            if c == '"' then break
+            if c == '\\' then read_escape(r, out)?
+            else array_list.add(out, c)
+        ok((const str) array_list.to_slice(out))
+
+    // After a backslash.
+    let read_escape = (r: reader*, out: array_list<u8>*) ->
+        let c = peek(r)
+        r.at = r.at + 1
+        match c with
+        | '"' | '\\' | '/' -> array_list.add(out, c)
+        | 'n' -> array_list.add(out, '\n')
+        | 't' -> array_list.add(out, '\t')
+        | 'r' -> array_list.add(out, '\r')
+        | 'b' -> array_list.add(out, '\x08')
+        | 'f' -> array_list.add(out, '\x0c')
+        | 'u' ->
+            let unit = read_hex4(r)?
+            let is_high = unit >= 0xd800u32 && unit < 0xdc00u32
+            if is_high && text.starts_with(r.text[r.at..], "\\u") then
+                let back = r.at
+                r.at = r.at + 2
+                let low = read_hex4(r)?
+                if low >= 0xdc00u32 && low < 0xe000u32 then
+                    put_utf8(out, 0x10000u32 + ((unit - 0xd800u32) << 10) + (low - 0xdc00u32))
+                else
+                    r.at = back
+                    put_utf8(out, unit)
+            else put_utf8(out, unit)
+        | _ ->
+            r.at = r.at - 1
+            return err(void, bad(r, "unknown escape"))
+        ok
+
+    private let read_hex4 = (r: reader*) ->
+        let mut n = 0u32
+        for _ in 0..4 do
+            let c = text.to_lower_char(peek(r))
+            let digit = if is_digit(c) then c - '0'
+                        else if c >= 'a' && c <= 'f' then c - 'a' + 10u8
+                        else return err(u32, bad(r, "expected four hex digits"))
+            n = n * 16u32 + digit
+            r.at = r.at + 1
+        ok(n)
+
+    // A code point as UTF-8. Half of a surrogate pair is no character, and
+    // becomes U+FFFD.
+    let put_utf8 = (out: array_list<u8>*, code: u32) ->
+        let c = if code >= 0xd800u32 && code < 0xe000u32 || code > 0x10ffffu32 then 0xfffdu32 else code
+        let tail = (shift: i32) -> array_list.add(out, (u8) (0x80u32 | (c >> shift & 0x3fu32)))
+        if c < 0x80u32 then array_list.add(out, (u8) c)
+        else if c < 0x800u32 then
+            array_list.add(out, (u8) (0xc0u32 | c >> 6))
+            tail(0)
+        else if c < 0x10000u32 then
+            array_list.add(out, (u8) (0xe0u32 | c >> 12))
+            tail(6)
+            tail(0)
+        else
+            array_list.add(out, (u8) (0xf0u32 | c >> 18))
+            tail(12)
+            tail(6)
+            tail(0)
+
+    // ------------------------------------------------------------
+    // Writing
+    // ------------------------------------------------------------
+
+    struct style =
+        indent: i32             // spaces a level; 0 puts it all on one line
+        tabs: bool              // a tab a level instead
+        sort_keys: bool
+
+    let put_str = (out: array_list<u8>*, s: const str) ->
+        for b in s do array_list.add(out, b)
+
+    let write = (out: array_list<u8>*, j: json, how: style, mem: allocator) ->
+        write_at(out, j, how, 0, mem)
+
+    // One line of JSON as a string.
+    let to_str = (j: json, mem: allocator) ->
+        let out = array_list.make<u8>(32, mem)
+        write(out, j, default(style), mem)
+        (const str) array_list.to_slice(out)
+
+    private let new_line = (out: array_list<u8>*, how: style, depth: i32) ->
+        if how.tabs then
+            array_list.add(out, '\n')
+            for _ in 0..depth do array_list.add(out, '\t')
+        else if how.indent > 0 then
+            array_list.add(out, '\n')
+            for _ in 0..depth * how.indent do array_list.add(out, ' ')
+
+    private let write_at = (out: array_list<u8>*, j: json, how: style, depth: i32, mem: allocator) ->
+        match j with
+        | null -> put_str(out, "null")
+        | boolean(b) -> put_str(out, if b then "true" else "false")
+        | number(n) -> write_number(out, n)
+        | string(s) -> write_string(out, s)
+        | array(xs) ->
+            array_list.add(out, '[')
+            for i, x in xs do
+                if i > 0 then array_list.add(out, ',')
+                new_line(out, how, depth + 1)
+                write_at(out, x, how, depth + 1, mem)
+            if xs.len > 0 then new_line(out, how, depth)
+            array_list.add(out, ']')
+        | object(o) ->
+            let members = if how.sort_keys then object.sorted(o, mem) else object.members(o)
+            array_list.add(out, '{')
+            for i, m in members do
+                if i > 0 then array_list.add(out, ',')
+                new_line(out, how, depth + 1)
+                write_string(out, m.key)
+                put_str(out, if how.tabs || how.indent > 0 then ": " else ":")
+                write_at(out, m.value, how, depth + 1, mem)
+            if members.len > 0 then new_line(out, how, depth)
+            array_list.add(out, '}')
+
+    // The fewest digits that read back as the same number. JSON has neither
+    // NaN nor infinity: they become null and the largest number, as in jq.
+    private let write_number = (out: array_list<u8>*, n: number) ->
+        let x = if n.value > f64.max then f64.max
+                else if n.value < -f64.max then -f64.max
+                else n.value
+        if n.text.len > 0 then put_str(out, n.text)
+        else if x != x then put_str(out, "null")
+        else if x > -1e17 && x < 1e17 && x == (f64) (i64) x then put_str(out, "%.0f{x}")
+        else
+            let reads_back = (s: const str) ->
+                match text.parse_f64(s) with
+                | ok(y) -> x == y
+                | err(_) -> false
+            let short = "%.15g{x}"
+            let longer = "%.16g{x}"
+            let longest = "%.17g{x}"
+            let digits = if reads_back(short) then short
+                         else if reads_back(longer) then longer
+                         else longest
+            put_str(out, digits)
+
+    let write_string = (out: array_list<u8>*, s: const str) ->
+        array_list.add(out, '"')
+        for c in s do
+            match c with
+            | '"' -> put_str(out, "\\\"")
+            | '\\' -> put_str(out, "\\\\")
+            | '\n' -> put_str(out, "\\n")
+            | '\t' -> put_str(out, "\\t")
+            | '\r' -> put_str(out, "\\r")
+            | '\x08' -> put_str(out, "\\b")
+            | '\x0c' -> put_str(out, "\\f")
+            | _ when c < ' ' || c == '\x7f' -> put_str(out, "\\u%04x{c}")
+            | _ -> array_list.add(out, c)
+        array_list.add(out, '"')

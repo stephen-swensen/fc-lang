@@ -1,0 +1,601 @@
+// The filter language: its syntax tree, and the parser that builds one from
+// the text on the command line. It is a subset of jq's, listed in README.md.
+
+import array_list from std::data
+import text from std::
+
+error syntax_error =
+    | invalid
+
+// Operators, the loosest first. `level` below follows this order.
+enum operator =
+    | alternative       // a // b
+    | either            // a or b
+    | both              // a and b
+    | equal
+    | not_equal
+    | less
+    | less_equal
+    | greater
+    | greater_equal
+    | add
+    | subtract
+    | multiply
+    | divide
+    | modulo
+
+// The functions, one for each name and number of arguments. `functions` below
+// has their names.
+enum builtin =
+    | add_all
+    | all
+    | all_by
+    | any
+    | any_by
+    | ascii_downcase
+    | ascii_upcase
+    | ceil
+    | contains
+    | empty
+    | endswith
+    | error_with
+    | first
+    | first_of
+    | flatten
+    | floor
+    | from_entries
+    | fromjson
+    | group_by
+    | has
+    | index
+    | join
+    | keys
+    | last
+    | last_of
+    | length
+    | limit
+    | ltrimstr
+    | map
+    | max
+    | max_by
+    | min
+    | min_by
+    | negated
+    | range_to
+    | range_over
+    | recurse
+    | reverse
+    | round
+    | rtrimstr
+    | select
+    | sort
+    | sort_by
+    | split
+    | sqrt
+    | startswith
+    | to_entries
+    | tojson
+    | tonumber
+    | tostring
+    | trim
+    | type_of
+    | unique
+    | unique_by
+    | values
+    | with_entries
+
+struct function =
+    name: const str
+    arity: i32
+    op: builtin
+
+struct entry =
+    key: filter*
+    value: filter*
+
+// source as $name | body
+struct binding =
+    source: filter*
+    name: const str
+    body: filter*
+
+// reduce source as $name (start; step)
+struct reduction =
+    source: filter*
+    name: const str
+    start: filter*
+    step: filter*
+
+// A filter takes one value and yields any number of them, which is what makes
+// `|` a loop and `,` a sequence. The bool of a step into a value says whether
+// a `?` follows it, to skip a value it cannot step into.
+union filter =
+    | identity
+    | recurse
+    | literal(json)
+    | variable(const str)
+    | index({filter*, filter*, bool})           // target[key]
+    | range({filter*, filter*?, filter*?, bool})    // target[start:end]
+    | iterate({filter*, bool})                  // target[]
+    | attempt({filter*, filter*?})              // try body catch handler
+    | pipe({filter*, filter*})
+    | sequence({filter*, filter*})
+    | binary({operator, filter*, filter*})
+    | negate(filter*)
+    | collect(filter*?)                         // [body]
+    | build(entry[])                            // {key: value, ...}
+    | interpolate(filter*[])                    // "text \(filter) text"
+    | branch({filter*, filter*, filter*?})      // if then else
+    | bind(binding)
+    | reduce(reduction)
+    | call({builtin, filter*[]})
+
+module filter =
+    private let const functions = function[] {
+        function { name = "add", arity = 0, op = builtin.add_all },
+        function { name = "all", arity = 0, op = builtin.all },
+        function { name = "all", arity = 1, op = builtin.all_by },
+        function { name = "any", arity = 0, op = builtin.any },
+        function { name = "any", arity = 1, op = builtin.any_by },
+        function { name = "ascii_downcase", arity = 0, op = builtin.ascii_downcase },
+        function { name = "ascii_upcase", arity = 0, op = builtin.ascii_upcase },
+        function { name = "ceil", arity = 0, op = builtin.ceil },
+        function { name = "contains", arity = 1, op = builtin.contains },
+        function { name = "empty", arity = 0, op = builtin.empty },
+        function { name = "endswith", arity = 1, op = builtin.endswith },
+        function { name = "error", arity = 1, op = builtin.error_with },
+        function { name = "first", arity = 0, op = builtin.first },
+        function { name = "first", arity = 1, op = builtin.first_of },
+        function { name = "flatten", arity = 0, op = builtin.flatten },
+        function { name = "floor", arity = 0, op = builtin.floor },
+        function { name = "from_entries", arity = 0, op = builtin.from_entries },
+        function { name = "fromjson", arity = 0, op = builtin.fromjson },
+        function { name = "group_by", arity = 1, op = builtin.group_by },
+        function { name = "has", arity = 1, op = builtin.has },
+        function { name = "index", arity = 1, op = builtin.index },
+        function { name = "join", arity = 1, op = builtin.join },
+        function { name = "keys", arity = 0, op = builtin.keys },
+        function { name = "last", arity = 0, op = builtin.last },
+        function { name = "last", arity = 1, op = builtin.last_of },
+        function { name = "length", arity = 0, op = builtin.length },
+        function { name = "limit", arity = 2, op = builtin.limit },
+        function { name = "ltrimstr", arity = 1, op = builtin.ltrimstr },
+        function { name = "map", arity = 1, op = builtin.map },
+        function { name = "max", arity = 0, op = builtin.max },
+        function { name = "max_by", arity = 1, op = builtin.max_by },
+        function { name = "min", arity = 0, op = builtin.min },
+        function { name = "min_by", arity = 1, op = builtin.min_by },
+        function { name = "not", arity = 0, op = builtin.negated },
+        function { name = "range", arity = 1, op = builtin.range_to },
+        function { name = "range", arity = 2, op = builtin.range_over },
+        function { name = "recurse", arity = 0, op = builtin.recurse },
+        function { name = "reverse", arity = 0, op = builtin.reverse },
+        function { name = "round", arity = 0, op = builtin.round },
+        function { name = "rtrimstr", arity = 1, op = builtin.rtrimstr },
+        function { name = "select", arity = 1, op = builtin.select },
+        function { name = "sort", arity = 0, op = builtin.sort },
+        function { name = "sort_by", arity = 1, op = builtin.sort_by },
+        function { name = "split", arity = 1, op = builtin.split },
+        function { name = "sqrt", arity = 0, op = builtin.sqrt },
+        function { name = "startswith", arity = 1, op = builtin.startswith },
+        function { name = "to_entries", arity = 0, op = builtin.to_entries },
+        function { name = "tojson", arity = 0, op = builtin.tojson },
+        function { name = "tonumber", arity = 0, op = builtin.tonumber },
+        function { name = "tostring", arity = 0, op = builtin.tostring },
+        function { name = "trim", arity = 0, op = builtin.trim },
+        function { name = "type", arity = 0, op = builtin.type_of },
+        function { name = "unique", arity = 0, op = builtin.unique },
+        function { name = "unique_by", arity = 1, op = builtin.unique_by },
+        function { name = "values", arity = 0, op = builtin.values },
+        function { name = "with_entries", arity = 1, op = builtin.with_entries }
+    }
+
+    // A variable in scope at the point being parsed.
+    struct local =
+        name: const str
+        outer: local*?
+
+    struct parser =
+        reader: json.reader         // the text and the position in it
+        locals: local*?
+
+    // Parses a whole filter. `globals` are the variables the command line
+    // defines. On failure the parser's reader has the message and position.
+    let parse = (p: parser*, globals: const (const str)[]) ->
+        for name in globals do declare(p, name)
+        skip_space(p)
+        if at_end(p) then return ok(new(p, filter.identity))
+        let f = parse_pipe(p)?
+        if !at_end(p) then return err(filter*, bad(p, "unexpected text after the filter"))
+        ok(f)
+
+    let parser_of = (source: const str, mem: allocator) ->
+        parser { reader = json.read_from(source, mem) }
+
+    // ------------------------------------------------------------
+    // Characters and words
+    // ------------------------------------------------------------
+
+    private let bad = (p: parser*, message: const str) ->
+        p.reader.message = message
+        syntax_error.invalid
+
+    private let new = (p: parser*, f: filter) -> alloc_copy(f, p.reader.mem)!
+
+    private let rest = (p: parser*) -> p.reader.text[p.reader.at..]
+
+    private let at_end = (p: parser*) -> p.reader.at == p.reader.text.len
+
+    // The byte `ahead` places on, or 0 past the end.
+    private let peek = (p: parser*, ahead: i64 = 0) ->
+        let at = p.reader.at + ahead
+        if at < p.reader.text.len then p.reader.text[at] else 0u8
+
+    private let advance = (p: parser*, n: i64) -> p.reader.at = p.reader.at + n
+
+    // White space, and comments from # to the end of the line.
+    private let skip_space = (p: parser*) ->
+        loop
+            match peek(p) with
+            | ' ' | '\t' | '\n' | '\r' -> advance(p, 1)
+            | '#' ->
+                loop
+                    if at_end(p) || peek(p) == '\n' then break
+                    advance(p, 1)
+            | _ -> break
+
+    // Takes `symbol` and the space after it, if it is next.
+    private let take = (p: parser*, symbol: const str) ->
+        if !text.starts_with(rest(p), symbol) then return false
+        advance(p, symbol.len)
+        skip_space(p)
+        true
+
+    private let expect = (p: parser*, symbol: const str) ->
+        if take(p, symbol) then ok
+        else err(void, bad(p, alloc("expected '%s{symbol}'", p.reader.mem)!))
+
+    private let is_name_start = (c: u8) ->
+        c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
+
+    // The name at `p`, empty if there is none.
+    private let peek_name = (p: parser*) ->
+        let s = rest(p)
+        if s.len == 0 || !is_name_start(s[0]) then return s[..0]
+        let mut n = 1i64
+        loop
+            if n == s.len || !(is_name_start(s[n]) || json.is_digit(s[n])) then break s[..n]
+            n = n + 1
+
+    private let at_word = (p: parser*, word: const str) -> peek_name(p) == word
+
+    private let take_word = (p: parser*, word: const str) ->
+        if !at_word(p, word) then return false
+        advance(p, word.len)
+        skip_space(p)
+        true
+
+    private let expect_word = (p: parser*, word: const str) ->
+        if take_word(p, word) then ok
+        else err(void, bad(p, alloc("expected '%s{word}'", p.reader.mem)!))
+
+    // ------------------------------------------------------------
+    // Variables
+    // ------------------------------------------------------------
+
+    private let declare = (p: parser*, name: const str) ->
+        p.locals = some(alloc(local { name = name, outer = p.locals }, p.reader.mem)!)
+
+    private let is_declared = (p: parser*, name: const str) ->
+        let mut at = p.locals
+        loop
+            match at with
+            | some(l) ->
+                if l.name == name then break true
+                at = l.outer
+            | none -> break false
+
+    // The name of `$name`.
+    private let parse_dollar_name = (p: parser*) ->
+        if peek(p) != '$' then return err(const str, bad(p, "expected a $variable"))
+        advance(p, 1)
+        let name = peek_name(p)
+        if name.len == 0 then return err(const str, bad(p, "expected a name after '$'"))
+        advance(p, name.len)
+        skip_space(p)
+        ok(name)
+
+    // Parses a part of the filter that sees $name.
+    private let parse_scope = (p: parser*, name: const str) ->
+        let outer = p.locals
+        declare(p, name)
+        let body = parse_pipe(p)?
+        p.locals = outer
+        ok(body)
+
+    // ------------------------------------------------------------
+    // Expressions, the loosest first
+    //
+    // These functions call each other in a ring, and FC infers what each
+    // returns. The ones a later function calls back into start with the
+    // check for a filter that ends too soon, which also says what they return
+    // before anything uses it.
+    // ------------------------------------------------------------
+
+    private let too_soon = (p: parser*) -> err(filter*, bad(p, "the filter ends too soon"))
+
+    let parse_pipe = (p: parser*) ->
+        if at_end(p) then return too_soon(p)
+        let left = parse_sequence(p)?
+        if take(p, "|") then ok(new(p, filter.pipe({ left, parse_pipe(p)? })))
+        else ok(left)
+
+    private let parse_sequence = (p: parser*) ->
+        let mut left = parse_binary(p, 0)?
+        loop
+            if !take(p, ",") then break
+            left = new(p, filter.sequence({ left, parse_binary(p, 0)? }))
+        ok(left)
+
+    // How tightly an operator binds.
+    private let level = (op: operator) ->
+        match op with
+        | alternative -> 0
+        | either -> 1
+        | both -> 2
+        | equal | not_equal | less | less_equal | greater | greater_equal -> 3
+        | add | subtract -> 4
+        | multiply | divide | modulo -> 5
+
+    // How tightly an operator must bind to go into the right operand of `op`.
+    // `//` groups to the right, the others to the left.
+    private let right_level = (op: operator) ->
+        if op == operator.alternative then 0 else level(op) + 1
+
+    // The operator at `p`, and its length.
+    private let peek_operator = (p: parser*) ->
+        let c = peek(p)
+        let next = peek(p, 1)
+        if at_word(p, "or") then some({ operator.either, 2 })
+        else if at_word(p, "and") then some({ operator.both, 3 })
+        else
+            match { c, next } with
+            | { '/', '/' } -> some({ operator.alternative, 2 })
+            | { '=', '=' } -> some({ operator.equal, 2 })
+            | { '!', '=' } -> some({ operator.not_equal, 2 })
+            | { '<', '=' } -> some({ operator.less_equal, 2 })
+            | { '>', '=' } -> some({ operator.greater_equal, 2 })
+            | { '<', _ } -> some({ operator.less, 1 })
+            | { '>', _ } -> some({ operator.greater, 1 })
+            | { '+', _ } -> some({ operator.add, 1 })
+            | { '-', _ } -> some({ operator.subtract, 1 })
+            | { '*', _ } -> some({ operator.multiply, 1 })
+            | { '/', _ } -> some({ operator.divide, 1 })
+            | { '%', _ } -> some({ operator.modulo, 1 })
+            | _ -> none({operator, i32})
+
+    // Operators of level `lowest` and up. Comparisons do not group at all.
+    private let parse_binary = (p: parser*, lowest: i32) ->
+        if at_end(p) then return too_soon(p)
+        let mut left = parse_unary(p)?
+        loop
+            match peek_operator(p) with
+            | some({ op, len }) when level(op) >= lowest ->
+                advance(p, len)
+                skip_space(p)
+                let right = parse_binary(p, right_level(op))?
+                left = new(p, filter.binary({ op, left, right }))
+                if level(op) == 3 then
+                    match peek_operator(p) with
+                    | some({ again, _ }) when level(again) == 3 ->
+                        return err(filter*, bad(p, "comparisons do not chain; use 'and'"))
+                    | _ -> void()
+            | _ -> break
+        ok(left)
+
+    private let parse_unary = (p: parser*) ->
+        if take(p, "-") then return ok(new(p, filter.negate(parse_postfix(p)?)))
+        let f = parse_postfix(p)?
+        if !take_word(p, "as") then return ok(f)
+        let name = parse_dollar_name(p)?
+        expect(p, "|")?
+        ok(new(p, filter.bind(binding { source = f, name = name, body = parse_scope(p, name)? })))
+
+    // ------------------------------------------------------------
+    // Terms
+    // ------------------------------------------------------------
+
+    private let parse_postfix = (p: parser*) ->
+        if at_end(p) then return too_soon(p)
+        let mut f = parse_term(p)?
+        loop
+            if peek(p) == '.' && (is_name_start(peek(p, 1)) || peek(p, 1) == '"') then
+                f = parse_field(p, f)?
+            else if peek(p) == '.' && peek(p, 1) == '[' then
+                advance(p, 1)
+                f = parse_brackets(p, f)?
+            else if peek(p) == '[' then f = parse_brackets(p, f)?
+            else if take(p, "?") then f = new(p, filter.attempt({ f, none(filter*) }))
+            else break
+        ok(f)
+
+    // .name or ."name"
+    private let parse_field = (p: parser*, target: filter*) ->
+        advance(p, 1)
+        let key = if peek(p) == '"' then parse_string(p)? else string_of(p, take_name(p))
+        ok(new(p, filter.index({ target, key, take(p, "?") })))
+
+    private let take_name = (p: parser*) ->
+        let name = peek_name(p)
+        advance(p, name.len)
+        skip_space(p)
+        name
+
+    private let string_of = (p: parser*, s: const str) -> new(p, filter.literal(json.string(s)))
+
+    // [], [key], [start:end], [start:] or [:end]
+    private let parse_brackets = (p: parser*, target: filter*) ->
+        expect(p, "[")?
+        if take(p, "]") then return ok(new(p, filter.iterate({ target, take(p, "?") })))
+        let start = if peek(p) == ':' then none(filter*) else some(parse_pipe(p)?)
+        if take(p, ":") then
+            let end = if peek(p) == ']' then none(filter*) else some(parse_pipe(p)?)
+            if start.is_none && end.is_none then return err(filter*, bad(p, "a slice needs a start or an end"))
+            expect(p, "]")?
+            return ok(new(p, filter.range({ target, start, end, take(p, "?") })))
+        expect(p, "]")?
+        ok(new(p, filter.index({ target, start!, take(p, "?") })))
+
+    private let parse_term = (p: parser*) ->
+        let c = peek(p)
+        if c == '.' then parse_dot(p)
+        else if c == '"' then parse_string(p)
+        else if json.is_digit(c) then
+            match json.read(&p.reader) with
+            | ok(n) ->
+                skip_space(p)
+                ok(new(p, filter.literal(n!)))
+            | err(e) -> err(filter*, e)
+        else if c == '$' then
+            let at = p.reader.at
+            let name = parse_dollar_name(p)?
+            if is_declared(p, name) then return ok(new(p, filter.variable(name)))
+            p.reader.at = at
+            err(filter*, bad(p, alloc("$%s{name} is not defined", p.reader.mem)!))
+        else if take(p, "(") then
+            let f = parse_pipe(p)?
+            expect(p, ")")?
+            ok(f)
+        else if take(p, "[") then
+            if take(p, "]") then return ok(new(p, filter.collect(none(filter*))))
+            let f = parse_pipe(p)?
+            expect(p, "]")?
+            ok(new(p, filter.collect(some(f))))
+        else if take(p, "{") then parse_object(p)
+        else if is_name_start(c) then parse_word(p)
+        else err(filter*, bad(p, "expected a filter"))
+
+    private let parse_dot = (p: parser*) ->
+        if take(p, "..") then ok(new(p, filter.recurse))
+        else if is_name_start(peek(p, 1)) || peek(p, 1) == '"' then
+            parse_field(p, new(p, filter.identity))
+        else
+            take(p, ".")
+            ok(new(p, filter.identity))
+
+    private let parse_word = (p: parser*) ->
+        let at = p.reader.at
+        let word = take_name(p)
+        if word == "null" then ok(new(p, filter.literal(json.null)))
+        else if word == "true" then ok(new(p, filter.literal(json.boolean(true))))
+        else if word == "false" then ok(new(p, filter.literal(json.boolean(false))))
+        else if word == "if" then parse_if(p)
+        else if word == "reduce" then parse_reduce(p)
+        else if word == "try" then
+            let body = parse_postfix(p)?
+            let handler = if take_word(p, "catch") then some(parse_postfix(p)?) else none(filter*)
+            ok(new(p, filter.attempt({ body, handler })))
+        else parse_call(p, word, at)
+
+    private let parse_call = (p: parser*, name: const str, at: i64) ->
+        let args = array_list.make<filter*>(mem = p.reader.mem)
+        if take(p, "(") then
+            loop
+                array_list.add(args, parse_pipe(p)?)
+                if !take(p, ";") then break
+            expect(p, ")")?
+        let mut named = false
+        for f in functions do
+            if f.name == name then
+                if f.arity == array_list.len(args) then
+                    return ok(new(p, filter.call({ f.op, array_list.to_slice(args) })))
+                named = true
+        p.reader.at = at
+        let n = array_list.len(args)
+        err(filter*, bad(p, if named then alloc("%s{name} does not take %d{n} argument(s)", p.reader.mem)!
+                            else alloc("no function is named %s{name}", p.reader.mem)!))
+
+    // After `if` or `elif`.
+    private let parse_if = (p: parser*) ->
+        if at_end(p) then return too_soon(p)
+        let test = parse_pipe(p)?
+        expect_word(p, "then")?
+        let yes = parse_pipe(p)?
+        ok(new(p, filter.branch({ test, yes, parse_else(p)? })))
+
+    // The rest of an `if`, through its `end`.
+    private let parse_else = (p: parser*) ->
+        if take_word(p, "elif") then return ok(some(parse_if(p)?))
+        let has_else = take_word(p, "else")
+        let no = if has_else then some(parse_pipe(p)?) else none(filter*)
+        expect_word(p, "end")?
+        ok(no)
+
+    private let parse_reduce = (p: parser*) ->
+        let source = parse_postfix(p)?
+        expect_word(p, "as")?
+        let name = parse_dollar_name(p)?
+        expect(p, "(")?
+        let start = parse_pipe(p)?
+        expect(p, ";")?
+        let step = parse_scope(p, name)?
+        expect(p, ")")?
+        ok(new(p, filter.reduce(reduction { source = source, name = name, start = start, step = step })))
+
+    // After `{`.
+    private let parse_object = (p: parser*) ->
+        let entries = array_list.make<entry>(mem = p.reader.mem)
+        if take(p, "}") then return ok(new(p, filter.build(array_list.to_slice(entries))))
+        loop
+            array_list.add(entries, parse_entry(p)?)
+            if !take(p, ",") then break
+        expect(p, "}")?
+        ok(new(p, filter.build(array_list.to_slice(entries))))
+
+    // key: value, where the key is a name, a string or (a filter). A name, a
+    // string or a $variable alone stands for the value it names.
+    private let parse_entry = (p: parser*) ->
+        if peek(p) == '$' then
+            let at = p.reader.at
+            let value = parse_term(p)?
+            p.reader.at = at
+            return ok(entry { key = string_of(p, parse_dollar_name(p)?), value = value })
+        let computed = take(p, "(")
+        let key = if computed then parse_pipe(p)?
+                  else if peek(p) == '"' then parse_string(p)?
+                  else if is_name_start(peek(p)) then string_of(p, take_name(p))
+                  else return err(entry, bad(p, "expected a key"))
+        if computed then expect(p, ")")?
+        if take(p, ":") then ok(entry { key = key, value = parse_binary(p, 0)? })
+        else if computed then err(entry, bad(p, "expected ':'"))
+        else ok(entry { key = key, value = new(p, filter.index({ new(p, filter.identity), key, false })) })
+
+    // A string, a literal unless it has a \(filter) in it.
+    private let parse_string = (p: parser*) ->
+        let r = &p.reader
+        let parts = array_list.make<filter*>(mem = r.mem)
+        let mut piece = array_list.make<u8>(16, r.mem)
+        let open = r.at
+        r.at = r.at + 1
+        loop
+            if at_end(p) then
+                r.at = open
+                return err(filter*, bad(p, "unterminated string"))
+            let c = peek(p)
+            r.at = r.at + 1
+            if c == '"' then break
+            if c != '\\' then array_list.add(piece, c)
+            else if peek(p) != '(' then json.read_escape(r, piece)?
+            else
+                r.at = r.at + 1
+                skip_space(p)
+                array_list.add(parts, string_of(p, array_list.to_slice(piece)))
+                array_list.add(parts, parse_pipe(p)?)
+                if peek(p) != ')' then return err(filter*, bad(p, "expected ')'"))
+                r.at = r.at + 1
+                piece = array_list.make<u8>(16, r.mem)
+        skip_space(p)
+        let tail = string_of(p, array_list.to_slice(piece))
+        if array_list.is_empty(parts) then return ok(tail)
+        array_list.add(parts, tail)
+        ok(new(p, filter.interpolate(array_list.to_slice(parts))))

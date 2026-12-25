@@ -1,0 +1,342 @@
+# Each case is a filter, its input on one line, and the lines `fq -c` prints.
+# A line starting "error: " is what goes to standard error. A blank line ends
+# a case.
+
+.
+{"b":1,"a":[1,2.50,"x"]}
+{"b":1,"a":[1,2.50,"x"]}
+
+.
+12345678901234567890
+12345678901234567890
+
+.
+"\u00e9\ud83d\ude00\ud800\n\u0001\/"
+"é😀�\n\u0001/"
+
+.
+{"a":1,"b":2,"a":3}
+{"a":3,"b":2}
+
+.a.b, .a["b"], ."a"."b", .["a"].b
+{"a":{"b":7}}
+7
+7
+7
+7
+
+.a.b.c
+{"a":null}
+null
+
+.a
+[1]
+error: Cannot index array with "a"
+
+.[0], .[-1], .[5], .[1.7]
+[10,20,30]
+10
+30
+null
+20
+
+.[1:], .[:1], .[-2:], .[1:2], .[2:1]
+[1,2,3]
+[2,3]
+[1]
+[2,3]
+[2]
+[]
+
+.[1:3], .[-1:]
+"héllo"
+"él"
+"o"
+
+.[]
+{"a":1,"b":[2]}
+1
+[2]
+
+.[]
+5
+error: Cannot iterate over number (5)
+
+[.[]?], [.[].a?], [.[][]?], [.[][0:1]?]
+[1,{"a":2}]
+[1,{"a":2}]
+[2]
+[2]
+[]
+
+# `?` after a step guards that step, not what it steps from.
+error("early")[]?
+null
+error: early
+
+..
+[1,[2]]
+[1,[2]]
+1
+[2]
+2
+
+[.[] | . * 2 | . + 1]
+[1,2]
+[3,5]
+
+1 + 2 * 3 - 4 / 2, (1 + 2) * 3, 7 % 3, -5 % 3, -(1 + 2)
+null
+5
+9
+1
+-2
+-3
+
+10 - 3 - 2, 1 / 4, 1e3, 0.1 + 0.2, 1e17 * 10, 3.0 + 0
+null
+5
+0.25
+1e3
+0.30000000000000004
+1e+18
+3
+
+null + 1, "a" + "b", [1] + [2], {"a":1} + {"a":2,"b":3}, [1,2,1,3] - [1]
+null
+1
+"ab"
+[1,2]
+{"a":2,"b":3}
+[2,3]
+
+"ab" * 3, "x" * 0, "a,b" / ",", {"a":{"b":1}} * {"a":{"c":2}}
+null
+"ababab"
+null
+["a","b"]
+{"a":{"b":1,"c":2}}
+
+{} + 1
+null
+error: object ({}) and number (1) cannot be added
+
+1 / 0
+null
+error: number (1) and number (0) cannot be divided because the divisor is zero
+
+(1, 2) + (10, 20)
+null
+11
+12
+21
+22
+
+[1 < 2, 2 <= 2, "a" > "b", null < false, [1] < [1, 0], {"a":1} == {"a":1}, 1 != 1.0]
+null
+[true,true,false,true,true,true,false]
+
+[{"a":1,"b":2} == {"b":2,"a":1}, {"a":2} < {"b":1}, {"a":1} < {"a":2}]
+null
+[true,true,true]
+
+[true and false, true or error("not run"), null and error("not run"), (true, false or false)]
+null
+[false,true,false,true,false]
+
+.a // "none", (false, null, 3) // 4, (.x[0] | error("e"))? // 5
+{"a":null}
+"none"
+3
+5
+
+1 // 2 // 3, null // null // 3
+null
+1
+3
+
+[.[] | if . > 2 then "big" elif . == 2 then "two" else "small" end]
+[1,2,3]
+["small","two","big"]
+
+if . then "yes" end
+false
+false
+
+{a, "b": .b, (.c): 1, "d-e": 2, "x\(1)": 3}
+{"a":1,"b":2,"c":"k"}
+{"a":1,"b":2,"k":1,"d-e":2,"x1":3}
+
+{a: (1, 2), b: (3, 4)}
+null
+{"a":1,"b":3}
+{"a":1,"b":4}
+{"a":2,"b":3}
+{"a":2,"b":4}
+
+{(1): 2}
+null
+error: number (1) cannot be an object key
+
+. as $x | [$x, (2 as $x | $x), $x]
+1
+[1,2,1]
+
+.[] as $x | {$x}
+[1,2]
+{"x":1}
+{"x":2}
+
+reduce .[] as $x (0; . + $x), reduce empty as $x (7; . + $x)
+[1,2,3]
+6
+7
+
+"a \(.x) b \(.y | "in \(.)")", "\("q")\t"
+{"x":[1],"y":"z"}
+"a [1] b in z"
+"q\t"
+
+[length, (null | length), ("héé" | length), ({"a":1} | length), (-3 | length)]
+[1,2,3,4]
+[4,0,3,1,3]
+
+keys, (.[] | keys)
+{"b":[5,6],"a":{"z":1}}
+["a","b"]
+[0,1]
+["z"]
+
+map(select(. > 1)), map(., .)
+[1,2]
+[2]
+[1,1,2,2]
+
+sort, unique, min, max, reverse, add, first, last
+[3,1,null,3,"a",2]
+[null,1,2,3,3,"a"]
+[null,1,2,3,"a"]
+null
+"a"
+[2,"a",3,null,1,3]
+error: number (7) and string ("a") cannot be added
+
+add, ([] | add), (["a","b"] | add), ({"x":1,"y":2} | add)
+[1,2]
+3
+null
+"ab"
+3
+
+sort_by(.k), (group_by(.k) | map(length)), (unique_by(.k) | map(.v)), min_by(.v), max_by(.v)
+[{"k":2,"v":1},{"k":1,"v":2},{"k":2,"v":0},{"k":1,"v":9}]
+[{"k":1,"v":2},{"k":1,"v":9},{"k":2,"v":1},{"k":2,"v":0}]
+[2,2]
+[2,1]
+{"k":2,"v":0}
+{"k":1,"v":9}
+
+sort_by(-.a, .b) | map([.a, .b])
+[{"a":1,"b":2},{"a":2,"b":9},{"a":2,"b":1}]
+[[2,1],[2,9],[1,2]]
+
+[any, all], [any(. > 1), all(. > 1)], ([] | [any, all])
+[true,1,2]
+[true,true]
+[true,false]
+[false,true]
+
+to_entries, with_entries({key: "k_\(.key)", value: (.value + 1)}), with_entries(select(.value > 1))
+{"a":1,"b":2}
+[{"key":"a","value":1},{"key":"b","value":2}]
+{"k_a":2,"k_b":3}
+{"b":2}
+
+from_entries
+[{"name":"a","value":1},{"key":"b","value":false},{"key":null,"value":2}]
+{"a":1,"b":false,"null":2}
+
+[limit(3; range(10))], [limit(0; error("no"))], first(range(5; 9)), [first(empty)], last(range(3))
+null
+[0,1,2]
+[]
+5
+[]
+2
+
+[first(.[] | first(range(.; 9)))], [limit(2; .[] | limit(2; range(.)))]
+[4,5]
+[4]
+[0,1]
+
+[range(3)], [range(2; 5)], [range(0)]
+null
+[0,1,2]
+[2,3,4]
+[]
+
+[.[] | type]
+[null,true,1,"s",[],{}]
+["null","boolean","number","string","array","object"]
+
+[.[] | tostring], [.[] | tojson], ("[1,{\"a\":2}]" | fromjson), ("12.50" | tonumber)
+[1,"a",[1,"b"]]
+["1","a","[1,\"b\"]"]
+["1","\"a\"","[1,\"b\"]"]
+[1,{"a":2}]
+12.50
+
+"0x10" | tonumber
+null
+error: string ("0x10") cannot be parsed as a number
+
+split(", "), (split("") | length), ascii_upcase, (split(", ") | join("/")), ltrimstr("a, "), rtrimstr("x")
+"a, b, ç"
+["a","b","ç"]
+1
+"A, B, ç"
+"a/b/ç"
+"b, ç"
+"a, b, ç"
+
+[startswith("ab"), endswith("cd"), contains("bc"), index("c"), index("z"), ("  x " | trim)]
+"abcd"
+[true,true,true,2,null,"x"]
+
+[contains({"a":[1]}), contains({"b":"o"}), contains({"c":1}), has("a"), has("z")]
+{"a":[1,2],"b":"foo"}
+[true,true,false,true,false]
+
+[.[] | floor], [.[] | round], [.[] | ceil], (16 | sqrt)
+[1.5,-1.5]
+[1,-2]
+[2,-2]
+[2,-1]
+4
+
+flatten, not, (null | not)
+[1,[2,[3,[]]]]
+[1,2,3]
+false
+true
+
+[.[] | try (if . > 1 then error("too big") else . end) catch "caught \(.)"]
+[1,2]
+[1,"caught too big"]
+
+try error("inner") catch error("outer")
+null
+error: outer
+
+(.a | tonumber)? , "after"
+{"a":"x"}
+"after"
+
+# `?` guards what is before it, not what runs after.
+(.[]? | error("later"))
+[1]
+error: later
+
+[.[] | values]
+[1,null,false]
+[1,false]

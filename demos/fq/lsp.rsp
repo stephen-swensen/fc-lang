@@ -1,0 +1,17 @@
+# fq — the compilation unit.
+#
+# Used by run.sh and test.sh (`fcc @demos/fq/lsp.rsp`) and discovered by
+# `fcc --lsp` so the editor resolves names exactly the way the build does.
+# Paths are relative to this file.
+
+json.fc
+syntax.fc
+eval.fc
+main.fc
+
+# stdlib modules this demo imports
+../../stdlib/data.fc
+../../stdlib/io.fc
+../../stdlib/math.fc
+../../stdlib/memory.fc
+../../stdlib/text.fc

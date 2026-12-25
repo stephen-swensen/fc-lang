@@ -1,0 +1,166 @@
+# What writing fq turned up
+
+Every place FC got in the way while writing fq, as of 2026-12-24, worst first
+within each group. The snippets are complete enough to try.
+
+## Compiler bugs
+
+### 1. An unrelated `if` or `match` can set a recursive function's return type
+
+```fc
+let f = (n: i32) ->
+    let pick = if n > 3 then 1i64 else 2i64
+    if n == 0 then true else f(n - 1)
+// error: if branches have different types: bool vs i64
+```
+
+While a recursive function's return type is unknown, the checker takes it from
+the first branch it sees with a type, in *any* `if` or `match`, not only one
+whose value the function returns. So `pick` decides that `f` returns `i64`.
+An `if` passed as an argument does it too. The error points at correct code.
+Three functions in fq met this. The cause is that `maybe_anchor_recursive` in
+`src/pass2.c` is called without regard to tail position.
+
+### 2. After one real error, matching types are reported as different
+
+```fc
+import array_list from std::data
+let put = (out: array_list<u8>*, s: const str) ->
+    for b in s do array_list.add(out, b)
+let w = (out: array_list<u8>*) -> put(out, 1)      // the real error
+let v = (out: array_list<u8>*) -> put(out, "a")
+// error: argument 1: expected std::data.array_list<u8>*, got std::data.array_list<u8>*
+```
+
+Correct programs are unaffected, but one mistake in `json.fc` printed 17
+errors, 16 of them like this.
+
+## The standard library
+
+### 3. `slice` functions refuse most structs
+
+```fc
+struct person =
+    name: str
+    age: i32
+let ages = slice.map(people, (p: person) -> p.age)
+// error: cannot copy person out of read-only storage: its member 'name' is a writable reference
+```
+
+The functions take `const 'a[]`, and a struct with any writable reference in
+it cannot be read out of one. That is any struct with a `str`, a slice or a
+pointer field. The same call works for a `str[]`, and for an
+`array_list<person>`.
+
+### 4. `array_list` and `hash_dict` refuse a read-only container
+
+```fc
+let find = (d: const hash_dict<i32, i32>*) -> hash_dict.try_get(d, 1)
+// error: expected hash_dict<'a, 'b>*, got const hash_dict<i32, i32>*
+```
+
+Nor does `array_list.len` take one. Items 3 and 4 close in from both sides:
+writable data does not go through `slice`, and read-only data does not go
+through the containers. fq's values are read-only, with a cast in
+`object.find`.
+
+### 5. `slice.sort` is quadratic on sorted input, then overflows the stack
+
+The pivot is the last element. Sorting 80,000 `i32`s already in order took
+1.35 s, and 160,000 crashed. It is also not stable, which `sort_by` needs. fq
+has its own merge sort.
+
+### 6. `io.read_all` goes wrong on anything that is not a plain file
+
+- On a directory it aborts the program, trying to allocate the "size".
+- On `/proc/self/status` it gives `ok` and an empty string.
+- On a pipe it fails, so it cannot read standard input.
+
+`io.read` returns 0 both at the end and on an error. fq calls `read_char`
+afterwards to tell which it was.
+
+### 7. Missing, and written again here
+
+- Appending a slice to an `array_list`. It is most of what a string builder
+  is, and `json.put_str` is that loop.
+- Ordering two strings.
+- A hash for strings, to key a `hash_dict` by the most usual key.
+- The shortest digits that read back as the same `f64`. `%g` does not do it,
+  whatever the spec's table says ("shortest representation").
+
+## The language
+
+### 8. Every cycle of calls needs its own anchor
+
+```fc
+let expr = (n: i32) ->
+    let f = postfix(n)
+    f + 1
+let postfix = (n: i32) ->
+    let f = term(n)
+    if n > 3 then f + brackets(n) else f
+let term = (n: i32) ->
+    if n == 0 then return 1
+    let v = expr(n - 1)
+    v
+let brackets = (n: i32) ->
+    if n == 9 then return 2
+    let v = expr(n - 1)
+    v
+// error: cannot bind 'v': it depends on a recursive call made before a base case
+```
+
+A person can read off every type here. The compiler starts the group at one
+function with a base case, `term`, and `expr → postfix → brackets → expr`
+does not go through it. Each function in a recursive-descent parser starts by
+calling the next, so real ones have many such cycles. Four of fq's parsing
+functions start with a check that is there to state their return type. It is
+hard to find out which ones need it: the errors, 16 at once, land on the uses
+and not on the functions that lack an anchor.
+
+### 9. A lambda with a block body cannot be an argument
+
+Layout is off inside parentheses, so the body has to be a single expression.
+Anything longer gets a name first and is then passed, which puts the code in
+the reverse of the order it runs. `eval.fc` does this often.
+
+### 10. An error carries only a number
+
+Nearly every failure in fq has something to say: a position, a name, the two
+values that could not be added. The message goes in a struct that is passed
+everywhere, and the code says "look there". It works, and it is C's `errno`
+with better manners. This one may be the right trade for FC.
+
+### 11. Smaller
+
+- Alternatives in a pattern cannot bind, so `{ null, x } | { x, null } -> x`
+  is two arms.
+- A whole-number literal does not take the other side's type:
+  `if at < 0 then 0 else at` is an error for an `i64`, and `c - 'a' + 10`
+  is an `i32`.
+- There is no string literal over several lines. The usage text is an array.
+
+## Errors that mislead
+
+| Written | Said | Meant |
+|---|---|---|
+| `map(xs, (x) -> x + 1)` | '->' is not pointer field access in FC | a lambda's parameters need types |
+| `union u = \| a \| b` on one line | must declare at least one variant | the variants go on their own lines |
+| a lambda with a block body as an argument | expected ')', got identifier | item 9 |
+
+## What went well
+
+- Once `eval.fc` compiled, 700 lines of closures and results, it was nearly
+  right: the test cases found one mistake, in what `.[].a?` means. 30,000
+  random documents compared with Python's `json`, under the sanitizers, found
+  none.
+- Closures that capture freely, passed down and never stored, are a good fit
+  for an evaluator, and cost no allocation.
+- `?` on `void!` made errors and early exits the same small mechanism.
+- Exhaustive `match` caught every place to change when `index` gained a field.
+- Allocators as a last argument: one arena per input, and nothing to free.
+- The compiler refused a stack-allocated empty array on its way out of a
+  function.
+- `fcc --native`, gcc and clang agreed on every test.
+- It is quick: a 21 MB file of 200,000 documents is read and written in 0.20 s
+  and 23 MB of memory, where Python takes 0.67 s.

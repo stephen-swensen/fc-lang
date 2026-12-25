@@ -58,6 +58,10 @@ Smaller programs in [`demos/`](demos/) round out the surface:
   memory through atomics: a parallel Mandelbrot renderer that claims work
   with `atomic_fetch_add`, and a lock-free multi-producer mailbox built on
   `atomic_compare_exchange` and `atomic_exchange`.
+- **`fq`** (~2100 lines) — `jq`-style JSON query tool: a parser and evaluator
+  for the filter language, on `std::data`, `std::text` and an arena from
+  `std::memory`. [What it turned up](demos/fq/FRICTION.md) about FC is listed
+  beside it.
 - **`fello`** (5 lines) — hello world, kept as a measuring stick.
 
 `fing` and `furl` cover `std::net`, and `fanout` and `fpost` cover
@@ -72,7 +76,7 @@ PSS and private dirty are identical; FC's entire measurable cost is 176 bytes
 of `.text`, the wrapper that turns `argv` into the `str[]` that `main` takes.
 There is no FC runtime to link.
 
-**[euler-fc](https://github.com/stephen-swensen/euler-fc)** picks up the two stdlib modules no demo reaches — Project Euler problems solved in FC, using `std::data`'s `array_list` and `std::wideint`'s const-generic `uwide<'n>` big integers. It is also the one FC codebase written **100% by hand, with no AI assistance**. Given that the specification and compiler were developed with heavy AI involvement, solving real problems in the language unaided is the deliberate counterweight — and the honest read on whether FC is actually pleasant for a human to write.
+**[euler-fc](https://github.com/stephen-swensen/euler-fc)** picks up the stdlib module no demo reaches, `std::wideint` — Project Euler problems solved in FC, using its const-generic `uwide<'n>` big integers. It is also the one FC codebase written **100% by hand, with no AI assistance**. Given that the specification and compiler were developed with heavy AI involvement, solving real problems in the language unaided is the deliberate counterweight — and the honest read on whether FC is actually pleasant for a human to write.
 
 ## Building
 

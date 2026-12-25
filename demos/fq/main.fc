@@ -1,0 +1,321 @@
+// fq: runs a jq-style filter over JSON from files or standard input.
+//
+// Memory has two lifetimes. The filter and the variables live as long as the
+// program and come from the heap. Everything made for one input value comes
+// from an arena that is reset before the next, so a long file of small
+// documents takes no more memory than its largest one, besides its own text.
+
+import array_list from std::data
+import arena from std::memory
+import io from std::
+
+error fq_error =
+    | cannot_write
+
+let const usage = (const str)[] {
+    "usage: fq [options] <filter> [file...]",
+    "",
+    "  -r, --raw-output     print strings without quotes",
+    "  -c, --compact        print each result on one line",
+    "  -n, --null-input     run the filter once, on null, and read nothing",
+    "  -s, --slurp          read all the input into one array",
+    "  -S, --sort-keys      print objects with their keys in order",
+    "      --tab            indent with tabs",
+    "      --indent <n>     indent with n spaces (0 to 8, default 2)",
+    "  -e, --exit-status    exit 1 if the last result is false or null, 4 if none",
+    "  -f, --from-file      <filter> is the name of a file that holds it",
+    "      --arg <n> <v>    set $n to the string v",
+    "      --argjson <n> <v>  set $n to the JSON value v",
+    "  -h, --help           print this"
+}
+
+struct options =
+    raw: bool
+    null_input: bool
+    slurp: bool
+    exit_status: bool
+    from_file: bool
+    style: json.style
+
+// What the program carries from one input to the next.
+struct session =
+    options: options
+    program: filter*
+    variables: scope*?
+    scratch: arena*                 // reset for each input
+    out: array_list<u8>*
+    last: json_kind                 // the last result, for --exit-status
+    failed: bool
+
+enum json_kind =
+    | no_result
+    | falsy
+    | truthy
+
+let flush_at = 65536i64
+
+let complain = (s: const str) ->
+    io.write("fq: ", stderr)
+    io.write(s, stderr)
+    io.write("\n", stderr)
+
+// Prints a message about something the platform or a library refused.
+let complain_about = (name: const str, e: i32) ->
+    let reason = match e with
+                 | io.file.not_found -> "no such file"
+                 | io.file.denied -> "permission denied"
+                 | _ -> "cannot be read"
+    complain(alloca("%s{name}: %s{reason}"))
+
+// ------------------------------------------------------------
+// Input and output
+// ------------------------------------------------------------
+
+// Everything left in f, which may be a pipe.
+let read_stream = (f: any*) ->
+    let text = array_list.make<u8>(flush_at)
+    let mut chunk = u8[] { len = 4096 }
+    loop
+        let n = io.read(chunk, chunk.len, f)
+        if n == 0 then break
+        for b in chunk[..n] do array_list.add(text, b)
+    // read gives 0 at the end and for an error; read_char tells which it was.
+    match io.read_char(f)? with
+    | some(b) -> array_list.add(text, b)
+    | none -> void()
+    ok((const str) array_list.to_slice(text))
+
+let read_file = (path: const str) ->
+    let f = io.open(path, "rb")?
+    defer io.close(f)
+    read_stream(f)
+
+let flush = (s: session*) ->
+    let text = array_list.to_slice(s.out)
+    if io.write(text, stdout) != text.len then return err(void, fq_error.cannot_write)
+    array_list.clear(s.out)
+    io.flush(stdout)
+
+// ------------------------------------------------------------
+// Running the filter
+// ------------------------------------------------------------
+
+// One result of the filter.
+let print = (s: session*, v: json, mem: allocator) ->
+    s.last = if json.is_truthy(v) then json_kind.truthy else json_kind.falsy
+    match v with
+    | string(text) when s.options.raw -> json.put_str(s.out, text)
+    | _ -> json.write(s.out, v, s.options.style, mem)
+    array_list.add(s.out, '\n')
+    if s.out.len >= flush_at then flush(s) else ok
+
+// Runs the filter on one input. A filter that fails is reported and counted,
+// and the next input still gets its turn; err is for output that fails.
+let run_on = (s: session*, input: json, mem: allocator) ->
+    let mut m = machine { mem = mem }
+    match machine.eval(&m, s.program, s.variables, input, (v: json) -> print(s, v, mem)) with
+    | err(eval_error.failed) ->
+        s.failed = true
+        flush(s)?
+        complain(alloca("error: %s{m.message}"))
+        ok
+    | r -> r
+
+let report_position = (name: const str, r: json.reader*) ->
+    let { line, col } = json.position(r)
+    complain(alloca("%s{name}:%d{line}:%d{col}: %s{r.message}"))
+
+// Runs the filter on each value in text.
+let run_over = (s: session*, name: const str, text: const str) ->
+    let mem = arena.as_allocator(s.scratch)
+    let mut r = json.read_from(text, mem)
+    loop
+        arena.reset(s.scratch)
+        match json.read(&r) with
+        | ok(some(v)) -> run_on(s, v, mem)?
+        | ok(none) -> break
+        | err(_) ->
+            s.failed = true
+            flush(s)?
+            report_position(name, &r)
+            break
+    ok
+
+// The values in text, added to all.
+let gather = (s: session*, all: array_list<json>*, name: const str, text: const str) ->
+    let mut r = json.read_from(text, all.mem)
+    loop
+        match json.read(&r) with
+        | ok(some(v)) -> array_list.add(all, v)
+        | ok(none) -> break
+        | err(_) ->
+            s.failed = true
+            report_position(name, &r)
+            break
+
+// Runs the filter over the files, or standard input if there are none.
+let run = (s: session*, paths: const str[]) ->
+    let mem = arena.as_allocator(s.scratch)
+    if s.options.null_input then
+        run_on(s, json.null, mem)?
+        return flush(s)
+    let all = array_list.make<json>(mem = heap)
+    defer array_list.destroy(all)
+    let take = (name: const str, text: const str!) ->
+        match text with
+        | err(e) ->
+            s.failed = true
+            complain_about(name, e)
+            ok
+        | ok(t) when s.options.slurp ->
+            gather(s, all, name, t)
+            ok
+        | ok(t) ->
+            let r = run_over(s, name, t)
+            free((str) t)
+            r
+    if paths.len == 0 then take("<stdin>", read_stream(stdin))?
+    for path in paths do take(path, read_file(path))?
+    if s.options.slurp && !s.failed then run_on(s, json.array(array_list.to_slice(all)), mem)?
+    flush(s)
+
+// ------------------------------------------------------------
+// The command line
+// ------------------------------------------------------------
+
+// Shows where in the filter its error is.
+let report_filter = (source: const str, p: filter.parser*) ->
+    complain(alloca("bad filter: %s{p.reader.message}"))
+    let { line, col } = json.position(&p.reader)
+    let mut start = p.reader.at
+    loop
+        if start == 0 || source[start - 1] == '\n' then break
+        start = start - 1
+    let rest = source[start..]
+    let mut end = 0i64
+    loop
+        if end == rest.len || rest[end] == '\n' then break
+        end = end + 1
+    if line > 1 then complain("on line %d{line}:")
+    io.write(alloca("  %s{rest[..end]}\n"), stderr)
+    for _ in 0..col + 1 do io.write(" ", stderr)
+    io.write("^\n", stderr)
+
+// Sets one single-letter option; false if there is no such option.
+let set_letter = (o: options*, c: u8) ->
+    match c with
+    | 'r' -> o.raw = true
+    | 'c' -> o.style.indent = 0
+    | 'n' -> o.null_input = true
+    | 's' -> o.slurp = true
+    | 'S' -> o.style.sort_keys = true
+    | 'e' -> o.exit_status = true
+    | 'f' -> o.from_file = true
+    | _ -> return false
+    true
+
+let long_letter = (name: const str) ->
+    if name == "--raw-output" then some('r')
+    else if name == "--compact" || name == "--compact-output" then some('c')
+    else if name == "--null-input" then some('n')
+    else if name == "--slurp" then some('s')
+    else if name == "--sort-keys" then some('S')
+    else if name == "--exit-status" then some('e')
+    else if name == "--from-file" then some('f')
+    else none(char)
+
+let set_letters = (o: options*, letters: const str) ->
+    for c in letters do
+        if !set_letter(o, c) then return false
+    letters.len > 0
+
+let parse_indent = (arg: const str) ->
+    if arg.len == 1 && arg[0] >= '0' && arg[0] <= '8' then some((i32) (arg[0] - '0')) else none(i32)
+
+// The value --argjson gives: one JSON value and nothing after it.
+let parse_argument = (arg: const str) ->
+    let mut r = json.read_from(arg, heap)
+    match json.read(&r) with
+    | ok(some(v)) ->
+        match json.read(&r) with
+        | ok(none) -> some(v)
+        | _ -> none(json)
+    | _ -> none(json)
+
+let bad_usage = (message: const str) ->
+    complain(message)
+    io.write("try fq --help\n", stderr)
+    2
+
+let main = (args: str[]) ->
+    let mut o = options { style = json.style { indent = 2 } }
+    let words = array_list.make<str>()              // the filter, then the files
+    let names = array_list.make<const str>()
+    let mut variables = none(scope*)
+    let mut only_words = false
+    let mut i = 1
+    loop
+        if i >= args.len then break
+        let arg = args[i]
+        let left = args.len - i - 1
+        i = i + 1
+        if only_words || arg.len < 2 || arg[0] != '-' then array_list.add(words, arg)
+        else if arg == "--" then only_words = true
+        else if arg == "-h" || arg == "--help" then
+            for line in usage do io.write(alloca("%s{line}\n"), stdout)
+            return 0
+        else if arg == "--tab" then o.style.tabs = true
+        else if arg == "--indent" then
+            match if left > 0 then parse_indent(args[i]) else none(i32) with
+            | some(n) -> o.style.indent = n
+            | none -> return bad_usage("--indent takes a number from 0 to 8")
+            i = i + 1
+        else if arg == "--arg" || arg == "--argjson" then
+            if left < 2 then return bad_usage(alloca("%s{arg} takes a name and a value"))
+            let text = args[i + 1]
+            let value = if arg == "--arg" then some(json.string(text)) else parse_argument(text)
+            match value with
+            | some(v) ->
+                variables = some(alloc(scope { name = args[i], value = v, outer = variables })!)
+            | none -> return bad_usage(alloca("--argjson %s{args[i]}: not a JSON value"))
+            array_list.add(names, args[i])
+            i = i + 2
+        else
+            let is_known = match long_letter(arg) with
+                           | some(c) -> set_letter(&o, c)
+                           | none -> arg[1] != '-' && set_letters(&o, arg[1..])
+            if !is_known then return bad_usage(alloca("unknown option %s{arg}"))
+
+    if array_list.is_empty(words) then return bad_usage("no filter given")
+    let words = array_list.to_slice(words)
+    let source = if !o.from_file then ok((const str) words[0]) else read_file(words[0])
+    let source = match source with
+                 | ok(text) -> text
+                 | err(e) ->
+                     complain_about(words[0], e)
+                     return 2
+
+    let mut p = filter.parser_of(source, heap)
+    let program = match filter.parse(&p, array_list.to_slice(names)) with
+                  | ok(f) -> f
+                  | err(_) ->
+                      report_filter(source, &p)
+                      return 3
+
+    let mut s = session {
+        options = o,
+        program = program,
+        variables = variables,
+        scratch = arena.make(1 << 20),
+        out = array_list.make<u8>(flush_at)
+    }
+    defer arena.destroy(s.scratch)
+    if run(&s, words[1..]).is_err then
+        complain("cannot write the output")
+        return 2
+    if s.failed then return 5
+    if !o.exit_status then return 0
+    match s.last with
+    | truthy -> 0
+    | falsy -> 1
+    | no_result -> 4

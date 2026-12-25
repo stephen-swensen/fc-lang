@@ -1,0 +1,707 @@
+// Runs a filter on a value.
+//
+// A filter yields any number of values, so it is given a function, `emit`, to
+// call with each. That makes `a | b` "run a, and run b on each value it
+// emits", with nothing collected in between, and lets a failure anywhere come
+// back through every filter that was running as an ordinary `void!`.
+
+import array_list from std::data
+import slice from std::data
+import math from std::
+import text from std::
+
+error eval_error =
+    | failed        // the machine has the message
+    | stopped       // whoever is collecting has what it wants
+
+// The variables in scope. Each lives on the stack of the filter that set it.
+struct scope =
+    name: const str
+    value: json
+    outer: scope*?
+
+struct machine =
+    mem: allocator
+    message: const str      // what went wrong, after a failure
+
+// A value beside what it is sorted or grouped by.
+struct keyed =
+    key: json
+    value: json
+
+module machine =
+    private let fail = (m: machine*, message: const str) ->
+        m.message = message
+        eval_error.failed
+
+    // A value as it appears in an error message: its type and the start of it.
+    private let shown = (m: machine*, v: json) ->
+        let s = json.to_str(v, m.mem)
+        let kind = json.type_name(v)
+        if s.len <= 30 then alloc("%s{kind} (%s{s})", m.mem)!
+        else alloc("%s{kind} (%.27s{s}...)", m.mem)!
+
+    private let cannot = (m: machine*, v: json, what: const str) ->
+        fail(m, alloc("%s{shown(m, v)} %s{what}", m.mem)!)
+
+    // Runs f on input, calling emit with each value it yields.
+    let eval = (m: machine*, f: filter*, env: scope*?, input: json, emit: (json) -> void!) ->
+        match *f with
+        | identity -> emit(input)
+        | literal(v) -> emit(v)
+        | variable(name) -> emit(look_up(env, name))
+        | recurse -> eval_recurse(input, emit)
+        | pipe({ left, right }) -> eval(m, left, env, input, (v: json) -> eval(m, right, env, v, emit))
+        | sequence({ left, right }) ->
+            eval(m, left, env, input, emit)?
+            eval(m, right, env, input, emit)
+        | index({ target, key, skips }) ->
+            eval(m, target, env, input, (t: json) ->
+                eval(m, key, env, input, (k: json) -> emit_step(index_value(m, t, k), skips, emit)))
+        | range({ target, start, end, skips }) ->
+            eval(m, target, env, input, (t: json) ->
+                eval_bound(m, end, env, input, (e: json) ->
+                    eval_bound(m, start, env, input, (s: json) ->
+                        emit_step(range_value(m, t, s, e), skips, emit))))
+        | iterate({ target, skips }) ->
+            eval(m, target, env, input, (t: json) ->
+                if skips && !has_elements(t) then ok else iterate_value(m, t, emit))
+        | attempt({ body, handler }) -> eval_attempt(m, body, handler, env, input, emit)
+        | binary({ op, left, right }) -> eval_binary(m, op, left, right, env, input, emit)
+        | negate(body) ->
+            eval(m, body, env, input, (v: json) ->
+                emit(json.of_f64(-to_number(m, v, "cannot be negated")?)))
+        | collect(some(body)) -> emit(json.array(collect_values(m, body, env, input)?))
+        | collect(none) -> emit(json.array(default(const json[])))
+        | build(entries) -> eval_build(m, entries, object.make(m.mem), env, input, emit)
+        | interpolate(parts) -> eval_interpolate(m, parts, "", env, input, emit)
+        | branch({ test, yes, no }) ->
+            eval(m, test, env, input, (t: json) ->
+                if json.is_truthy(t) then eval(m, yes, env, input, emit)
+                else eval_optional(m, no, env, input, emit))
+        | bind(b) ->
+            let run = (v: json) ->
+                let mut inner = scope { name = b.name, value = v, outer = env }
+                eval(m, b.body, some(&inner), input, emit)
+            eval(m, b.source, env, input, run)
+        | reduce(r) -> eval_reduce(m, r, env, input, emit)
+        | call({ op, args }) -> eval_call(m, op, args, env, input, emit)
+
+    // What a step into a value found. With skips, a failed one yields nothing.
+    private let emit_step = (found: json!, skips: bool, emit: (json) -> void!) ->
+        match found with
+        | ok(v) -> emit(v)
+        | err(_) when skips -> ok
+        | err(e) -> err(void, e)
+
+    // f, or `.` where there is none.
+    private let eval_optional = (m: machine*, f: filter*?, env: scope*?, input: json, emit: (json) -> void!) ->
+        match f with
+        | some(g) -> eval(m, g, env, input, emit)
+        | none -> emit(input)
+
+    // One end of a slice: f, or null where it is left out.
+    private let eval_bound = (m: machine*, f: filter*?, env: scope*?, input: json, emit: (json) -> void!) ->
+        match f with
+        | some(g) -> eval(m, g, env, input, emit)
+        | none -> emit(json.null)
+
+    // The parser has checked that the variable is in scope.
+    private let look_up = (env: scope*?, name: const str) ->
+        let mut at = env!
+        loop
+            if at.name == name then break at.value
+            at = at.outer!
+
+    private let eval_recurse = (v: json, emit: (json) -> void!) ->
+        emit(v)?
+        match v with
+        | array(xs) ->
+            for x in xs do eval_recurse(x, emit)?
+            ok
+        | object(o) ->
+            for member in object.members(o) do eval_recurse(member.value, emit)?
+            ok
+        | _ -> ok
+
+    // Everything f yields.
+    private let collect_values = (m: machine*, f: filter*, env: scope*?, input: json) ->
+        let out = array_list.make<json>(mem = m.mem)
+        eval(m, f, env, input, (v: json) -> (array_list.add(out, v); ok))?
+        ok(array_list.to_slice(out))
+
+    // The first value f yields that `wanted` takes, without running f further.
+    private let first_where = (m: machine*, f: filter*, env: scope*?, input: json, wanted: (json) -> bool) ->
+        let mut found = none(json)
+        let look = (v: json) ->
+            if wanted(v) then
+                found = some(v)
+                err(void, eval_error.stopped)
+            else ok
+        match eval(m, f, env, input, look) with
+        | ok | err(eval_error.stopped) -> ok(found)
+        | err(e) -> err(json?, e)
+
+    // A failure in body is caught. One in emit is not: that is a filter
+    // further along, running inside this one.
+    private let eval_attempt = (m: machine*, body: filter*, handler: filter*?, env: scope*?,
+                                input: json, emit: (json) -> void!) ->
+        let mut downstream = false
+        let watch = (v: json) ->
+            let r = emit(v)
+            if r.is_err then downstream = true
+            r
+        match eval(m, body, env, input, watch) with
+        | err(eval_error.failed) when !downstream ->
+            match handler with
+            | some(h) -> eval(m, h, env, json.string(m.message), emit)
+            | none -> ok
+        | r -> r
+
+    private let eval_binary = (m: machine*, op: operator, left: filter*, right: filter*, env: scope*?,
+                               input: json, emit: (json) -> void!) ->
+        match op with
+        | alternative ->
+            // The true values of left, or else all of right.
+            let mut any = false
+            let mut downstream = false
+            let pass = (v: json) ->
+                if !json.is_truthy(v) then return ok
+                any = true
+                let r = emit(v)
+                if r.is_err then downstream = true
+                r
+            match eval(m, left, env, input, pass) with
+            | err(eval_error.failed) when !downstream -> void()
+            | r -> r?
+            if any then ok else eval(m, right, env, input, emit)
+        | either ->
+            eval(m, left, env, input, (l: json) ->
+                if json.is_truthy(l) then emit(json.boolean(true))
+                else eval(m, right, env, input, (r: json) -> emit(json.boolean(json.is_truthy(r)))))
+        | both ->
+            eval(m, left, env, input, (l: json) ->
+                if !json.is_truthy(l) then emit(json.boolean(false))
+                else eval(m, right, env, input, (r: json) -> emit(json.boolean(json.is_truthy(r)))))
+        | _ ->
+            eval(m, right, env, input, (r: json) ->
+                eval(m, left, env, input, (l: json) -> emit(combine(m, op, l, r)?)))
+
+    // An object for each combination of the keys and values the entries yield.
+    private let eval_build = (m: machine*, entries: entry[], built: object*, env: scope*?,
+                              input: json, emit: (json) -> void!) ->
+        if entries.len == 0 then return emit(json.object(built))
+        let entry = entries[0]
+        let with_pair = (k: json, v: json) ->
+            match k with
+            | string(name) ->
+                let next = object.copy(built, m.mem)
+                object.put(next, name, v)
+                eval_build(m, entries[1..], next, env, input, emit)
+            | _ -> err(void, cannot(m, k, "cannot be an object key"))
+        eval(m, entry.key, env, input, (k: json) ->
+            eval(m, entry.value, env, input, (v: json) -> with_pair(k, v)))
+
+    private let eval_interpolate = (m: machine*, parts: filter*[], before: const str, env: scope*?,
+                                    input: json, emit: (json) -> void!) ->
+        if parts.len == 0 then return emit(json.string(before))
+        eval(m, parts[0], env, input, (v: json) ->
+            eval_interpolate(m, parts[1..], concat(m, before, to_text(m, v)), env, input, emit))
+
+    private let eval_reduce = (m: machine*, r: reduction, env: scope*?, input: json, emit: (json) -> void!) ->
+        let run = (start: json) ->
+            let mut total = start
+            let step = (v: json) ->
+                let mut inner = scope { name = r.name, value = v, outer = env }
+                let mut last = json.null
+                eval(m, r.step, some(&inner), total, (t: json) -> (last = t; ok))?
+                total = last
+                ok
+            eval(m, r.source, env, input, step)?
+            emit(total)
+        eval(m, r.start, env, input, run)
+
+    // ------------------------------------------------------------
+    // Reaching into values
+    // ------------------------------------------------------------
+
+    private let has_elements = (v: json) ->
+        match v with
+        | array(_) | object(_) -> true
+        | _ -> false
+
+    private let iterate_value = (m: machine*, v: json, emit: (json) -> void!) ->
+        match v with
+        | array(xs) -> for x in xs do emit(x)?
+        | object(o) -> for member in object.members(o) do emit(member.value)?
+        | _ -> return err(void, fail(m, alloc("Cannot iterate over %s{shown(m, v)}", m.mem)!))
+        ok
+
+    private let index_value = (m: machine*, v: json, key: json) ->
+        match { v, key } with
+        | { object(o), string(name) } ->
+            match object.try_get(o, name) with
+            | some(found) -> ok(found)
+            | none -> ok(json.null)
+        | { array(xs), number(n) } ->
+            let at = (i64) math.floor(n.value)
+            let at = if at < 0 then at + xs.len else at
+            ok(if at >= 0 && at < xs.len then xs[at] else json.null)
+        | { null, string(_) } | { null, number(_) } | { null, null } -> ok(json.null)
+        | { _, string(name) } ->
+            err(json, fail(m, alloc("Cannot index %s{json.type_name(v)} with \"%s{name}\"", m.mem)!))
+        | _ ->
+            err(json, fail(m, alloc("Cannot index %s{json.type_name(v)} with %s{json.type_name(key)}", m.mem)!))
+
+    // Where a slice of something of length `len` starts or ends.
+    private let bound = (m: machine*, v: json, missing: i64, len: i64) ->
+        match v with
+        | null -> ok(missing)
+        | number(n) ->
+            let at = (i64) n.value
+            let at = if at < 0 then at + len else at
+            ok(if at < 0 then 0i64 else if at > len then len else at)
+        | _ -> err(i64, cannot(m, v, "cannot be the start or end of a slice"))
+
+    private let range_value = (m: machine*, v: json, start: json, end: json) ->
+        match v with
+        | null -> ok(json.null)
+        | array(xs) ->
+            let from_at = bound(m, start, 0, xs.len)?
+            let to_at = bound(m, end, xs.len, xs.len)?
+            ok(json.array(if from_at < to_at then xs[from_at..to_at] else xs[..0]))
+        | string(s) ->
+            let n = count_chars(s)
+            let from_at = bound(m, start, 0, n)?
+            let to_at = bound(m, end, n, n)?
+            ok(json.string(if from_at < to_at then s[char_offset(s, from_at)..char_offset(s, to_at)] else ""))
+        | _ -> err(json, fail(m, alloc("Cannot slice %s{json.type_name(v)}", m.mem)!))
+
+    // ------------------------------------------------------------
+    // Strings, which are UTF-8 and counted in code points
+    // ------------------------------------------------------------
+
+    private let starts_char = (b: u8) -> b & 0xc0u8 != 0x80u8
+
+    private let count_chars = (s: const str) -> slice.count(s, starts_char)
+
+    // The byte where the nth character starts.
+    private let char_offset = (s: const str, n: i64) ->
+        let mut left = n
+        for i, b in s do
+            if starts_char(b) then
+                if left == 0 then return i
+                left = left - 1
+        s.len
+
+    private let concat = (m: machine*, a: const str, b: const str) ->
+        (const str) alloc("%s{a}%s{b}", m.mem)!
+
+    // A string as it is, and anything else as JSON.
+    private let to_text = (m: machine*, v: json) ->
+        match v with
+        | string(s) -> s
+        | _ -> json.to_str(v, m.mem)
+
+    // ------------------------------------------------------------
+    // Operators
+    // ------------------------------------------------------------
+
+    private let to_number = (m: machine*, v: json, otherwise: const str) ->
+        match v with
+        | number(n) -> ok(n.value)
+        | _ -> err(f64, cannot(m, v, otherwise))
+
+    private let combine = (m: machine*, op: operator, a: json, b: json) ->
+        match op with
+        | equal -> ok(json.boolean(json.compare(a, b, m.mem) == 0))
+        | not_equal -> ok(json.boolean(json.compare(a, b, m.mem) != 0))
+        | less -> ok(json.boolean(json.compare(a, b, m.mem) < 0))
+        | less_equal -> ok(json.boolean(json.compare(a, b, m.mem) <= 0))
+        | greater -> ok(json.boolean(json.compare(a, b, m.mem) > 0))
+        | greater_equal -> ok(json.boolean(json.compare(a, b, m.mem) >= 0))
+        | add -> add(m, a, b)
+        | subtract -> subtract(m, a, b)
+        | multiply -> multiply(m, a, b)
+        | divide -> divide(m, a, b)
+        | modulo -> modulo(m, a, b)
+        | alternative | either | both -> assert(false); ok(json.null)    // eval_binary's
+
+    private let mismatch = (m: machine*, a: json, b: json, what: const str) ->
+        err(json, fail(m, alloc("%s{shown(m, a)} and %s{shown(m, b)} cannot be %s{what}", m.mem)!))
+
+    private let add = (m: machine*, a: json, b: json) ->
+        match { a, b } with
+        | { null, x } -> ok(x)
+        | { x, null } -> ok(x)
+        | { number(x), number(y) } -> ok(json.of_f64(x.value + y.value))
+        | { string(x), string(y) } -> ok(json.string(concat(m, x, y)))
+        | { array(x), array(y) } ->
+            let out = alloc(json[] { len = x.len + y.len }, m.mem)!
+            for i, v in x do out[i] = v
+            for i, v in y do out[x.len + i] = v
+            ok(json.array(out))
+        | { object(x), object(y) } ->
+            let out = object.copy(x, m.mem)
+            for member in object.members(y) do object.put(out, member.key, member.value)
+            ok(json.object(out))
+        | _ -> mismatch(m, a, b, "added")
+
+    private let subtract = (m: machine*, a: json, b: json) ->
+        match { a, b } with
+        | { number(x), number(y) } -> ok(json.of_f64(x.value - y.value))
+        | { array(x), array(y) } ->
+            let kept = (v: json) -> !slice.any(y, (w: json) -> json.compare(v, w, m.mem) == 0)
+            ok(json.array(slice.filter(x, kept, m.mem)))
+        | _ -> mismatch(m, a, b, "subtracted")
+
+    private let multiply = (m: machine*, a: json, b: json) ->
+        match { a, b } with
+        | { number(x), number(y) } -> ok(json.of_f64(x.value * y.value))
+        | { string(s), number(n) } -> repeat(m, s, n.value)
+        | { number(n), string(s) } -> repeat(m, s, n.value)
+        | { object(x), object(y) } -> ok(json.object(merge(m, x, y)))
+        | _ -> mismatch(m, a, b, "multiplied")
+
+    private let repeat = (m: machine*, s: const str, times: f64) ->
+        if times <= 0.0 then return ok(json.null)
+        if times * (f64) s.len > 1e9 then return err(json, fail(m, "Repeat string result too long"))
+        let n = (i64) math.ceil(times)
+        let out = array_list.make<u8>(s.len * n, m.mem)
+        for _ in 0..n do json.put_str(out, s)
+        ok(json.string(array_list.to_slice(out)))
+
+    // y's members over x's, merging those that are objects in both.
+    private let merge = (m: machine*, x: const object*, y: const object*) ->
+        let out = object.copy(x, m.mem)
+        for member in object.members(y) do
+            match { object.try_get(out, member.key), member.value } with
+            | { some(object(old)), object(new) } ->
+                object.put(out, member.key, json.object(merge(m, old, new)))
+            | _ -> object.put(out, member.key, member.value)
+        out
+
+    private let divide = (m: machine*, a: json, b: json) ->
+        match { a, b } with
+        | { number(_), number(y) } when y.value == 0.0 ->
+            mismatch(m, a, b, "divided because the divisor is zero")
+        | { number(x), number(y) } -> ok(json.of_f64(x.value / y.value))
+        | { string(x), string(y) } -> ok(split(m, x, y))
+        | _ -> mismatch(m, a, b, "divided")
+
+    private let modulo = (m: machine*, a: json, b: json) ->
+        match { a, b } with
+        | { number(x), number(y) } ->
+            let by = (i64) y.value
+            if by == 0 then mismatch(m, a, b, "divided because the divisor is zero")
+            else ok(json.of_i64((i64) x.value % by))
+        | _ -> mismatch(m, a, b, "divided")
+
+    // ------------------------------------------------------------
+    // Functions
+    // ------------------------------------------------------------
+
+    private let eval_call = (m: machine*, op: builtin, args: filter*[], env: scope*?,
+                             input: json, emit: (json) -> void!) ->
+        match op with
+        | empty -> ok
+        | recurse -> eval_recurse(input, emit)
+        | values -> if input == json.null then ok else emit(input)
+        | select ->
+            eval(m, args[0], env, input, (t: json) ->
+                if json.is_truthy(t) then emit(input) else ok)
+        | map ->
+            let out = array_list.make<json>(mem = m.mem)
+            let keep = (v: json) -> (array_list.add(out, v); ok)
+            iterate_value(m, input, (x: json) -> eval(m, args[0], env, x, keep))?
+            emit(json.array(array_list.to_slice(out)))
+        | with_entries ->
+            let out = array_list.make<json>(mem = m.mem)
+            let keep = (v: json) -> (array_list.add(out, v); ok)
+            for x in to_entries(m, input)? do eval(m, args[0], env, x, keep)?
+            emit(from_entries(m, array_list.to_slice(out))?)
+        | first_of ->
+            match first_where(m, args[0], env, input, (v: json) -> true)? with
+            | some(v) -> emit(v)
+            | none -> ok
+        | last_of ->
+            match slice.try_last(collect_values(m, args[0], env, input)?) with
+            | some(v) -> emit(v)
+            | none -> ok
+        | limit ->
+            let run = (n: json) ->
+                for v in take(m, args[1], env, input, (i64) to_number(m, n, "cannot be a limit")?)? do emit(v)?
+                ok
+            eval(m, args[0], env, input, run)
+        | range_to ->
+            eval(m, args[0], env, input, (n: json) ->
+                emit_range(0.0, to_number(m, n, "cannot be the end of a range")?, emit))
+        | range_over ->
+            eval(m, args[0], env, input, (a: json) ->
+                eval(m, args[1], env, input, (b: json) ->
+                    emit_range(to_number(m, a, "cannot be the start of a range")?,
+                               to_number(m, b, "cannot be the end of a range")?, emit)))
+        | any_by | all_by ->
+            // Stops at the first element that settles it.
+            let wanted = op == builtin.any_by
+            for x in elements(m, input)? do
+                if first_where(m, args[0], env, x, (v: json) -> json.is_truthy(v) == wanted)?.is_some then
+                    return emit(json.boolean(wanted))
+            emit(json.boolean(!wanted))
+        | sort_by -> emit(json.array(values_of(m, sort_by(m, args[0], env, input)?)))
+        | group_by -> emit(json.array(group(m, sort_by(m, args[0], env, input)?)))
+        | unique_by -> emit(json.array(firsts(m, group(m, sort_by(m, args[0], env, input)?))))
+        | min_by | max_by ->
+            let sorted = sort_by(m, args[0], env, input)?
+            let best = if op == builtin.min_by then slice.try_first(sorted) else slice.try_last(sorted)
+            match best with
+            | some(k) -> emit(k.value)
+            | none -> emit(json.null)
+        | _ when args.len == 1 -> eval(m, args[0], env, input, (arg: json) -> emit(apply_to(m, op, input, arg)?))
+        | _ -> emit(apply(m, op, input)?)
+
+    private let emit_range = (start: f64, end: f64, emit: (json) -> void!) ->
+        let mut x = start
+        loop
+            if !(x < end) then break ok
+            emit(json.of_f64(x))?
+            x = x + 1.0
+
+    // The first n values f yields.
+    private let take = (m: machine*, f: filter*, env: scope*?, input: json, n: i64) ->
+        let out = array_list.make<json>(mem = m.mem)
+        if n > 0 then
+            first_where(m, f, env, input, (v: json) -> (array_list.add(out, v); array_list.len(out) == n))?
+        ok(array_list.to_slice(out))
+
+    private let elements = (m: machine*, v: json) ->
+        match v with
+        | array(xs) -> ok(xs)
+        | object(o) -> ok((const json[]) slice.map(object.members(o), (member: member) -> member.value, m.mem))
+        | _ -> err(const json[], fail(m, alloc("Cannot iterate over %s{shown(m, v)}", m.mem)!))
+
+    private let array_of = (m: machine*, v: json, otherwise: const str) ->
+        match v with
+        | array(xs) -> ok(xs)
+        | _ -> err(const json[], cannot(m, v, otherwise))
+
+    private let string_of = (m: machine*, v: json, otherwise: const str) ->
+        match v with
+        | string(s) -> ok(s)
+        | _ -> err(const str, cannot(m, v, otherwise))
+
+    // The elements of an array beside what f yields for them, in that order.
+    private let sort_by = (m: machine*, f: filter*, env: scope*?, input: json) ->
+        let xs = array_of(m, input, "cannot be sorted, as it is not an array")?
+        let out = alloc(keyed[] { len = xs.len }, m.mem)!
+        for i, x in xs do
+            out[i] = keyed { key = json.array(collect_values(m, f, env, x)?), value = x }
+        sorting.stable_sort(out, (a: keyed, b: keyed) -> json.compare(a.key, b.key, m.mem), m.mem)
+        ok(out)
+
+    private let values_of = (m: machine*, xs: keyed[]) -> slice.map(xs, (k: keyed) -> k.value, m.mem)
+
+    // Sorted values as an array of arrays, one for each different key.
+    private let group = (m: machine*, xs: keyed[]) ->
+        let out = array_list.make<json>(mem = m.mem)
+        let all = values_of(m, xs)
+        let mut start = 0i64
+        for i in 1..xs.len + 1 do
+            if i == xs.len || json.compare(xs[i].key, xs[start].key, m.mem) != 0 then
+                if start < xs.len then array_list.add(out, json.array(all[start..i]))
+                start = i
+        array_list.to_slice(out)
+
+    private let firsts = (m: machine*, groups: json[]) ->
+        let first = (g: json) ->
+            match g with
+            | array(xs) -> xs[0]
+            | _ -> g
+        slice.map(groups, first, m.mem)
+
+    private let to_entries = (m: machine*, v: json) ->
+        match v with
+        | object(o) ->
+            let entry_of = (member: member) ->
+                let e = object.make(m.mem)
+                object.put(e, "key", json.string(member.key))
+                object.put(e, "value", member.value)
+                json.object(e)
+            ok(slice.map(object.members(o), entry_of, m.mem))
+        | _ -> err(json[], cannot(m, v, "has no entries"))
+
+    private let from_entries = (m: machine*, entries: const json[]) ->
+        let out = object.make(m.mem)
+        for e in entries do
+            let key = match entry_field(m, e, (const str)[] { "key", "k", "name" })? with
+                      | string(s) -> s
+                      | null -> "null"
+                      | boolean(b) -> if b then "true" else "false"
+                      | number(n) -> json.to_str(json.number(n), m.mem)
+                      | v -> return err(json, cannot(m, v, "cannot be an object key"))
+            object.put(out, key, entry_field(m, e, (const str)[] { "value", "v" })?)
+        ok(json.object(out))
+
+    // The first of the names that e has.
+    private let entry_field = (m: machine*, e: json, names: const (const str)[]) ->
+        for name in names do
+            let v = index_value(m, e, json.string(name))?
+            if json.is_truthy(v) || v == json.boolean(false) then return ok(v)
+        ok(json.null)
+
+    private let split = (m: machine*, s: const str, by: const str) ->
+        if s.len == 0 then return json.array(default(const json[]))
+        let parts = text.split(s, by, m.mem)
+        json.array(slice.map(parts, (part: str) -> json.string(part), m.mem))
+
+    // Functions of the input alone.
+    private let apply = (m: machine*, op: builtin, v: json) ->
+        match op with
+        | length ->
+            match v with
+            | null -> ok(json.of_i64(0))
+            | string(s) -> ok(json.of_i64(count_chars(s)))
+            | array(xs) -> ok(json.of_i64(xs.len))
+            | object(o) -> ok(json.of_i64(object.members(o).len))
+            | number(n) -> ok(json.of_f64(math.abs(n.value)))
+            | boolean(_) -> err(json, cannot(m, v, "has no length"))
+        | type_of -> ok(json.string(json.type_name(v)))
+        | negated -> ok(json.boolean(!json.is_truthy(v)))
+        | keys ->
+            match v with
+            | object(o) -> ok(json.array(slice.map(object.sorted(o, m.mem), (x: member) -> json.string(x.key), m.mem)))
+            | array(xs) -> ok(json.array(slice.mapi(xs, (i: i64, x: json) -> json.of_i64(i), m.mem)))
+            | _ -> err(json, cannot(m, v, "has no keys"))
+        | add_all ->
+            let mut total = json.null
+            for x in elements(m, v)? do total = add(m, total, x)?
+            ok(total)
+        | any -> ok(json.boolean(slice.any(elements(m, v)?, json.is_truthy)))
+        | all -> ok(json.boolean(slice.all(elements(m, v)?, json.is_truthy)))
+        | first -> index_value(m, v, json.of_i64(0))
+        | last -> index_value(m, v, json.of_i64(-1))
+        | reverse ->
+            match v with
+            | null -> ok(json.array(default(const json[])))
+            | _ ->
+                let out = alloc_copy(array_of(m, v, "cannot be reversed")?, m.mem)!
+                slice.reverse(out)
+                ok(json.array(out))
+        | sort | unique | min | max ->
+            let xs = alloc_copy(array_of(m, v, "cannot be sorted, as it is not an array")?, m.mem)!
+            let compare = (a: json, b: json) -> json.compare(a, b, m.mem)
+            sorting.stable_sort(xs, compare, m.mem)
+            if op == builtin.sort then return ok(json.array(xs))
+            if op == builtin.unique then
+                let out = array_list.make<json>(mem = m.mem)
+                for i, x in xs do
+                    if i == 0 || compare(xs[i - 1], x) != 0 then array_list.add(out, x)
+                return ok(json.array(array_list.to_slice(out)))
+            if xs.len == 0 then return ok(json.null)
+            ok(if op == builtin.min then xs[0] else xs[xs.len - 1])
+        | flatten ->
+            let out = array_list.make<json>(mem = m.mem)
+            flatten_into(out, array_of(m, v, "cannot be flattened")?)
+            ok(json.array(array_list.to_slice(out)))
+        | to_entries -> ok(json.array(to_entries(m, v)?))
+        | from_entries -> from_entries(m, elements(m, v)?)
+        | tojson -> ok(json.string(json.to_str(v, m.mem)))
+        | tostring -> ok(json.string(to_text(m, v)))
+        | tonumber ->
+            match v with
+            | number(_) -> ok(v)
+            | string(s) ->
+                match parse_one(m, s) with
+                | ok(number(n)) -> ok(json.number(n))
+                | _ -> err(json, cannot(m, v, "cannot be parsed as a number"))
+            | _ -> err(json, cannot(m, v, "cannot be parsed as a number"))
+        | fromjson -> parse_one(m, string_of(m, v, "cannot be parsed, as it is not a string")?)
+        | ascii_downcase -> ok(json.string(text.to_lower(string_of(m, v, "cannot change case")?, m.mem)))
+        | ascii_upcase -> ok(json.string(text.to_upper(string_of(m, v, "cannot change case")?, m.mem)))
+        | trim -> ok(json.string(text.trim(string_of(m, v, "cannot be trimmed")?)))
+        | floor -> ok(json.of_f64(math.floor(to_number(m, v, "number required")?)))
+        | ceil -> ok(json.of_f64(math.ceil(to_number(m, v, "number required")?)))
+        | round -> ok(json.of_f64(math.round(to_number(m, v, "number required")?)))
+        | sqrt -> ok(json.of_f64(math.sqrt(to_number(m, v, "number required")?)))
+        | _ -> assert(false); ok(json.null)         // eval_call's and apply_to's
+
+    private let parse_one = (m: machine*, s: const str) ->
+        let mut r = json.read_from(s, m.mem)
+        let v = match json.read(&r) with
+                | ok(some(v)) -> v
+                | ok(none) -> json.null
+                | err(_) -> return err(json, fail(m, alloc("%s{r.message} (while parsing '%.40s{s}')", m.mem)!))
+        match json.read(&r) with
+        | ok(none) -> ok(v)
+        | _ -> err(json, fail(m, alloc("Unexpected extra JSON values (while parsing '%.40s{s}')", m.mem)!))
+
+    private let flatten_into = (out: array_list<json>*, xs: const json[]) ->
+        for x in xs do
+            match x with
+            | array(inner) -> flatten_into(out, inner)
+            | _ -> array_list.add(out, x)
+
+    // Functions of the input and one argument.
+    private let apply_to = (m: machine*, op: builtin, v: json, arg: json) ->
+        match op with
+        | error_with -> err(json, fail(m, to_text(m, arg)))
+        | has ->
+            match { v, arg } with
+            | { object(o), string(key) } -> ok(json.boolean(object.try_get(o, key).is_some))
+            | { array(xs), number(n) } -> ok(json.boolean(n.value >= 0.0 && n.value < (f64) xs.len))
+            | _ ->
+                err(json, fail(m, alloc("Cannot check whether %s{json.type_name(v)} has a %s{json.type_name(arg)} key", m.mem)!))
+        | contains -> ok(json.boolean(does_contain(m, v, arg)?))
+        | startswith ->
+            ok(json.boolean(text.starts_with(string_of(m, v, "is not a string")?, string_of(m, arg, "is not a string")?)))
+        | endswith ->
+            ok(json.boolean(text.ends_with(string_of(m, v, "is not a string")?, string_of(m, arg, "is not a string")?)))
+        | ltrimstr ->
+            match { v, arg } with
+            | { string(s), string(prefix) } when text.starts_with(s, prefix) -> ok(json.string(s[prefix.len..]))
+            | _ -> ok(v)
+        | rtrimstr ->
+            match { v, arg } with
+            | { string(s), string(suffix) } when text.ends_with(s, suffix) -> ok(json.string(s[..s.len - suffix.len]))
+            | _ -> ok(v)
+        | split -> ok(split(m, string_of(m, v, "cannot be split")?, string_of(m, arg, "is not a separator")?))
+        | index ->
+            let s = string_of(m, v, "cannot be searched")?
+            match text.index_of(s, string_of(m, arg, "cannot be searched for")?) with
+            | some(at) -> ok(json.of_i64(count_chars(s[..at])))
+            | none -> ok(json.null)
+        | join ->
+            let by = string_of(m, arg, "is not a separator")?
+            let out = array_list.make<u8>(mem = m.mem)
+            for i, x in array_of(m, v, "cannot be joined")? do
+                if i > 0 then json.put_str(out, by)
+                match x with
+                | null -> void()
+                | array(_) | object(_) -> return mismatch(m, json.string(array_list.to_slice(out)), x, "added")
+                | _ -> json.put_str(out, to_text(m, x))
+            ok(json.string(array_list.to_slice(out)))
+        | _ -> assert(false); ok(json.null)         // eval_call's and apply's
+
+    // Whether a has b in it: strings by substring, arrays and objects part by
+    // part, anything else by being equal.
+    private let does_contain = (m: machine*, a: json, b: json) ->
+        match { a, b } with
+        | { string(x), string(y) } -> ok(text.contains(x, y))
+        | { array(xs), array(ys) } ->
+            for y in ys do
+                let mut found = false
+                for x in xs do
+                    if json.type_name(x) == json.type_name(y) && does_contain(m, x, y)? then found = true
+                if !found then return ok(false)
+            ok(true)
+        | { object(x), object(y) } ->
+            for member in object.members(y) do
+                match object.try_get(x, member.key) with
+                | some(v) -> if !does_contain(m, v, member.value)? then return ok(false)
+                | none -> return ok(false)
+            ok(true)
+        | _ when json.type_name(a) == json.type_name(b) -> ok(json.compare(a, b, m.mem) == 0)
+        | _ -> mismatch_bool(m, a, b)
+
+    private let mismatch_bool = (m: machine*, a: json, b: json) ->
+        err(bool, fail(m, alloc("%s{shown(m, a)} and %s{shown(m, b)} cannot have their containment checked", m.mem)!))
