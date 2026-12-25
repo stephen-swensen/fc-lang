@@ -1,0 +1,5 @@
+// A parameter that only reads gives way on const, never on a number's size.
+let has_first = (xs: const 'a[], x: 'a) -> xs[0] == x
+
+let main = (args: str[]) ->
+    if has_first(i32[] { 1 }, 5i64) then 0 else 1

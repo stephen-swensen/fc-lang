@@ -1,0 +1,85 @@
+// A parameter that could take more `const` where its 'a stands, such as a
+// const 'a[], fixes 'a only up to that: it widens to what the others fix, as
+// it would to a written type, in whatever order they come.
+struct list =
+    items: 'a[]
+    len: i64
+
+let push_all = (l: list<'a>*, xs: const 'a[]) ->
+    for x in xs do
+        l.items[l.len] = x
+        l.len = l.len + 1
+let push_all_flipped = (xs: const 'a[], l: list<'a>*) -> push_all(l, xs)
+let push_first = (l: list<'a>*, p: const 'a*, o: 'a?) ->
+    l.items[0] = *p
+    match o with
+    | some(v) -> l.items[1] = v
+    | none -> void()
+
+let index_of = (xs: const 'a[], x: 'a) ->
+    for i, y in xs do if x == y then return i
+    -1i64
+let index_of_flipped = (x: 'a, xs: const 'a[]) -> index_of(xs, x)
+let or_else = (o: 'a?, d: 'a) ->
+    match o with
+    | some(v) -> v
+    | none -> d
+let ok_or = (r: 'a!, d: 'a) ->
+    match r with
+    | ok(v) -> v
+    | err(_) -> d
+let total = (a: const 'a[], b: const 'a[], size: ('a) -> i64) ->
+    let mut n = 0i64
+    for x in a do n = n + size(x)
+    for x in b do n = n + size(x)
+    n
+let nested = (xs: const (const 'a[])[], x: 'a) -> index_of(xs[0], x)
+let either = (xs: const 'a[], x: 'a, y: 'a) -> if xs.len > 0 then x else y
+
+// The same inside generic bodies, where the type is one of theirs.
+let push_views = (l: list<const 'a[]>*, xs: 'a[][]) -> push_all(l, xs)
+let find_view = (xs: 'a[][], x: const 'a[]) -> index_of(xs, x)
+
+struct table =
+    rows: const 'a[]
+    empty: 'a
+
+let main = (args: str[]) ->
+    let hi = u8[] { 'h', 'i' }
+    let yo = u8[] { 'y', 'o' }
+    let words = str[] { hi, yo }
+    let texts = (const str)[] { "lit", "yo" }
+
+    let mut l = list { items = (const str)[] { len = 8 }, len = 0 }
+    push_all(&l, words)
+    push_all_flipped(words, &l)
+    push_all(&l, texts)
+    push_views(&l, words)
+    assert(l.len == 8 && l.items[3] == "yo" && l.items[4] == "lit" && l.items[7] == "yo")
+    push_first(&l, &words[1], some(hi))
+    assert(l.items[0] == "yo" && l.items[1] == "hi")
+
+    assert(index_of(words, "yo") == 1)
+    assert(index_of_flipped("yo", words) == 1)
+    assert(find_view(words, "yo") == 1)
+    assert(or_else(none(str), "none") == "none")
+    assert(or_else(some(hi), "none") == "hi")
+    assert(ok_or(err(str, 3), "bad") == "bad")
+    let size = (s: const str) -> s.len
+    assert(total(words, texts, size) == 9 && total(texts, words, size) == 9)
+    assert(nested((str[])[] { words }, "yo") == 1)
+    assert(either(words, hi, "x") == "hi" && either(words, "x", hi) == "x")
+
+    // Pointers, whose elements C tells apart by const
+    let mut n = 1
+    let mut m = 2
+    let ptrs = i32*[] { &n, &m }
+    let p = (const i32*) &m
+    assert(index_of(ptrs, p) == 1 && index_of_flipped(p, ptrs) == 1)
+    let mut views = list { items = (const i32*)[] { len = 2 }, len = 0 }
+    push_all(&views, ptrs)
+    assert(*views.items[1] == 2)
+
+    let t = table { empty = "none", rows = words }
+    assert(t.empty == "none" && t.rows[1] == "yo")
+    0

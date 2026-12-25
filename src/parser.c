@@ -1690,6 +1690,14 @@ static void reject_let_annotation(Parser *p) {
     parse_type(p);
 }
 
+/* What follows the `=` of a let-binding: an expression, or an indented block. */
+static Expr *parse_let_init(Parser *p, SrcLoc loc) {
+    if (!check(p, TOK_INDENT)) return parse_expr(p, PREC_NONE + 1);
+    int count;
+    Expr **body = parse_block(p, &count);
+    return block_or_single(p, body, count, loc);
+}
+
 /* Parse a let-binding: `let [mut] <target> = <init>`. When an explicit `in`
    follows (required if require_in), `let x = v in body` desugars to an
    EXPR_BLOCK of the `let` followed by `body`, which gives the binding an inner
@@ -1706,7 +1714,7 @@ static Expr *parse_let_binding(Parser *p, bool require_in) {
         /* Reuse parse_pattern to handle nested destructuring */
         Pattern *pat = parse_pattern(p);
         expect(p, TOK_EQ);
-        Expr *init = parse_expr(p, PREC_NONE + 1);
+        Expr *init = parse_let_init(p, loc);
         letnode = alloc_expr(p, EXPR_LET_DESTRUCT, loc);
         letnode->let_destruct.pattern = pat;
         letnode->let_destruct.is_mut = is_mut;
@@ -1718,15 +1726,7 @@ static Expr *parse_let_binding(Parser *p, bool require_in) {
         reject_let_annotation(p);
         expect(p, TOK_EQ);
 
-        Expr *init;
-        if (check(p, TOK_INDENT)) {
-            int count;
-            Expr **body = parse_block(p, &count);
-            init = block_or_single(p, body, count, loc);
-        } else {
-            init = parse_expr(p, PREC_NONE + 1);
-        }
-
+        Expr *init = parse_let_init(p, loc);
         letnode = alloc_expr(p, EXPR_LET, loc);
         letnode->let_expr.let_name = name;
         letnode->let_expr.let_name_loc = name_loc;

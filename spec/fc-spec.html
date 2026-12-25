@@ -875,7 +875,7 @@ The compiler validates that each format specifier is compatible with the express
 | `%o` | all integer types | octal |
 | `%f` | `f32`, `f64` | fixed-point |
 | `%e`, `%E` | `f32`, `f64` | scientific notation |
-| `%g`, `%G` | `f32`, `f64` | shortest representation |
+| `%g`, `%G` | `f32`, `f64` | `%e` or `%f`, by the size of the number; 6 significant digits unless a precision says otherwise |
 | `%s` | `str`, `cstr` | string |
 | `%c` | `char` | single character |
 | `%p` | any pointer type | pointer address |
@@ -1895,7 +1895,7 @@ In positions where multiple value-producing sites symmetrically determine a resu
 
 In these positions an explicit cast is required to bridge types: `if cond then (i64) x else y`, `return (i64) x`, `choose(1i64, (i64) 2i32)`, etc.
 
-**Type variables as anchors.** A type variable is fixed by a parameter whose type holds it inside a larger type: `array_list<'a>*`, `'a[]`, `'a?`, `('a) -> bool`. Those parameters are matched first, and exactly, wherever they stand in the list, those of a function type after the rest. A function may also differ by `const` from what the others fixed, as it may for a written type (§The const qualifier): where a `str[]` fixes `'a = str`, an `('a) -> bool` takes a `(const str) -> bool`. An argument for a parameter typed `'a` alone then widens to what they fixed, as it would to a written type:
+**Type variables as anchors.** A type variable is fixed by a parameter whose type holds it inside a larger type: `array_list<'a>*`, `'a[]`, `'a?`, `('a) -> bool`. Those parameters are matched first, wherever they stand in the list, those of a function type after the rest. All must agree on `'a`, though an argument may widen by `const` to what they fix (below). A function may also differ by `const` from what the others fixed, as it may for a written type (§The const qualifier): where a `str[]` fixes `'a = str`, an `('a) -> bool` takes a `(const str) -> bool`. An argument for a parameter typed `'a` alone then widens to what they fixed, as it would to a written type:
 
 ```fc
 let push = (l: array_list<'a>*, v: 'a) -> array_list.add(l, v)
@@ -1905,6 +1905,22 @@ push(l, 5)                                                    // l fixes 'a = i6
 array_list.fold_left(l, 0, (acc: i64, x: i64) -> acc + x)     // the lambda fixes 'b = i64, and 0 widens
 push(l, 2.5)                                                  // compile error: expected i64, got f64
 ```
+
+**A parameter that only reads fixes `'a` up to `const`.** An `array_list<'a>*` or an `'a[]` holds its `'a` exactly, since it can be written through. A `const 'a[]` does not: a `str[]` given for one fits `'a = str` and `'a = const str` alike, because it widens to both `const str[]` and `const (const str)[]` (§The const qualifier). The same goes for `const 'a*`, `'a?` and `'a!`, and for these inside one another. Such an argument widens to the `'a` that the exact parameters fix. Where there are none, `'a` is the type among those the arguments give it, the ones for parameters typed `'a` alone included, that the others reach by adding `const`:
+
+```fc
+let push_all = (l: array_list<'a>*, xs: const 'a[]) -> array_list.add_all(l, xs)
+let index_of = (xs: const 'a[], x: 'a) ->
+    for i, y in xs do if x == y then return i
+    -1i64
+
+let words = array_list.make<const str>()
+push_all(words, args)              // words fixes 'a = const str, and the str[] widens
+index_of(args, "-v")               // 'a = const str: the str[] widens to const (const str)[]
+index_of(i32[] { 1 }, 5i64)        // compile error: expected i32, got i64
+```
+
+Only `const` is settled this way, never a number's size, and the order of the arguments does not matter.
 
 The fields of a generic struct literal follow the same rule. A field whose type holds `'a` inside a larger type fixes it for the fields typed `'a` alone, in whatever order the literal names them. A field the literal leaves out fixes nothing.
 
@@ -7628,7 +7644,7 @@ The four container types (`array_list`, `linked_list`, `hash_dict`, `hash_set`) 
 
 Contains:
 
-- **`array_list`** — Dynamic array with amortized O(1) append. Backed by a growable slice. Supports indexed access, insert, remove, pop, sort, and functional operations (map, filter, fold, scan, reduce, etc.).
+- **`array_list`** — Dynamic array with amortized O(1) append. Backed by a growable slice. `add_all` appends a slice, so an `array_list<u8>` builds a string: `array_list.add_all(out, "text")`. Supports indexed access, insert, remove, pop, sort, and functional operations (map, filter, fold, scan, reduce, etc.).
 - **`linked_list`** — Doubly-linked list with O(1) prepend/append. Pointer-based nodes, each a separate allocation. Supports pop from either end, insert at index, sort, and the same functional operations as array_list.
 - **`hash_dict`** — Hash map with open addressing and linear probing. Stores user-provided hash and equality functions. Supports put, get, remove, copy, and iteration over key-value pairs. A removed key's bucket counts towards the load until the table is rebuilt, which `put` does when 70% of the buckets are in use, at twice the size or, where most of those are removed keys, at the same size.
 - **`hash_set`** — Hash set using the same probing strategy as hash_dict. Supports add, has, remove, copy, and filtered iteration.

@@ -744,6 +744,10 @@ static bool widens_in_place(Type *from, Type *to, bool to_any) {
     return false;
 }
 
+bool type_gains_const(Type *from, Type *to) {
+    return widens_in_place(from, to, false);
+}
+
 bool type_c_func_of(Type *fn, Type *cfn) {
     if (!fn || !cfn || fn->kind != TYPE_FUNC || cfn->kind != TYPE_C_FUNC) return false;
     Type as_c = *fn;

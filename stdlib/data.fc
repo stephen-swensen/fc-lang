@@ -57,11 +57,13 @@ module data =
     // returns an array_list<'a>*; every operation takes that pointer.
     module array_list =
 
-        // Doubles the storage, in place where the allocator can.
-        private let grow = (l: array_list<'a>*) ->
-            let old = (usize) l.data.len * (usize) size_of('a)
-            let p = allocator.resize(l.mem, (any*) l.data.ptr, old, old * 2usize, (usize) align_of('a))!
-            l.data = 'a[] { ptr = ('a*) p, len = l.data.len * 2 }
+        // Makes room for cap elements, or doubles the storage if that is more, in
+        // place where the allocator can.
+        private let grow = (l: array_list<'a>*, cap: i64) ->
+            let size = (usize) size_of('a)
+            let new = if cap > l.data.len * 2 then cap else l.data.len * 2
+            let p = allocator.resize(l.mem, (any*) l.data.ptr, (usize) l.data.len * size, (usize) new * size, (usize) align_of('a))!
+            l.data = 'a[] { ptr = ('a*) p, len = new }
 
         // Creates an empty array_list with room for cap elements before it grows,
         // all its memory from mem. Caller must destroy.
@@ -125,9 +127,26 @@ module data =
 
         // Appends element. Grows if needed.
         let add = (l: array_list<'a>*, value: 'a) ->
-            if l.len == l.data.len then array_list.grow(l)
+            if l.len == l.data.len then array_list.grow(l, l.len + 1)
             l.data[l.len] = value
             l.len = l.len + 1
+
+        // Appends a copy of each element of items, which may be part of l itself.
+        // On an array_list<u8> this appends a string.
+        let add_all = (l: array_list<'a>*, items: const 'a[]) ->
+            let mut source = items
+            if l.len + items.len > l.data.len then
+                let size = (usize) size_of('a)
+                let offset = (usize) items.ptr - (usize) l.data.ptr
+                let is_own = offset < (usize) l.data.len * size
+                array_list.grow(l, l.len + items.len)
+                // Growing may have moved the storage that items is a view of.
+                if is_own then
+                    let at = (i64) (offset / size)
+                    source = l.data[at..at + items.len]
+            for i, e in source do
+                l.data[l.len + i] = e
+            l.len = l.len + source.len
 
         // Sets element at index. Aborts if index is out of range.
         let update = (l: array_list<'a>*, index: i64, value: 'a) ->
@@ -138,7 +157,7 @@ module data =
         // appends. Aborts if index is out of range.
         let insert = (l: array_list<'a>*, index: i64, value: 'a) ->
             assert(index >= 0 && index <= l.len, "array_list.insert: index out of range")
-            if l.len == l.data.len then array_list.grow(l)
+            if l.len == l.data.len then array_list.grow(l, l.len + 1)
             let mut i = l.len
             loop
                 if i <= index then break

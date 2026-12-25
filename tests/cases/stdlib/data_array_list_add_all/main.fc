@@ -1,0 +1,39 @@
+// add_all appends a slice: any size at once, nothing, a const one, and a view
+// of the list itself, whose storage may move as it grows.
+import array_list from std::data
+import arena from std::memory
+
+struct pair =
+    a: i32
+    b: i64
+
+let main = (args: str[]) ->
+    let out = array_list.make<u8>(2)
+    defer array_list.destroy(out)
+    array_list.add_all(out, "")
+    assert(array_list.is_empty(out))
+    array_list.add_all(out, "ab")
+    array_list.add_all(out, "a much longer string than doubling makes room for")
+    array_list.add(out, '!')
+    assert(array_list.to_slice(out) == "aba much longer string than doubling makes room for!")
+
+    // Doubling a list with itself, from storage that is full each time.
+    let a = arena.make(64)
+    defer arena.destroy(a)
+    for mem in allocator[] { heap, arena.as_allocator(a) } do
+        let l = array_list.make<pair>(3, mem)
+        for i in 0..3 do array_list.add(l, pair { a = i, b = (i64) i * 10 })
+        for _ in 0..6 do array_list.add_all(l, array_list.to_slice(l))
+        assert(array_list.len(l) == 192)
+        for i, p in array_list.to_slice(l) do
+            assert((i64) p.a == i % 3 && p.b == i % 3 * 10)
+        array_list.add_all(l, array_list.to_slice(l)[1..3])
+        assert(array_list.len(l) == 194 && array_list.get(l, 192).a == 1 && array_list.last(l).b == 20)
+        array_list.destroy(l)
+
+    let words = array_list.make<const str>()
+    defer array_list.destroy(words)
+    array_list.add_all(words, const (const str)[] { "x", "yz" })
+    array_list.add_all(words, (const str)[] { "abc" })
+    assert(array_list.get(words, 1).len == 2 && array_list.last(words).len == 3)
+    0

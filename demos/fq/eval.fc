@@ -368,7 +368,7 @@ module machine =
         if times * (f64) s.len > 1e9 then return err(json, fail(m, "Repeat string result too long"))
         let n = (i64) math.ceil(times)
         let out = array_list.make<u8>(s.len * n, m.mem)
-        for _ in 0..n do json.put_str(out, s)
+        for _ in 0..n do array_list.add_all(out, s)
         ok(json.string(array_list.to_slice(out)))
 
     // y's members over x's, merging those that are objects in both.
@@ -674,11 +674,11 @@ module machine =
             let by = string_of(m, arg, "is not a separator")?
             let out = array_list.make<u8>(mem = m.mem)
             for i, x in array_of(m, v, "cannot be joined")? do
-                if i > 0 then json.put_str(out, by)
+                if i > 0 then array_list.add_all(out, by)
                 match x with
                 | null -> void()
                 | array(_) | object(_) -> return mismatch(m, json.string(array_list.to_slice(out)), x, "added")
-                | _ -> json.put_str(out, to_text(m, x))
+                | _ -> array_list.add_all(out, to_text(m, x))
             ok(json.string(array_list.to_slice(out)))
         | _ -> assert(false); ok(json.null)         // eval_call's and apply's
 

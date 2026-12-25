@@ -6394,14 +6394,98 @@ static bool widen_to_anchor(CheckCtx *ctx, Expr **slot, const Type *t, const cha
     return false;
 }
 
+/* The type variable at the end of `t` when what leads to it could widen by
+ * gaining `const` there: `const 'a[]`, `const (const 'a*)[]`, `'a?`, `'a!`, but
+ * not `'a[]` or `list<'a>*`, which hold 'a exactly. The path is the one a
+ * concrete type widens along (type_widen_repr_preserving). */
+static const Type *const_open_var(const Type *t) {
+    while (t->kind == TYPE_OPTION || t->kind == TYPE_RESULT)
+        t = t->kind == TYPE_OPTION ? t->option.inner : t->result.inner;
+    if (t->kind == TYPE_TYPE_VAR) return t;
+    for (;;) {
+        if (t->kind == TYPE_OPTION) t = t->option.inner;
+        else if (t->kind == TYPE_POINTER && t->is_const) t = t->pointer.pointee;
+        else if (t->kind == TYPE_SLICE && t->is_const) t = t->slice.elem;
+        else return t->kind == TYPE_TYPE_VAR ? t : NULL;
+    }
+}
+
 /* The order a generic call's parameters or a generic struct's fields are
- * matched in: a function last but for those typed 'a alone, since it may widen
- * to what the others fix (unify_function). */
-enum { MATCH_FIRST, MATCH_FUNCTION, MATCH_BARE, MATCH_COUNT };
+ * matched in: those that hold their variables exactly, those that fix one only
+ * up to `const` (bind_const_open), functions, which may widen to what the
+ * others fix (unify_function), and those typed 'a alone. */
+enum { MATCH_EXACT, MATCH_CONST_OPEN, MATCH_FUNCTION, MATCH_BARE, MATCH_COUNT };
 
 static int match_turn(const Type *t) {
-    return t->kind == TYPE_TYPE_VAR ? MATCH_BARE : t->kind == TYPE_FUNC ? MATCH_FUNCTION
-                                                                        : MATCH_FIRST;
+    return t->kind == TYPE_TYPE_VAR ? MATCH_BARE
+         : t->kind == TYPE_FUNC     ? MATCH_FUNCTION
+         : const_open_var(t)        ? MATCH_CONST_OPEN
+                                    : MATCH_EXACT;
+}
+
+/* One value to match: the expression in *slot, for a slot of type `type`,
+ * which is NULL for a value already rejected. */
+typedef struct { Expr **slot; Type *type; } MatchItem;
+
+/* What a const-open item gives its variable by itself, or NULL. */
+static Type *const_open_binding(CheckCtx *ctx, const MatchItem *m, const char **name) {
+    Type *b = NULL;
+    *name = const_open_var(m->type)->type_var.name;
+    return unify(ctx->arena, m->type, (*m->slot)->type, name, &b, 1) ? b : NULL;
+}
+
+/* Whether every const-open item that fixes `name` takes `to` for it. */
+static bool const_open_items_take(CheckCtx *ctx, const MatchItem *items, int n,
+                                  const char *name, Type *to) {
+    for (int i = 0; i < n; i++) {
+        if (!items[i].type || match_turn(items[i].type) != MATCH_CONST_OPEN) continue;
+        const char *var;
+        Type *b = const_open_binding(ctx, &items[i], &var);
+        if (!b || var != name) continue;
+        if (!type_gains_const(b, to) ||
+            !type_widen_repr_preserving((*items[i].slot)->type,
+                type_substitute(ctx->arena, items[i].type, &name, &to, 1))) return false;
+    }
+    return true;
+}
+
+/* Bind the variables that only const-open items fix. A str[] given for a
+ * `const 'a[]` fits 'a = str and 'a = const str alike, so 'a is the one of the
+ * types the items give it that all of them widen to. A value for a slot typed
+ * 'a alone may be that type too, where it differs by `const` only: "x" beside
+ * a str[] makes 'a = const str. All are compared before any is bound, so the
+ * order they are written in decides nothing. */
+static void bind_const_open(CheckCtx *ctx, const MatchItem *items, int n,
+                            const char **names, Type **bindings, int count) {
+    for (int k = 0; k < count; k++) {
+        if (bindings[k]) continue;
+        Type *base = NULL;
+        for (int i = 0; i < n && !base; i++) {
+            if (!items[i].type || match_turn(items[i].type) != MATCH_CONST_OPEN) continue;
+            const char *var;
+            Type *b = const_open_binding(ctx, &items[i], &var);
+            if (b && var == names[k] && const_open_items_take(ctx, items, n, var, b)) base = b;
+        }
+        if (!base) continue;    /* none fixes it, or no two agree: matching reports it */
+        bindings[k] = base;
+        for (int i = 0; i < n; i++) {
+            if (!items[i].type || items[i].type->kind != TYPE_TYPE_VAR ||
+                items[i].type->type_var.name != names[k]) continue;
+            Type *from = (*items[i].slot)->type;
+            if (type_gains_const(bindings[k], from) &&
+                const_open_items_take(ctx, items, n, names[k], from)) bindings[k] = from;
+        }
+    }
+}
+
+/* Widen the value in *slot to `t` under the bindings so far, when that changes
+ * only what it promises: a str[] for a `const 'a[]` where 'a is const str. */
+static bool widen_const_open(CheckCtx *ctx, Expr **slot, Type *t, const char **names,
+                             Type **bindings, int count) {
+    Type *to = with_bindings_so_far(ctx, t, names, bindings, count);
+    if (type_eq((*slot)->type, to) || !type_widen_repr_preserving((*slot)->type, to)) return false;
+    *slot = wrap_widen(ctx, *slot, to);
+    return true;
 }
 
 /* Match one part of a function type, a parameter or the result: exactly, or,
@@ -6531,11 +6615,17 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
      * widen_to_anchor). */
     const char **tps = callee_sym->type_params;
     bool *anchored = arena_alloc(ctx->arena, sizeof(bool) * (size_t)(ntp + 1));
+    MatchItem *items = arena_alloc(ctx->arena, sizeof(MatchItem) * (size_t)(e->call.arg_count + 1));
+    for (int i = 0; i < e->call.arg_count; i++)
+        items[i] = (MatchItem){ &e->call.args[i],
+            rejected[i] ? NULL : ft->func.param_types[arg_param_index(e, fn, i)] };
     for (int turn = 0; turn < MATCH_COUNT; turn++) {
+        if (turn == MATCH_CONST_OPEN)
+            bind_const_open(ctx, items, e->call.arg_count, tps, bindings, ntp);
         for (int k = 0; k < ntp; k++) anchored[k] = bindings[k] != NULL;
         for (int i = 0; i < e->call.arg_count; i++) {
-            Type *pt = ft->func.param_types[arg_param_index(e, fn, i)];
-            if (rejected[i] || match_turn(pt) != turn) continue;
+            Type *pt = items[i].type;
+            if (!pt || match_turn(pt) != turn) continue;
             Type *at = e->call.args[i]->type;
             if (turn == MATCH_BARE &&
                 widen_to_anchor(ctx, &e->call.args[i], pt, tps, bindings, anchored, ntp))
@@ -6544,6 +6634,9 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
                 unify_function(ctx, &e->call.args[i], pt, tps, bindings, ntp))
                 continue;
             if (unify(ctx->arena, pt, at, tps, bindings, ntp)) continue;
+            if (turn == MATCH_CONST_OPEN &&
+                widen_const_open(ctx, &e->call.args[i], pt, tps, bindings, ntp))
+                continue;
             /* Unify failed: try implicit widening for a concrete param */
             if (!type_contains_type_var(pt) && type_can_widen(at, pt)) {
                 e->call.args[i] = wrap_widen(ctx, e->call.args[i], pt);
@@ -8750,11 +8843,18 @@ static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
         bool unify_err = false;
         /* In the order a call's arguments are matched in. */
         bool *anchored = arena_alloc(ctx->arena, sizeof(bool) * (size_t)(ntp + 1));
+        int nf = e->struct_lit.field_count;
+        MatchItem *items = arena_alloc(ctx->arena, sizeof(MatchItem) * (size_t)(nf + 1));
+        for (int i = 0; i < nf; i++)
+            items[i] = (MatchItem){ &e->struct_lit.fields[i].value,
+                                    struct_field_type(st, e->struct_lit.fields[i].name) };
         for (int turn = 0; turn < MATCH_COUNT; turn++) {
+            if (turn == MATCH_CONST_OPEN)
+                bind_const_open(ctx, items, nf, sym->type_params, bindings, ntp);
             for (int k = 0; k < ntp; k++) anchored[k] = bindings[k] != NULL;
-            for (int i = 0; i < e->struct_lit.field_count; i++) {
+            for (int i = 0; i < nf; i++) {
                 FieldInit *fi = &e->struct_lit.fields[i];
-                Type *ft = struct_field_type(st, fi->name);
+                Type *ft = items[i].type;
                 if (match_turn(ft) != turn) continue;
                 if (turn == MATCH_BARE &&
                     widen_to_anchor(ctx, &fi->value, ft, sym->type_params,
@@ -8764,6 +8864,9 @@ static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
                     unify_function(ctx, &fi->value, ft, sym->type_params, bindings, ntp))
                     continue;
                 if (unify(ctx->arena, ft, fi->value->type, sym->type_params, bindings, ntp))
+                    continue;
+                if (turn == MATCH_CONST_OPEN &&
+                    widen_const_open(ctx, &fi->value, ft, sym->type_params, bindings, ntp))
                     continue;
                 Type *shown = with_bindings_so_far(ctx, ft, sym->type_params, bindings, ntp);
                 diag_error(fi->value->loc, "field '%s': expected %s, got %s", fi->name,

@@ -78,7 +78,7 @@ let read_stream = (f: any*) ->
     loop
         let n = io.read(chunk, chunk.len, f)
         if n == 0 then break
-        for b in chunk[..n] do array_list.add(text, b)
+        array_list.add_all(text, chunk[..n])
     // read gives 0 at the end and for an error; read_char tells which it was.
     match io.read_char(f)? with
     | some(b) -> array_list.add(text, b)
@@ -99,7 +99,7 @@ let flush = (s: session*) ->
 let print = (s: session*, v: json, mem: allocator) ->
     s.last = if json.is_truthy(v) then json_kind.truthy else json_kind.falsy
     match v with
-    | string(text) when s.options.raw -> json.put_str(s.out, text)
+    | string(text) when s.options.raw -> array_list.add_all(s.out, text)
     | _ -> json.write(s.out, v, s.options.style, mem)
     array_list.add(s.out, '\n')
     if s.out.len >= flush_at then flush(s) else ok

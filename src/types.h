@@ -289,6 +289,8 @@ bool type_can_widen(Type *from, Type *to);
  * typed pointer to any*; inside an option or a result too, and (const alone)
  * in a function's parameters and result. */
 bool type_widen_repr_preserving(Type *from, Type *to);
+/* Whether `from` widens to `to` by gaining `const` alone, or is `to`. */
+bool type_gains_const(Type *from, Type *to);
 
 /* Find the common (wider) numeric type for two types, or NULL if no widening possible */
 Type *type_common_numeric(Type *a, Type *b);

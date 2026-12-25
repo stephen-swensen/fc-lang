@@ -117,11 +117,13 @@ afterwards to tell which it was.
 ### 8. Missing, and written again here
 
 - Appending a slice to an `array_list`. It is most of what a string builder
-  is, and `json.put_str` is that loop.
-- Ordering two strings.
-- A hash for strings, to key a `hash_dict` by the most usual key.
+  is. **Fixed**: `array_list.add_all`, which fq uses.
+- Ordering two strings, and a hash for strings to key a `hash_dict` by the
+  most usual key. Still open: the answer may be one for every type rather than
+  for strings (`spec/TODO.md`, general equality, hashing and ordering).
 - The shortest digits that read back as the same `f64`. `%g` does not do it,
-  whatever the spec's table says ("shortest representation").
+  though the spec's table said "shortest representation" (now corrected). The
+  layout is JSON's concern, so it stays here, in `json.write_number`.
 
 ## The language
 

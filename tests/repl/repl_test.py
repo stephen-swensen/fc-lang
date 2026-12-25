@@ -92,13 +92,14 @@ class Term:
         return self._read(lambda: self.out.count(self.PROMPT) >= n)
 
     def send(self, keys):
-        """Wait for the prompt, then type `keys` (\\x03 is Ctrl+C, \\x04 Ctrl+D)."""
-        self.prompt()
-        os.write(self.fd, keys.encode())
+        """Wait for the prompt, then type `keys` (\\x03 is Ctrl+C, \\x04 Ctrl+D).
+        Without one the session is over, and writing to it could block."""
+        if self.prompt():
+            os.write(self.fd, keys.encode())
 
     def paste(self, text):
-        self.prompt()
-        os.write(self.fd, b"\x1b[200~" + text.encode() + b"\x1b[201~")
+        if self.prompt():
+            os.write(self.fd, b"\x1b[200~" + text.encode() + b"\x1b[201~")
 
     def interrupt_after(self, seconds):
         """Press Ctrl+C while a statement runs."""

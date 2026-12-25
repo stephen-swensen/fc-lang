@@ -1,0 +1,7 @@
+// A slice that can be written holds its 'a exactly: a const str stored in a
+// str[] could be written through.
+let store = (xs: 'a[], x: 'a) -> xs[0] = x
+
+let main = (args: str[]) ->
+    store(args, "x")
+    0

@@ -324,7 +324,7 @@ module json =
             | _ -> r.at = r.at + 1
         // An escape: build the string instead.
         let out = array_list.make<u8>(r.at - start + 16, r.mem)
-        put_str(out, r.text[start..r.at])
+        array_list.add_all(out, r.text[start..r.at])
         loop
             if r.at >= r.text.len then return err(const str, bad(r, "unterminated string"))
             let c = r.text[r.at]
@@ -403,9 +403,6 @@ module json =
         tabs: bool              // a tab a level instead
         sort_keys: bool
 
-    let put_str = (out: array_list<u8>*, s: const str) ->
-        for b in s do array_list.add(out, b)
-
     let write = (out: array_list<u8>*, j: json, how: style, mem: allocator) ->
         write_at(out, j, how, 0, mem)
 
@@ -425,8 +422,8 @@ module json =
 
     private let write_at = (out: array_list<u8>*, j: json, how: style, depth: i32, mem: allocator) ->
         match j with
-        | null -> put_str(out, "null")
-        | boolean(b) -> put_str(out, if b then "true" else "false")
+        | null -> array_list.add_all(out, "null")
+        | boolean(b) -> array_list.add_all(out, if b then "true" else "false")
         | number(n) -> write_number(out, n)
         | string(s) -> write_string(out, s)
         | array(xs) ->
@@ -444,7 +441,7 @@ module json =
                 if i > 0 then array_list.add(out, ',')
                 new_line(out, how, depth + 1)
                 write_string(out, m.key)
-                put_str(out, if how.tabs || how.indent > 0 then ": " else ":")
+                array_list.add_all(out, if how.tabs || how.indent > 0 then ": " else ":")
                 write_at(out, m.value, how, depth + 1, mem)
             if members.len > 0 then new_line(out, how, depth)
             array_list.add(out, '}')
@@ -455,9 +452,9 @@ module json =
         let x = if n.value > f64.max then f64.max
                 else if n.value < -f64.max then -f64.max
                 else n.value
-        if n.text.len > 0 then put_str(out, n.text)
-        else if x != x then put_str(out, "null")
-        else if x > -1e17 && x < 1e17 && x == (f64) (i64) x then put_str(out, "%.0f{x}")
+        if n.text.len > 0 then array_list.add_all(out, n.text)
+        else if x != x then array_list.add_all(out, "null")
+        else if x > -1e17 && x < 1e17 && x == (f64) (i64) x then array_list.add_all(out, "%.0f{x}")
         else
             let reads_back = (s: const str) ->
                 match text.parse_f64(s) with
@@ -469,19 +466,19 @@ module json =
             let digits = if reads_back(short) then short
                          else if reads_back(longer) then longer
                          else longest
-            put_str(out, digits)
+            array_list.add_all(out, digits)
 
     let write_string = (out: array_list<u8>*, s: const str) ->
         array_list.add(out, '"')
         for c in s do
             match c with
-            | '"' -> put_str(out, "\\\"")
-            | '\\' -> put_str(out, "\\\\")
-            | '\n' -> put_str(out, "\\n")
-            | '\t' -> put_str(out, "\\t")
-            | '\r' -> put_str(out, "\\r")
-            | '\x08' -> put_str(out, "\\b")
-            | '\x0c' -> put_str(out, "\\f")
-            | _ when c < ' ' || c == '\x7f' -> put_str(out, "\\u%04x{c}")
+            | '"' -> array_list.add_all(out, "\\\"")
+            | '\\' -> array_list.add_all(out, "\\\\")
+            | '\n' -> array_list.add_all(out, "\\n")
+            | '\t' -> array_list.add_all(out, "\\t")
+            | '\r' -> array_list.add_all(out, "\\r")
+            | '\x08' -> array_list.add_all(out, "\\b")
+            | '\x0c' -> array_list.add_all(out, "\\f")
+            | _ when c < ' ' || c == '\x7f' -> array_list.add_all(out, "\\u%04x{c}")
             | _ -> array_list.add(out, c)
         array_list.add(out, '"')

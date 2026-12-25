@@ -1,0 +1,27 @@
+// The value of a destructuring let may start on the next line, as any let's may.
+struct point =
+    x: i32
+    y: i32
+
+let split = (n: i32) ->
+    let mut { q, r } =
+        let d = 5
+        { n / d, n % d }
+    q = q * 10
+    q + r
+
+let main = (args: str[]) ->
+    let { a, b } =
+        if args.len > 0 then { 1, 2 }
+        else { 3, 4 }
+    let { x = px, y = py } =
+        match a with
+        | 1 -> point { x = 5, y = 6 }
+        | _ -> point { x = 0, y = 0 }
+    let { c, { d, e } } =
+        { 7, { 8, 9 } }
+    let sum = (let { m, n } = { a, b } in m + n)
+    assert(a == 1 && b == 2 && px == 5 && py == 6)
+    assert(c == 7 && d == 8 && e == 9 && sum == 3)
+    assert(split(17) == 32)
+    0
