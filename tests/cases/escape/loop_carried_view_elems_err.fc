@@ -1,0 +1,12 @@
+// What a view holds is what its pointer points to: here, addresses of locals.
+let f = (n: i32) ->
+    let mut x = 1
+    let mut p = alloc(i32)!
+    let mut kept = alloc(i32)!
+    let cells = i32*[] { &x }
+    for i in 0..n do
+        if i == 1 then return p
+        p = (i32*[] { ptr = cells.ptr, len = 1 })[0]
+    kept
+
+let main = (args: str[]) -> 0

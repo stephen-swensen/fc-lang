@@ -71,7 +71,7 @@ let complain_about = (name: const str, e: i32) ->
 // Input and output
 // ------------------------------------------------------------
 
-// Everything left in f, which may be a pipe.
+// Everything left in f. io.read_all does this for a path.
 let read_stream = (f: any*) ->
     let text = array_list.make<u8>(flush_at)
     let mut chunk = u8[] { len = 4096 }
@@ -85,10 +85,7 @@ let read_stream = (f: any*) ->
     | none -> void()
     ok((const str) array_list.to_slice(text))
 
-let read_file = (path: const str) ->
-    let f = io.open(path, "rb")?
-    defer io.close(f)
-    read_stream(f)
+let read_file = (path: const str) -> ok((const str) io.read_all(path)?)
 
 let flush = (s: session*) ->
     let text = array_list.to_slice(s.out)

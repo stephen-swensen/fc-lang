@@ -7641,7 +7641,7 @@ arena.reset(a)                                      // hits is gone, kept is not
 
 A function that returns a plain slice (`to_slice`, `keys`, `values` and those of the `slice` module) takes it from its own `mem` argument, the heap by default, whichever allocator the container has, and the caller frees it.
 
-All sequential collections (array_list, linked_list, slice) share a consistent functional API: `fold_left`, `fold_right`, `reduce`, `scan`, `map`, `mapi`, `filter`, `iter`, `iteri`, `any`, `all`, `find`, `count`. In-place mutating variants: `sort`, `reverse`, `retain`, `apply`, `applyi`. The callback of `iter` and `iteri` is `void`, so one with a value to drop says so with `ignore`.
+All sequential collections (array_list, linked_list, slice) share a consistent functional API: `fold_left`, `fold_right`, `reduce`, `scan`, `map`, `mapi`, `filter`, `iter`, `iteri`, `any`, `all`, `find`, `count`. In-place mutating variants: `sort`, `reverse`, `retain`, `apply`, `applyi`. `sort` is stable (equal elements keep their order), and on a slice it allocates nothing. The callback of `iter` and `iteri` is `void`, so one with a value to drop says so with `ignore`.
 
 **Two forms.** A function that hands back an element or a value comes in two forms. The `try_` name returns an option, `none` when there is nothing to hand back; the bare name aborts then. So `array_list` has `try_get` and `get`, `try_remove_at` and `remove_at`, and `try_pop` and `pop`; `linked_list` has `try_pop_first` and `pop_first`, and `try_pop_last` and `pop_last`; `hash_dict` has `try_get` and `get`, and `try_remove` and `remove`; and the sequential collections share `try_first` and `first`, `try_last` and `last`, `try_find` and `find`, and `try_reduce` and `reduce`.
 

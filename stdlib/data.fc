@@ -280,7 +280,7 @@ module data =
                 if pred(e) then n = n + 1
             n
 
-        // Sorts elements in place.
+        // Sorts elements in place. Equal elements stay in the order they were in.
         // cmp(a, b) returns negative if a < b, 0 if equal, positive if a > b.
         let sort = (l: array_list<'a>*, cmp: ('a, 'a) -> i32) ->
             slice.sort(l.data[0..l.len], cmp)
@@ -478,11 +478,6 @@ module data =
             for i in 0..s.len do
                 s[i] = f(i, s[i])
 
-        private let swap = (s: 'a[], i: i64, j: i64) ->
-            let tmp = s[i]
-            s[i] = s[j]
-            s[j] = tmp
-
         private let insertion_sort = (s: 'a[], cmp: ('a, 'a) -> i32) ->
             for i in 1..s.len do
                 let e = s[i]
@@ -493,88 +488,147 @@ module data =
                     j = j - 1
                 s[j] = e
 
-        // Moves s[at] down the heap s until neither child is larger.
-        private let sift_down = (s: 'a[], at: i64, cmp: ('a, 'a) -> i32) ->
-            let mut i = at
-            loop
-                let mut child = i * 2 + 1
-                if child >= s.len then break
-                if child + 1 < s.len && cmp(s[child], s[child + 1]) < 0 then child = child + 1
-                if cmp(s[i], s[child]) >= 0 then break
-                slice.swap(s, i, child)
-                i = child
+        // Copies all of src to the start of dst, first element first.
+        private let copy_to = (dst: 'a[], src: 'a[]) ->
+            for i in 0..src.len do dst[i] = src[i]
 
-        private let heap_sort = (s: 'a[], cmp: ('a, 'a) -> i32) ->
-            let mut i = s.len / 2
-            loop
-                if i == 0 then break
-                i = i - 1
-                slice.sift_down(s, i, cmp)
-            let mut end = s.len
-            loop
-                if end < 2 then break
-                end = end - 1
-                slice.swap(s, 0, end)
-                slice.sift_down(s[0..end], 0, cmp)
-
-        // Splits s, of three elements or more, around the median of its first,
-        // middle and last. Returns an index above 0 and below s.len: no
-        // element before it is larger than any from it on. Both scans stop at
-        // an element equal to the pivot, so many equal ones split evenly, and
-        // at the ends of s, whatever cmp answers.
-        private let partition = (s: 'a[], cmp: ('a, 'a) -> i32) ->
-            let mid = s.len / 2
-            let last = s.len - 1
-            if cmp(s[mid], s[0]) < 0 then slice.swap(s, mid, 0)
-            if cmp(s[last], s[mid]) < 0 then
-                slice.swap(s, last, mid)
-                if cmp(s[mid], s[0]) < 0 then slice.swap(s, mid, 0)
-            let pivot = s[mid]
-            let mut i = 0i64
-            let mut j = last
-            loop
+        // Exchanges the parts of s on either side of mid, one of which fits buf.
+        private let rotate_buffered = (s: 'a[], mid: i64, buf: 'a[]) ->
+            let right = s.len - mid
+            if mid <= right then
+                slice.copy_to(buf, s[0..mid])
+                slice.copy_to(s, s[mid..s.len])
+                slice.copy_to(s[right..s.len], buf[0..mid])
+            else
+                slice.copy_to(buf, s[mid..s.len])
+                let mut i = mid
                 loop
-                    i = i + 1
-                    if i >= last || cmp(s[i], pivot) >= 0 then break
-                loop
-                    j = j - 1
-                    if j <= 0 || cmp(s[j], pivot) <= 0 then break
-                if i >= j then break i
-                slice.swap(s, i, j)
+                    if i == 0 then break
+                    i = i - 1
+                    s[right + i] = s[i]
+                slice.copy_to(s, buf[0..right])
 
-        // Quicksort that turns to heapsort after `splits` splits in a row, so
-        // no input takes quadratic time. It recurses into the smaller side
-        // only, which bounds the stack by log2 of the length.
-        private let sort_within = (s: 'a[], splits: i64, cmp: ('a, 'a) -> i32) ->
+        // Exchanges the parts of s on either side of mid. While neither fits
+        // buf, swaps the shorter with the far end of the longer, which puts
+        // the shorter where it goes.
+        private let rotate = (s: 'a[], mid: i64, buf: 'a[]) ->
             let mut rest = s
-            let mut left = splits
+            let mut left = mid
             loop
-                if rest.len <= 16 then
-                    slice.insertion_sort(rest, cmp)
+                let right = rest.len - left
+                if left <= buf.len || right <= buf.len then
+                    slice.rotate_buffered(rest, left, buf)
                     break
-                if left == 0 then
-                    slice.heap_sort(rest, cmp)
-                    break
-                left = left - 1
-                let at = slice.partition(rest, cmp)
-                if at < rest.len - at then
-                    slice.sort_within(rest[0..at], left, cmp)
-                    rest = rest[at..rest.len]
+                let n = if left < right then left else right
+                let far = rest.len - n
+                for i in 0..n do
+                    let tmp = rest[i]
+                    rest[i] = rest[far + i]
+                    rest[far + i] = tmp
+                if left <= right then rest = rest[0..far]
                 else
-                    slice.sort_within(rest[at..rest.len], left, cmp)
-                    rest = rest[0..at]
+                    rest = rest[n..rest.len]
+                    left = left - n
 
-        // Sorts a slice in place, in O(n log n) time whatever its order, with
-        // no allocation. Equal elements may change places.
+        // The number of elements at the start of s, which is sorted, that cmp
+        // puts below `limit` against e: 0 counts the smaller, 1 the equal too.
+        private let count_below = (s: 'a[], e: 'a, limit: i32, cmp: ('a, 'a) -> i32) ->
+            let mut lo = 0i64
+            let mut hi = s.len
+            loop
+                if lo == hi then break lo
+                let mid = lo + (hi - lo) / 2
+                if cmp(s[mid], e) < limit then lo = mid + 1 else hi = mid
+
+        // Merges the sorted parts of s on either side of mid, one of which
+        // fits buf. That one moves there, and s fills from its end.
+        private let merge_buffered = (s: 'a[], mid: i64, buf: 'a[], cmp: ('a, 'a) -> i32) ->
+            if mid <= s.len - mid then
+                slice.copy_to(buf, s[0..mid])
+                let mut l = 0i64
+                let mut r = mid
+                let mut at = 0i64
+                loop
+                    if l == mid then break
+                    if r < s.len && cmp(buf[l], s[r]) > 0 then
+                        s[at] = s[r]
+                        r = r + 1
+                    else
+                        s[at] = buf[l]
+                        l = l + 1
+                    at = at + 1
+            else
+                slice.copy_to(buf, s[mid..s.len])
+                let mut l = mid
+                let mut r = s.len - mid
+                loop
+                    if r == 0 then break
+                    let at = l + r - 1
+                    if l > 0 && cmp(s[l - 1], buf[r - 1]) > 0 then
+                        l = l - 1
+                        s[at] = s[l]
+                    else
+                        r = r - 1
+                        s[at] = buf[r]
+
+        // Merges the sorted parts of s on either side of mid. While neither
+        // fits buf, splits the merge in two: halves the longer part, finds
+        // where its middle falls in the other, and exchanges what lies
+        // between. It recurses into the smaller merge only, which bounds the
+        // stack by log2 of the length.
+        private let merge = (s: 'a[], mid: i64, buf: 'a[], cmp: ('a, 'a) -> i32) ->
+            let mut rest = s
+            let mut left = mid
+            loop
+                let right = rest.len - left
+                if left == 0 || right == 0 || cmp(rest[left - 1], rest[left]) <= 0 then break
+                if left <= buf.len || right <= buf.len then
+                    slice.merge_buffered(rest, left, buf, cmp)
+                    break
+                let mut i = left / 2
+                let mut j = left + right / 2
+                if left > right then
+                    j = left + slice.count_below(rest[left..rest.len], rest[i], 0, cmp)
+                else
+                    i = slice.count_below(rest[0..left], rest[j], 1, cmp)
+                slice.rotate(rest[i..j], left - i, buf)
+                let at = i + (j - left)
+                if at < rest.len - at then
+                    slice.merge(rest[0..at], i, buf, cmp)
+                    rest = rest[at..rest.len]
+                    left = j - at
+                else
+                    slice.merge(rest[at..rest.len], j - at, buf, cmp)
+                    rest = rest[0..at]
+                    left = i
+
+        // Sorts a slice in place. Equal elements stay in the order they were
+        // in. Allocates nothing: it is a merge sort that works through a
+        // buffer of about 1 KB on the stack (one element, if that is larger).
+        // It makes O(n log n) comparisons whatever the order, and about n for
+        // a slice already sorted.
         // cmp(a, b) returns negative if a < b, 0 if equal, positive if a > b.
         let sort = (s: 'a[], cmp: ('a, 'a) -> i32) ->
-            let mut splits = 0i64
-            let mut n = s.len
+            let run = 16i64
+            let mut at = 0i64
             loop
-                if n < 2 then break
-                n = n / 2
-                splits = splits + 2
-            slice.sort_within(s, splits, cmp)
+                if at >= s.len then break
+                let end = if s.len - at > run then at + run else s.len
+                slice.insertion_sort(s[at..end], cmp)
+                at = end
+            if s.len <= run then return
+            let fits = 1024 / (i64) size_of('a)
+            let buf = alloca('a[] { len = if fits > 0 then fits else 1i64 })
+            let mut width = run
+            loop
+                if width >= s.len then break
+                let mut at = 0i64
+                loop
+                    if s.len - at <= width then break
+                    let end = if s.len - at > width * 2 then at + width * 2 else s.len
+                    slice.merge(s[at..end], width, buf, cmp)
+                    at = end
+                width = width * 2
 
     // =========================================================================
     //   linked_list
@@ -929,7 +983,7 @@ module data =
                     j = j + 1
                     cur = ptr.next
 
-        // Sorts elements in place.
+        // Sorts elements in place. Equal elements stay in the order they were in.
         // cmp(a, b) returns negative if a < b, 0 if equal, positive if a > b.
         let sort = (l: linked_list<'a>*, cmp: ('a, 'a) -> i32) ->
             if l.len <= 1 then return

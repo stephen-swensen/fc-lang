@@ -325,7 +325,6 @@ module filter =
     private let too_soon = (p: parser*) -> err(filter*, bad(p, "the filter ends too soon"))
 
     let parse_pipe = (p: parser*) ->
-        if at_end(p) then return too_soon(p)
         let left = parse_sequence(p)?
         if take(p, "|") then ok(new(p, filter.pipe({ left, parse_pipe(p)? })))
         else ok(left)
@@ -346,11 +345,6 @@ module filter =
         | equal | not_equal | less | less_equal | greater | greater_equal -> 3
         | add | subtract -> 4
         | multiply | divide | modulo -> 5
-
-    // How tightly an operator must bind to go into the right operand of `op`.
-    // `//` groups to the right, the others to the left.
-    private let right_level = (op: operator) ->
-        if op == operator.alternative then 0 else level(op) + 1
 
     // The operator at `p`, and its length.
     private let peek_operator = (p: parser*) ->
@@ -383,7 +377,8 @@ module filter =
             | some({ op, len }) when level(op) >= lowest ->
                 advance(p, len)
                 skip_space(p)
-                let right = parse_binary(p, right_level(op))?
+                // `//` groups to the right, the others to the left.
+                let right = parse_binary(p, if op == operator.alternative then 0 else level(op) + 1)?
                 left = new(p, filter.binary({ op, left, right }))
                 if level(op) == 3 then
                     match peek_operator(p) with
@@ -521,15 +516,11 @@ module filter =
         let test = parse_pipe(p)?
         expect_word(p, "then")?
         let yes = parse_pipe(p)?
-        ok(new(p, filter.branch({ test, yes, parse_else(p)? })))
-
-    // The rest of an `if`, through its `end`.
-    private let parse_else = (p: parser*) ->
-        if take_word(p, "elif") then return ok(some(parse_if(p)?))
-        let has_else = take_word(p, "else")
-        let no = if has_else then some(parse_pipe(p)?) else none(filter*)
+        if take_word(p, "elif") then
+            return ok(new(p, filter.branch({ test, yes, some(parse_if(p)?) })))
+        let no = if take_word(p, "else") then some(parse_pipe(p)?) else none(filter*)
         expect_word(p, "end")?
-        ok(no)
+        ok(new(p, filter.branch({ test, yes, no })))
 
     private let parse_reduce = (p: parser*) ->
         let source = parse_postfix(p)?

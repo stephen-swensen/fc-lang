@@ -455,6 +455,12 @@ static bool elems_may_yield_stack(const Pretaint *pt, Expr *e) {
             if (expr_may_yield_stack(pt, e->array_lit.elems[i])) return true;
         return false;
     }
+    /* A view holds what its pointer points to, and xs.ptr what xs does. */
+    if (e->kind == EXPR_SLICE_LIT) return elems_may_yield_stack(pt, e->slice_lit.ptr_expr);
+    if (e->kind == EXPR_CAST) return elems_may_yield_stack(pt, e->cast.operand);
+    if ((e->kind == EXPR_FIELD || e->kind == EXPR_DEREF_FIELD) &&
+        strcmp(e->field.name, "ptr") == 0)
+        return elems_may_yield_stack(pt, e->field.object);
     return expr_may_yield_stack(pt, e);
 }
 
@@ -550,7 +556,6 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
     /* Stack-backed temporaries. */
     case EXPR_ARRAY_LIT:
     case EXPR_INTERP_STRING:
-    case EXPR_SLICE_LIT:
         return true;
     case EXPR_ALLOC:
         return e->alloc_expr.is_stack;   /* alloca; alloc is heap */
@@ -563,11 +568,12 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
                prov_is_stack(scope_lookup_prov(pt->scope, e->ident.name));
     case EXPR_UNARY_PREFIX:
         if (e->unary_prefix.op == TOK_AMP) {
-            /* &x is a stack address, except of a static function, whose value
-             * is a constant. */
+            /* An address lives where its operand does. A static function's
+             * is a constant, wherever the function is declared. */
             Expr *operand = e->unary_prefix.operand;
             return !(operand->kind == EXPR_IDENT &&
-                     scope_lookup_static_fn(pt->scope, operand->ident.name));
+                     scope_lookup_static_fn(pt->scope, operand->ident.name)) &&
+                   lvalue_may_be_stack(pt, operand);
         }
         if (e->unary_prefix.op == TOK_STAR)
             return expr_may_yield_stack(pt, e->unary_prefix.operand);
@@ -584,6 +590,8 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
         return false;
 
     /* Pass a value through. */
+    case EXPR_SLICE_LIT:        /* a view of what its pointer points to */
+        return expr_may_yield_stack(pt, e->slice_lit.ptr_expr);
     case EXPR_UNARY_POSTFIX:
         return expr_may_yield_stack(pt, e->unary_postfix.operand);
     case EXPR_GUARD:

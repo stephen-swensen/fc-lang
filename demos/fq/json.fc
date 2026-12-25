@@ -5,6 +5,7 @@
 
 import array_list from std::data
 import hash_dict from std::data
+import slice from std::data
 import text from std::
 
 // What a JSON function fails with. The code is all a result carries, so the
@@ -44,27 +45,6 @@ module sorting =
         for i in 0..shared do
             if a[i] != b[i] then return if a[i] < b[i] then -1 else 1
         if a.len == b.len then 0 else if a.len < b.len then -1 else 1
-
-    // Merge sort: equal elements stay in the order they came in, which jq's
-    // sort_by and group_by promise and slice.sort does not.
-    let stable_sort = (xs: 'a[], cmp: ('a, 'a) -> i32, mem: allocator) ->
-        if xs.len > 1 then merge_sort(xs, alloc('a[] { len = xs.len }, mem)!, cmp)
-
-    private let merge_sort = (xs: 'a[], scratch: 'a[], cmp: ('a, 'a) -> i32) ->
-        if xs.len < 2 then return
-        let mid = xs.len / 2
-        merge_sort(xs[..mid], scratch[..mid], cmp)
-        merge_sort(xs[mid..], scratch[mid..], cmp)
-        for i, x in xs do scratch[i] = x
-        let mut l = 0i64
-        let mut r = mid
-        for i in 0..xs.len do
-            if r == xs.len || (l < mid && cmp(scratch[l], scratch[r]) <= 0) then
-                xs[i] = scratch[l]
-                l = l + 1
-            else
-                xs[i] = scratch[r]
-                r = r + 1
 
 module object =
     private let index_from = 12
@@ -121,7 +101,7 @@ module object =
     // The members in key order.
     let sorted = (o: const object*, mem: allocator) ->
         let out = alloc_copy(members(o), mem)!
-        sorting.stable_sort(out, (a: member, b: member) -> sorting.compare_str(a.key, b.key), mem)
+        slice.sort(out, (a: member, b: member) -> sorting.compare_str(a.key, b.key))
         (const member[]) out
 
 module json =

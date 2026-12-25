@@ -496,7 +496,7 @@ module machine =
         let out = alloc(keyed[] { len = xs.len }, m.mem)!
         for i, x in xs do
             out[i] = keyed { key = json.array(collect_values(m, f, env, x)?), value = x }
-        sorting.stable_sort(out, (a: keyed, b: keyed) -> json.compare(a.key, b.key, m.mem), m.mem)
+        slice.sort(out, (a: keyed, b: keyed) -> json.compare(a.key, b.key, m.mem))
         ok(out)
 
     private let values_of = (m: machine*, xs: keyed[]) -> slice.map(xs, (k: keyed) -> k.value, m.mem)
@@ -590,7 +590,7 @@ module machine =
         | sort | unique | min | max ->
             let xs = alloc_copy(array_of(m, v, "cannot be sorted, as it is not an array")?, m.mem)!
             let compare = (a: json, b: json) -> json.compare(a, b, m.mem)
-            sorting.stable_sort(xs, compare, m.mem)
+            slice.sort(xs, compare)
             if op == builtin.sort then return ok(json.array(xs))
             if op == builtin.unique then
                 let out = array_list.make<json>(mem = m.mem)

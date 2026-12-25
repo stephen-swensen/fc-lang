@@ -1,5 +1,5 @@
 // slice.sort sorts input of any shape, in a number of comparisons that grows
-// as n log n. A comparison count stands in for time and stack depth.
+// as n log n, and keeps equal elements in order.
 import slice from std::data
 
 let is_sorted = (xs: const i32[]) ->
@@ -44,38 +44,40 @@ let check = (shape: i32, n: i32) ->
     assert(sum(xs) == before)
     assert(count <= limit(n))
 
-// M. D. McIlroy's "A Killer Adversary for Quicksort": decides what the
-// elements are as it is asked about them, so that every pivot is a bad one.
-let check_adversary = (n: i32) ->
-    let value = alloc(i32[] { len = n })!
-    defer free(value)
-    let xs = alloc(i32[] { len = n })!
+// Elements with few different keys, so most of them have equals to keep in
+// order. `pad` sets how many of them the sort's buffer holds.
+struct small =
+    key: i32
+    at: i32
+struct large =
+    key: i32
+    at: i32
+    pad: u8[300]
+struct huge =
+    key: i32
+    at: i32
+    pad: u8[1500]
+
+let check_stable = (xs: 'a[], make: (i32, i32) -> 'a, key: ('a) -> i32, at: ('a) -> i32) ->
     defer free(xs)
-    let gas = n
-    for i in 0..n do
-        value[i] = gas
-        xs[i] = i
-    let mut solid = 0
-    let mut candidate = 0
-    let mut count = 0i64
-    let cmp = (a: i32, b: i32) ->
-        count = count + 1
-        if value[a] == gas && value[b] == gas then
-            value[if a == candidate then a else b] = solid
-            solid = solid + 1
-        if value[a] == gas then candidate = a
-        else if value[b] == gas then candidate = b
-        value[a] - value[b]
-    slice.sort(xs, cmp)
-    for i in 1..xs.len do assert(value[xs[i - 1]] <= value[xs[i]])
-    assert(count <= limit(n))
+    for keys in i32[] { 1, 2, 7, 100 } do
+        for i in 0..(i32) xs.len do xs[i] = make(i * 7919 % 10007 % keys, i)
+        slice.sort(xs, (a: 'a, b: 'a) -> key(a) - key(b))
+        for i in 1..xs.len do
+            let c = key(xs[i - 1]) - key(xs[i])
+            assert(c < 0 || (c == 0 && at(xs[i - 1]) < at(xs[i])))
 
 let main = (args: str[]) ->
     for shape in 0..7 do
         for n in 0..70 do check(shape, n)
         check(shape, 1000)
         check(shape, 20000)
-    check_adversary(20000)
+    check_stable(alloc(small[] { len = 5000 })!, (k: i32, i: i32) -> small { key = k, at = i },
+                 (x: small) -> x.key, (x: small) -> x.at)
+    check_stable(alloc(large[] { len = 700 })!, (k: i32, i: i32) -> large { key = k, at = i },
+                 (x: large) -> x.key, (x: large) -> x.at)
+    check_stable(alloc(huge[] { len = 200 })!, (k: i32, i: i32) -> huge { key = k, at = i },
+                 (x: huge) -> x.key, (x: huge) -> x.at)
 
     // A cmp that makes no sense gives no useful order, and still ends within
     // the slice.

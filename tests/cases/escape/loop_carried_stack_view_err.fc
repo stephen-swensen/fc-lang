@@ -1,0 +1,11 @@
+// A view of a stack buffer is on the stack. The second iteration returns the
+// one the first made, though `view` holds heap memory where the return stands.
+let f = (n: i32) ->
+    let local = i32[] { len = 4 }
+    let mut view = alloc(i32[] { len = 4 })!
+    for i in 0..n do
+        if i == 1 then return view
+        view = i32[] { ptr = local.ptr, len = 4 }
+    alloc(i32[] { len = 1 })!
+
+let main = (args: str[]) -> 0

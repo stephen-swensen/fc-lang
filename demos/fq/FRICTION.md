@@ -42,6 +42,8 @@ errors, 16 of them like this.
 
 ### 3. A slice view made in a loop counts as stack memory
 
+**Fixed**, and for an address, such as `p = &node.next`, too.
+
 ```fc
 let f = (mem: allocator) ->
     let mut buf = alloc(u8[] { len = 600 }, mem)!
@@ -52,8 +54,7 @@ let f = (mem: allocator) ->
 ```
 
 The pointer is to heap memory, and the same assignment outside the loop is
-accepted. This turned up in fixing item 7, which makes the view in a function
-of its own instead.
+accepted. This turned up in fixing item 7.
 
 ## The standard library
 
@@ -84,17 +85,22 @@ writable data does not go through `slice`, and read-only data does not go
 through the containers. fq's values are read-only, with a cast in
 `object.find`.
 
+Two conversions that lose nothing are refused as well: `str!` to
+`const str!`, though `str?` to `const str?` is accepted, and a callback that
+takes a `const str` where one taking a `str` is expected.
+
 ### 6. `slice.sort` is quadratic on sorted input, then overflows the stack
 
-**Fixed**, except that it is still not stable.
+**Fixed.** It is a stable merge sort now, still in place, and fq uses it.
 
 The pivot is the last element. Sorting 80,000 `i32`s already in order took
 1.35 s, and 160,000 crashed. It is also not stable, which `sort_by` needs. fq
-has its own merge sort.
+had its own merge sort.
 
 ### 7. `io.read_all` goes wrong on anything that is not a plain file
 
-**Fixed.** `io.read` is as it was.
+**Fixed.** `io.read` is as it was, and fq still reads standard input itself,
+since `read_all` takes a path.
 
 - On a directory it aborts the program, trying to allocate the "size".
 - On `/proc/self/status` it gives `ok` and an empty string.
@@ -157,6 +163,8 @@ with better manners. This one may be the right trade for FC.
 
 ### 12. Smaller
 
+- `match` on an `if` whose branches have different types gets a second error,
+  that every path through it diverges.
 - Alternatives in a pattern cannot bind, so `{ null, x } | { x, null } -> x`
   is two arms.
 - A whole-number literal does not take the other side's type:

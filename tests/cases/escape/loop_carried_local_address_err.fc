@@ -1,0 +1,14 @@
+// The address of a field of a local struct is a stack address.
+struct pair =
+    a: i32
+    b: i32
+
+let f = (n: i32) ->
+    let mut p = alloc(i32)!
+    let mut local = pair { a = 1, b = 2 }
+    for i in 0..n do
+        if i == 1 then return p
+        p = &local.b
+    alloc(i32)!
+
+let main = (args: str[]) -> 0

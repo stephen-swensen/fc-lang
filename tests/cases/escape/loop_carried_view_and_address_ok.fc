@@ -1,0 +1,57 @@
+// A slice view and an address live where what they are made from does, in a
+// loop as anywhere else, so one of heap, static or a caller's memory can be
+// returned after a loop assigned it.
+struct node =
+    v: i32
+    next: node*?
+
+let view = (mem: allocator) ->
+    let mut buf = alloc(u8[] { len = 600 }, mem)!
+    for i in 0..3 do
+        buf = u8[] { ptr = buf.ptr, len = buf.len - 1 }
+    buf
+
+let view_of_result = () ->
+    let mut buf = alloc(u8[] { len = 4 })!
+    for i in 0..2 do
+        let p = alloc(u8[8])!
+        free(buf)
+        buf = u8[] { ptr = (u8*) (any*) p, len = 8 }
+    buf
+
+let field_address = (first: node*) ->
+    let mut at = first
+    let mut p = &first.v
+    loop
+        match at.next with
+        | none -> break
+        | some(next) -> at = next
+        p = &at.v
+    p
+
+let element_address = (xs: i32[]) ->
+    let mut p = &xs[0]
+    for i in 0..xs.len do
+        if xs[i] > *p then p = &xs[i]
+    p
+
+let mut counter = 3
+let global_address = (n: i32) ->
+    let mut p = &counter
+    for i in 0..n do p = &counter
+    p
+
+let main = (args: str[]) ->
+    let v = view(heap)
+    assert(v.len == 597)
+    free(v)
+    let w = view_of_result()
+    assert(w.len == 8)
+    free(w)
+    let mut b = node { v = 2, next = none(node*) }
+    let mut a = node { v = 1, next = some(&b) }
+    assert(field_address(&a) == &b.v)
+    let xs = i32[] { 3, 9, 4 }
+    assert(*element_address(xs) == 9)
+    assert(*global_address(2) == 3)
+    0
