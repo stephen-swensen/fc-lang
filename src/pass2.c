@@ -845,6 +845,10 @@ typedef struct {
     const char *current_ns;      /* current namespace for namespace isolation */
     Type *recursive_ret;         /* TYPE_UNRESOLVED placeholder while resolving a recursive
                                     function's body; scoped to that body by EXPR_FUNC */
+    Expr *result_expr;           /* the expression whose value the function being checked
+                                    returns: its body's last one, a returned one, or a
+                                    branch of either. A parent sets it just before checking
+                                    that child, which compares itself with it */
     const char *recursive_self_name; /* interned name of the function being resolved, so the
                                     if/match handlers can order base-case branches before
                                     branches that consume a self-recursive call's result */
@@ -1585,14 +1589,59 @@ static bool resolving_recursion(CheckCtx *ctx) {
            ctx->recursive_self_name && !ctx->not_recursive;
 }
 
-/* Anchor an unresolved recursive return type to the first concrete branch type
-   seen (skipping void/never/error/unresolved), so a sibling branch's recursive
-   call observes the inferred type. */
+/* Anchor an unresolved recursive return type to the type of a value the
+   function returns (skipping void/never/error/unresolved), so a recursive call
+   checked after it observes the inferred type. */
 static void maybe_anchor_recursive(CheckCtx *ctx, Type *t) {
     if (ctx->recursive_ret && ctx->recursive_ret->kind == TYPE_UNRESOLVED &&
         t && t->kind != TYPE_VOID && t->kind != TYPE_NEVER &&
         t->kind != TYPE_UNRESOLVED && !type_is_error(t))
         *ctx->recursive_ret = *t;
+}
+
+/* Is `e` a call of the function being resolved, or arithmetic on one, or a
+   construct that ends in either: a value whose type is the function's? */
+static bool has_recursive_type(CheckCtx *ctx, Expr *e) {
+    if (!e) return false;
+    switch (e->kind) {
+    case EXPR_CALL:
+        return e->call.func->kind == EXPR_IDENT &&
+               e->call.func->ident.name == ctx->recursive_self_name;
+    case EXPR_BINARY:
+        switch (e->binary.op) {
+        case TOK_PLUS: case TOK_MINUS: case TOK_STAR: case TOK_SLASH: case TOK_PERCENT:
+        case TOK_AMP: case TOK_PIPE: case TOK_CARET:
+            return has_recursive_type(ctx, e->binary.left) ||
+                   has_recursive_type(ctx, e->binary.right);
+        default: return false;
+        }
+    case EXPR_UNARY_PREFIX:
+        return (e->unary_prefix.op == TOK_MINUS || e->unary_prefix.op == TOK_TILDE) &&
+               has_recursive_type(ctx, e->unary_prefix.operand);
+    case EXPR_GUARD: return has_recursive_type(ctx, e->guard.body);
+    case EXPR_BLOCK:
+        return e->block.count > 0 &&
+               has_recursive_type(ctx, e->block.stmts[e->block.count - 1]);
+    case EXPR_IF:
+        return has_recursive_type(ctx, e->if_expr.then_body) ||
+               has_recursive_type(ctx, e->if_expr.else_body);
+    case EXPR_MATCH:
+        for (int i = 0; i < e->match_expr.arm_count; i++) {
+            MatchArm *arm = &e->match_expr.arms[i];
+            if (arm->body_count > 0 &&
+                has_recursive_type(ctx, arm->body[arm->body_count - 1])) return true;
+        }
+        return false;
+    default: return false;
+    }
+}
+
+/* May a branch of the `if` or `match` `e` anchor the return type? Its branches
+   have one type, which is the function's when the function returns e's value
+   (`is_result`: see CheckCtx.result_expr) or when a branch is itself a
+   recursive call. Any other `if` says nothing about the function. */
+static bool branches_anchor(CheckCtx *ctx, Expr *e, bool is_result) {
+    return resolving_recursion(ctx) && (is_result || has_recursive_type(ctx, e));
 }
 
 /* Saved CheckCtx fields for save/restore around on-demand scope switches. */
@@ -2156,7 +2205,7 @@ static void check_dropped_value(Expr *stmt, Type *t) {
  * `continue`, or an `if` or `match` whose every branch ends in one) cannot run,
  * so it is an error, reported once for the block. The block then never
  * completes either, whatever its last statement's type. */
-static Type *check_block(CheckCtx *ctx, Expr **stmts, int count, bool tail_used) {
+static Type *check_block(CheckCtx *ctx, Expr **stmts, int count, bool tail_used, bool is_result) {
     Type *last = type_void();
     bool diverged = false;
     for (int i = 0; i < count; i++) {
@@ -2165,6 +2214,7 @@ static Type *check_block(CheckCtx *ctx, Expr **stmts, int count, bool tail_used)
             diag_error(stmts[i]->loc, "unreachable code: the statement before this "
                 "never completes");
         }
+        ctx->result_expr = is_result && i == count - 1 ? stmts[i] : NULL;
         Type *t = check_expr(ctx, stmts[i]);
         if (!diverged) {
             last = t;
@@ -8166,7 +8216,8 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
                         body_spelled_return(ctx, e->func.body, e->func.body_count);
         if (spelled) maybe_anchor_recursive(ctx, spelled);
     }
-    Type *ret = check_block(ctx, e->func.body, e->func.body_count, /*tail_used=*/true);
+    Type *ret = check_block(ctx, e->func.body, e->func.body_count, /*tail_used=*/true,
+                            /*is_result=*/true);
     ctx->recursive_tail_let = saved_tail_let;
     ctx->not_recursive = saved_not_recursive;
     ctx->scope = saved;
@@ -9321,7 +9372,8 @@ static Type *check_for(CheckCtx *ctx, Expr *e) {
     ctx->in_for = true;
 
     pretaint_loop_body(ctx->scope, e->for_expr.body, e->for_expr.body_count);
-    check_block(ctx, e->for_expr.body, e->for_expr.body_count, /*tail_used=*/false);
+    check_block(ctx, e->for_expr.body, e->for_expr.body_count, /*tail_used=*/false,
+                /*is_result=*/false);
 
     ctx->scope = saved;
     ctx->loop_break_type = saved_break;
@@ -9799,6 +9851,7 @@ static Type *check_interp_string(CheckCtx *ctx, Expr *e) {
 }
 
 static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
+    bool is_result = ctx->result_expr == e;
     ctx->type_loc = e->loc;  /* best-effort loc for any type resolution in this expr */
     switch (e->kind) {
     case EXPR_INT_LIT:
@@ -10015,13 +10068,18 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         bool if_reorder = resolving_recursion(ctx) && e->if_expr.else_body &&
             !anchors_first(&aq, e->if_expr.then_body) &&
             anchors_first(&aq, e->if_expr.else_body);
+        bool anchors = branches_anchor(ctx, e, is_result);
         if (if_reorder) {
+            ctx->result_expr = is_result ? e->if_expr.else_body : NULL;
             et = check_expr(ctx, e->if_expr.else_body);
-            maybe_anchor_recursive(ctx, et);
+            if (anchors) maybe_anchor_recursive(ctx, et);
+            ctx->result_expr = is_result ? e->if_expr.then_body : NULL;
             tt = check_expr(ctx, e->if_expr.then_body);
         } else {
+            ctx->result_expr = is_result ? e->if_expr.then_body : NULL;
             tt = check_expr(ctx, e->if_expr.then_body);
-            maybe_anchor_recursive(ctx, tt);
+            if (anchors) maybe_anchor_recursive(ctx, tt);
+            ctx->result_expr = is_result ? e->if_expr.else_body : NULL;
             if (e->if_expr.else_body) et = check_expr(ctx, e->if_expr.else_body);
         }
         if (e->if_expr.else_body) {
@@ -10060,7 +10118,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         Scope *inner = scope_new(ctx->arena, ctx->scope);
         Scope *saved = ctx->scope;
         ctx->scope = inner;
-        e->type = check_block(ctx, e->block.stmts, e->block.count, /*tail_used=*/true);
+        e->type = check_block(ctx, e->block.stmts, e->block.count, /*tail_used=*/true, is_result);
         if (e->block.count > 0) {
             inherit_prov(e, e->block.stmts[e->block.count - 1]);
         }
@@ -10079,6 +10137,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         bool *slot = overflow_axis ? &ctx->overflow_checked : &ctx->guards_suppressed;
         bool saved = *slot;
         *slot = want;
+        if (is_result) ctx->result_expr = e->guard.body;
         Type *t = check_expr(ctx, e->guard.body);
         *slot = saved;
         e->type = t;
@@ -10167,6 +10226,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
 
     case EXPR_RETURN: {
         if (e->return_expr.value) {
+            ctx->result_expr = e->return_expr.value;
             check_expr(ctx, e->return_expr.value);
             check_returned_value(e->return_expr.value, e->loc);
             /* An early `return value` is a base case too: anchor the recursive
@@ -10625,7 +10685,8 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         ctx->in_for = false;
 
         pretaint_loop_body(ctx->scope, e->loop_expr.body, e->loop_expr.body_count);
-        check_block(ctx, e->loop_expr.body, e->loop_expr.body_count, /*tail_used=*/false);
+        check_block(ctx, e->loop_expr.body, e->loop_expr.body_count, /*tail_used=*/false,
+                    /*is_result=*/false);
 
         ctx->scope = saved;
         ctx->loop_break_type = saved_break;
@@ -12500,6 +12561,7 @@ static Type *check_asm(CheckCtx *ctx, Expr *e) {
 }
 
 static Type *check_match(CheckCtx *ctx, Expr *e) {
+    bool is_result = ctx->result_expr == e;
     ctx->in_projection_position = true;   /* its pieces are judged as bound */
     Type *subj_type = check_expr(ctx, e->match_expr.subject);
     if (reject_unresolved_recursive_value(ctx, e->match_expr.subject)) { return poison(e); }
@@ -12548,6 +12610,7 @@ static Type *check_match(CheckCtx *ctx, Expr *e) {
         for (int i = 0; i < arm_count; i++) order[i] = i;
     }
 
+    bool anchors = branches_anchor(ctx, e, is_result);
     bool patterns_clean = true;   /* no arm's pattern reported an error */
     for (int k = 0; k < arm_count; k++) {
         int i = order[k];
@@ -12593,7 +12656,7 @@ static Type *check_match(CheckCtx *ctx, Expr *e) {
         }
 
         /* Type-check arm body */
-        Type *arm_type = check_block(ctx, arm->body, arm->body_count, /*tail_used=*/true);
+        Type *arm_type = check_block(ctx, arm->body, arm->body_count, /*tail_used=*/true, is_result);
         Provenance arm_prov = PROV_UNKNOWN, arm_elem_prov = PROV_UNKNOWN;
         if (arm->body_count > 0) {
             arm_prov = arm->body[arm->body_count - 1]->prov;
@@ -12630,7 +12693,7 @@ static Type *check_match(CheckCtx *ctx, Expr *e) {
         }
         /* Anchor the recursive return type from the first concrete arm (base case),
            so a later arm's self-recursive call observes the inferred type. */
-        maybe_anchor_recursive(ctx, result_type);
+        if (anchors) maybe_anchor_recursive(ctx, result_type);
     }
 
     /* ---- Reachability and exhaustiveness ---- */

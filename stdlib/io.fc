@@ -220,42 +220,88 @@ module io =
     let rename = (old_path: const str, new_path: const str) ->
         map_void(c.rename(alloca(c"%s{old_path}"), alloca(c"%s{new_path}")))
 
-    // Reads an entire file into a heap-allocated string.
+    // Reads an entire file into a heap-allocated string. The file need not
+    // have a size that is known in advance: a pipe, a device or a /proc file
+    // is read to its end.
     // path: const str — file path to read.
     // returns: str! — ok(contents) on success; err with the failing step's
-    //   condition otherwise. Caller must free. Aborts if the buffer
-    //   allocation itself fails — err always means the I/O failed, never
-    //   out-of-memory (the stdlib-wide contract; see spec Part 9).
+    //   condition otherwise, which a directory gives too. Caller must free.
+    //   Aborts if the buffer allocation itself fails — err always means the
+    //   I/O failed, never out-of-memory (the stdlib-wide contract; see spec
+    //   Part 9).
     //
-    // Opens in binary mode: text mode on Windows translates CRLF→LF during
-    // read, so the buffer (sized to the on-disk byte count from tell()) is
-    // larger than the number of bytes actually written by read(). The tail
-    // stays at its zero-init value and callers see trailing NULs that the
-    // standard whitespace trim (space/tab/LF/CR) won't strip. Binary mode
-    // keeps the buffer length and read length aligned; callers that care
-    // about line endings can normalise CR/LF themselves.
+    // Opens in binary mode, so CRLF line endings on Windows come back as they
+    // are on disk; callers that care about line endings can normalise them.
     let read_all = (path: const str, mem: allocator = heap) ->
         let handle = open(path, "rb")?
         defer close(handle)
-        seek(handle, 0i64, seek_end)?
-        let size = tell(handle)?
-        seek(handle, 0i64, seek_set)?
-        let buf = alloc(u8[] { len = size }, mem)!
-        read(buf, size, handle)
-        ok(buf)
+        read_rest(handle, mem)
+
+    // What is left of f. The size a file reports is only used to choose the
+    // buffer, and only once a full chunk has come from it: a directory
+    // reports a size of its own invention, and a /proc file reports 0.
+    private let read_rest = (f: any*, mem: allocator) ->
+        let chunk = u8[] { len = 512 }
+        let n = fill(chunk, f)?
+        if n < chunk.len then
+            return ok(alloc_copy(chunk[0..n], mem)!)
+        let size = match size_of_file(f, n) with
+                   | ok(size) when size >= n -> size
+                   | _ -> chunk.len * 2
+        let mut buf = alloc(u8[] { len = size }, mem)!
+        for i, b in chunk do buf[i] = b
+        let mut len = n
+        loop
+            len = len + fill(buf[len..buf.len], f)?
+            if len < buf.len then break
+            // Full. Usually that was everything, and there is no more to read.
+            let more = fill(chunk, f)?
+            if more == 0 then break
+            buf = doubled(buf, mem)
+            for i, b in chunk[0..more] do buf[len + i] = b
+            len = len + more
+        ok(buf[0..len])
+
+    private let doubled = (buf: u8[], mem: allocator) ->
+        let size = (usize) buf.len
+        let p = allocator.resize(mem, (any*) buf.ptr, size, size * 2usize, 1usize)!
+        u8[] { ptr = (u8*) p, len = buf.len * 2 }
+
+    // Reads until buf is full or f ends.
+    // returns: i64! — ok(bytes read); err on a read error.
+    private let fill = (buf: u8[], f: any*) ->
+        let mut len = 0i64
+        loop
+            if len == buf.len then break
+            let n = read(buf[len..buf.len], buf.len - len, f)
+            if n == 0 then
+                if c.ferror(f) != 0 then return err(i64, read_error())
+                break
+            len = len + n
+        ok(len)
+
+    // The size of the file f is open on, leaving f at byte `at`.
+    private let size_of_file = (f: any*, at: i64) ->
+        seek(f, 0i64, seek_end)?
+        let size = tell(f)?
+        seek(f, at, seek_set)?
+        ok(size)
+
+    // Why the last read failed. A C runtime that flags the error without
+    // saying why in errno (the Windows one, reading a handle opened only for
+    // writing) reports EIO.
+    private let read_error = () ->
+        let e = *er.loc()
+        map_err(if e != 0 then e else ec.eio)
 
     // Reads a single byte from a file handle.
     // f: any* — opaque FILE* handle (e.g. stdin, or from open).
     // returns: u8?! — ok(some(byte)) on success, ok(none) at end of file,
     //   err on a real read error (distinguished from EOF via ferror).
-    //   A C runtime that flags the error without saying why in errno (the
-    //   Windows one, reading a handle opened only for writing) reports EIO.
     let read_char = (f: any*) ->
         let ch = c.fgetc(f)
         if ch != -1 then ok(some((u8) ch))
-        else if c.ferror(f) != 0 then
-            let e = *er.loc()
-            err(u8?, map_err(if e != 0 then e else ec.eio))
+        else if c.ferror(f) != 0 then err(u8?, read_error())
         else ok(none(u8))
 
     // Creates a directory at the given path.

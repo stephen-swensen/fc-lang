@@ -1,0 +1,72 @@
+// The branches of an `if` or a `match` give a recursive function its return
+// type only where the function returns their value. Elsewhere they are some
+// other value, of whatever type.
+let id = (n: i64) -> n
+
+let by_let = (n: i32) ->
+    let pick = if n > 3 then 1i64 else 2i64
+    if n == 0 then pick == 2 else by_let(n - 1)
+
+let by_match = (n: i32) ->
+    let pick = match n with
+               | 0 -> 1i64
+               | _ -> 2i64
+    if n == 0 then pick == 1 else by_match(n - 1)
+
+let by_argument = (n: i32) ->
+    if n > 0 then by_argument(n - 1)
+    else ignore id(if n == 0 then 5i64 else 7i64)
+
+let by_option = (n: i32) ->
+    if n < 0 then return err(i32, 5)
+    let extra = if n > 5 then some(by_option(n - 1)?) else none(i32)
+    match extra with
+    | some(m) -> ok(m + 1)
+    | none -> ok(n)
+
+// A variable the function ends with is no branch, and still counts.
+let by_variable = (n: i32) ->
+    let odd = if n % 2 == 1 then "odd" else "even"
+    let mut total = 0i64
+    if n > 0 then total = by_variable(n - 1) + odd.len
+    total
+
+let in_ring = (n: i32) ->
+    let pick = if n > 3 then 'a' else 'b'
+    if n == 0 then pick == 'b' else around(n - 1)
+let around = (n: i32) ->
+    let pick = if n > 3 then 1.5 else 2.5
+    if pick > 9.0 then false else in_ring(n)
+
+// These branches are values made from the recursive call, so they do say what
+// it returns, though the function only returns the variable's successor.
+let from_call = (n: i32) ->
+    let below = if n > 0 then from_call(n - 1) else 0i64
+    below + 1
+let from_sum = (n: i32) ->
+    let below = match n with
+                | 0 -> 0i64
+                | _ -> from_sum(n - 1) + 1
+    below + 1
+
+// The value of a `return` and of a guarded block is the function's too.
+let returned = (n: i32) ->
+    return if n > 0 then returned(n - 1) + 1i64 else 0i64
+let guarded_block = (n: i32) ->
+    let pick = if n > 3 then 'a' else 'b'
+    checked
+        if n > 0 then guarded_block(n - 1) + 1i64 else 0i64
+
+let main = (args: str[]) ->
+    assert(by_let(5) && by_match(5) && in_ring(5))
+    by_argument(3)
+    assert(by_option(7)! == 7 && by_option(-1).is_err)
+    assert(by_variable(3) == 10)
+    assert(from_call(4) == 5 && from_sum(4) == 9)
+    assert(returned(4) == 4 && guarded_block(4) == 4)
+    // A local function is resolved the same way.
+    let local = (n: i32) ->
+        let pick = if n > 3 then 1i64 else 2i64
+        if n == 0 then pick == 2 else local(n - 1)
+    assert(local(5))
+    0

@@ -137,11 +137,6 @@ const char *mono_register(MonoTable *t, Arena *a, InternTable *intern_tbl,
                           Type **type_args, int count,
                           Decl *tmpl, DeclKind kind,
                           const char **type_params, int tp_count) {
-    /* Once an error has been reported (such as an infinite instantiation), stop
-     * growing the table so discovery ends (it walks to t->count) and the
-     * diagnostic below is reported only once. */
-    if (diag_error_count() > 0) return name;
-
     /* Build the base name for mangling */
     const char *base = name;
     if (ns_prefix) {
@@ -153,6 +148,12 @@ const char *mono_register(MonoTable *t, Arena *a, InternTable *intern_tbl,
 
     /* Dedup: check if already registered */
     if (mono_find(t, mangled)) return mangled;
+
+    /* Once an error has been reported (such as an infinite instantiation), stop
+     * growing the table so discovery ends (it walks to t->count) and the
+     * diagnostics below are reported only once. The instance still gets its own
+     * name: types compare by it, those made before the error with those after. */
+    if (diag_error_count() > 0) return mangled;
 
     /* void has no value representation, so an instance binding a type
      * parameter to it would emit `void x;`. pass2 rejects the written and

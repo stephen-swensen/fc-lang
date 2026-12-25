@@ -1,0 +1,17 @@
+// A generic type's instance has the same name before and after an error, so
+// only the two mistakes are reported.
+struct box =
+    value: 'a
+
+let put = (b: box<u8>*, s: const str) -> b.value = s[0]
+
+let first = (b: box<u8>*) -> put(b, 1)
+let second = (b: box<u8>*) -> put(b, "a")
+let made = () ->
+    let mut b = box { value = 1u8 }
+    put(&b, "b")
+
+// And two instances are still two types after one.
+let third = (b: box<i32>*) -> put(b, "c")
+
+let main = (args: str[]) -> 0

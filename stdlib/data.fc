@@ -478,27 +478,103 @@ module data =
             for i in 0..s.len do
                 s[i] = f(i, s[i])
 
-        // Sorts s[lo..hi] (inclusive) in place using quicksort.
-        private let sort_range = (s: 'a[], lo: i64, hi: i64, cmp: ('a, 'a) -> i32) ->
-            if lo >= hi then return
-            let pivot = s[hi]
-            let mut i = lo
-            for j in lo..hi do
-                if cmp(s[j], pivot) < 0 then
-                    let tmp = s[i]
-                    s[i] = s[j]
-                    s[j] = tmp
-                    i = i + 1
+        private let swap = (s: 'a[], i: i64, j: i64) ->
             let tmp = s[i]
-            s[i] = s[hi]
-            s[hi] = tmp
-            slice.sort_range(s, lo, i - 1, cmp)
-            slice.sort_range(s, i + 1, hi, cmp)
+            s[i] = s[j]
+            s[j] = tmp
 
-        // Sorts a slice in place using quicksort.
+        private let insertion_sort = (s: 'a[], cmp: ('a, 'a) -> i32) ->
+            for i in 1..s.len do
+                let e = s[i]
+                let mut j = i
+                loop
+                    if j == 0 || cmp(s[j - 1], e) <= 0 then break
+                    s[j] = s[j - 1]
+                    j = j - 1
+                s[j] = e
+
+        // Moves s[at] down the heap s until neither child is larger.
+        private let sift_down = (s: 'a[], at: i64, cmp: ('a, 'a) -> i32) ->
+            let mut i = at
+            loop
+                let mut child = i * 2 + 1
+                if child >= s.len then break
+                if child + 1 < s.len && cmp(s[child], s[child + 1]) < 0 then child = child + 1
+                if cmp(s[i], s[child]) >= 0 then break
+                slice.swap(s, i, child)
+                i = child
+
+        private let heap_sort = (s: 'a[], cmp: ('a, 'a) -> i32) ->
+            let mut i = s.len / 2
+            loop
+                if i == 0 then break
+                i = i - 1
+                slice.sift_down(s, i, cmp)
+            let mut end = s.len
+            loop
+                if end < 2 then break
+                end = end - 1
+                slice.swap(s, 0, end)
+                slice.sift_down(s[0..end], 0, cmp)
+
+        // Splits s, of three elements or more, around the median of its first,
+        // middle and last. Returns an index above 0 and below s.len: no
+        // element before it is larger than any from it on. Both scans stop at
+        // an element equal to the pivot, so many equal ones split evenly, and
+        // at the ends of s, whatever cmp answers.
+        private let partition = (s: 'a[], cmp: ('a, 'a) -> i32) ->
+            let mid = s.len / 2
+            let last = s.len - 1
+            if cmp(s[mid], s[0]) < 0 then slice.swap(s, mid, 0)
+            if cmp(s[last], s[mid]) < 0 then
+                slice.swap(s, last, mid)
+                if cmp(s[mid], s[0]) < 0 then slice.swap(s, mid, 0)
+            let pivot = s[mid]
+            let mut i = 0i64
+            let mut j = last
+            loop
+                loop
+                    i = i + 1
+                    if i >= last || cmp(s[i], pivot) >= 0 then break
+                loop
+                    j = j - 1
+                    if j <= 0 || cmp(s[j], pivot) <= 0 then break
+                if i >= j then break i
+                slice.swap(s, i, j)
+
+        // Quicksort that turns to heapsort after `splits` splits in a row, so
+        // no input takes quadratic time. It recurses into the smaller side
+        // only, which bounds the stack by log2 of the length.
+        private let sort_within = (s: 'a[], splits: i64, cmp: ('a, 'a) -> i32) ->
+            let mut rest = s
+            let mut left = splits
+            loop
+                if rest.len <= 16 then
+                    slice.insertion_sort(rest, cmp)
+                    break
+                if left == 0 then
+                    slice.heap_sort(rest, cmp)
+                    break
+                left = left - 1
+                let at = slice.partition(rest, cmp)
+                if at < rest.len - at then
+                    slice.sort_within(rest[0..at], left, cmp)
+                    rest = rest[at..rest.len]
+                else
+                    slice.sort_within(rest[at..rest.len], left, cmp)
+                    rest = rest[0..at]
+
+        // Sorts a slice in place, in O(n log n) time whatever its order, with
+        // no allocation. Equal elements may change places.
         // cmp(a, b) returns negative if a < b, 0 if equal, positive if a > b.
         let sort = (s: 'a[], cmp: ('a, 'a) -> i32) ->
-            if s.len > 1 then slice.sort_range(s, 0i64, s.len - 1, cmp)
+            let mut splits = 0i64
+            let mut n = s.len
+            loop
+                if n < 2 then break
+                n = n / 2
+                splits = splits + 2
+            slice.sort_within(s, splits, cmp)
 
     // =========================================================================
     //   linked_list

@@ -1,0 +1,37 @@
+// read_all reads to the end of a file, whatever size the file claims.
+import io from std::
+import sys from std::
+import tracking from std::memory
+
+let main = (args: str[]) ->
+    let dir = sys.temp_dir()!
+    let path = alloca("%s{dir}/fc_test_read_all_sizes_%d{sys.get_pid()}.bin")
+
+    // Lengths on both sides of the buffers it reads through.
+    for n in i32[] { 0, 1, 511, 512, 513, 1023, 1024, 1025, 20000 } do
+        let f = io.open(path, "wb")!
+        for i in 0..n do io.write("%c{(char) (i % 251)}", f)
+        io.close(f)!
+        let mut t = tracking.make()
+        let mem = tracking.as_allocator(&t)
+        let got = io.read_all(path, mem)!
+        assert(got.len == n)
+        for i, b in got do assert(b == (u8) (i % 251))
+        assert(t.live == 1)
+        free(got, mem)
+        assert(t.live == 0)
+    io.remove(path)!
+
+    // A directory has nothing to read, and some platforms open one.
+    assert(io.read_all(dir).is_err)
+
+#if os == "linux"
+    // These report a size of 0, and one is longer than a first buffer.
+    let status = io.read_all("/proc/self/status")!
+    assert(status.len > 0)
+    free(status)
+    let maps = io.read_all("/proc/self/maps")!
+    assert(maps.len > 1024 && maps[maps.len - 1] == '\n')
+    free(maps)
+#end
+    0

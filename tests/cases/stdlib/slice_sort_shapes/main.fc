@@ -1,0 +1,88 @@
+// slice.sort sorts input of any shape, in a number of comparisons that grows
+// as n log n. A comparison count stands in for time and stack depth.
+import slice from std::data
+
+let is_sorted = (xs: const i32[]) ->
+    for i in 1..xs.len do
+        if xs[i - 1] > xs[i] then return false
+    true
+
+let sum = (xs: const i32[]) -> slice.fold_left(xs, 0i64, (acc: i64, x: i32) -> acc + x)
+
+// The i-th of n elements, for each shape.
+let element = (shape: i32, i: i32, n: i32) ->
+    match shape with
+    | 0 -> i                                    // sorted
+    | 1 -> n - i                                // reversed
+    | 2 -> 7                                    // all equal
+    | 3 -> if i < n / 2 then i else n - i       // up, then down
+    | 4 -> i % 3                                // few different ones
+    | 5 -> if i == n - 1 then 0 else i + 1      // sorted, but for the last
+    | _ -> i * 7919 % 10007                     // scattered
+
+// Twice the most n log2 n comparisons could need.
+let limit = (n: i32) ->
+    let mut bits = 1i64
+    let mut m = n
+    loop
+        if m < 2 then break
+        m = m / 2
+        bits = bits + 1
+    (i64) n * bits * 4 + 200
+
+let check = (shape: i32, n: i32) ->
+    let xs = alloc(i32[] { len = n })!
+    defer free(xs)
+    for i in 0..n do xs[i] = element(shape, i, n)
+    let before = sum(xs)
+    let mut count = 0i64
+    let cmp = (a: i32, b: i32) ->
+        count = count + 1
+        a - b
+    slice.sort(xs, cmp)
+    assert(is_sorted(xs))
+    assert(sum(xs) == before)
+    assert(count <= limit(n))
+
+// M. D. McIlroy's "A Killer Adversary for Quicksort": decides what the
+// elements are as it is asked about them, so that every pivot is a bad one.
+let check_adversary = (n: i32) ->
+    let value = alloc(i32[] { len = n })!
+    defer free(value)
+    let xs = alloc(i32[] { len = n })!
+    defer free(xs)
+    let gas = n
+    for i in 0..n do
+        value[i] = gas
+        xs[i] = i
+    let mut solid = 0
+    let mut candidate = 0
+    let mut count = 0i64
+    let cmp = (a: i32, b: i32) ->
+        count = count + 1
+        if value[a] == gas && value[b] == gas then
+            value[if a == candidate then a else b] = solid
+            solid = solid + 1
+        if value[a] == gas then candidate = a
+        else if value[b] == gas then candidate = b
+        value[a] - value[b]
+    slice.sort(xs, cmp)
+    for i in 1..xs.len do assert(value[xs[i - 1]] <= value[xs[i]])
+    assert(count <= limit(n))
+
+let main = (args: str[]) ->
+    for shape in 0..7 do
+        for n in 0..70 do check(shape, n)
+        check(shape, 1000)
+        check(shape, 20000)
+    check_adversary(20000)
+
+    // A cmp that makes no sense gives no useful order, and still ends within
+    // the slice.
+    let xs = alloc(i32[] { len = 1000 })!
+    defer free(xs)
+    for i in 0..1000 do xs[i] = i
+    slice.sort(xs, (a: i32, b: i32) -> -1)
+    slice.sort(xs, (a: i32, b: i32) -> 1)
+    assert(sum(xs) == 499500)
+    0

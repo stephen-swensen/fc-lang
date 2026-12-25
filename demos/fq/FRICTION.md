@@ -1,11 +1,14 @@
 # What writing fq turned up
 
 Every place FC got in the way while writing fq, as of 2026-12-24, worst first
-within each group. The snippets are complete enough to try.
+within each group. The snippets are complete enough to try. Items marked
+**Fixed** have been since; they are described as fq met them.
 
 ## Compiler bugs
 
 ### 1. An unrelated `if` or `match` can set a recursive function's return type
+
+**Fixed.**
 
 ```fc
 let f = (n: i32) ->
@@ -23,6 +26,8 @@ Three functions in fq met this. The cause is that `maybe_anchor_recursive` in
 
 ### 2. After one real error, matching types are reported as different
 
+**Fixed.**
+
 ```fc
 import array_list from std::data
 let put = (out: array_list<u8>*, s: const str) ->
@@ -35,9 +40,24 @@ let v = (out: array_list<u8>*) -> put(out, "a")
 Correct programs are unaffected, but one mistake in `json.fc` printed 17
 errors, 16 of them like this.
 
+### 3. A slice view made in a loop counts as stack memory
+
+```fc
+let f = (mem: allocator) ->
+    let mut buf = alloc(u8[] { len = 600 }, mem)!
+    for i in 0..3 do
+        buf = u8[] { ptr = buf.ptr, len = 7 }
+    buf
+// error: cannot return stack-allocated str from function
+```
+
+The pointer is to heap memory, and the same assignment outside the loop is
+accepted. This turned up in fixing item 7, which makes the view in a function
+of its own instead.
+
 ## The standard library
 
-### 3. `slice` functions refuse most structs
+### 4. `slice` functions refuse most structs
 
 ```fc
 struct person =
@@ -52,25 +72,29 @@ it cannot be read out of one. That is any struct with a `str`, a slice or a
 pointer field. The same call works for a `str[]`, and for an
 `array_list<person>`.
 
-### 4. `array_list` and `hash_dict` refuse a read-only container
+### 5. `array_list` and `hash_dict` refuse a read-only container
 
 ```fc
 let find = (d: const hash_dict<i32, i32>*) -> hash_dict.try_get(d, 1)
 // error: expected hash_dict<'a, 'b>*, got const hash_dict<i32, i32>*
 ```
 
-Nor does `array_list.len` take one. Items 3 and 4 close in from both sides:
+Nor does `array_list.len` take one. Items 4 and 5 close in from both sides:
 writable data does not go through `slice`, and read-only data does not go
 through the containers. fq's values are read-only, with a cast in
 `object.find`.
 
-### 5. `slice.sort` is quadratic on sorted input, then overflows the stack
+### 6. `slice.sort` is quadratic on sorted input, then overflows the stack
+
+**Fixed**, except that it is still not stable.
 
 The pivot is the last element. Sorting 80,000 `i32`s already in order took
 1.35 s, and 160,000 crashed. It is also not stable, which `sort_by` needs. fq
 has its own merge sort.
 
-### 6. `io.read_all` goes wrong on anything that is not a plain file
+### 7. `io.read_all` goes wrong on anything that is not a plain file
+
+**Fixed.** `io.read` is as it was.
 
 - On a directory it aborts the program, trying to allocate the "size".
 - On `/proc/self/status` it gives `ok` and an empty string.
@@ -79,7 +103,7 @@ has its own merge sort.
 `io.read` returns 0 both at the end and on an error. fq calls `read_char`
 afterwards to tell which it was.
 
-### 7. Missing, and written again here
+### 8. Missing, and written again here
 
 - Appending a slice to an `array_list`. It is most of what a string builder
   is, and `json.put_str` is that loop.
@@ -90,7 +114,7 @@ afterwards to tell which it was.
 
 ## The language
 
-### 8. Every cycle of calls needs its own anchor
+### 9. Every cycle of calls needs its own anchor
 
 ```fc
 let expr = (n: i32) ->
@@ -113,25 +137,25 @@ let brackets = (n: i32) ->
 A person can read off every type here. The compiler starts the group at one
 function with a base case, `term`, and `expr → postfix → brackets → expr`
 does not go through it. Each function in a recursive-descent parser starts by
-calling the next, so real ones have many such cycles. Four of fq's parsing
-functions start with a check that is there to state their return type. It is
+calling the next, so real ones have many such cycles. Three of fq's parsing
+functions need the check they start with to state their return type. It is
 hard to find out which ones need it: the errors, 16 at once, land on the uses
 and not on the functions that lack an anchor.
 
-### 9. A lambda with a block body cannot be an argument
+### 10. A lambda with a block body cannot be an argument
 
 Layout is off inside parentheses, so the body has to be a single expression.
 Anything longer gets a name first and is then passed, which puts the code in
 the reverse of the order it runs. `eval.fc` does this often.
 
-### 10. An error carries only a number
+### 11. An error carries only a number
 
 Nearly every failure in fq has something to say: a position, a name, the two
 values that could not be added. The message goes in a struct that is passed
 everywhere, and the code says "look there". It works, and it is C's `errno`
 with better manners. This one may be the right trade for FC.
 
-### 11. Smaller
+### 12. Smaller
 
 - Alternatives in a pattern cannot bind, so `{ null, x } | { x, null } -> x`
   is two arms.
@@ -146,7 +170,7 @@ with better manners. This one may be the right trade for FC.
 |---|---|---|
 | `map(xs, (x) -> x + 1)` | '->' is not pointer field access in FC | a lambda's parameters need types |
 | `union u = \| a \| b` on one line | must declare at least one variant | the variants go on their own lines |
-| a lambda with a block body as an argument | expected ')', got identifier | item 9 |
+| a lambda with a block body as an argument | expected ')', got identifier | item 10 |
 
 ## What went well
 
