@@ -5862,8 +5862,9 @@ static Symbol *extern_fn_value_symbol(Expr *e, Type *t) {
 }
 
 /* Best-effort source spelling of a name-bearing expr for a diagnostic:
- * "abs" for a bare ident, "c.abs" for module-qualified access. A deeper object
- * chain collapses to the field name (the error location disambiguates).
+ * "abs" for a bare ident, "c.abs" and "a.b.abs" for module-qualified access.
+ * Any other object chain collapses to the field name (the error location
+ * disambiguates).
  * Arena-backed because FC identifiers are unbounded. */
 static const char *value_ref_display(Arena *a, Expr *e) {
     if (e->kind == EXPR_IDENT)
@@ -5871,6 +5872,8 @@ static const char *value_ref_display(Arena *a, Expr *e) {
     if ((e->kind == EXPR_FIELD || e->kind == EXPR_DEREF_FIELD) &&
         e->field.object && e->field.object->kind == EXPR_IDENT)
         return arena_sprintf(a, "%s.%s", e->field.object->ident.name, e->field.name);
+    if (e->kind == EXPR_FIELD && e->field.object && expr_module(e->field.object))
+        return arena_sprintf(a, "%s.%s", value_ref_display(a, e->field.object), e->field.name);
     if (e->kind == EXPR_FIELD || e->kind == EXPR_DEREF_FIELD)
         return e->field.name;
     return "?";
@@ -6024,11 +6027,14 @@ static Type *check_expr(CheckCtx *ctx, Expr *e) {
      * a function type, not merely a type that mentions type variables: a
      * function-typed parameter like `f: ('a) -> 'b` carries the enclosing
      * generic's type vars and is concrete in each instance. */
-    if (in_value_position && t && t->kind == TYPE_FUNC && e->kind == EXPR_IDENT &&
-        e->ident.resolved_sym && e->ident.resolved_sym->is_generic) {
-        char *hint = generic_value_lambda(ctx, e->ident.resolved_sym, e->ident.name);
+    Symbol *named = e->kind == EXPR_IDENT ? e->ident.resolved_sym
+                  : e->kind == EXPR_FIELD ? e->field.resolved_member : NULL;
+    if (in_value_position && t && t->kind == TYPE_FUNC && named && named->is_generic &&
+        named->kind == DECL_LET) {
+        const char *name = value_ref_display(ctx->arena, e);
+        char *hint = generic_value_lambda(ctx, named, name);
         diag_error(e->loc, "generic function '%s' cannot be used as a value; a lambda that "
-            "calls it says for which types%s", e->ident.name, hint);
+            "calls it says for which types%s", name, hint);
         free(hint);
         return poison(e);
     }
@@ -6880,14 +6886,13 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
     Symbol *callee_sym = find_callee_symbol(ctx, e->call.func);
     e->call.resolved_callee = callee_sym;
     bool callee_is_generic = callee_sym && callee_sym->is_generic;
-    /* A local function value whose type contains type vars (e.g. a closure
-     * parameter 'f: ('a) -> 'b') is not a generic call */
-    bool is_local_fn_value = (e->call.func->kind == EXPR_IDENT
-                              && e->call.func->ident.is_local)
-                             || ((e->call.func->kind == EXPR_FIELD
-                                  || e->call.func->kind == EXPR_DEREF_FIELD)
-                                 && !callee_sym);
-    if ((type_contains_type_var(ft) || callee_is_generic) && !is_local_fn_value)
+    /* A function value whose type contains type vars is not a generic call:
+     * a local (a parameter `f: ('a) -> 'b`), a field, or what any other
+     * expression yields (`pick(f)(x)`, `fs[0](x)`). */
+    ExprKind ck = e->call.func->kind;
+    bool is_fn_value = ck == EXPR_IDENT ? e->call.func->ident.is_local
+                     : ck == EXPR_FIELD || ck == EXPR_DEREF_FIELD ? !callee_sym : true;
+    if ((type_contains_type_var(ft) || callee_is_generic) && !is_fn_value)
         return check_generic_call(ctx, e, ft, callee_sym);
 
     /* Normal (non-generic) call */

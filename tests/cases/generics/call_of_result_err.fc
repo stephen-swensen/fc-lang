@@ -1,0 +1,5 @@
+// The arguments are checked for each instance.
+let pick = (f: ('a) -> 'b) -> f
+let apply = (x: 'c, f: ('a) -> 'b) -> pick(f)(x)
+
+let main = (args: str[]) -> apply("s", (n: i32) -> n)

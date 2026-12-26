@@ -1,0 +1,31 @@
+// In a generic body, what an expression yields can be called where it stands,
+// with type variables in its type.
+struct ops =
+    twice: ('a) -> 'a
+
+let pick = (f: ('a) -> 'b) -> f
+let same = (x: 'a) -> x
+let choose = (up: bool, f: ('a) -> 'a, g: ('a) -> 'a) -> if up then f else g
+let ops_of = (f: ('a) -> 'a) -> ops { twice = f }
+let nest = (f: ('a) -> 'a) -> ops_of(f)
+
+let through_call = (x: 'a, f: ('a) -> 'b) -> pick(f)(x)
+let through_index = (x: 'a, fs: const (('a) -> 'a)[]) -> fs[0](fs[1](x))
+let through_two = (x: 'a, f: ('a) -> 'a) -> nest(f).twice(pick(f)(x))
+let through_if = (x: 'a, up: bool, f: ('a) -> 'a, g: ('a) -> 'a) -> (if up then f else g)(x)
+let through_choose = (x: 'a, up: bool) -> choose(up, (y: 'a) -> y + y, (y: 'a) -> y)(x)
+let through_option = (x: 'a, f: (('a) -> 'a)?) -> f!(x)
+let at_once = (x: 'a) -> ((y: 'a) -> some(y))(x)
+let wrapped = (x: 'a, f: ('a) -> 'a) -> through_call(x, pick(f))
+
+let main = (args: str[]) ->
+    let inc = (x: i32) -> x + 1
+    let dbl = (x: i32) -> x * 2
+    let half = (x: f64) -> x / 2.0
+    assert(through_call(1, inc) == 2 && through_call(3, (n: i32) -> n > 2) && through_call(3.0, half) == 1.5)
+    assert(through_index(5, ((i32) -> i32)[] { inc, dbl }) == 11 && through_two(4, inc) == 6)
+    assert(through_if(5, true, inc, dbl) == 6 && through_if(5, false, inc, dbl) == 10)
+    assert(through_choose(4, true) == 8 && through_choose("s".len, false) == 1)
+    assert(through_option(1, some(inc)) == 2 && at_once("x")! == "x" && wrapped(2, dbl) == 4)
+    assert(same(inc)(4) == 5 && ops_of(dbl).twice(3) == 6)
+    0
