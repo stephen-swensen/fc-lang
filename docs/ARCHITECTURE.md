@@ -273,8 +273,13 @@ Besides typing, pass2 does:
   with all its arguments, in the order of the parameters. Named arguments
   (checked by `check_arg_names`) may be written in another order, which
   `call.eval_order` records: whatever depends on when an argument runs goes
-  through `call_eval_arg`, as the child visitors and both backends do. `call.default_count` says how many the source does
-  not have. The function a call names is `named_fn`: a function's type, and so
+  through `call_eval_arg`, as the child visitors and both backends do.
+  `call.default_count` says how many the source does not have. A lambda in a
+  default that uses type variables becomes a generic function with no name of
+  its own (`make_default_fns`, `func.default_fn`), and the copy holds an
+  `EXPR_FN_INST`, the instance for the call's types (`default_fn_inst`). So it
+  is checked and emitted like any instance, and only where a call uses it. The
+  function a call names is `named_fn`: a function's type, and so
   a function value, has no defaults.
 - **Generics.** A generic body is checked once, with type variables abstract.
   Each instantiation is registered with the mono table, and the checks that

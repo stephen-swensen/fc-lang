@@ -668,6 +668,7 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
     case EXPR_LET:
     case EXPR_LET_DESTRUCT:
     case EXPR_TYPE_VAR_REF:
+    case EXPR_FN_INST:
     case EXPR_ASSERT:
     case EXPR_STATIC_ASSERT:
     case EXPR_DEFER:
@@ -1423,7 +1424,7 @@ static int sr_flow(Expr *e, const char *self, Type *ph) {
     case EXPR_BIT_CAST: case EXPR_HASH: case EXPR_ENUM_OF: case EXPR_DEFAULT:
     case EXPR_INTERP_STRING: case EXPR_ASSIGN: case EXPR_SOME: case EXPR_OK:
     case EXPR_ERR: case EXPR_ERROR_NAME: case EXPR_LET_DESTRUCT:
-    case EXPR_TYPE_VAR_REF: case EXPR_ASSERT:
+    case EXPR_TYPE_VAR_REF: case EXPR_FN_INST: case EXPR_ASSERT:
     case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE: case EXPR_ATOMIC_RMW: case EXPR_ASM:
         return SR_COMPLETE | sr_operand_exits(e, self, ph);
     }
@@ -5253,9 +5254,7 @@ static unsigned gen_slot(const GenGraph *g, const char *key) {
  * description). */
 static int gen_node(GenGraph *g, Symbol *sym, Type **bindings, Type *fn_type) {
     int ntp = sym->type_param_count;
-    const char *base = sym->decl && sym->decl->kind == DECL_LET && sym->decl->let.codegen_name
-                     ? sym->decl->let.codegen_name : sym->name;
-    const char *key = mangle_generic_name(g->intern, base, bindings, ntp);
+    const char *key = mangle_generic_name(g->intern, mono_fn_base_name(sym), bindings, ntp);
     unsigned mask = (unsigned)(g->index_cap - 1);
     if (g->index_cap)
         for (unsigned s = gen_slot(g, key); g->index[s] >= 0; s = (s + 1) & mask)
@@ -5311,6 +5310,9 @@ static void gen_reach(GenRun *run, Arena *arena, int to, SrcLoc site,
     DA_APPEND(run->queue, run->queue_n, run->queue_cap, p);
 }
 
+static void validate_generic_use(Symbol *callee, Type **type_args, Type *fn_type, SrcLoc loc,
+                                 GenericCheck *gc);
+
 /* Transitive validation: when a call targets another generic function,
  * propagate the concrete bindings into the callee's body so that an
  * unsupported operation on the instantiated type is reported at the
@@ -5320,7 +5322,6 @@ static void gen_reach(GenRun *run, Arena *arena, int to, SrcLoc site,
  * callee's instance is reached in the run (gen_reach), and the call recorded
  * as an edge of this one's. */
 static void validate_generic_callee(Expr *e, GenericCheck *gc) {
-    Arena *arena = gc->arena;
     Symbol *callee = e->call.resolved_callee;
     /* A call whose arguments are concrete where it is written was registered
      * and checked as an entry of its own (check_generic_call). */
@@ -5329,7 +5330,15 @@ static void validate_generic_callee(Expr *e, GenericCheck *gc) {
         callee->decl->let.init->kind != EXPR_FUNC || e->call.mangled_name ||
         !e->call.type_args || e->call.type_arg_count != callee->type_param_count)
         return;
+    validate_generic_use(callee, e->call.type_args, e->call.func ? e->call.func->type : NULL,
+                         e->loc, gc);
+}
 
+/* The instance of generic function `callee` that a walked body uses at `loc`,
+ * with `type_args` in terms of the body's own variables. */
+static void validate_generic_use(Symbol *callee, Type **type_args, Type *fn_type, SrcLoc loc,
+                                 GenericCheck *gc) {
+    Arena *arena = gc->arena;
     /* The callee's arguments, written or inferred (check_generic_call records
      * both on the call), under this instance's, as monomorphization makes
      * them. Evaluating a const argument can fail here (`g<1 / ('n - 5)>` at
@@ -5337,12 +5346,12 @@ static void validate_generic_callee(Expr *e, GenericCheck *gc) {
     int cntp = callee->type_param_count;
     Type **cbind = arena_alloc(arena, sizeof(Type*) * (size_t) cntp);
     for (int i = 0; i < cntp; i++) {
-        cbind[i] = type_substitute(arena, e->call.type_args[i], gc->type_params,
+        cbind[i] = type_substitute(arena, type_args[i], gc->type_params,
                                    gc->bindings, gc->ntp);
         SrcLoc eloc = {0};
         const char *emsg = const_eval_take_error(&eloc);
         if (emsg) {
-            gen_inst_diag(gc->frame, eloc.filename ? eloc : e->loc, "%s", emsg);
+            gen_inst_diag(gc->frame, eloc.filename ? eloc : loc, "%s", emsg);
             gc->ok = false;
             return;
         }
@@ -5373,49 +5382,55 @@ static void validate_generic_callee(Expr *e, GenericCheck *gc) {
     }
 
     GenGraph *g = gc->run->g;
-    int to = gen_node(g, callee, cbind, e->call.func ? e->call.func->type : NULL);
+    int to = gen_node(g, callee, cbind, fn_type);
     if (gc->record) {
-        GenEdge edge = { to, e->loc };
+        GenEdge edge = { to, loc };
         GenNode *from = &g->nodes[gc->node];
         DA_APPEND(from->edges, from->edge_n, from->edge_cap, edge);
     }
-    gen_reach(gc->run, arena, to, e->loc, gc->frame, gc->depth);
+    gen_reach(gc->run, arena, to, loc, gc->frame, gc->depth);
 }
 
-/* Check the instance `root` of a generic function and everything it leads
- * to, for the call at `site` in checked code. Each node is walked in the
- * order reached: by its body the first time, or when it failed before (so
+/* Walk what `run` has reached, and what that leads to. Each node is walked in
+ * the order reached: by its body the first time, or when it failed before (so
  * this entry reports the failure too), and otherwise by following its
  * recorded edges. Returns false if anything it reached failed. */
-static bool gen_run(GenGraph *g, Arena *arena, int root, SrcLoc site) {
-    GenRun run = { .g = g, .stamp = ++g->runs, .ok = true };
-    gen_reach(&run, arena, root, site, NULL, -1);
-    for (int qi = 0; qi < run.queue_n; qi++) {
+static bool gen_finish(GenRun *run, Arena *arena) {
+    GenGraph *g = run->g;
+    for (int qi = 0; qi < run->queue_n; qi++) {
         /* A copy: walking a body can grow (and move) the queue and the nodes. */
-        GenPending p = run.queue[qi];
+        GenPending p = run->queue[qi];
         GenNode *n = &g->nodes[p.node];
         if (n->walked && !n->failed) {
             for (int k = 0; k < n->edge_n; k++) {
                 GenEdge edge = g->nodes[p.node].edges[k];
-                gen_reach(&run, arena, edge.to, edge.site, p.frame, p.depth);
+                gen_reach(run, arena, edge.to, edge.site, p.frame, p.depth);
             }
             continue;
         }
         Symbol *sym = n->sym;
         GenericCheck sub = { arena, sym->type_params, n->bindings, sym->type_param_count,
-                             p.frame, true, &run, p.depth, p.node, !n->walked };
+                             p.frame, true, run, p.depth, p.node, !n->walked };
         Expr *fn = sym->decl->let.init;
         for (int i = 0; i < fn->func.body_count; i++)
             validate_generic_expr(fn->func.body[i], &sub);
         n = &g->nodes[p.node];
         n->walked = true;
         n->failed = !sub.ok;
-        if (!sub.ok) run.ok = false;
+        if (!sub.ok) run->ok = false;
     }
-    if (run.ok && !run.cut)
-        for (int qi = 0; qi < run.queue_n; qi++) g->nodes[run.queue[qi].node].clean = true;
-    free(run.queue);
-    return run.ok;
+    if (run->ok && !run->cut)
+        for (int qi = 0; qi < run->queue_n; qi++) g->nodes[run->queue[qi].node].clean = true;
+    free(run->queue);
+    return run->ok;
+}
+
+/* Check the instance `root` of a generic function and everything it leads
+ * to, for the call at `site` in checked code. */
+static bool gen_run(GenGraph *g, Arena *arena, int root, SrcLoc site) {
+    GenRun run = { .g = g, .stamp = ++g->runs, .ok = true };
+    gen_reach(&run, arena, root, site, NULL, -1);
+    return gen_finish(&run, arena);
 }
 
 /* Once every body is checked: report the first chain that ran past the depth
@@ -5521,6 +5536,23 @@ static void validate_generic_expr(Expr *e, void *check) {
         for (int i = 0; i < e->array_lit.elem_count; i++)
             validate_generic_expr(e->array_lit.elems[i], gc);
         check_generic_array_size(e, gc);
+        return;
+    case EXPR_FUNC:
+        /* In a parameter's default, judged for a call that uses it: a
+         * function of its own, given the types this one has. */
+        if (e->func.default_fn) {
+            Symbol *fn = e->func.default_fn;
+            Type **args = arena_alloc(gc->arena, sizeof(Type *) * (size_t)fn->type_param_count);
+            for (int i = 0; i < fn->type_param_count; i++)
+                args[i] = type_type_var(gc->arena, fn->type_params[i]);
+            validate_generic_use(fn, args, e->type, e->loc, gc);
+            return;
+        }
+        break;
+    case EXPR_FN_INST:
+        if (!e->fn_inst.mangled_name)
+            validate_generic_use(e->fn_inst.sym, e->fn_inst.type_args,
+                                 e->fn_inst.sym->decl->let.init->type, e->loc, gc);
         return;
     default:
         break;
@@ -5927,6 +5959,34 @@ static void check_interp_spec_mods(InterpSegment *seg, Type *t) {
             "not %%%c", conv);
 }
 
+static int required_params(const Expr *fn);
+
+/* For the generic function `sym` used as a value: ", e.g." and a lambda that
+ * calls it, for i32 where the types are open; empty when no such call is sure
+ * to be right (malloc'd). */
+static char *generic_value_lambda(CheckCtx *ctx, Symbol *sym, const char *name) {
+    Expr *fn = sym->decl && sym->decl->kind == DECL_LET ? sym->decl->let.init : NULL;
+    if (!fn || fn->kind != EXPR_FUNC || sym->explicit_type_param_count > 0) return str_dup("");
+    int n = sym->type_param_count;
+    Type **ints = arena_alloc(ctx->arena, sizeof(Type *) * (size_t)(n + 1));
+    for (int i = 0; i < n; i++) {
+        if (sym->param_kinds && sym->param_kinds[i] == GP_CONST) return str_dup("");
+        ints[i] = type_int32();
+    }
+    char *params = str_dup(""), *args = str_dup("");
+    for (int i = 0; i < required_params(fn); i++) {
+        const Param *p = &fn->func.params[i];
+        const char *sep = i ? ", " : "";
+        params = str_appendf(params, "%s%s: %s", sep, p->name,
+            type_name(type_substitute(ctx->arena, p->type, sym->type_params, ints, n)));
+        args = str_appendf(args, "%s%s", sep, p->name);
+    }
+    char *hint = str_sprintf(", e.g. (%s) -> %s(%s)", params, name, args);
+    free(params);
+    free(args);
+    return hint;
+}
+
 /* Wrapper around the per-kind type checker. Consumes the one-shot
  * `in_callee_position` / `in_reflection_position` flags and rejects a generic
  * or extern function used as a value (anywhere other than directly in call
@@ -5966,9 +6026,10 @@ static Type *check_expr(CheckCtx *ctx, Expr *e) {
      * generic's type vars and is concrete in each instance. */
     if (in_value_position && t && t->kind == TYPE_FUNC && e->kind == EXPR_IDENT &&
         e->ident.resolved_sym && e->ident.resolved_sym->is_generic) {
-        diag_error(e->loc,
-            "generic function '%s' cannot be used as a value; wrap it in a lambda "
-            "that instantiates it, e.g. (x) -> %s(x)", e->ident.name, e->ident.name);
+        char *hint = generic_value_lambda(ctx, e->ident.resolved_sym, e->ident.name);
+        diag_error(e->loc, "generic function '%s' cannot be used as a value; a lambda that "
+            "calls it says for which types%s", e->ident.name, hint);
+        free(hint);
         return poison(e);
     }
     /* An extern function is a value like any function: codegen reaches it
@@ -6313,12 +6374,13 @@ static bool check_default_instance(CheckCtx *ctx, Expr *e, Expr *def, Symbol *sy
     int ntp = sym->type_param_count;
     int node = gen_node(g, sym, arena_dup(ctx->arena, bindings, ntp, sizeof(Type *)),
                         sym->type);
-    InstFrame frame = { e->loc, NULL, g, node };
-    GenRun run = { .g = g, .ok = true };
-    GenericCheck gc = { ctx->arena, sym->type_params, bindings, ntp, &frame, true, &run,
+    InstFrame *frame = arena_alloc(ctx->arena, sizeof *frame);   /* a cut node may keep it */
+    *frame = (InstFrame){ e->loc, NULL, g, node };
+    GenRun run = { .g = g, .stamp = ++g->runs, .ok = true };
+    GenericCheck gc = { ctx->arena, sym->type_params, bindings, ntp, frame, true, &run,
                         0, node, false };
     validate_generic_expr(def, &gc);
-    return gc.ok;
+    return gen_finish(&run, ctx->arena) && gc.ok;
 }
 
 /* Put the arguments of the call `e` in the order of the parameters of the
@@ -6712,13 +6774,8 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
     /* A binding that still has type vars is a call inside a generic body;
      * mono_discover_transitive registers it per instance */
     if (!bindings_contain_type_vars(bindings, ntp)) {
-        const char *base_name = callee_sym->name;
-        Decl *tmpl_decl = callee_sym->decl;
-        if (tmpl_decl && tmpl_decl->kind == DECL_LET && tmpl_decl->let.codegen_name) {
-            base_name = tmpl_decl->let.codegen_name;
-        }
         const char *mangled = mono_register(ctx->mono_table, ctx->arena, ctx->intern,
-            base_name, NULL, bindings, ntp, tmpl_decl,
+            mono_fn_base_name(callee_sym), NULL, bindings, ntp, callee_sym->decl,
             DECL_LET, callee_sym->type_params, ntp);
         e->call.mangled_name = mangled;
     }
@@ -7909,22 +7966,59 @@ static Type *body_spelled_return(CheckCtx *ctx, Expr **stmts, int count) {
     return t;
 }
 
-/* Whether `e`, a constant, holds a lambda literal that uses a type variable. A
- * default's lambda is one function for every instance, so it may not. */
-static bool lambda_uses_type_var(Expr *e, void *in_lambda) {
-    bool inside = *(bool *)in_lambda || e->kind == EXPR_FUNC;
-    if (inside) {
-        const Type *target = e->kind == EXPR_SIZE_OF  ? e->size_of_expr.target
-                           : e->kind == EXPR_ALIGN_OF ? e->align_of_expr.target
-                           : e->kind == EXPR_ALLOC    ? e->alloc_expr.alloc_type : NULL;
-        if (e->kind == EXPR_TYPE_VAR_REF || (e->type && type_contains_type_var(e->type)) ||
-            (target && type_contains_type_var((Type *)target)))
-            return true;
-        if (e->kind == EXPR_CALL)
-            for (int i = 0; i < e->call.type_arg_count; i++)
-                if (type_contains_type_var(e->call.type_args[i])) return true;
+/* Whether `e`, a lambda or part of one, uses a type variable. */
+static bool uses_type_var(Expr *e, void *unused) {
+    const Type *target = e->kind == EXPR_SIZE_OF  ? e->size_of_expr.target
+                       : e->kind == EXPR_ALIGN_OF ? e->align_of_expr.target
+                       : e->kind == EXPR_ALLOC    ? e->alloc_expr.alloc_type : NULL;
+    if (e->kind == EXPR_TYPE_VAR_REF || (e->type && type_contains_type_var(e->type)) ||
+        (target && type_contains_type_var((Type *)target)))
+        return true;
+    if (e->kind == EXPR_CALL)
+        for (int i = 0; i < e->call.type_arg_count; i++)
+            if (type_contains_type_var(e->call.type_args[i])) return true;
+    return expr_any_child(e, uses_type_var, unused);
+}
+
+typedef struct {
+    CheckCtx *ctx;
+    const Param *param;
+} DefaultFns;
+
+/* Make each lambda in the default `e` that uses type variables a generic
+ * function (func.default_fn), over the variables of the function it is
+ * declared in. A call that uses the default passes an instance of it
+ * (default_fn_inst), so there is one function for each set of types, and it
+ * is checked only for the types of such calls. */
+static void make_default_fns(Expr *e, void *default_fns) {
+    DefaultFns *d = default_fns;
+    CheckCtx *ctx = d->ctx;
+    if (e->kind != EXPR_FUNC) {
+        expr_for_each_child(e, make_default_fns, default_fns);
+        return;
     }
-    return expr_any_child(e, lambda_uses_type_var, &inside);
+    if (!uses_type_var(e, NULL)) return;
+    Decl *decl = arena_alloc(ctx->arena, sizeof *decl);
+    *decl = (Decl){ .kind = DECL_LET, .loc = e->loc };
+    decl->let.name = arena_sprintf(ctx->arena, "default of %s", d->param->name);
+    decl->let.codegen_name = e->func.lifted_name;
+    decl->let.init = e;
+    decl->let.is_generic = true;
+    decl->let.resolved_type = e->type;
+    Symbol *sym = arena_alloc(ctx->arena, sizeof *sym);
+    *sym = (Symbol){ .name = decl->let.name, .kind = DECL_LET, .decl = decl, .type = e->type,
+                     .is_generic = true };
+    /* A variable that <> and a parameter both have is listed twice there. */
+    sym->type_params = arena_alloc(ctx->arena,
+                                   sizeof(char *) * (size_t)(ctx->active_type_var_count + 1));
+    for (int i = 0; i < ctx->active_type_var_count; i++) {
+        const char *v = ctx->active_type_vars[i];
+        bool seen = false;
+        for (int k = 0; k < sym->type_param_count; k++) seen = seen || sym->type_params[k] == v;
+        if (!seen) sym->type_params[sym->type_param_count++] = v;
+    }
+    e->func.default_fn = sym;
+    e->func.lifted_name = NULL;     /* a function of its own, not one to lift */
 }
 
 /* Check the default of parameter `p`, whose type is resolved, in the scope the
@@ -7952,12 +8046,7 @@ static Expr *check_param_default(CheckCtx *ctx, Param *p) {
             p->name);
         return NULL;
     }
-    bool in_lambda = false;
-    if (lambda_uses_type_var(v, &in_lambda)) {
-        diag_error(v->loc, "the default of parameter '%s' is a lambda that uses a type "
-            "variable: a default function is the same one for every type", p->name);
-        return NULL;
-    }
+    make_default_fns(v, &(DefaultFns){ ctx, p });
     /* A number is its value; anything else is evaluated as written, so a
      * constant's storage stays the constant's. */
     ConstScalar scalar;
@@ -10042,6 +10131,9 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
 
     case EXPR_FUNC:
         return check_func(ctx, e);
+
+    case EXPR_FN_INST:      /* made checked (default_fn_inst) */
+        return e->type;
 
     case EXPR_CALL:
         return check_call(ctx, e);
@@ -12825,6 +12917,29 @@ static void arg_copy_type_property(CheckCtx *ctx, Expr *n, const ArgCopy *as) {
     }
 }
 
+/* What a call that leaves an argument out passes for `lambda`, a part of its
+ * default that uses type variables: the instance of the generic function it
+ * stands for that the call's types make. In a generic body those may be the
+ * caller's own variables, and monomorphization makes the instance. */
+static Expr *default_fn_inst(CheckCtx *ctx, Expr *lambda, const ArgCopy *as) {
+    Symbol *fn = lambda->func.default_fn;
+    int n = fn->type_param_count;
+    Expr *e = arena_alloc(ctx->arena, sizeof(Expr));
+    *e = (Expr){ .kind = EXPR_FN_INST, .loc = as->loc,
+                 .type = arg_copy_type(ctx, lambda->type, as) };
+    e->fn_inst.sym = fn;
+    e->fn_inst.type_arg_count = n;
+    e->fn_inst.type_args = arena_alloc(ctx->arena, sizeof(Type *) * (size_t)n);
+    for (int i = 0; i < n; i++)
+        e->fn_inst.type_args[i] =
+            arg_copy_type(ctx, type_type_var(ctx->arena, fn->type_params[i]), as);
+    if (!bindings_contain_type_vars(e->fn_inst.type_args, n))
+        e->fn_inst.mangled_name = mono_register(ctx->mono_table, ctx->arena, ctx->intern,
+            mono_fn_base_name(fn), NULL, e->fn_inst.type_args, n, fn->decl, DECL_LET,
+            fn->type_params, n);
+    return e;
+}
+
 static Expr *clone_node(CheckCtx *ctx, Expr *src, const ArgCopy *as) {
     return as ? arg_copy_node(ctx, src, as) : copy_if_changed(ctx, src, true);
 }
@@ -12865,7 +12980,9 @@ static Expr *const_clone_expr(CheckCtx *ctx, Expr *src, const ArgCopy *as) {
             return const_clone_expr(ctx, src->ident.static_fn, as);
         return arg_copy_node(ctx, src, as);
     case EXPR_FUNC:   /* non-capturing lambda: one function, however often named */
-        return src;
+        return as && src->func.default_fn ? default_fn_inst(ctx, src, as) : src;
+    case EXPR_FN_INST:
+        return as ? arg_copy_node(ctx, src, as) : src;
     case EXPR_UNARY_PREFIX: {
         Expr *n = clone_node(ctx, src, as);
         n->unary_prefix.operand = const_clone_expr(ctx, src->unary_prefix.operand, as);
@@ -13361,6 +13478,8 @@ static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
     case EXPR_TYPE_VAR_REF:
         /* A const parameter is a constant of each instance. */
         return e->type_var_ref.is_const_param ? e : NULL;
+    case EXPR_FN_INST:
+        return e;
     case EXPR_FUNC:
         /* A lambda's code is a constant; a capture is not. */
         return e->func.capture_count == 0 ? e : NULL;
@@ -13600,6 +13719,8 @@ static bool is_const_expr(Expr *e) {
         return fn_static_target(e) != NULL;
     case EXPR_TYPE_VAR_REF:
         return e->type_var_ref.is_const_param;
+    case EXPR_FN_INST:
+        return true;
     case EXPR_FUNC:
         return e->func.capture_count == 0;
     case EXPR_UNARY_PREFIX:

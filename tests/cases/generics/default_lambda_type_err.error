@@ -1,0 +1,1 @@
+:10:11: error: in default of less(point, point) at 5:74: ordering comparison requires numeric or pointer types, got point and point

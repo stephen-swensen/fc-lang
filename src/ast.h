@@ -63,6 +63,9 @@ typedef enum {
     EXPR_RETURN,
     EXPR_BLOCK,
     EXPR_FUNC,
+    EXPR_FN_INST,       /* an instance of a generic function, as a value. Pass2 makes it of a
+                           default's lambda that uses type variables, in a call that leaves
+                           the argument out */
     EXPR_STRUCT_LIT,
     EXPR_TUPLE_LIT,     /* { expr, expr, ... }: positional anonymous tuple */
     EXPR_ARRAY_LIT,
@@ -394,7 +397,18 @@ struct Expr {
                                               the heap at the alloc site, no stack backing hoisted */
             const char **explicit_type_vars;    /* <'a, 'b> prefix, NULL if implicit-only */
             int explicit_type_var_count;
+            struct Symbol *default_fn;     /* set by pass2 on a lambda in a parameter's default
+                                              that uses type variables: the generic function
+                                              it stands for (make_default_fn) */
         } func;
+
+        /* EXPR_FN_INST */
+        struct {
+            struct Symbol *sym;
+            Type **type_args;           /* one per type parameter of sym */
+            int type_arg_count;
+            const char *mangled_name;   /* C name; NULL while type_args hold type variables */
+        } fn_inst;
 
         /* EXPR_STRUCT_LIT */
         struct {

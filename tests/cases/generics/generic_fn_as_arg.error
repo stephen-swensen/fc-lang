@@ -1,1 +1,1 @@
-cannot be used as a value
+generic function 'identity' cannot be used as a value; a lambda that calls it says for which types, e.g. (x: i32) -> identity(x)

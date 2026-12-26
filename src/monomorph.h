@@ -64,6 +64,16 @@ const char *mono_register(MonoTable *t, Arena *a, InternTable *intern,
                           Decl *tmpl, DeclKind kind,
                           const char **type_params, int tp_count);
 
+/* The name generic function `sym` gives mono_register: its C name, or its own
+ * where it has none. */
+const char *mono_fn_base_name(const Symbol *sym);
+
+/* The mangled name of the instance of `sym` that `type_args` make under a
+ * substitution (none: var_count 0). */
+const char *mono_fn_name(Arena *a, InternTable *intern, const Symbol *sym,
+                         Type **type_args, int count, const char **var_names,
+                         Type **concrete, int var_count);
+
 /* Find an instance by mangled name */
 MonoInstance *mono_find(MonoTable *t, const char *mangled_name);
 

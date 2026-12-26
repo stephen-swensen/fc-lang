@@ -386,6 +386,20 @@ typedef struct {
     int var_count;
 } DiscoverCtx;
 
+const char *mono_fn_base_name(const Symbol *sym) {
+    const Decl *d = sym->decl;
+    return d && d->kind == DECL_LET && d->let.codegen_name ? d->let.codegen_name : sym->name;
+}
+
+const char *mono_fn_name(Arena *a, InternTable *intern, const Symbol *sym,
+                         Type **type_args, int count, const char **var_names,
+                         Type **concrete, int var_count) {
+    Type **args = substitute_type_args(a, type_args, count, var_names, concrete, var_count);
+    const char *name = mangle_generic_name(intern, mono_fn_base_name(sym), args, count);
+    free(args);
+    return name;
+}
+
 /* Substitute the type vars of an expression's type operand (e.g. the target of
  * size_of/align_of/default/alloc, an array/slice-literal element type, or a variant
  * constructor's union result type) and register any generic struct/union instances
@@ -403,15 +417,15 @@ static void discover_in_type(Type *ty, DiscoverCtx *c) {
     discover_nested_types(ct, c->t, c->a, c->intern, c->symtab);
 }
 
-/* A call whose callee is generic and whose type arguments mention the
+/* A use of generic function `callee` whose type arguments mention the
  * enclosing body's type variables: register the instance this substitution
  * makes of it. */
-static void discover_call(Expr *e, DiscoverCtx *c) {
-    if (e->call.mangled_name || e->call.type_arg_count == 0) return;
-    Type **concrete_args = substitute_type_args(c->a, e->call.type_args,
-        e->call.type_arg_count, c->var_names, c->concrete, c->var_count);
+static void discover_fn(Symbol *callee, Type **type_args, int count, DiscoverCtx *c) {
+    if (count == 0) return;
+    Type **concrete_args = substitute_type_args(c->a, type_args, count,
+        c->var_names, c->concrete, c->var_count);
     bool all_concrete = true;
-    for (int i = 0; i < e->call.type_arg_count; i++) {
+    for (int i = 0; i < count; i++) {
         if (type_contains_type_var(concrete_args[i])) {
             all_concrete = false;
             break;
@@ -426,18 +440,12 @@ static void discover_call(Expr *e, DiscoverCtx *c) {
          * emitted C would name a struct it never defined. Register it
          * here; the callee's mangled name spells the instance from its
          * structure (mangle_type_name), so no renaming is needed. */
-        for (int i = 0; i < e->call.type_arg_count; i++)
+        for (int i = 0; i < count; i++)
             discover_nested_types(concrete_args[i], c->t, c->a, c->intern, c->symtab);
-        Symbol *callee_sym = e->call.resolved_callee;
-        if (callee_sym) {
-            const char *base_name = (callee_sym->decl && callee_sym->decl->kind == DECL_LET
-                                     && callee_sym->decl->let.codegen_name)
-                                    ? callee_sym->decl->let.codegen_name : callee_sym->name;
-            mono_register(c->t, c->a, c->intern, base_name, NULL,
-                concrete_args, e->call.type_arg_count,
-                callee_sym->decl, DECL_LET,
-                callee_sym->type_params, callee_sym->type_param_count);
-        }
+        if (callee)
+            mono_register(c->t, c->a, c->intern, mono_fn_base_name(callee), NULL,
+                concrete_args, count, callee->decl, DECL_LET,
+                callee->type_params, callee->type_param_count);
     }
     free(concrete_args);
 }
@@ -557,7 +565,14 @@ static void discover_in_expr(Expr *e, void *ctx) {
     DiscoverCtx *c = ctx;
     expr_for_each_child(e, discover_in_expr, ctx);
     switch (e->kind) {
-    case EXPR_CALL:       discover_call(e, c); break;
+    case EXPR_CALL:
+        if (!e->call.mangled_name)
+            discover_fn(e->call.resolved_callee, e->call.type_args, e->call.type_arg_count, c);
+        break;
+    case EXPR_FN_INST:
+        if (!e->fn_inst.mangled_name)
+            discover_fn(e->fn_inst.sym, e->fn_inst.type_args, e->fn_inst.type_arg_count, c);
+        break;
     /* A generic struct literal makes the instance its own type names: the
      * type's arguments substituted, not the body's variables in order. */
     case EXPR_STRUCT_LIT:

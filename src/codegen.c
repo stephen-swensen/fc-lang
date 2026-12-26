@@ -437,6 +437,25 @@ static const Decl *extern_decl_of(const Symbol *s) {
     return s && s->decl && s->decl->kind == DECL_EXTERN ? s->decl : NULL;
 }
 
+/* The C name of the instance of generic function `sym` that `type_args` make
+ * in the instance being emitted. Monomorphization registered every instance
+ * before emission began, so this is a lookup. */
+static const char *instance_fn_name(const Symbol *sym, Type **type_args, int count, SrcLoc loc) {
+    const char *name = mono_fn_name(g_arena, g_intern, sym, type_args, count,
+                                    g_subst ? g_subst->var_names : NULL,
+                                    g_subst ? g_subst->concrete : NULL,
+                                    g_subst ? g_subst->count : 0);
+    if (!mono_find(g_mono, name))
+        internal_error(loc, "generic instance '%s' was not discovered", name);
+    return name;
+}
+
+/* The C name of the instance an EXPR_FN_INST names. */
+static const char *fn_inst_c_name(const Expr *e) {
+    return e->fn_inst.mangled_name ? e->fn_inst.mangled_name
+         : instance_fn_name(e->fn_inst.sym, e->fn_inst.type_args, e->fn_inst.type_arg_count, e->loc);
+}
+
 /* The C function behind a static function value (fn_static_target): a
  * lambda's or FC function's C name, whose signature ends in the context
  * argument, or an extern's C symbol, which has none (*is_extern). */
@@ -447,6 +466,8 @@ static const char *static_fn_c_name(const Expr *e, bool *is_extern) {
     switch (t ? t->kind : EXPR_ERROR) {
     case EXPR_FUNC:
         return lambda_c_name((Expr *)t);
+    case EXPR_FN_INST:
+        return fn_inst_c_name(t);
     case EXPR_IDENT:
         ext = extern_decl_of(t->ident.resolved_sym);
         if (!ext) return t->ident.codegen_name ? t->ident.codegen_name : t->ident.name;
@@ -1669,7 +1690,7 @@ static bool expr_structurally_equal(Expr *a, Expr *b) {
     case EXPR_UNARY_POSTFIX: case EXPR_CALL: case EXPR_SLICE: case EXPR_IF:
     case EXPR_MATCH: case EXPR_LOOP: case EXPR_FOR: case EXPR_BREAK:
     case EXPR_CONTINUE: case EXPR_RETURN: case EXPR_BLOCK: case EXPR_FUNC:
-    case EXPR_STRUCT_LIT: case EXPR_TUPLE_LIT: case EXPR_ARRAY_LIT:
+    case EXPR_FN_INST: case EXPR_STRUCT_LIT: case EXPR_TUPLE_LIT: case EXPR_ARRAY_LIT:
     case EXPR_SLICE_LIT: case EXPR_ALLOC: case EXPR_FREE: case EXPR_SIZE_OF:
     case EXPR_ALIGN_OF: case EXPR_BIT_CAST: case EXPR_HASH: case EXPR_ENUM_OF: case EXPR_DEFAULT:
     case EXPR_INTERP_STRING: case EXPR_ASSIGN: case EXPR_SOME: case EXPR_OK:
@@ -4172,30 +4193,11 @@ static void emit_call(Expr *e, FILE *out) {
 
         /* Resolve deferred generic call under substitution context */
         if (!fn_name && g_subst && e->call.type_arg_count > 0) {
-            Type **concrete_args = xmalloc(sizeof(Type*) * (size_t)e->call.type_arg_count);
-            for (int i = 0; i < e->call.type_arg_count; i++) {
-                concrete_args[i] = type_substitute(g_arena, e->call.type_args[i],
-                    g_subst->var_names, g_subst->concrete, g_subst->count);
-            }
             /* pass2's resolved_callee, set for single-level and multi-level
                qualified calls alike */
-            const char *base_name = NULL;
-            Symbol *callee_sym = e->call.resolved_callee;
-            if (callee_sym) {
-                base_name = (callee_sym->decl && callee_sym->decl->kind == DECL_LET
-                             && callee_sym->decl->let.codegen_name)
-                            ? callee_sym->decl->let.codegen_name : callee_sym->name;
-            }
-            /* Monomorphization registered every instance before emission
-             * began, so this is a lookup. */
-            if (base_name && callee_sym) {
-                fn_name = mangle_generic_name(g_intern, base_name, concrete_args,
-                                              e->call.type_arg_count);
-                if (!mono_find(g_mono, fn_name))
-                    internal_error(e->loc, "generic instance '%s' was not discovered",
-                                   fn_name);
-            }
-            free(concrete_args);
+            if (e->call.resolved_callee)
+                fn_name = instance_fn_name(e->call.resolved_callee, e->call.type_args,
+                                           e->call.type_arg_count, e->loc);
         }
 
         if (!fn_name) {
@@ -6081,6 +6083,10 @@ static void emit_expr(Expr *e, FILE *out) {
         }
         break;
     }
+
+    case EXPR_FN_INST:
+        emit_fn_value(e->type, fn_inst_c_name(e), out);
+        break;
 
     case EXPR_INTERP_STRING:
         emit_interp_string(e, out, NULL, -1);

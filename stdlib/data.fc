@@ -38,6 +38,10 @@ namespace std::
 // it — an operation never fails for want of memory.
 module data =
 
+    // The order the sorts use unless told another.
+    private let ascending = (a: 'a, b: 'a) ->
+        if a < b then -1 else if b < a then 1 else 0
+
     // =========================================================================
     //   array_list
     // =========================================================================
@@ -299,9 +303,10 @@ module data =
                 if pred(e) then n = n + 1
             n
 
-        // Sorts elements in place. Equal elements stay in the order they were in.
+        // Sorts elements in place, as slice.sort does: in ascending order by <
+        // unless cmp is given. Equal elements stay in the order they were in.
         // cmp(a, b) returns negative if a < b, 0 if equal, positive if a > b.
-        let sort = (l: array_list<'a>*, cmp: ('a, 'a) -> i32) ->
+        let sort = (l: array_list<'a>*, cmp: ('a, 'a) -> i32 = (a: 'a, b: 'a) -> ascending(a, b)) ->
             slice.sort(l.data[0..l.len], cmp)
 
         // Reverses element order in place.
@@ -621,13 +626,15 @@ module data =
                     rest = rest[0..at]
                     left = i
 
-        // Sorts a slice in place. Equal elements stay in the order they were
-        // in. Allocates nothing: it is a merge sort that works through a
+        // Sorts a slice in place, in ascending order by < unless cmp is given.
+        // Equal elements stay in the order they were in. Allocates nothing: it is a merge sort that works through a
         // buffer of about 1 KB on the stack (one element, if that is larger).
         // It makes O(n log n) comparisons whatever the order, and about n for
         // a slice already sorted.
         // cmp(a, b) returns negative if a < b, 0 if equal, positive if a > b.
-        let sort = (s: 'a[], cmp: ('a, 'a) -> i32) ->
+        // By <, a NaN is neither before nor after any number, so floats that
+        // include one end up in no particular order.
+        let sort = (s: 'a[], cmp: ('a, 'a) -> i32 = (a: 'a, b: 'a) -> ascending(a, b)) ->
             let run = 16i64
             let mut at = 0i64
             loop
@@ -1002,9 +1009,10 @@ module data =
                     j = j + 1
                     cur = ptr.next
 
-        // Sorts elements in place. Equal elements stay in the order they were in.
+        // Sorts elements in place, as slice.sort does: in ascending order by <
+        // unless cmp is given. Equal elements stay in the order they were in.
         // cmp(a, b) returns negative if a < b, 0 if equal, positive if a > b.
-        let sort = (l: linked_list<'a>*, cmp: ('a, 'a) -> i32) ->
+        let sort = (l: linked_list<'a>*, cmp: ('a, 'a) -> i32 = (a: 'a, b: 'a) -> ascending(a, b)) ->
             if l.len <= 1 then return
             let s = linked_list.to_slice(l, l.mem)
             slice.sort(s, cmp)

@@ -1,0 +1,78 @@
+// A lambda in a parameter's default may use the function's type variables. A
+// call that leaves the argument out passes one function for each set of types.
+module libc from "stdlib.h" =
+    extern qsort: (any*, usize, usize, extern (const any*, const any*) -> i32) -> void
+
+struct point =
+    x: i32
+    y: i32
+
+struct rule =
+    same: ('a, 'a) -> bool
+    pair: {('a) -> i64, 'a?}
+
+let max_of = (x: 'a, y: 'a, less: ('a, 'a) -> bool = (a: 'a, b: 'a) -> a < b) ->
+    if less(x, y) then y else x
+
+// The default in effect, to compare
+let which = (x: 'a, f: ('a, 'a) -> bool = (a: 'a, b: 'a) -> a == b) -> f
+let which_twice = (x: 'a) -> which(x) == which(x)
+
+// Statements, a lambda of its own that captures, and a private name
+module steps =
+    private let apply = (x: 'a, f: ('a) -> 'a) -> f(x)
+    let run = (x: 'a, f: ('a) -> 'a = (y: 'a) -> (let k = y + y; apply(y, (z: 'a) -> z + k))) -> f(x)
+
+// Inside a literal, and with a written type argument
+let make = <'a>(r: rule<'a> = rule { same = (a: 'a, b: 'a) -> a == b, pair = { (a: 'a) -> hash(a), none('a) } }) -> r
+
+// A const parameter
+let scaled = <'n>(x: i32, f: (i32) -> i32 = (y: i32) -> y * 'n) -> f(x)
+
+// Through generic callers, with the types changed on the way
+let max3 = (a: 'a, b: 'a, c: 'a) -> max_of(max_of(a, b), c)
+let max_wrapped = (a: 'b, b: 'b) -> max_of({ a, 1 }, { b, 2 }, (p: {'b, i32}, q: {'b, i32}) -> p[0] < q[0])[1]
+let same_option = (a: 'k) -> (let f = which(some(a)); f(some(a), some(a)))
+
+// A local function of a generic one, whose variables it uses
+let local = (x: 'a, y: 'a) ->
+    let pick = (n: i32, eq: ('a, 'a) -> bool = (p: 'a, q: 'a) -> p == q) -> if eq(x, y) then n else 0
+    pick(3) + pick(4, (p: 'a, q: 'a) -> true)
+
+// A recursive one leaves it out in its own body
+let count_down = (n: i32, x: 'a, f: ('a) -> i64 = (v: 'a) -> (i64) size_of('a)) ->
+    if n == 0 then 0i64 else f(x) + count_down(n - 1, x)
+
+// Given to C as a function pointer
+let c_sort = (xs: 'a[], cmp: extern (const any*, const any*) -> i32 =
+              (a: const any*, b: const any*) ->
+                  (let p = *(const 'a*) a; let q = *(const 'a*) b; if p < q then -1 else if q < p then 1 else 0)) ->
+    libc.qsort((any*) xs.ptr, (usize) xs.len, (usize) size_of('a), cmp)
+
+// In static data
+let through_table = (x: 'a, fs: const (('a) -> 'a)[] = const (('a) -> 'a)[] { (y: 'a) -> y + y, (y: 'a) -> y }) ->
+    let mut sum = default('a)
+    for f in fs do sum = sum + f(x)
+    sum
+let through_both = (x: 'a) -> through_table(x)
+
+let main = (args: str[]) ->
+    assert(max_of(3, 5) == 5 && max_of(2.5, 1.5) == 2.5 && max3(1, 9, 4) == 9)
+    // Only a call that uses the default needs < on the type.
+    let p = max_of(point { x = 1, y = 2 }, point { x = 3, y = 0 }, (a: point, b: point) -> a.x < b.x)
+    assert(p.x == 3 && max_wrapped("a".len, "bc".len) == 2)
+    assert(which(1) == which(2) && which_twice(1) && which_twice("s"))
+    assert(which("a")("b", "b") && same_option(4))
+    assert(steps.run(2) == 6 && steps.run(0.5) == 1.5)
+    let r = make<const str>()
+    assert(r.same("x", "x") && !r.same("x", "y") && r.pair[0]("q") == hash("q") && r.pair[1].is_none)
+    assert(scaled<3>(5) == 15 && scaled<4>(5) == 20 && scaled<4>(5, (y: i32) -> y) == 5)
+    assert(local(1, 1) == 7 && local("a", "b") == 4)
+    assert(count_down(3, 1i64) == 24 && count_down(2, 'x') == 2)
+    let ints = i32[] { 3, 1, 2 }
+    let floats = f64[] { 2.5, 1.5 }
+    c_sort(ints)
+    c_sort(floats)
+    assert(ints == i32[] { 1, 2, 3 } && floats == f64[] { 1.5, 2.5 })
+    assert(through_table(2) == 6 && through_table(1.5) == 4.5 && through_both(2i64) == 6)
+    0

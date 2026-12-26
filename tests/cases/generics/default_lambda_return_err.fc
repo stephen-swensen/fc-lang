@@ -1,0 +1,4 @@
+// A default fits its parameter for every type, or not at all.
+let by = (x: 'a, key: ('a) -> 'k = (v: 'a) -> v) -> key(x)
+
+let main = (args: str[]) -> by(1)

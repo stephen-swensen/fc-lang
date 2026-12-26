@@ -442,6 +442,8 @@ const Expr *fn_static_target(const Expr *e) {
     switch (e->kind) {
     case EXPR_FUNC:
         return e->func.capture_count == 0 && e->func.lifted_name ? e : NULL;
+    case EXPR_FN_INST:
+        return e;
     case EXPR_IDENT:
         if (e->ident.is_local)
             return e->ident.static_fn ? fn_static_target(e->ident.static_fn) : NULL;
@@ -508,7 +510,7 @@ bool expr_has_side_effects(Expr *e) {
     case EXPR_CHAR_LIT: case EXPR_STRING_LIT: case EXPR_CSTRING_LIT:
     case EXPR_VOID_LIT: case EXPR_IDENT: case EXPR_SIZE_OF:
     case EXPR_ALIGN_OF: case EXPR_TYPE_VAR_REF: case EXPR_DEFAULT:
-    case EXPR_FUNC:
+    case EXPR_FUNC: case EXPR_FN_INST:
         return false;
     case EXPR_CALL: case EXPR_ASSIGN: case EXPR_ALLOC: case EXPR_FREE:
     case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE: case EXPR_ATOMIC_RMW: case EXPR_ASM:

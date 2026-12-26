@@ -443,6 +443,25 @@ static const Decl *extern_decl_of(const Symbol *s) {
     return s && s->decl && s->decl->kind == DECL_EXTERN ? s->decl : NULL;
 }
 
+/* The C name of the instance of generic function `sym` that `type_args` make
+ * in the instance being emitted. Monomorphization registered every instance
+ * before emission began, so this is a lookup. */
+static const char *instance_fn_name(const Symbol *sym, Type **type_args, int count, SrcLoc loc) {
+    const char *name = mono_fn_name(g_arena, g_intern, sym, type_args, count,
+                                    g_subst ? g_subst->var_names : NULL,
+                                    g_subst ? g_subst->concrete : NULL,
+                                    g_subst ? g_subst->count : 0);
+    if (!mono_find(g_mono, name))
+        internal_error(loc, "generic instance '%s' was not discovered", name);
+    return name;
+}
+
+/* The C name of the instance an EXPR_FN_INST names. */
+static const char *fn_inst_c_name(const Expr *e) {
+    return e->fn_inst.mangled_name ? e->fn_inst.mangled_name
+         : instance_fn_name(e->fn_inst.sym, e->fn_inst.type_args, e->fn_inst.type_arg_count, e->loc);
+}
+
 /* The code symbol behind a static function value: a lambda's or FC
  * function's symbol, or an extern's C symbol (*is_extern). */
 static const char *static_fn_sym(const Expr *e, bool *is_extern) {
@@ -452,6 +471,8 @@ static const char *static_fn_sym(const Expr *e, bool *is_extern) {
     switch (t ? t->kind : EXPR_ERROR) {
     case EXPR_FUNC:
         return lambda_c_name((Expr *)t);
+    case EXPR_FN_INST:
+        return fn_inst_c_name(t);
     case EXPR_IDENT:
         ext = extern_decl_of(t->ident.resolved_sym);
         if (!ext) return t->ident.codegen_name ? t->ident.codegen_name : t->ident.name;
@@ -3594,19 +3615,9 @@ static const char *resolve_direct_name(Expr *e) {
     Expr *callee = e->call.func;
     const char *fn_name = e->call.mangled_name;
     if (!fn_name && g_subst && e->call.type_arg_count > 0) {
-        Type **concrete = xmalloc(sizeof(Type*) * (size_t)e->call.type_arg_count);
-        for (int i = 0; i < e->call.type_arg_count; i++)
-            concrete[i] = type_substitute(g_arena, e->call.type_args[i],
-                                          g_subst->var_names, g_subst->concrete, g_subst->count);
-        Symbol *cs = e->call.resolved_callee;
-        if (cs) {
-            const char *base = (cs->decl && cs->decl->kind == DECL_LET && cs->decl->let.codegen_name)
-                ? cs->decl->let.codegen_name : cs->name;
-            fn_name = mangle_generic_name(g_intern, base, concrete, e->call.type_arg_count);
-            if (!mono_find(g_mono, fn_name))
-                internal_error(e->loc, "generic instance '%s' was not discovered", fn_name);
-        }
-        free(concrete);
+        if (e->call.resolved_callee)
+            fn_name = instance_fn_name(e->call.resolved_callee, e->call.type_args,
+                                       e->call.type_arg_count, e->loc);
     }
     if (!fn_name) {
         if (callee->kind == EXPR_IDENT)
@@ -6311,6 +6322,7 @@ static void gen_expr(Expr *e) {
     case EXPR_LET: gen_let(e); return;
     case EXPR_LET_DESTRUCT: gen_let_destruct(e); return;
     case EXPR_FUNC: gen_func_value(e); return;
+    case EXPR_FN_INST: leaq(RIPREL(fnval_label(fn_inst_c_name(e)), 0), R(RAX)); return;
     case EXPR_INTERP_STRING: gen_interp(e, NULL, 0); return;
     case EXPR_ERROR:
         internal_error(e->loc, "parse-error node reached codegen");
@@ -6620,7 +6632,7 @@ static int ra_calls(Expr *e) {
     case EXPR_ERROR_NAME: case EXPR_DEREF_FIELD: case EXPR_LET: case EXPR_LET_DESTRUCT:
     case EXPR_TYPE_VAR_REF: case EXPR_ASSERT: case EXPR_STATIC_ASSERT: case EXPR_DEFER:
     case EXPR_IGNORE: case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE: case EXPR_ATOMIC_RMW:
-    case EXPR_GUARD:
+    case EXPR_GUARD: case EXPR_FN_INST:
     case EXPR_ERROR:
         return 0;
     }

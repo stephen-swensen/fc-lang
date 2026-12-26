@@ -2830,7 +2830,7 @@ The call is the one with every argument written: the default is copied in where 
 - **Defaults are trailing.** A parameter after one with a default has a default too (a compile error otherwise). Arguments passed by position are left out from the end; to pass a later one and leave out an earlier one, a call names it (§Named arguments).
 - **A default is a constant expression** (§Statements vs. expressions) of the parameter's type, or one that widens to it: a literal, `none(T)`, `default(T)`, a struct, tuple or slice literal, a `let` outside a function, a function's name, a lambda that captures nothing, an address `&g` of a global. It cannot call a function, or read a local variable, a `let mut` or a session binding (§Interactive sessions).
 - **Its names are looked up where the function is declared**, not where it is called. A default may be a private member of the function's module, and a name of the caller's never changes it. The other parameters are not in scope in it.
-- **A slice literal is a new slice for each call**, with its storage in the caller's frame, as if it were written at the call. A `const` one is static data (§Read-only slice literals) (§Read-only slice literals). A default that names a global slice is that slice, and shares its storage.
+- **A slice literal is a new slice for each call**, with its storage in the caller's frame, as if it were written at the call. A `const` one is static data (§Read-only slice literals). A default that names a global slice is that slice, and shares its storage.
 
 ```fc
 module log =
@@ -2852,7 +2852,20 @@ slice.map(names, (s: const str) -> text.to_upper(s))     // ok
 
 So only a function declared with `let` can have defaults, at the top level, in a module or in a function body, where its own body may use them in recursive calls. They are a compile error on a `let mut`, whose function can change, and on a lambda that is only a value. An `extern` function has none: its declaration is C's.
 
-**Generic functions.** The arguments a call writes, and its explicit type arguments, decide the type variables; a default never does. It may use them, and takes the types the call gives (`(xs: 'a[], x: 'a = default('a)) -> ...`), under the rules those types have there: `(x: 'a, most: 'a = 'a.max)` called with a `bool` is a compile error, unless the call passes `most`. A lambda in a default may not use a type variable.
+**Generic functions.** The arguments a call writes, and its explicit type arguments, decide the type variables; a default never does. It may use them, and takes the types the call gives (`(xs: 'a[], x: 'a = default('a)) -> ...`), under the rules those types have there: `(x: 'a, most: 'a = 'a.max)` called with a `bool` is a compile error, unless the call passes `most`. A default that a call does not use need not make sense for its types.
+
+A lambda in a default may use the type variables too. There is one function for each set of types, as for a lambda in a generic body, and its body is checked for the types of the calls that use it:
+
+```fc
+let max_of = (x: 'a, y: 'a, less: ('a, 'a) -> bool = (a: 'a, b: 'a) -> a < b) ->
+    if less(x, y) then y else x
+
+max_of(3, 5)                                            // by <
+max_of(p, q, (a: point, b: point) -> a.x < b.x)         // ok: the default is not used
+max_of(p, q)                                            // compile error: a point has no <
+```
+
+The default must fit the parameter whatever the types are. `(x: 'a, key: ('a) -> 'k = (v: 'a) -> v)` is an error where it is declared, since the lambda returns an `'a` and not a `'k`.
 
 > A call that leaves arguments out emits the C call that names them all: `make<i32>()` is `fc__make__3_i32(INT64_C(8), (fc__allocator){0}, NULL)`.
 
@@ -7709,7 +7722,7 @@ arena.reset(a)                                      // hits is gone, kept is not
 
 A function that returns a plain slice (`to_slice`, `keys`, `values` and those of the `slice` module) takes it from its own `mem` argument, the heap by default, whichever allocator the container has, and the caller frees it.
 
-All sequential collections (array_list, linked_list, slice) share a consistent functional API: `fold_left`, `fold_right`, `reduce`, `scan`, `map`, `mapi`, `filter`, `iter`, `iteri`, `any`, `all`, `find`, `count`. In-place mutating variants: `sort`, `reverse`, `retain`, `apply`, `applyi`. `sort` is stable (equal elements keep their order), and on a slice it allocates nothing. The callback of `iter` and `iteri` is `void`, so one with a value to drop says so with `ignore`.
+All sequential collections (array_list, linked_list, slice) share a consistent functional API: `fold_left`, `fold_right`, `reduce`, `scan`, `map`, `mapi`, `filter`, `iter`, `iteri`, `any`, `all`, `find`, `count`. In-place mutating variants: `sort`, `reverse`, `retain`, `apply`, `applyi`. `sort` puts elements in ascending order by `<`, or by the comparison function it is given (`slice.sort(xs)`, `slice.sort(people, by_age)`), which a type without `<` needs. It is stable (equal elements keep their order), and on a slice it allocates nothing. By `<` a NaN is neither before nor after any number, so floats that include one end up in no particular order. The callback of `iter` and `iteri` is `void`, so one with a value to drop says so with `ignore`.
 
 **Keys.** By default a hash container hashes its keys with `hash` and tells them apart with `==`, so a key of any type works, a string by its contents. A `hash_ops` gives it another rule: `hash_ops.of(hash, equals)` makes one of two functions, which must agree as `hash` and `==` do. Its zero value is the default. A container of a program's own can take one the same way and call `hash_ops.hash(ops, key)` and `hash_ops.equals(ops, a, b)`, as it calls an allocator's functions.
 

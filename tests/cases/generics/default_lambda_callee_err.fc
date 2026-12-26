@@ -1,0 +1,12 @@
+// What the default calls is checked too, from a generic caller as well.
+struct point =
+    x: i32
+
+let before = (a: 'a, b: 'a) -> a < b
+let max_of = (x: 'a, y: 'a, less: ('a, 'a) -> bool = (a: 'a, b: 'a) -> before(a, b)) ->
+    if less(x, y) then y else x
+let max3 = (a: 'a, b: 'a, c: 'a) -> max_of(max_of(a, b), c)
+
+let main = (args: str[]) ->
+    let p = point { x = 1 }
+    max3(p, p, p).x

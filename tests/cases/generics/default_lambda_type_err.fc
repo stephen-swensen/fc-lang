@@ -1,0 +1,10 @@
+// The default's body is checked for the types of the calls that use it.
+struct point =
+    x: i32
+
+let max_of = (x: 'a, y: 'a, less: ('a, 'a) -> bool = (a: 'a, b: 'a) -> a < b) ->
+    if less(x, y) then y else x
+
+let main = (args: str[]) ->
+    let p = max_of(point { x = 1 }, point { x = 2 }, (a: point, b: point) -> a.x < b.x)
+    max_of(p, p).x

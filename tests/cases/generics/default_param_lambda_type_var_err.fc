@@ -1,2 +1,0 @@
-let f = (x: 'a, g: ('a) -> 'a = (y: 'a) -> y) -> g(x)
-let main = (args: str[]) -> f(1)

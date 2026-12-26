@@ -30,6 +30,7 @@ bool expr_any_child(Expr *e, ExprPredFn pred, void *ctx) {
     case EXPR_ALIGN_OF:
     case EXPR_DEFAULT:
     case EXPR_TYPE_VAR_REF:
+    case EXPR_FN_INST:
     case EXPR_ERROR:
         break;
     case EXPR_BINARY:

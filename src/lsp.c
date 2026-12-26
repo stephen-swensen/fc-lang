@@ -1021,7 +1021,7 @@ static void find_in_expr(Expr *e, void *find_ctx) {
         case EXPR_LOOP: case EXPR_FOR: case EXPR_BREAK: case EXPR_CONTINUE:
         case EXPR_RETURN: case EXPR_BLOCK: case EXPR_TUPLE_LIT: case EXPR_INTERP_STRING:
         case EXPR_ASSIGN: case EXPR_LET_DESTRUCT: case EXPR_TYPE_VAR_REF: case EXPR_DEFER:
-        case EXPR_IGNORE: case EXPR_GUARD: case EXPR_ERROR:
+        case EXPR_IGNORE: case EXPR_GUARD: case EXPR_FN_INST: case EXPR_ERROR:
             break;
     }
     expr_for_each_written_child(e, find_in_expr, c);

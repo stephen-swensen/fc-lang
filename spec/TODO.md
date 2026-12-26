@@ -192,13 +192,6 @@ To settle:
 - Errors: a mismatch is found at the call and should name the missing function and the
   signature it needs.
 
-## To consider: defaults that contain generic lambdas
-
-A lambda in a parameter's default may not use a type variable (spec §Default arguments):
-`eq: ('a, 'a) -> bool = (a: 'a, b: 'a) -> a == b` is an error. Each call already copies the
-default with its types filled in, and a lambda in a generic body already has an instance per
-type, so the two should be able to meet. `check_param_default` (`pass2.c`) has the check.
-
 ## To consider: general ordering, and operators as functions
 
 Not decided. `==` and `hash` work on every type; ordering does not.
@@ -208,7 +201,7 @@ Not decided. `==` and `hash` work on every type; ordering does not.
   what of a function or a pointer (F# refuses the function), where NaN goes, whether a
   union orders by its variants' positions, and whether `<` itself is extended or only a
   `compare` exists. Strings by their bytes are the case that keeps coming up
-  (`demos/fq/json.fc` has its own).
+  (`demos/fq/json.fc` has its own); `slice.sort(names)` would then need no function.
 - **Operators as functions.** `(==)` as a value, as in F#, its type taken from the parameter
   it is given for. `hash` and any generic function are not values for the same reason. The
   hash containers no longer need it.
