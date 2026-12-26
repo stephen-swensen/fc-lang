@@ -42,9 +42,8 @@ typedef enum {
     TYPE_STUB,       /* unresolved type reference: name only, resolved by pass1/pass2 */
     TYPE_ERROR,      /* poison type for error recovery */
     TYPE_NEVER,      /* bottom type: return/break/continue; absorbed by any branch sibling */
-    TYPE_UNRESOLVED, /* a recursive function's not-yet-inferred return type. Transient:
-                        exists only while a recursive body is being checked, then patched
-                        to the concrete inferred type (or `never` if no base case exists).
+    TYPE_UNRESOLVED, /* a recursive function's return type while it is being inferred
+                        (pass2, "Recursive return types"). No type once pass2 is done.
                         Absorbed by any branch sibling, like TYPE_NEVER. */
 
     TYPE_COUNT       /* the number of kinds, not a kind */

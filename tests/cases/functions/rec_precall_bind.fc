@@ -1,5 +1,5 @@
-// A self-recursive call made unconditionally before any base case cannot be
-// typed (it is genuine non-terminating recursion); binding its result is an error.
+// A self-recursive call made before anything else runs on every path, so the
+// function never returns, although its result has a type (i32, from the else).
 let main = (args: str[]) ->
     let f = (n: i32) ->
         let x = f(n - 1)

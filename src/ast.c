@@ -269,6 +269,220 @@ void pattern_for_each_child(Pattern *p, PatternVisitFn fn, void *ctx) {
     }
 }
 
+/* ---- Cloning ---- */
+
+static Expr **clone_exprs(Arena *a, Expr **items, int n) {
+    if (!items || n <= 0) return items;
+    Expr **out = arena_alloc(a, sizeof(Expr *) * (size_t)n);
+    for (int i = 0; i < n; i++) out[i] = expr_clone(a, items[i]);
+    return out;
+}
+
+static Pattern *clone_pattern(Arena *a, const Pattern *p) {
+    if (!p) return NULL;
+    Pattern *n = arena_dup(a, p, 1, sizeof *p);
+    switch (p->kind) {
+    case PAT_WILDCARD:
+    case PAT_BINDING:
+    case PAT_INT_LIT:
+    case PAT_CHAR_LIT:
+    case PAT_BOOL_LIT:
+    case PAT_STRING_LIT:
+    case PAT_NONE:
+    case PAT_CONST_PATH:
+    case PAT_ERROR:
+        break;
+    case PAT_SOME:
+    case PAT_OK:
+    case PAT_ERR:
+        n->some_pat.inner = clone_pattern(a, p->some_pat.inner);
+        break;
+    case PAT_VARIANT:
+        n->variant.payload = clone_pattern(a, p->variant.payload);
+        break;
+    case PAT_STRUCT:
+        n->struc.fields = arena_dup(a, p->struc.fields, p->struc.field_count,
+                                    sizeof *p->struc.fields);
+        for (int i = 0; i < p->struc.field_count; i++)
+            n->struc.fields[i].pattern = clone_pattern(a, p->struc.fields[i].pattern);
+        break;
+    case PAT_TUPLE:
+        n->tuple_pat.patterns = arena_dup(a, p->tuple_pat.patterns, p->tuple_pat.pattern_count,
+                                          sizeof *p->tuple_pat.patterns);
+        for (int i = 0; i < p->tuple_pat.pattern_count; i++)
+            n->tuple_pat.patterns[i] = clone_pattern(a, p->tuple_pat.patterns[i]);
+        break;
+    case PAT_OR:
+        n->or_pat.alts = arena_dup(a, p->or_pat.alts, p->or_pat.alt_count,
+                                   sizeof *p->or_pat.alts);
+        for (int i = 0; i < p->or_pat.alt_count; i++)
+            n->or_pat.alts[i] = clone_pattern(a, p->or_pat.alts[i]);
+        break;
+    }
+    return n;
+}
+
+#define CLONE(field) (n->field = expr_clone(a, e->field))
+#define CLONE_ALL(field, count) (n->field = clone_exprs(a, e->field, e->count))
+
+Expr *expr_clone(Arena *a, const Expr *e) {
+    if (!e) return NULL;
+    Expr *n = arena_dup(a, e, 1, sizeof *e);
+    switch (e->kind) {
+    case EXPR_INT_LIT:
+    case EXPR_FLOAT_LIT:
+    case EXPR_BOOL_LIT:
+    case EXPR_CHAR_LIT:
+    case EXPR_STRING_LIT:
+    case EXPR_CSTRING_LIT:
+    case EXPR_VOID_LIT:
+    case EXPR_IDENT:
+    case EXPR_CONTINUE:
+    case EXPR_SIZE_OF:
+    case EXPR_ALIGN_OF:
+    case EXPR_DEFAULT:
+    case EXPR_TYPE_VAR_REF:
+    case EXPR_FN_INST:
+    case EXPR_ERROR:
+        break;
+    case EXPR_BINARY:
+        CLONE(binary.left);
+        CLONE(binary.right);
+        break;
+    case EXPR_UNARY_PREFIX:  CLONE(unary_prefix.operand); break;
+    case EXPR_UNARY_POSTFIX: CLONE(unary_postfix.operand); break;
+    case EXPR_CALL:
+        CLONE(call.func);
+        CLONE_ALL(call.args, call.arg_count);
+        n->call.type_args = arena_dup(a, e->call.type_args, e->call.type_arg_count,
+                                      sizeof(Type *));
+        break;
+    case EXPR_FIELD:
+    case EXPR_DEREF_FIELD:
+        CLONE(field.object);
+        n->field.type_args = arena_dup(a, e->field.type_args, e->field.type_arg_count,
+                                       sizeof(Type *));
+        break;
+    case EXPR_INDEX:
+        CLONE(index.object);
+        CLONE(index.index);
+        break;
+    case EXPR_SLICE:
+        CLONE(slice.object);
+        CLONE(slice.lo);
+        CLONE(slice.hi);
+        break;
+    case EXPR_CAST:  CLONE(cast.operand); break;
+    case EXPR_GUARD: CLONE(guard.body); break;
+    case EXPR_IF:
+        CLONE(if_expr.cond);
+        CLONE(if_expr.then_body);
+        CLONE(if_expr.else_body);
+        break;
+    case EXPR_MATCH:
+        CLONE(match_expr.subject);
+        n->match_expr.arms = arena_dup(a, e->match_expr.arms, e->match_expr.arm_count,
+                                       sizeof(MatchArm));
+        for (int i = 0; i < e->match_expr.arm_count; i++) {
+            MatchArm *arm = &n->match_expr.arms[i];
+            arm->pattern = clone_pattern(a, arm->pattern);
+            arm->guard = expr_clone(a, arm->guard);
+            arm->body = clone_exprs(a, arm->body, arm->body_count);
+        }
+        break;
+    case EXPR_LOOP: CLONE_ALL(loop_expr.body, loop_expr.body_count); break;
+    case EXPR_FOR:
+        n->for_expr.var_pattern = clone_pattern(a, e->for_expr.var_pattern);
+        CLONE(for_expr.iter);
+        CLONE(for_expr.range_end);
+        CLONE_ALL(for_expr.body, for_expr.body_count);
+        break;
+    case EXPR_BREAK:  CLONE(break_expr.value); break;
+    case EXPR_RETURN: CLONE(return_expr.value); break;
+    case EXPR_BLOCK:  CLONE_ALL(block.stmts, block.count); break;
+    case EXPR_FUNC:
+        n->func.params = arena_dup(a, e->func.params, e->func.param_count, sizeof(Param));
+        for (int i = 0; i < e->func.param_count; i++)
+            n->func.params[i].default_value = expr_clone(a, e->func.params[i].default_value);
+        CLONE_ALL(func.body, func.body_count);
+        break;
+    case EXPR_STRUCT_LIT:
+        n->struct_lit.fields = arena_dup(a, e->struct_lit.fields, e->struct_lit.field_count,
+                                         sizeof(FieldInit));
+        for (int i = 0; i < e->struct_lit.field_count; i++)
+            CLONE(struct_lit.fields[i].value);
+        break;
+    case EXPR_TUPLE_LIT: CLONE_ALL(tuple_lit.elems, tuple_lit.elem_count); break;
+    case EXPR_ARRAY_LIT:
+        CLONE(array_lit.size_expr);
+        CLONE_ALL(array_lit.elems, array_lit.elem_count);
+        break;
+    case EXPR_SLICE_LIT:
+        CLONE(slice_lit.ptr_expr);
+        CLONE(slice_lit.len_expr);
+        break;
+    case EXPR_ALLOC:
+        CLONE(alloc_expr.allocator);
+        CLONE(alloc_expr.size_expr);
+        CLONE(alloc_expr.init_expr);
+        break;
+    case EXPR_FREE:
+        CLONE(free_expr.operand);
+        CLONE(free_expr.allocator);
+        break;
+    case EXPR_BIT_CAST: CLONE(bit_cast_expr.operand); break;
+    case EXPR_HASH:     CLONE(hash_expr.operand); break;
+    case EXPR_ENUM_OF:  CLONE(enum_of_expr.operand); break;
+    case EXPR_INTERP_STRING:
+        n->interp_string.segments = arena_dup(a, e->interp_string.segments,
+                                              e->interp_string.segment_count,
+                                              sizeof(InterpSegment));
+        for (int i = 0; i < e->interp_string.segment_count; i++)
+            CLONE(interp_string.segments[i].expr);
+        break;
+    case EXPR_ASSIGN:
+        CLONE(assign.target);
+        CLONE(assign.value);
+        break;
+    case EXPR_SOME:       CLONE(some_expr.value); break;
+    case EXPR_OK:         CLONE(ok_expr.value); break;
+    case EXPR_ERR:        CLONE(err_expr.code); break;
+    case EXPR_ERROR_NAME: CLONE(error_name_expr.code); break;
+    case EXPR_LET:        CLONE(let_expr.let_init); break;
+    case EXPR_LET_DESTRUCT:
+        n->let_destruct.pattern = clone_pattern(a, e->let_destruct.pattern);
+        CLONE(let_destruct.init);
+        break;
+    case EXPR_ASSERT:
+        CLONE(assert_expr.condition);
+        CLONE(assert_expr.message);
+        break;
+    case EXPR_STATIC_ASSERT: CLONE(static_assert_expr.condition); break;
+    case EXPR_DEFER:         CLONE(defer_expr.value); break;
+    case EXPR_IGNORE:        CLONE(ignore_expr.value); break;
+    case EXPR_ATOMIC_LOAD:   CLONE(atomic_load.ptr); break;
+    case EXPR_ATOMIC_STORE:
+        CLONE(atomic_store.ptr);
+        CLONE(atomic_store.value);
+        break;
+    case EXPR_ATOMIC_RMW:
+        CLONE(atomic_rmw.ptr);
+        CLONE(atomic_rmw.value);
+        CLONE(atomic_rmw.desired);
+        break;
+    case EXPR_ASM:
+        n->asm_expr.ops = arena_dup(a, e->asm_expr.ops, e->asm_expr.op_count,
+                                    sizeof(AsmOperand));
+        for (int i = 0; i < e->asm_expr.op_count; i++)
+            CLONE(asm_expr.ops[i].value);
+        break;
+    }
+    return n;
+}
+
+#undef CLONE
+#undef CLONE_ALL
+
 Program *program_merge(Arena *a, Program **files, int count) {
     if (count == 1) return files[0];
     int total = 0;

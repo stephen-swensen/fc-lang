@@ -131,6 +131,9 @@ afterwards to tell which it was.
 
 ### 9. Every cycle of calls needs its own anchor
 
+**Fixed.** The types of functions that call each other are found together, in
+any order, and fq's parser needs no check for their sake.
+
 ```fc
 let expr = (n: i32) ->
     let f = postfix(n)
@@ -149,13 +152,13 @@ let brackets = (n: i32) ->
 // error: cannot bind 'v': it depends on a recursive call made before a base case
 ```
 
-A person can read off every type here. The compiler starts the group at one
+A person can read off every type here. The compiler started the group at one
 function with a base case, `term`, and `expr → postfix → brackets → expr`
 does not go through it. Each function in a recursive-descent parser starts by
 calling the next, so real ones have many such cycles. Three of fq's parsing
-functions need the check they start with to state their return type. It is
-hard to find out which ones need it: the errors, 16 at once, land on the uses
-and not on the functions that lack an anchor.
+functions needed the check they started with to state their return type. It was
+hard to find out which ones needed it: the errors, 16 at once, landed on the
+uses and not on the functions that lacked an anchor.
 
 ### 10. A lambda with a block body cannot be an argument
 

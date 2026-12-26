@@ -720,6 +720,12 @@ int call_eval_arg(const Expr *e, int k);
  * program as it runs: a default is evaluated by the calls that use it. */
 void expr_for_each_written_child(Expr *e, ExprVisitFn fn, void *ctx);
 
+/* A copy of `e` and everything under it, as the parser made it: only for a
+ * tree pass2 has not checked. Checking the copy leaves `e` as it was. The
+ * written types are shared, since checking replaces them and does not change
+ * them. */
+Expr *expr_clone(Arena *a, const Expr *e);
+
 /* The same children, for a search: true as soon as pred(child, ctx) is true
  * for one of them, false if it holds for none. */
 typedef bool (*ExprPredFn)(Expr *child, void *ctx);
@@ -821,10 +827,15 @@ struct Decl {
              * binding is `it` when the statement yields a value, and a void
              * or diverging statement binds nothing. */
             bool is_session_stmt;
-            /* A function in a call cycle with other functions: the cycle
-             * (pass2's FnCycle, arena-backed), whose checking starts at the
-             * member with a base case first. NULL for any other let. */
-            struct FnCycle *fn_cycle;
+            /* The recursive group this let is in: functions that call each
+             * other, or a function that calls itself, with any constants the
+             * calls go through (pass2's RecGroup, arena-backed). NULL for any
+             * other let. */
+            struct RecGroup *rec_group;
+            /* A member's type as the group's inference found it, before its
+             * own check: a function's, whose return type is a cell the check
+             * writes too. */
+            Type *inferred;
             /* The names the parser saw referenced in the initializer, each
              * a bare name or a field access (parallel arrays, arena-backed),
              * and the field-access nodes, whose object the search resolves:
@@ -834,11 +845,6 @@ struct Decl {
             const bool *ref_is_field;   /* EXPR_FIELD (else EXPR_IDENT) */
             int ref_count;
             Expr **ref_fields;          /* the EXPR_FIELD nodes, in order */
-            /* Set by pass2's call-cycle search: the let is a function it
-             * looked at (in_fn_graph), and the function names itself or is
-             * in a cycle with others (is_recursive). */
-            bool in_fn_graph;
-            bool is_recursive;
         } let;
 
         /* DECL_STRUCT */

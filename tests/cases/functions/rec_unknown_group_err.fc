@@ -1,0 +1,10 @@
+// No result here has a type of its own, so the group is reported once.
+let first = (n: i32) ->
+    let v = second(n)
+    v + 1
+let second = (n: i32) ->
+    let v = third(n)
+    v * 2
+let third = (n: i32) -> first(n) - 1
+
+let main = (args: str[]) -> first(3)

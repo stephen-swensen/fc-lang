@@ -1,1 +1,0 @@
-the result of 'total' is used before a base case of 'total' fixes its return type

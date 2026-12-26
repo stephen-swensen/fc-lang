@@ -1,0 +1,9 @@
+// How a call's value is used says nothing about its type: f is i32 by its own
+// result, whatever is added to it.
+let f = (n: i32) ->
+    if n > 0 then
+        let v = f(n - 1) + 1i64
+        return v
+    0
+
+let main = (args: str[]) -> f(3)

@@ -290,9 +290,13 @@ generic behavior in `generics/`.
      one, or a local's live range comes out too short and its register is
      reused while the local is still read.
    For a type or pattern kind: `grep -n 'case TYPE_' src/*.c` (or `PAT_`).
-4. In pass2, check a child whose value the new node consumes (an operand, an
-   argument, an element) with `check_operand`, not `check_expr`: it rejects a
-   self-recursive call with no base case at that point. A child whose value
+4. Add the kind to `expr_clone` (`ast.c`), which copies a function body to
+   infer its return type; a pointer it leaves shared is one both checks write.
+   In pass2, check a child whose value the new node consumes (an operand, an
+   argument, an element) with `check_operand`, not `check_expr`: while a
+   recursive function's type is being inferred, it stops a call of unknown
+   type from lending that to the node. If the node's type is the same whatever
+   the child's is, add it to `type_despite_unknown`. A child whose value
    becomes the node's own (a branch, a block's last statement) uses
    `check_expr`.
 5. Write the tests (above), including the error paths.

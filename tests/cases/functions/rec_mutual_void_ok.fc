@@ -1,0 +1,11 @@
+// Functions that only hand on each other's calls make no value: they are void, and never
+// return.
+let ping = (n: i32) ->
+    assert(n < 20)
+    pong(n + 1)
+
+let pong = (n: i32) -> ping(n + 1)
+
+let main = (args: str[]) ->
+    if args.len > 100 then ping(0)
+    0

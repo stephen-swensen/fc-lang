@@ -316,13 +316,9 @@ module filter =
     // ------------------------------------------------------------
     // Expressions, the loosest first
     //
-    // These functions call each other in a ring, and FC infers what each
-    // returns. The ones a later function calls back into start with the
-    // check for a filter that ends too soon, which also says what they return
-    // before anything uses it.
+    // Each function parses one level of precedence and calls the next. The
+    // last, parse_term, calls back to the first for a filter in brackets.
     // ------------------------------------------------------------
-
-    private let too_soon = (p: parser*) -> err(filter*, bad(p, "the filter ends too soon"))
 
     let parse_pipe = (p: parser*) ->
         let left = parse_sequence(p)?
@@ -370,7 +366,6 @@ module filter =
 
     // Operators of level `lowest` and up. Comparisons do not group at all.
     private let parse_binary = (p: parser*, lowest: i32) ->
-        if at_end(p) then return too_soon(p)
         let mut left = parse_unary(p)?
         loop
             match peek_operator(p) with
@@ -401,7 +396,6 @@ module filter =
     // ------------------------------------------------------------
 
     private let parse_postfix = (p: parser*) ->
-        if at_end(p) then return too_soon(p)
         let mut f = parse_term(p)?
         loop
             if peek(p) == '.' && (is_name_start(peek(p, 1)) || peek(p, 1) == '"') then
@@ -468,6 +462,7 @@ module filter =
             ok(new(p, filter.collect(some(f))))
         else if take(p, "{") then parse_object(p)
         else if is_name_start(c) then parse_word(p)
+        else if at_end(p) then err(filter*, bad(p, "the filter ends too soon"))
         else err(filter*, bad(p, "expected a filter"))
 
     private let parse_dot = (p: parser*) ->
@@ -512,7 +507,6 @@ module filter =
 
     // After `if` or `elif`.
     private let parse_if = (p: parser*) ->
-        if at_end(p) then return too_soon(p)
         let test = parse_pipe(p)?
         expect_word(p, "then")?
         let yes = parse_pipe(p)?

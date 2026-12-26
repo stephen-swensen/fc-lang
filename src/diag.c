@@ -6,6 +6,8 @@
 
 static const char *g_filename = "<stdin>";
 static int g_error_count = 0;
+static bool g_muted = false;
+static int g_muted_count = 0;
 
 /* Server-mode state (see diag.h). NULL means print to stderr and exit(1). */
 static DiagSink  g_sink = NULL;
@@ -41,6 +43,8 @@ void diag_set_sink(DiagSink sink, void *userdata) {
 
 void diag_reset_counts(void) {
     g_error_count = 0;
+    g_muted = false;
+    g_muted_count = 0;
     drop_held(0);
     g_speculation_depth = 0;
 }
@@ -81,6 +85,10 @@ void diag_speculate_end(int mark, bool keep) {
 }
 
 void diag_error(SrcLoc loc, const char *fmt, ...) {
+    if (g_muted) {
+        g_muted_count++;
+        return;
+    }
     va_list ap;
     va_start(ap, fmt);
     /* Sized to the message, so the editor shows the same text as the CLI; the
@@ -140,5 +148,19 @@ void diag_error_simple(const char *fmt, ...) {
 }
 
 int diag_error_count(void) {
-    return g_error_count;
+    return g_error_count + g_muted_count;
+}
+
+bool diag_mute(bool muted) {
+    bool was = g_muted;
+    g_muted = muted;
+    return was;
+}
+
+int diag_muted_count(void) {
+    return g_muted_count;
+}
+
+void diag_forget_muted(int keep) {
+    g_muted_count = keep;
 }

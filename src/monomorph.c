@@ -153,7 +153,7 @@ const char *mono_register(MonoTable *t, Arena *a, InternTable *intern_tbl,
      * growing the table so discovery ends (it walks to t->count) and the
      * diagnostics below are reported only once. The instance still gets its own
      * name: types compare by it, those made before the error with those after. */
-    if (diag_error_count() > 0) return mangled;
+    if (diag_error_count() > diag_muted_count()) return mangled;
 
     /* void has no value representation, so an instance binding a type
      * parameter to it would emit `void x;`. pass2 rejects the written and

@@ -1,0 +1,41 @@
+// The types of functions that call each other are found together: each one
+// found may settle others, whatever order they are declared in.
+
+// expr -> postfix -> brackets -> expr does not go through term, the only one
+// whose base case comes first.
+module calls =
+    let expr = (n: i32) ->
+        let f = postfix(n)
+        f + 1
+    let postfix = (n: i32) ->
+        let f = term(n)
+        if n > 3 then f + brackets(n) else f
+    let term = (n: i32) ->
+        if n == 0 then return 1
+        let v = expr(n - 1)
+        v
+    let brackets = (n: i32) ->
+        if n == 9 then return 2
+        let v = expr(n - 1)
+        v
+
+// Each type is found from the one before: d, then c, b and a.
+let a = (n: i32) ->
+    let v = b(n)
+    v + 1
+let b = (n: i32) ->
+    let v = c(n)!
+    v * 2
+let c = (n: i32) ->
+    let v = d(n)
+    if v > 3 then some(v) else none(i32)
+let d = (n: i32) ->
+    if n > 0 then
+        let v = a(n - 1)
+        return v + 1
+    4
+
+let main = (args: str[]) ->
+    assert(calls.expr(2) == 4)
+    assert(a(0) == 9 && a(1) == 21)
+    0

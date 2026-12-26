@@ -32,7 +32,16 @@ _Noreturn void diag_fatal_simple(const char *fmt, ...);
 /* The same, without aborting: the error is counted, as diag_error's are. */
 void diag_error_simple(const char *fmt, ...);
 
+/* Errors so far, those counted while muted included. */
 int diag_error_count(void);
+
+/* Muting, for a check whose errors a later check of the same code reports
+ * (pass2's recursion inference). While muted, diag_error only counts. Returns
+ * the previous state, for the caller to restore. A fatal still reports. */
+bool diag_mute(bool muted);
+/* The errors counted while muted, and forgetting those after the first `keep`. */
+int diag_muted_count(void);
+void diag_forget_muted(int keep);
 
 /* Speculative parsing. Between diag_speculate_begin() and the matching
  * diag_speculate_end(), errors are held back and not counted. end(mark, true)

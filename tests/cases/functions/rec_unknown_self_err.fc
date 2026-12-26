@@ -1,0 +1,6 @@
+// The base case returns what the call gives, through a lambda never called.
+let f = (n: i32) ->
+    let again = () -> f(n - 1)
+    if n > 0 then again() + 1 else again()
+
+let main = (args: str[]) -> f(3)

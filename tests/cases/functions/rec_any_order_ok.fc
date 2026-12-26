@@ -1,0 +1,130 @@
+// A recursive function's type comes from the results whose types do not depend
+// on a call of it, wherever in the body they are. A call may come before all of
+// them.
+struct node =
+    val: i32
+    kids: node*[]
+
+// The only base case is the last line.
+let last = (n: i32) ->
+    if n > 0 then
+        let v = last(n - 1)
+        return v + 1
+    0
+
+// A returned value after the call.
+let later = (n: i32) ->
+    if n > 3 then
+        let v = later(n - 1)
+        if v > 100 then return v
+        return v * 2
+    if n > 1 then return 7
+    later(n + 1)
+
+let total = (n: node*) ->
+    let mut s = 0
+    for k in n.kids do s = s + total(k)
+    s + n.val
+
+let cast_total = (n: node*) ->
+    let mut s = 0i64
+    for k in n.kids do s = s + (i64) cast_total(k)
+    n.val + (i32) s
+
+let generic = (n: i32, x: 'a) ->
+    if n > 0 then
+        let v = generic(n - 1, x)
+        return { v[0], v[1] + 1 }
+    { x, 0 }
+
+let loops = (n: i32) ->
+    loop
+        if n > 10 then break loops(n - 1) + 1
+        if n > 5 then break loops(n - 1)
+        break 5
+
+// The subject's type is unknown until the arms give the function's.
+let through_match = (n: i32) ->
+    if n > 0 then
+        match through_match(n - 1) with
+        | some(v) when v > 2 -> return some(v)
+        | some(v) -> return some(v + 1)
+        | none -> return none(i32)
+    some(0)
+
+let propagated = (n: i32) ->
+    if n > 0 then
+        let v = propagated(n - 1)?
+        return ok(v + 1)
+    if n < 0 then err(i32, 9) else ok(0)
+
+// Types that are the same whatever the call gives.
+let is_even = (n: i32) ->
+    if n > 0 then return is_even(n - 1) == false
+    let far = n < -100 && is_even(n + 100)
+    n == 0 || far
+
+let count = (xs: const i32[]) ->
+    if xs.len > 1 then return (i64) 1 + count(xs[1..])
+    let a = i64[] { len = 1 }
+    xs.len + a[0]
+
+let made = (n: i32) -> node { val = if n > 0 then made(n - 1).val + 1 else 0, kids = default(node*[]) }
+
+// Through a lambda and a generic function.
+let fold = (xs: const 'a[], init: 'b, f: ('b, 'a) -> 'b) ->
+    let mut acc = init
+    for x in xs do acc = f(acc, x)
+    acc
+
+let any_of = (xs: const 'a[], f: ('a) -> bool) ->
+    for x in xs do
+        if f(x) then return true
+    false
+
+let depth = (n: const node*) ->
+    let deepest = fold(n.kids, 0, (d: i32, k: node*) -> if depth(k) > d then depth(k) else d)
+    deepest + 1
+
+let has = (n: const node*, v: i32) ->
+    if any_of(n.kids, (k: node*) -> has(k, v)) then return true
+    n.val == v
+
+let main = (args: str[]) ->
+    let mut leaf = node { val = 3, kids = node*[] { } }
+    let mut mid = node { val = 4, kids = node*[] { &leaf, &leaf } }
+    let top = node { val = 5, kids = node*[] { &mid, &leaf } }
+    let mut root = top
+    assert(last(4) == 4)
+    assert(later(5) == 28)
+    assert(total(&root) == 18 && cast_total(&root) == 18)
+    let { word, times } = generic(3, "a")
+    assert(word == "a" && times == 3)
+    assert(loops(12) == 7)
+    assert(through_match(5)! == 3)
+    assert(propagated(3)! == 3 && propagated(-1).is_err)
+    assert(is_even(-1) == false)
+    assert(count(i32[] { 1, 2, 3 }) == 3)
+    assert(made(3).val == 3)
+    assert(depth(&root) == 3)
+    assert(has(&root, 3) && !has(&root, 9))
+
+    // A local function, with captures, and one inside another.
+    let step = 2
+    let local = (n: i32) ->
+        if n > 0 then
+            let v = local(n - 1)
+            return v + step
+        0
+    assert(local(3) == 6)
+    let outer = (n: i32) ->
+        let inner = (k: i32) ->
+            if k > 0 then
+                let v = inner(k - 1)
+                return v + 1
+            if n > 0 then outer(n - 1) else 0
+        let r = inner(n)
+        if r > 1000 then return 0
+        r
+    assert(outer(3) == 6)
+    0

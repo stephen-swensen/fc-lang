@@ -1,0 +1,32 @@
+// A call can lead back through a constant: a table of functions, or another
+// name for one. The constant may stand before or after them.
+let before = const ((i32) -> i32)[] { down, same }
+let same = (n: i32) -> n
+let down = (n: i32) ->
+    if n > 0 then
+        let v = before[0](n - 1)
+        return v + 1
+    0
+
+let up = (n: i32) ->
+    if n < 5 then
+        let v = after[n % 2](n + 1)
+        return v + 10
+    0
+let more = (n: i32) ->
+    let v = up(n)
+    v + 1
+let after = const ((i32) -> i32)[] { up, more }
+
+let named = (n: i32) ->
+    if n > 0 then
+        let v = again(n - 1)
+        return v + 3
+    0
+let again = named
+
+let main = (args: str[]) ->
+    assert(before[0](3) == 3 && down(4) == 4)
+    assert(up(3) == 21)
+    assert(named(2) == 6 && again(3) == 9)
+    0

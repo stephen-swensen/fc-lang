@@ -1,0 +1,10 @@
+// A mistake that hides a function's results is reported alone, without claims
+// about the recursion.
+let f = (n: i32) ->
+    let v = g(n - 1)
+    v + 1
+let g = (n: i32) ->
+    if n > 0 then return f(n - 1)
+    missing(n)
+
+let main = (args: str[]) -> f(3)

@@ -49,7 +49,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 ## Functions & closures
 
-- **Return types are always inferred** — `->` introduces the body, never a return type
+- **Return types are always inferred** — `->` introduces the body, never a return type; a recursive function's comes from any result that does not depend on the call, wherever it stands, and functions that call each other are typed together
 - **No overloading** — a name resolves to exactly one function
 - **Default arguments** — a trailing parameter of a `let` function may have a constant default (`mem: allocator = heap`), copied in by calls that leave it out; one may be a function, by name or a lambda, that uses the function's type variables, and is checked only for calls that use it; it belongs to the declaration, so a function value takes every argument
 - **Named arguments** — a call may name a parameter that has a default, after the arguments passed by position and in any order (`make<i32>(mem = mem)`); arguments still run in written order

@@ -181,6 +181,21 @@ An expression that fails to type-check gets `TYPE_ERROR`, which is accepted
 silently everywhere, so one mistake produces one diagnostic rather than a
 cascade.
 
+A call needs the called function's return type, which only checking its body
+gives, so pass2 checks a function when a use reaches it first. A function that
+leads back to itself is the case where that does not work. Before any body is
+checked, `find_rec_groups` finds those: the strongly connected components of
+the graph of which let names which. When the walk or a use reaches a member,
+`infer_group` finds the return types of all of them. It checks copies of the
+bodies (`expr_clone`) with `CheckCtx.inferring` set, in which a call of unknown
+type is `TYPE_UNRESOLVED`, anything computed from one is `TYPE_ERROR` unless
+its type is the same regardless (`type_despite_unknown`), errors are muted
+(`diag_mute`), and no instance is registered. A body with a result of known
+type settles its function, and the rounds go on until one settles nothing.
+Then each member is checked once in the ordinary way, with every type known,
+so the inference leaves nothing behind but the types. A local function is a
+group of one (`infer_local`).
+
 Besides typing, pass2 does:
 
 - **Widening and casts.** Implicit widening only where lossless; everything
