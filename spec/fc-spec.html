@@ -615,9 +615,9 @@ let y = 5
     print(y)        // error: over-indented — a continuation cannot start a statement
 ```
 
-### Layout Suppression Inside Brackets
+### Layout Inside Brackets
 
-Inside matched bracket pairs — `()`, `[]`, and `{}` — the offside rule is suspended. `INDENT`, `DEDENT`, and `NEWLINE` tokens are not emitted, so expressions can span multiple lines freely without alignment requirements. This applies to function call arguments, slice literals, and struct literals:
+Inside matched bracket pairs — `()`, `[]`, and `{}` — the offside rule is suspended: a line break means nothing, so expressions can span multiple lines freely without alignment requirements. This applies to function call arguments, slice literals, and struct literals:
 
 ```fc
 // Multiline function call — arguments can wrap freely inside ()
@@ -641,7 +641,31 @@ let p = point3d {
 }
 ```
 
-Bracket pairs nest correctly — `depth` is tracked, so brackets inside brackets are all accounted for before layout resumes.
+Brackets nest: the rule is suspended until the outermost one closes.
+
+**A block can open inside brackets.** When a line inside brackets ends with a block-forming keyword or `->`, and the next line starts further right than the block column of the block the bracket is in, a new block begins there, as it would outside brackets. The offside rule applies in that block, so the body of a lambda can be written where it is passed:
+
+```fc
+each(xs, (x: i32) ->
+    let twice = x * 2
+    total = total + twice)
+
+let sum = fold(xs, (acc: i32, x: i32) ->
+    let square = x * x
+    acc + square, 0)            // the comma ends the block; 0 is the next argument
+```
+
+The block ends at whichever comes first:
+
+- the bracket that closes the pair it opened in;
+- a comma that separates the items of that pair, such as the arguments of the call;
+- a line that starts to the left of its block column.
+
+After it, line breaks mean nothing again until the pair closes or another block opens. What follows such a block must go on with what the brackets hold, so a line that is out of the block's column by mistake is a syntax error.
+
+Commas that belong to something smaller do not end the block: those inside brackets of their own, those between the names of a `for` header (`for i, x in xs do`), and those in a list of type arguments (`pair<i32, str>(a, b)`), whose `<` must directly follow the name here.
+
+A `match` or a multi-line `if` in brackets opens blocks in the same way. A `match` whose arms are in the column of the enclosing block may also stand there, by the same rule as elsewhere.
 
 ### Spaces Only
 
@@ -2848,6 +2872,8 @@ let hypotenuse = (a: f64, b: f64) ->
     sqrt(a2 + b2)
 ```
 
+An argument may have such a body too (§Layout Inside Brackets).
+
 ### Parameters are let bindings
 
 Function parameters are let bindings — read-only within the function body, fields and elements included (§What a `let` freezes). A parameter holds a copy of the argument, so a write to it would change nothing the caller sees; what a pointer or slice parameter refers to is the caller's memory, written as the reference's type allows (`(xs: i32[]) -> xs[0] = 1` changes the caller's element). Like any `let`, a parameter is addressable read-only: `&p` yields a `const T*` (useful for passing to a `const`-pointer C function without a spurious mutable copy). Parameters are declared together, so one cannot shadow another: two with one name are a compile error, except `_`, which binds nothing (§`_` binds nothing). If you need a mutable local copy of a parameter, shadow it with a mutable let binding:
@@ -3168,7 +3194,7 @@ let y = add5(3)                  // 8 — call sites are unchanged
 free(add5)                       // frees the context block
 ```
 
-`alloc` takes a **capturing lambda literal**, and `alloc_copy` an **immutable `let` bound directly to one** — the form to reach for when the closure body spans multiple statements, since an indented block cannot appear inside parentheses, and when the closure calls itself by name:
+`alloc` takes a **capturing lambda literal**, and `alloc_copy` an **immutable `let` bound directly to one** — the form for a closure that already has a name, such as one that calls itself:
 
 ```fc
 let make_scaler = (base: i32, step: i32) ->

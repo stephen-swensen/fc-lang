@@ -67,6 +67,16 @@ void lexer_init(Lexer *l, const char *source, InternTable *intern,
 /* Tokenize entire source into an array. Caller must free the array. */
 Token *lexer_tokenize(Lexer *l, int *out_count);
 
+/* Scan a type-argument list: `start` is the token just after the '<', and every
+ * token up to the matching '>' must be one a type or a const argument can have.
+ * Returns the index just past the closing '>' or '>>', or -1 when the run cannot
+ * be a type-argument list. Newline tokens end it unless `across_lines`. */
+int type_args_scan(const Token *tokens, int count, int start, bool across_lines);
+
+/* Whether `k`, following `name<...>`, cannot begin an expression, so that the
+ * whole is an instance of a generic function and not a comparison chain. */
+bool ends_bare_instance(TokenKind k);
+
 /* The keywords the lexer recognizes, for tools that list them (editor
  * completion). */
 int lexer_keyword_count(void);

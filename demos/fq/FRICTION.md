@@ -162,9 +162,11 @@ uses and not on the functions that lacked an anchor.
 
 ### 10. A lambda with a block body cannot be an argument
 
-Layout is off inside parentheses, so the body has to be a single expression.
-Anything longer gets a name first and is then passed, which puts the code in
-the reverse of the order it runs. `eval.fc` does this often.
+**Fixed.** Layout was off inside parentheses, so the body had to be a single
+expression. Anything longer got a name first and was then passed, which put
+the code in the reverse of the order it runs. A line that ends with `->`
+inside brackets now opens a block there, as it does anywhere else. The four
+places in `eval.fc` that worked around it now read in the order they run.
 
 ### 11. An error carries only a number
 
@@ -213,7 +215,6 @@ needs no value of it.
 |---|---|---|
 | `map(xs, (x) -> x + 1)` | '->' is not pointer field access in FC | a lambda's parameters need types |
 | `union u = \| a \| b` on one line | must declare at least one variant | the variants go on their own lines |
-| a lambda with a block body as an argument | expected ')', got identifier | item 10 |
 
 ## What went well
 

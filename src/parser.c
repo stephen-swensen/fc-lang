@@ -1,5 +1,6 @@
 #include "parser.h"
 #include "builtin.h"
+#include "lexer.h"
 #include "diag.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -126,7 +127,7 @@ void parser_collect_generic_names(Token *toks, int count, InternTable *it,
             while (j < count && depth > 0) {
                 if (toks[j].kind == TOK_LPAREN) depth++;
                 else if (toks[j].kind == TOK_RPAREN) depth--;
-                else if (toks[j].kind == TOK_NEWLINE || toks[j].kind == TOK_EOF) break;
+                else if (toks[j].kind == TOK_EOF) break;
                 j++;
             }
             if (gn_range_has_type_var(toks, start, j))
@@ -285,6 +286,18 @@ static SrcLoc tok_loc(Parser *p, const Token *t) {
     return l;
 }
 
+/* The column of the block that the DEDENT just before the current token ended,
+ * or 0 when no block ended here. */
+static int ended_block_col(Parser *p) {
+    int i = p->pos - 1;
+    if (i < 0 || p->tokens[i].kind != TOK_DEDENT) return 0;
+    for (int depth = 0; i >= 0; i--) {
+        if (p->tokens[i].kind == TOK_DEDENT) depth++;
+        else if (p->tokens[i].kind == TOK_INDENT && --depth == 0) return p->tokens[i].col;
+    }
+    return 0;
+}
+
 /* Error-recovery contract: on a token mismatch, report once and return the
    current token without consuming it, so an enclosing recovery loop can
    synchronize on it. The parser never aborts: every syntax error is reported
@@ -295,6 +308,14 @@ static SrcLoc tok_loc(Parser *p, const Token *t) {
    consumed. */
 static Token *expect(Parser *p, TokenKind kind) {
     if (current(p)->kind != kind) {
+        bool closer = kind == TOK_RPAREN || kind == TOK_RBRACKET || kind == TOK_RBRACE;
+        int block_col = closer && !at_end_p(p) ? ended_block_col(p) : 0;
+        if (block_col) {
+            diag_error(loc_from_token(current(p)), "expected %s, got %s: the block above ended "
+                       "at this line, whose column is not the block's (%d)", token_kind_name(kind),
+                       token_kind_name(current(p)->kind), block_col);
+            return current(p);
+        }
         diag_error(loc_from_token(current(p)), "expected %s, got %s",
             token_kind_name(kind), token_kind_name(current(p)->kind));
         return current(p);
@@ -568,65 +589,12 @@ static bool starts_const_atom(TokenKind k) {
     }
 }
 
-/* Check if a token kind is valid inside a type argument list <...> */
-static bool is_type_arg_token(TokenKind k) {
-    switch (k) {
-    case TOK_IDENT: case TOK_TYPE_VAR: case TOK_VOID: case TOK_ERROR_KW:
-    case TOK_LT: case TOK_GT:
-    case TOK_COMMA:
-    case TOK_DOT:                       /* module-qualified type: m.point */
-    case TOK_QUESTION: case TOK_STAR: case TOK_BANG:
-    case TOK_LBRACKET: case TOK_RBRACKET:
-    case TOK_LPAREN: case TOK_RPAREN:
-    case TOK_LBRACE: case TOK_RBRACE:   /* tuple type {T1, T2} as a generic arg */
-    case TOK_ARROW:
-    case TOK_EXTERN:                    /* C function pointer: extern (i32) -> i32 */
-    case TOK_CONST:
-    case TOK_INT_LIT: case TOK_MINUS:   /* const generic argument: wide<256>, wide<-1> */
-    case TOK_SIZE_OF: case TOK_ALIGN_OF:  /* rejected in pass2 with the reason */
-    case TOK_PLUS: case TOK_SLASH: case TOK_PERCENT:  /* bare const arithmetic: wide<'n * 2> */
-        return true;
-    default:
-        return false;
-    }
-}
-
-/* Scan a balanced type-argument list: `start` is the token just after the '<',
- * and every token up to the matching '>' must be type-compatible. Returns the
- * index just past the closing '>' / '>>', or -1 when the run cannot be a
- * type-argument list at all. The expression-position readings of `name<...>`
- * share this scan, so they agree on the extent of the list, and differ only in
- * what must follow it (the three predicates below). */
+/* type_args_scan over the parser's tokens: `start` is the token just after the
+ * '<'. The expression-position readings of `name<...>` share it, so they agree on
+ * the extent of the list, and differ only in what must follow it (the three
+ * predicates below). */
 static int typearg_scan(Parser *p, int start) {
-    int scan = start;
-    int depth = 1;
-    int paren = 0;
-    while (scan < p->token_count && depth > 0) {
-        TokenKind k = p->tokens[scan].kind;
-        /* Inside parentheses any token is admitted (a parenthesized const
-         * expression takes any expression, including shifts and comparisons)
-         * and angle tokens don't count toward the <...> depth. */
-        if (k == TOK_LPAREN) { paren++; scan++; continue; }
-        if (k == TOK_RPAREN) { if (--paren < 0) return -1; scan++; continue; }
-        if (paren > 0) {
-            if (k == TOK_NEWLINE || k == TOK_EOF) return -1;
-            scan++;
-            continue;
-        }
-        if (k == TOK_LT) { depth++; scan++; continue; }
-        if (k == TOK_GT) { depth--; scan++; continue; }
-        if (k == TOK_GTGT) {
-            /* '>>' closes two levels (split in type-argument context) */
-            depth -= 2;
-            if (depth < 0) return -1; /* unbalanced: read as comparison/shift */
-            scan++;
-            continue;
-        }
-        if (!is_type_arg_token(k)) return -1;
-        scan++;
-    }
-    if (paren != 0 || depth != 0 || scan >= p->token_count) return -1;
-    return scan;
+    return type_args_scan(p->tokens, p->token_count, start, false);
 }
 
 /* A generic call or generic variant construction: the list is followed by '('
@@ -644,18 +612,7 @@ static bool generic_call_scan(Parser *p, int start) {
  * generic-name gate. */
 static bool bare_inst_scan(Parser *p, int start) {
     int end = typearg_scan(p, start);
-    if (end < 0) return false;
-    switch (p->tokens[end].kind) {
-    case TOK_NEWLINE: case TOK_DEDENT: case TOK_EOF:
-    case TOK_RPAREN: case TOK_RBRACKET: case TOK_RBRACE:
-    case TOK_COMMA: case TOK_SEMICOLON: case TOK_EQ:
-    case TOK_THEN: case TOK_ELSE: case TOK_DO: case TOK_WITH: case TOK_WHEN:
-    case TOK_INTERP_MID: case TOK_INTERP_END:
-    case TOK_EQEQ: case TOK_BANGEQ: case TOK_AMPAMP: case TOK_PIPEPIPE: case TOK_PIPE:
-        return true;
-    default:
-        return false;
-    }
+    return end >= 0 && ends_bare_instance(p->tokens[end].kind);
 }
 
 /* Explicit type arguments on a struct literal, `name<Types> { field = ... }`,

@@ -1,0 +1,1 @@
+block_in_brackets_unclosed_err.fc:8:5: error: expected ')', got identifier

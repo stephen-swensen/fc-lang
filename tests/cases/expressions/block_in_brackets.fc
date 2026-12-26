@@ -1,0 +1,136 @@
+// Inside brackets line breaks mean nothing, until a line ends with a token that
+// opens a block: layout then applies in the block, which ends at the bracket's
+// close, at a comma of the bracket's own, or at a line left of it.
+struct pt =
+    x: i32
+    y: i32
+let each = (xs: i32[], f: (i32) -> void) -> for x in xs do f(x)
+let fold = (xs: i32[], f: (i32, i32) -> i32, start: i32) ->
+    let mut acc = start
+    for x in xs do acc = f(acc, x)
+    acc
+let both = (f: (i32) -> i32, g: (i32) -> i32) -> f(1) * 100 + g(2)
+let pair = (a: 'a, b: 'b) -> { a, b }
+let both_true = (f: () -> bool, b: bool) -> f() && b
+let twice = <'a, 'b>(n: i32) -> size_of('a) + size_of('b) + (i64) n
+let with_default = (n: i32, f: (i32) -> i32 = (v: i32) ->
+        let w = v + 1
+        w * 2
+    ) -> f(n)
+let try_it = (f: () -> i32!) -> f()
+let main = (args: str[]) ->
+    let xs = i32[] { 1, 2, 3 }
+    // the block ends at the closing bracket
+    let mut sum = 0
+    each(xs, (x: i32) ->
+        let t = x * 2
+        sum = sum + t)
+    assert(sum == 12)
+    // on a line of its own
+    each(xs, (x: i32) ->
+        let t = x * 2
+        sum = sum + t
+    )
+    assert(sum == 24)
+    // at a comma
+    let r = fold(xs, (a: i32, x: i32) ->
+        let t = x * x
+        a + t, 10)
+    assert(r == 24)
+    // a comma on the next line
+    let r = fold(xs, (a: i32, x: i32) ->
+            let t = x * x
+            a + t
+        , 10)
+    assert(r == 24)
+    // more than one block, and commas of a for header and of type arguments
+    let r = both((a: i32) ->
+        let mut n = a
+        for i, x in xs do n = n + x * (i32) i
+        n, (b: i32) ->
+        let s = twice<i32, i64>(b)
+        (i32) s)
+    assert(r == 914)
+    // nested callbacks read in the order they run
+    let mut out = 0
+    each(xs, (x: i32) ->
+        let a = x * 10
+        each(xs, (y: i32) ->
+            let b = a + y
+            if b == 22 then
+                out = out + b
+            else if b > 30 then
+                out = out + 1
+            else
+                void())
+        out = out + 100)
+    assert(out == 325)
+    // match in brackets
+    let k = (match r with
+             | 914 -> 1
+             | _ -> 2)
+    assert(k == 1)
+    let k = fold(xs, (a: i32, x: i32) ->
+        match x with
+        | 1 -> a + 1
+        | 2 ->
+            let q = a * 2
+            q + 1
+        | _ -> a, 0)
+    assert(k == 3)
+    let q = pair(match k with
+        | 3 -> 5
+        | _ -> 6, if k == 3 then
+            let z = k + 1
+            z
+        else
+            0)
+    assert(q == { 5, 4 })
+    // in every bracket
+    let p = pt { x = if k == 3 then
+                         let u = 4
+                         u * 2
+                     else 0,
+                 y = 1 }
+    assert(p.x == 8 && p.y == 1)
+    let ys = i32[] { (match 1 with
+        | 1 -> 7
+        | _ -> 8), 2,
+      3 }
+    assert(ys[0] == 7 && ys[2] == 3 && ys.len == 3)
+    assert(with_default(3) == 8)
+    // returns, a postfix after the bracket, and a lambda called where it stands
+    let v = try_it(() ->
+        if k == 0 then return err(i32, 5)
+        for x in xs do
+            if x == 2 then return ok(x)
+        ok(0))!
+    assert(v == 2)
+    assert(((a: i32) ->
+        let b = a
+        b + 1)(4) == 5)
+    // comparisons keep their commas apart
+    let t = pair(k < 4, k > (2))
+    assert(t == { true, true })
+    let f = () ->
+        let t = pair(1,
+2)
+        t == { 1, 2 }
+    assert(f())
+    // two comparisons, in a block
+    let t = both_true(() ->
+        let j = k
+        j < 4, k > (2))
+    assert(t)
+    // in an interpolation
+    let t = "%d{fold(xs, (a: i32, x: i32) ->
+        let u = x * 2
+        a + u, 0)}"
+    assert(t == "12")
+    // a longer expression still wraps freely
+    let w = (1 +
+  2
+        + 3)
+    assert(w == 6 && if k == 3 then true
+  else false)
+    0

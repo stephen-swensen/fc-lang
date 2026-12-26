@@ -1,0 +1,7 @@
+// A line of the block that is not in its column ends it
+let app = (f: () -> i32, n: i32) -> f() + n
+
+let main = (args: str[]) ->
+    app(() ->
+            let a = 1
+          a, 2)

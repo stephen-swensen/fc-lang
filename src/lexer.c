@@ -1115,6 +1115,76 @@ static int resolve_hash_forms(Lexer *l, Token *t, int count) {
     return out;
 }
 
+/* Check if a token kind is valid inside a type argument list <...> */
+static bool is_type_arg_token(TokenKind k) {
+    switch (k) {
+    case TOK_IDENT: case TOK_TYPE_VAR: case TOK_VOID: case TOK_ERROR_KW:
+    case TOK_LT: case TOK_GT:
+    case TOK_COMMA:
+    case TOK_DOT:                       /* module-qualified type: m.point */
+    case TOK_QUESTION: case TOK_STAR: case TOK_BANG:
+    case TOK_LBRACKET: case TOK_RBRACKET:
+    case TOK_LPAREN: case TOK_RPAREN:
+    case TOK_LBRACE: case TOK_RBRACE:   /* tuple type {T1, T2} as a generic arg */
+    case TOK_ARROW:
+    case TOK_EXTERN:                    /* C function pointer: extern (i32) -> i32 */
+    case TOK_CONST:
+    case TOK_INT_LIT: case TOK_MINUS:   /* const generic argument: wide<256>, wide<-1> */
+    case TOK_SIZE_OF: case TOK_ALIGN_OF:  /* rejected in pass2 with the reason */
+    case TOK_PLUS: case TOK_SLASH: case TOK_PERCENT:  /* bare const arithmetic: wide<'n * 2> */
+        return true;
+    default:
+        return false;
+    }
+}
+
+int type_args_scan(const Token *tokens, int count, int start, bool across_lines) {
+    int scan = start;
+    int depth = 1;
+    int paren = 0;
+    while (scan < count && depth > 0) {
+        TokenKind k = tokens[scan].kind;
+        if (across_lines && k == TOK_NEWLINE) { scan++; continue; }
+        /* Inside parentheses any token is admitted (a parenthesized const
+         * expression takes any expression, including shifts and comparisons)
+         * and angle tokens don't count toward the <...> depth. */
+        if (k == TOK_LPAREN) { paren++; scan++; continue; }
+        if (k == TOK_RPAREN) { if (--paren < 0) return -1; scan++; continue; }
+        if (paren > 0) {
+            if (k == TOK_NEWLINE || k == TOK_EOF) return -1;
+            scan++;
+            continue;
+        }
+        if (k == TOK_LT) { depth++; scan++; continue; }
+        if (k == TOK_GT) { depth--; scan++; continue; }
+        if (k == TOK_GTGT) {
+            /* '>>' closes two levels (split in type-argument context) */
+            depth -= 2;
+            if (depth < 0) return -1; /* unbalanced: read as comparison/shift */
+            scan++;
+            continue;
+        }
+        if (!is_type_arg_token(k)) return -1;
+        scan++;
+    }
+    if (paren != 0 || depth != 0 || scan >= count) return -1;
+    return scan;
+}
+
+bool ends_bare_instance(TokenKind k) {
+    switch (k) {
+    case TOK_NEWLINE: case TOK_DEDENT: case TOK_EOF:
+    case TOK_RPAREN: case TOK_RBRACKET: case TOK_RBRACE:
+    case TOK_COMMA: case TOK_SEMICOLON: case TOK_EQ:
+    case TOK_THEN: case TOK_ELSE: case TOK_DO: case TOK_WITH: case TOK_WHEN:
+    case TOK_INTERP_MID: case TOK_INTERP_END:
+    case TOK_EQEQ: case TOK_BANGEQ: case TOK_AMPAMP: case TOK_PIPEPIPE: case TOK_PIPE:
+        return true;
+    default:
+        return false;
+    }
+}
+
 /* ---- Layout pass (phase 2): insert INDENT/DEDENT/NEWLINE ---- */
 
 #define MAX_INDENT 128
@@ -1128,6 +1198,119 @@ static bool is_always_block_former(TokenKind k) {
            k == TOK_ELSE || k == TOK_LOOP || k == TOK_DO ||
            k == TOK_GUARDED || k == TOK_UNGUARDED ||
            k == TOK_CHECKED || k == TOK_UNCHECKED;
+}
+
+/* A `(`, `[` or `{` left open. */
+typedef struct {
+    int base;               /* the blocks open where it stands */
+    bool saw_decl_keyword;  /* the enclosing line's state, resumed at its close */
+    bool in_for_header;
+} Bracket;
+
+/* The layout pass's state. Inside brackets a line break means nothing, until a
+ * line ends with a token that opens a block: layout then applies in that block
+ * as it does anywhere, and stops applying where the block ends. */
+typedef struct {
+    Lexer *l;
+    Token *out;
+    int olen, ocap;
+    int indent_stack[MAX_INDENT];       /* the columns of the open blocks */
+    bool is_match_block[MAX_INDENT];    /* true if this level is a same-level match block */
+    int indent_depth;
+    Bracket *brackets;
+    int bracket_count, bracket_cap;
+    bool saw_decl_keyword;  /* let/struct/union/enum/error/module on current line */
+    bool in_for_header;     /* between `for` and its `in`, where a comma separates names */
+    TokenKind last_kind;    /* last non-NEWLINE token emitted */
+} Layout;
+
+static void layout_emit(Layout *y, Token t) {
+    append_output(y->l, &y->out, &y->olen, &y->ocap, t);
+}
+
+static void open_block(Layout *y, Token first, bool is_match) {
+    if (++y->indent_depth >= MAX_INDENT) {
+        free(y->brackets);
+        diag_fatal_simple("indentation too deep");
+    }
+    y->indent_stack[y->indent_depth] = first.col;
+    y->is_match_block[y->indent_depth] = is_match;
+    layout_emit(y, make_layout_token(TOK_INDENT, first.line, first.col));
+}
+
+static void close_block(Layout *y, Token at) {
+    y->indent_depth--;
+    layout_emit(y, make_layout_token(TOK_DEDENT, at.line, at.col));
+}
+
+/* The blocks open outside the innermost open bracket, which nothing inside it
+ * closes. */
+static int layout_base(const Layout *y) {
+    return y->bracket_count ? y->brackets[y->bracket_count - 1].base : 0;
+}
+
+/* Whether line breaks mean nothing here: in brackets, and in no block opened
+ * inside the innermost. */
+static bool layout_suspended(const Layout *y) {
+    return y->bracket_count && y->indent_depth == layout_base(y);
+}
+
+/* Close the same-level match blocks that `next`, the first token of a line,
+ * does not go on with as another arm. */
+static void close_match_blocks(Layout *y, Token next, Token at) {
+    while (y->indent_depth > layout_base(y) && y->is_match_block[y->indent_depth] &&
+           next.col <= y->indent_stack[y->indent_depth]) {
+        if (next.col == y->indent_stack[y->indent_depth] && next.kind == TOK_PIPE)
+            break; /* still in match block: peer arm */
+        close_block(y, at);
+    }
+}
+
+/* A line break at `at`, before the line that starts with `next`. */
+static void layout_line_break(Layout *y, Token at, Token next) {
+    bool block_former = is_always_block_former(y->last_kind) ||
+                        (y->last_kind == TOK_EQ && y->saw_decl_keyword);
+    y->saw_decl_keyword = false;
+
+    close_match_blocks(y, next, at);
+
+    int col = y->indent_stack[y->indent_depth];
+    if (block_former && next.col > col) {
+        open_block(y, next, false);
+    } else if (y->last_kind == TOK_WITH && next.col == col && next.kind == TOK_PIPE) {
+        /* Match block at same indentation level (F#-style) */
+        open_block(y, next, true);
+    } else if (layout_suspended(y)) {
+        /* Nothing: the expression in the brackets goes on. */
+    } else if (next.col == col) {
+        /* Peer separator, but not after INDENT or at the start */
+        if (y->olen > 0 && y->out[y->olen - 1].kind != TOK_INDENT &&
+            y->out[y->olen - 1].kind != TOK_NEWLINE)
+            layout_emit(y, make_layout_token(TOK_NEWLINE, at.line, at.col));
+    } else if (next.col < col) {
+        /* Dedent: pop until we match */
+        while (y->indent_depth > layout_base(y) && next.col < y->indent_stack[y->indent_depth])
+            close_block(y, at);
+        /* After dedent, close any match block we landed on */
+        close_match_blocks(y, next, at);
+        if (layout_suspended(y)) return;
+        if (next.col != y->indent_stack[y->indent_depth]) {
+            SrcLoc loc = { .line = next.line, .col = next.col };
+            free(y->brackets);
+            diag_fatal(loc, "inconsistent indentation (col %d does not match any block)", next.col);
+        }
+        /* Emit newline after dedents for peer separation */
+        if (y->olen > 0 && y->out[y->olen - 1].kind != TOK_NEWLINE)
+            layout_emit(y, make_layout_token(TOK_NEWLINE, at.line, at.col));
+    }
+    /* Otherwise next is further right but not after a block-former: a
+     * continuation line, whose tokens continue the current expression. */
+}
+
+/* Close the blocks opened inside the innermost open bracket: at its end, or at a
+ * comma, which goes on with what the bracket lists. */
+static void close_bracket_blocks(Layout *y, Token at) {
+    while (y->indent_depth > layout_base(y)) close_block(y, at);
 }
 
 Token *lexer_tokenize(Lexer *l, int *out_count) {
@@ -1144,158 +1327,79 @@ Token *lexer_tokenize(Lexer *l, int *out_count) {
     raw = filtered;
     raw_count = resolve_hash_forms(l, filtered, filtered_count);
 
-    Token *out = NULL;
-    int olen = 0, ocap = 0;
-
-    int indent_stack[MAX_INDENT];
-    bool is_match_block[MAX_INDENT]; /* true if this level is a same-level match block */
-    int indent_depth = 0;
-    indent_stack[indent_depth] = 1;  /* base column */
-    is_match_block[indent_depth] = false;
-
-    bool saw_decl_keyword = false;    /* let/struct/union/enum/error/module on current line */
-    TokenKind last_kind = TOK_EOF;    /* last non-NEWLINE token emitted */
-    int bracket_depth = 0;            /* depth inside () [] {}; suppresses layout */
+    Layout y = { .l = l, .last_kind = TOK_EOF };
+    y.indent_stack[0] = 1;  /* base column */
+    int type_args_end = 0;  /* past the `name<...>` read last, whose commas are its own */
 
     for (int i = 0; i < raw_count; i++) {
         Token t = raw[i];
 
         if (t.kind == TOK_NEWLINE) {
-            /* Inside matched brackets: suppress all layout tokens */
-            if (bracket_depth > 0) {
-                while (i + 1 < raw_count && raw[i + 1].kind == TOK_NEWLINE) i++;
-                continue;
-            }
             /* Find next non-newline token */
             int j = i + 1;
             while (j < raw_count && raw[j].kind == TOK_NEWLINE) j++;
-            if (j >= raw_count || raw[j].kind == TOK_EOF) {
-                /* Trailing newlines: skip */
-                i = j - 1;
-                continue;
-            }
-
-            int next_col = raw[j].col;
-
-            /* Determine if the last token before this newline was a block-former */
-            bool block_former = is_always_block_former(last_kind);
-            if (!block_former && last_kind == TOK_EQ && saw_decl_keyword)
-                block_former = true;
-
-            /* Reset line-local state */
-            saw_decl_keyword = false;
-
-            /* Close same-level match blocks when next line doesn't start with | */
-            while (indent_depth > 0 && is_match_block[indent_depth] &&
-                   next_col <= indent_stack[indent_depth]) {
-                if (next_col == indent_stack[indent_depth] && raw[j].kind == TOK_PIPE)
-                    break; /* still in match block: peer arm */
-                indent_depth--;
-                Token dedent = make_layout_token(TOK_DEDENT, t.line, t.col);
-                append_output(l, &out, &olen, &ocap, dedent);
-            }
-
-            if (block_former && next_col > indent_stack[indent_depth]) {
-                /* Start new block */
-                indent_depth++;
-                if (indent_depth >= MAX_INDENT) {
-                    diag_fatal_simple("indentation too deep");
-                }
-                indent_stack[indent_depth] = next_col;
-                is_match_block[indent_depth] = false;
-                Token indent_tok = make_layout_token(TOK_INDENT, raw[j].line, raw[j].col);
-                append_output(l, &out, &olen, &ocap, indent_tok);
-            } else if (last_kind == TOK_WITH &&
-                       next_col == indent_stack[indent_depth] &&
-                       raw[j].kind == TOK_PIPE) {
-                /* Match block at same indentation level (F#-style) */
-                indent_depth++;
-                if (indent_depth >= MAX_INDENT) {
-                    diag_fatal_simple("indentation too deep");
-                }
-                indent_stack[indent_depth] = next_col;
-                is_match_block[indent_depth] = true;
-                Token indent_tok = make_layout_token(TOK_INDENT, raw[j].line, raw[j].col);
-                append_output(l, &out, &olen, &ocap, indent_tok);
-            } else if (next_col == indent_stack[indent_depth]) {
-                /* Peer separator, but not after INDENT or at the start */
-                if (olen > 0 && out[olen-1].kind != TOK_INDENT && out[olen-1].kind != TOK_NEWLINE) {
-                    Token nl = make_layout_token(TOK_NEWLINE, t.line, t.col);
-                    append_output(l, &out, &olen, &ocap, nl);
-                }
-            } else if (next_col < indent_stack[indent_depth]) {
-                /* Dedent: pop until we match */
-                while (indent_depth > 0 && next_col < indent_stack[indent_depth]) {
-                    indent_depth--;
-                    Token dedent = make_layout_token(TOK_DEDENT, t.line, t.col);
-                    append_output(l, &out, &olen, &ocap, dedent);
-                }
-                /* After dedent, close any match block we landed on */
-                while (indent_depth > 0 && is_match_block[indent_depth] &&
-                       next_col <= indent_stack[indent_depth]) {
-                    if (next_col == indent_stack[indent_depth] && raw[j].kind == TOK_PIPE)
-                        break;
-                    indent_depth--;
-                    Token dedent2 = make_layout_token(TOK_DEDENT, t.line, t.col);
-                    append_output(l, &out, &olen, &ocap, dedent2);
-                }
-                if (next_col != indent_stack[indent_depth]) {
-                    SrcLoc loc = { .line = raw[j].line, .col = raw[j].col };
-                    diag_fatal(loc, "inconsistent indentation (col %d does not match any block)", next_col);
-                }
-                /* Emit newline after dedents for peer separation */
-                if (olen > 0 && out[olen-1].kind != TOK_NEWLINE) {
-                    Token nl = make_layout_token(TOK_NEWLINE, t.line, t.col);
-                    append_output(l, &out, &olen, &ocap, nl);
-                }
-            } else {
-                /* next_col > indent_stack top but not a block former: a
-                 * continuation line. Suppress the newline; the tokens continue
-                 * the current expression. */
-            }
-
-            /* Skip over the consecutive newlines we already processed */
-            i = j - 1;
+            i = j - 1;      /* skip the newlines read here */
+            if (j < raw_count && raw[j].kind != TOK_EOF) layout_line_break(&y, t, raw[j]);
             continue;
         }
 
         /* Skip raw EOF; we emit our own after the DEDENTs */
         if (t.kind == TOK_EOF) continue;
 
-        /* Track bracket depth for layout suppression */
-        if (t.kind == TOK_LPAREN || t.kind == TOK_LBRACKET || t.kind == TOK_LBRACE)
-            bracket_depth++;
-        else if (t.kind == TOK_RPAREN || t.kind == TOK_RBRACKET || t.kind == TOK_RBRACE) {
-            if (bracket_depth > 0) bracket_depth--;
+        switch (t.kind) {
+        case TOK_LPAREN: case TOK_LBRACKET: case TOK_LBRACE: {
+            Bracket b = { y.indent_depth, y.saw_decl_keyword, y.in_for_header };
+            DA_APPEND(y.brackets, y.bracket_count, y.bracket_cap, b);
+            y.saw_decl_keyword = y.in_for_header = false;
+            break;
+        }
+        case TOK_RPAREN: case TOK_RBRACKET: case TOK_RBRACE:
+            if (y.bracket_count > 0) {
+                close_bracket_blocks(&y, t);
+                Bracket b = y.brackets[--y.bracket_count];
+                y.saw_decl_keyword = b.saw_decl_keyword;
+                y.in_for_header = b.in_for_header;
+            }
+            break;
+        case TOK_COMMA:
+            if (y.bracket_count > 0 && !y.in_for_header && i >= type_args_end)
+                close_bracket_blocks(&y, t);
+            break;
+        case TOK_LT:
+            /* The parser tells `f<a, b>(c)` from two comparisons by whether `f` is
+             * generic, which is not known here: the spacing is. */
+            if (i >= type_args_end && i > 0 && raw[i - 1].kind == TOK_IDENT &&
+                raw[i - 1].start + raw[i - 1].length == t.start) {
+                int end = type_args_scan(raw, raw_count, i + 1, true);
+                if (end >= 0 && (raw[end].kind == TOK_LPAREN || raw[end].kind == TOK_DOT ||
+                                 ends_bare_instance(raw[end].kind)))
+                    type_args_end = end;
+            }
+            break;
+        case TOK_FOR: y.in_for_header = true; break;
+        case TOK_IN:  y.in_for_header = false; break;
+        case TOK_LET: case TOK_STRUCT: case TOK_UNION: case TOK_ENUM: case TOK_ERROR_KW:
+        case TOK_MODULE:
+            y.saw_decl_keyword = true;
+            break;
+        default:
+            break;
         }
 
-        /* Non-newline token: emit it */
-        append_output(l, &out, &olen, &ocap, t);
-        last_kind = t.kind;
-
-        /* Track context for the `=` block-former detection */
-        if (t.kind == TOK_LET || t.kind == TOK_STRUCT ||
-            t.kind == TOK_UNION || t.kind == TOK_ENUM ||
-            t.kind == TOK_ERROR_KW || t.kind == TOK_MODULE) {
-            saw_decl_keyword = true;
-        }
+        layout_emit(&y, t);
+        y.last_kind = t.kind;
     }
 
     /* Emit remaining DEDENTs and our EOF, located at the raw stream's EOF (the
        raw array always ends with one) so end-of-file diagnostics point at the
        end of the source instead of the meaningless 0:0. */
     Token raw_eof = raw[raw_count - 1];
-    while (indent_depth > 0) {
-        indent_depth--;
-        Token dedent = make_layout_token(TOK_DEDENT, raw_eof.line, raw_eof.col);
-        append_output(l, &out, &olen, &ocap, dedent);
-    }
+    while (y.indent_depth > 0) close_block(&y, raw_eof);
+    layout_emit(&y, make_layout_token(TOK_EOF, raw_eof.line, raw_eof.col));
 
-    Token eof = make_layout_token(TOK_EOF, raw_eof.line, raw_eof.col);
-    append_output(l, &out, &olen, &ocap, eof);
-
-    publish_phase(l, NULL, out);
+    publish_phase(l, NULL, y.out);
     free(raw);
-    *out_count = olen;
-    return out;
+    free(y.brackets);
+    *out_count = y.olen;
+    return y.out;
 }

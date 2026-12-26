@@ -4,7 +4,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 ## Syntax & lexical structure
 
-- **Offside rule** — indentation defines blocks; spaces only, tabs are an error. Brackets suppress layout; `;` sequences expressions inline
+- **Offside rule** — indentation defines blocks; spaces only, tabs are an error. Inside brackets lines wrap freely, and a block can still open there, such as the body of a lambda argument; `;` sequences expressions inline
 - **Comments** — `//` line, `/* */` block (nestable)
 - **String interpolation** — `"sum=%d{x + y}"` with `%d`/`%x`/`%f`/`%s` over arbitrary expressions; stack-allocated by default, `alloc("...")!` builds one on the heap and `alloc_copy(s)!` copies one there. Only `%spec{` begins a segment, and text of its shape whose spec FC lacks (`%ld{n}`, `%b{n}`) is an error; every other `%` is literal text, and `\%` writes a `%` that would begin one
 - **Naming** — lowercase `snake_case` throughout; no sigils on ordinary names

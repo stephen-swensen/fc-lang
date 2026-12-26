@@ -1,0 +1,1 @@
+block_in_brackets_column_err.fc:7:11: error: expected ')', got identifier: the block above ended at this line, whose column is not the block's (13)

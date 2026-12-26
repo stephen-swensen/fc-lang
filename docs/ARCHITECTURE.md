@@ -115,6 +115,16 @@ in the server. The only other fatal errors are I/O failures in the driver,
 running out of memory, and internal errors: a node reaching a pass in a shape
 an earlier pass should have ruled out.
 
+The layout pass keeps a stack of open blocks and one of open brackets, each
+bracket with the number of blocks open where it stands. When that is all the
+blocks there are, layout is suspended: a line break emits nothing unless the
+line ended with a block-former and the next is further right than the
+enclosing block. A block opened that way is closed by its bracket's close, by
+a comma of the bracket's own, or by a line to its left. The commas that are not
+the bracket's are those between a `for` and its `in` and those in a
+type-argument list. The lexer cannot know which names are generic, so there it
+takes `name<...>` for one only when the `<` touches the name.
+
 After the `#if` filter, `resolve_hash_forms` replaces `#flag name` and
 `#embed "path"` with a string literal token. Its `start`/`length` still cover
 the form's source text (so the parser's slices of source between tokens stay

@@ -81,10 +81,9 @@ module machine =
                 if json.is_truthy(t) then eval(m, yes, env, input, emit)
                 else eval_optional(m, no, env, input, emit))
         | bind(b) ->
-            let run = (v: json) ->
+            eval(m, b.source, env, input, (v: json) ->
                 let mut inner = scope { name = b.name, value = v, outer = env }
-                eval(m, b.body, some(&inner), input, emit)
-            eval(m, b.source, env, input, run)
+                eval(m, b.body, some(&inner), input, emit))
         | reduce(r) -> eval_reduce(m, r, env, input, emit)
         | call({ op, args }) -> eval_call(m, op, args, env, input, emit)
 
@@ -193,13 +192,12 @@ module machine =
                               input: json, emit: (json) -> void!) ->
         if entries.len == 0 then return emit(json.object(built))
         let entry = entries[0]
-        let with_pair = (k: json, v: json) ->
-            let name = string_of(m, k, "cannot be an object key")?
-            let next = object.copy(built, m.mem)
-            object.put(next, name, v)
-            eval_build(m, entries[1..], next, env, input, emit)
         eval(m, entry.key, env, input, (k: json) ->
-            eval(m, entry.value, env, input, (v: json) -> with_pair(k, v)))
+            eval(m, entry.value, env, input, (v: json) ->
+                let name = string_of(m, k, "cannot be an object key")?
+                let next = object.copy(built, m.mem)
+                object.put(next, name, v)
+                eval_build(m, entries[1..], next, env, input, emit)))
 
     private let eval_interpolate = (m: machine*, parts: filter*[], before: const str, env: scope*?,
                                     input: json, emit: (json) -> void!) ->
@@ -208,17 +206,15 @@ module machine =
             eval_interpolate(m, parts[1..], concat(m, before, to_text(m, v)), env, input, emit))
 
     private let eval_reduce = (m: machine*, r: reduction, env: scope*?, input: json, emit: (json) -> void!) ->
-        let run = (start: json) ->
+        eval(m, r.start, env, input, (start: json) ->
             let mut total = start
-            let step = (v: json) ->
+            eval(m, r.source, env, input, (v: json) ->
                 let mut inner = scope { name = r.name, value = v, outer = env }
                 let mut last = json.null
                 eval(m, r.step, some(&inner), total, (t: json) -> (last = t; ok))?
                 total = last
-                ok
-            eval(m, r.source, env, input, step)?
-            emit(total)
-        eval(m, r.start, env, input, run)
+                ok)?
+            emit(total))
 
     // ------------------------------------------------------------
     // Reaching into values
@@ -425,10 +421,9 @@ module machine =
             | some(v) -> emit(v)
             | none -> ok
         | limit ->
-            let run = (n: json) ->
+            eval(m, args[0], env, input, (n: json) ->
                 for v in take(m, args[1], env, input, (i64) to_number(m, n, "cannot be a limit")?)? do emit(v)?
-                ok
-            eval(m, args[0], env, input, run)
+                ok)
         | range_to ->
             eval(m, args[0], env, input, (n: json) ->
                 emit_range(0.0, to_number(m, n, "cannot be the end of a range")?, emit))
