@@ -5253,7 +5253,7 @@ static void check_generic_type_operand(Expr *e, Type *t, GenericCheck *gc) {
 static bool may_be_void_in(const Expr *child, const Expr *parent) {
     switch (parent->kind) {
     case EXPR_BLOCK: case EXPR_FUNC: case EXPR_LOOP: case EXPR_FOR: case EXPR_IF:
-    case EXPR_RETURN: case EXPR_GUARD: case EXPR_DEFER: case EXPR_IGNORE:
+    case EXPR_RETURN: case EXPR_BREAK: case EXPR_GUARD: case EXPR_DEFER: case EXPR_IGNORE:
         return true;
     case EXPR_MATCH:
         return child != parent->match_expr.subject;
@@ -5274,12 +5274,14 @@ static void check_void_child(Expr *child, void *check) {
     vc->gc->ok = false;
 }
 
+/* `ok(_)` looks at no payload, so it matches the ok of a void! too. */
 static void check_void_pattern(Pattern *p, void *check) {
     GenericCheck *gc = check;
     if (!gc->ok) return;
-    if (p->kind == PAT_OK && is_void_in_instance(p->some_pat.ok_type, gc)) {
+    if (p->kind == PAT_OK && p->some_pat.inner && p->some_pat.inner->kind != PAT_WILDCARD &&
+        is_void_in_instance(p->some_pat.ok_type, gc)) {
         gen_inst_diag(gc->frame, p->loc, "ok has no payload to match: %s is void; "
-            "match err and leave ok to '_'", p->some_pat.ok_type->type_var.name);
+            "write ok(_), which matches with or without one", p->some_pat.ok_type->type_var.name);
         gc->ok = false;
         return;
     }

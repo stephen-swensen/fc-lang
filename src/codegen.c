@@ -2462,7 +2462,13 @@ static void emit_block_stmts(Expr **stmts, int count, FILE *out, TailMode tail,
             fprintf(out, ";\n");
         } else if (s->kind == EXPR_BREAK) {
             /* Emit defers before break */
-            if (s->break_expr.value && has_pending_defers()) {
+            if (s->break_expr.value && type_is_void(s->break_expr.value->type)) {
+                /* No value for the loop: the expression is a statement of its own. */
+                emit_branch_stmts(s->break_expr.value, out);
+                if (has_pending_defers()) emit_defers_to_loop(out);
+                emit_indent(out);
+                fprintf(out, "break;\n");
+            } else if (s->break_expr.value && has_pending_defers()) {
                 emit_indent(out);
                 emit_type(s->break_expr.value->type, out);
                 int tid = g_temp_counter++;

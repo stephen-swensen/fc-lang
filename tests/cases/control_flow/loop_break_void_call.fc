@@ -1,0 +1,17 @@
+// `break` of a void call: the call runs, then the pending defers, and the loop
+// is void.
+let main = (args: str[]) ->
+    let mut log = 0
+    let add = (n: i32) -> log = log * 10 + n
+    let f = (c: bool) ->
+        loop
+            defer add(9)
+            if c then break add(1)
+            break if log > 5 then add(2) else add(3)
+    let g = () ->
+        loop
+            break add(4)
+    f(true)
+    f(false)
+    g()
+    if log == 19294 then 0 else 1

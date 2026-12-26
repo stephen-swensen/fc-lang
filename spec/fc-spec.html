@@ -5125,15 +5125,15 @@ Anywhere else a value of the type would have to exist, and the instance is a com
 - a parameter, field, union payload, tuple or slice element, option payload or pointer target of type `'a`, so `array_list<void>` and `box<void>` are errors;
 - `default('a)`, `size_of('a)`, `align_of('a)` and `alloc('a)`;
 - an expression of type `'a` whose value is used: bound by a `let`, passed, stored or wrapped by `ok`. As a statement, a branch, an arm, or what the function returns, it is fine;
-- the pattern `ok(p)` on an `'a!`, since the `ok` of a `void!` has no payload. A body for every `'a!` matches `err` and leaves `ok` to `_`, or asks `.is_ok`.
+- a pattern that looks at the payload of an `'a!`, such as `ok(v)`, since the `ok` of a `void!` has none. `ok(_)` looks at nothing, and matches in every instance.
 
-`ignore x` with `x: 'a` is accepted in every instance: the generic body does not know that there is nothing to ignore.
+`ok(_)` and `ignore x` with `x: 'a` are accepted in every instance, though the same code written with `void` is an error that asks for a bare `ok`, or says that there is nothing to ignore: the generic body cannot know which instance it is in.
 
 ```fc
 let logged = (r: 'a!) ->                // for every result, void! included
     match r with
+    | ok(_) -> void()
     | err(e) -> log_error(e)
-    | _ -> void()
     r
 ```
 

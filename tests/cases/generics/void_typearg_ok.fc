@@ -56,6 +56,21 @@ let list = (r: 'a!) ->
     xs[1]
 let zero = <'a>() -> default('a!)
 let maybe = (r: 'a!) -> some(r)
+let state = (r: 'a!) ->
+    match r with
+    | ok(_) -> 1
+    | err(e) -> e
+let both = (a: 'a!, b: 'b!) ->
+    match { a, b } with
+    | { ok(_), ok(_) } -> 2
+    | { ok(_), _ } | { _, ok(_) } -> 1
+    | _ -> 0
+let until = (n: i32, f: () -> 'a, m: log*) ->
+    let mut i = 0
+    loop
+        defer m.n = m.n + 1
+        i = i + 1
+        if i == n then break if n > 2 then f() else f()
 let main = (args: str[]) ->
     let mut m = log { n = 0, message = "" }
     let mut failed = 0
@@ -108,4 +123,12 @@ let main = (args: str[]) ->
     check(list(err(void, 4)) == err(void, 4))
     check(zero<void>().is_ok)
     check(maybe(err(void, 4)) == some(err(void, 4)))
+    check(state(good(ok)) == 1 && state(err(void, 7)) == 7 && state(ok("x")) == 1)
+    check(both(good(ok), ok(1)) == 2 && both(good(ok), err(i32, 1)) == 1)
+    check(both(err(void, 1), err(void, 2)) == 0)
+    m.n = 0
+    n = 0
+    until(3, inc, &m)
+    check(n == 1 && m.n == 3)
+    check(until(2, () -> 5, &m) == 5 && m.n == 5)
     failed
