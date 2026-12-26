@@ -1,0 +1,6 @@
+// As a type argument, of a function value here.
+let same = (a: 'a, b: 'a) -> a == b
+
+let main = (args: str[]) ->
+    let f = same<'a>
+    0

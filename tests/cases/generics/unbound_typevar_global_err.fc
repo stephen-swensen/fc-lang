@@ -1,0 +1,3 @@
+let size = size_of('a)
+
+let main = (args: str[]) -> 0

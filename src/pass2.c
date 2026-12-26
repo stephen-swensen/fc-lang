@@ -10432,6 +10432,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         if (type_is_error(from)) { return poison(e); }
         Type *to = resolve_type(ctx, e->bit_cast_expr.target);
         e->bit_cast_expr.target = to;
+        if (type_is_error(to)) { return poison(e); }
         int from_bytes = bit_cast_scalar_bytes(from);
         int to_bytes = bit_cast_scalar_bytes(to);
         /* Both sides must be fixed-width scalars (numeric or char, not
@@ -13886,7 +13887,67 @@ static bool is_const_expr(Expr *e) {
     }
 }
 
+/* The type variables a declaration binds: those of its function's parameters
+ * and its <>; none for any other value. */
+typedef struct { const char **vars; int count, cap; } BoundVars;
+
+/* Report a type variable in the written type `*t` that `b` lacks, and make the
+ * type an error. */
+static void reject_unbound_var(Type **t, const BoundVars *b, SrcLoc loc) {
+    if (!*t) return;
+    const char **vars = NULL;
+    int n = 0, cap = 0;
+    type_collect_vars(*t, &vars, &n, &cap);
+    for (int i = 0; i < n; i++) {
+        bool bound = false;
+        for (int k = 0; k < b->count; k++) bound = bound || b->vars[k] == vars[i];
+        if (bound) continue;
+        diag_error(loc, "type variable %s is not bound by an enclosing generic function: a "
+            "function's type variables are those in its parameters' types and its <>", vars[i]);
+        *t = type_error();
+        break;
+    }
+    free(vars);
+}
+
+/* The same for every type written in `e`. A lambda's parameters are left to
+ * check_func, which says that a lambda cannot introduce any. */
+static void reject_unbound_vars(Expr *e, void *bound) {
+    const BoundVars *b = bound;
+    Type **t = NULL, **args = NULL;
+    int n = 0;
+    switch (e->kind) {
+    case EXPR_CALL:      args = e->call.type_args; n = e->call.type_arg_count; break;
+    case EXPR_FIELD:     args = e->field.type_args; n = e->field.type_arg_count; break;
+    case EXPR_CAST:      t = &e->cast.target; break;
+    case EXPR_BIT_CAST:  t = &e->bit_cast_expr.target; break;
+    case EXPR_ENUM_OF:   t = &e->enum_of_expr.target; break;
+    case EXPR_SIZE_OF:   t = &e->size_of_expr.target; break;
+    case EXPR_ALIGN_OF:  t = &e->align_of_expr.target; break;
+    case EXPR_DEFAULT:   t = &e->default_expr.target; break;
+    case EXPR_ERR:       t = &e->err_expr.target; break;
+    case EXPR_ALLOC:     t = &e->alloc_expr.alloc_type; break;
+    case EXPR_ARRAY_LIT: t = &e->array_lit.elem_type; break;
+    case EXPR_SLICE_LIT: t = &e->slice_lit.elem_type; break;
+    default: break;
+    }
+    if (t) reject_unbound_var(t, b, e->loc);
+    for (int i = 0; i < n; i++) reject_unbound_var(&args[i], b, e->loc);
+    expr_for_each_written_child(e, reject_unbound_vars, bound);
+}
+
 static void check_decl_let(CheckCtx *ctx, Decl *d) {
+    BoundVars bound = {0};
+    if (decl_is_function(d)) {
+        const Expr *fn = d->let.init;
+        for (int i = 0; i < fn->func.param_count; i++)
+            type_collect_vars(fn->func.params[i].type, &bound.vars, &bound.count, &bound.cap);
+        for (int i = 0; i < fn->func.explicit_type_var_count; i++)
+            DA_APPEND(bound.vars, bound.count, bound.cap, fn->func.explicit_type_vars[i]);
+    }
+    if (d->let.init) reject_unbound_vars(d->let.init, &bound);
+    free(bound.vars);
+
     /* For function declarations, pre-register a partial function type
      * so the body can make recursive calls. A `let mut` bound to a lambda is
      * a variable, whose initializer is an ordinary lambda: as for a local

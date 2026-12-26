@@ -1,0 +1,4 @@
+// Nothing says what 'a is in a function that is not generic.
+let main = (args: str[]) ->
+    let x = default('a)
+    0

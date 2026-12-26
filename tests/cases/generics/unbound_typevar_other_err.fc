@@ -1,0 +1,6 @@
+// One bound variable does not bind another, nested in a type and a lambda.
+let first = (x: 'a) ->
+    let make = () -> alloc('b*[] { len = 3 })
+    x
+
+let main = (args: str[]) -> first(0)

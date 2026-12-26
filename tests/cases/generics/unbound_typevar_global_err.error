@@ -1,0 +1,1 @@
+1:12: error: type variable 'a is not bound by an enclosing generic function: a function's type variables are those in its parameters' types and its <>

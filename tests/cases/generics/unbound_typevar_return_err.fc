@@ -1,0 +1,4 @@
+// A variable that only the body mentions belongs in <>, called or not.
+let make = () -> default('a)
+
+let main = (args: str[]) -> 0
