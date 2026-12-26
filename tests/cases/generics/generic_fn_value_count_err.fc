@@ -1,0 +1,6 @@
+// A value has no arguments to decide a type variable: all of them are written.
+let convert = <'to>(x: 'from) -> { default('to), x }
+
+let main = (args: str[]) ->
+    let f = convert<i32>
+    0

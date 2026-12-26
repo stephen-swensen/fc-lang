@@ -889,11 +889,6 @@ typedef struct {
        never emits it as a runtime value, so a generic function is permitted here
        even though it is rejected in ordinary value position. */
     bool in_reflection_position;
-    /* One-shot flag: set true while checking a value for a place whose type is
-       known or will be (an argument, a struct field, an element, a default, an
-       assigned value). The name of a generic function is let through there, and
-       the place makes an instance of it (fit_generic_fn). */
-    bool in_typed_place;
     Symbol *hash_fn;    /* the built-in hash as a function (hash_fn), once made */
     /* Nonzero while checking an operand the program never evaluates: the
        whole expression of a `%T` segment, which only its type is taken from.
@@ -3701,7 +3696,7 @@ static bool concrete_is_int(Type *t, void *ud) {
 }
 
 static const Expr *static_fn_of(CheckCtx *ctx, Expr *e);
-static Type *fit_generic_fn(CheckCtx *ctx, Expr *e, Type *want);
+static Symbol *hash_fn(CheckCtx *ctx);
 
 /* Report that function value `e` has no C function pointer: only a static
  * function (static_fn_of) does, since C can hold only code it can name. */
@@ -5969,45 +5964,6 @@ static void check_interp_spec_mods(InterpSegment *seg, Type *t) {
             "not %%%c", conv);
 }
 
-static int required_params(const Expr *fn);
-
-/* For the generic function `sym` used as a value: ", e.g." and a lambda that
- * calls it, for i32 where the types are open; empty when no such call is sure
- * to be right (malloc'd). */
-static char *generic_value_lambda(CheckCtx *ctx, Symbol *sym, const char *name) {
-    Expr *fn = sym->decl && sym->decl->kind == DECL_LET ? sym->decl->let.init : NULL;
-    if (!fn || fn->kind != EXPR_FUNC || sym->explicit_type_param_count > 0) return str_dup("");
-    int n = sym->type_param_count;
-    Type **ints = arena_alloc(ctx->arena, sizeof(Type *) * (size_t)(n + 1));
-    for (int i = 0; i < n; i++) {
-        if (sym->param_kinds && sym->param_kinds[i] == GP_CONST) return str_dup("");
-        ints[i] = type_int32();
-    }
-    char *params = str_dup(""), *args = str_dup("");
-    for (int i = 0; i < required_params(fn); i++) {
-        const Param *p = &fn->func.params[i];
-        const char *sep = i ? ", " : "";
-        params = str_appendf(params, "%s%s: %s", sep, p->name,
-            type_name(type_substitute(ctx->arena, p->type, sym->type_params, ints, n)));
-        args = str_appendf(args, "%s%s", sep, p->name);
-    }
-    char *hint = str_sprintf(", e.g. (%s) -> %s(%s)", params, name, args);
-    free(params);
-    free(args);
-    return hint;
-}
-
-/* Whether type variable `name` occurs in `t`. */
-static bool type_mentions_var(Type *t, const char *name) {
-    const char **vars = NULL;
-    int n = 0, cap = 0;
-    bool found = false;
-    type_collect_vars(t, &vars, &n, &cap);
-    for (int i = 0; i < n; i++) found = found || vars[i] == name;
-    free(vars);
-    return found;
-}
-
 /* The generic function a checked expression names, or NULL. */
 static Symbol *generic_fn_named(const Expr *e) {
     Symbol *s = e->kind == EXPR_IDENT ? e->ident.resolved_sym
@@ -6016,28 +5972,26 @@ static Symbol *generic_fn_named(const Expr *e) {
          ? s : NULL;
 }
 
-/* `e` names generic function `sym` where nothing says for which types. */
-static Type *reject_generic_value(CheckCtx *ctx, Expr *e, Symbol *sym) {
-    const char *name = value_ref_display(ctx->arena, e);
-    char *hint = generic_value_lambda(ctx, sym, name);
-    diag_error(e->loc, "generic function '%s' cannot be used as a value where nothing says for "
-        "which types; a lambda that calls it does%s", name, hint);
-    free(hint);
-    return poison(e);
+/* What to write for generic function `sym`, spelled `name`, as a value: its
+ * type arguments, i32 or a size standing for each (malloc'd). */
+static char *fn_inst_example(const Symbol *sym, const char *name) {
+    char *s = str_sprintf("%s<", name);
+    for (int i = 0; i < sym->type_param_count; i++)
+        s = str_appendf(s, "%s%s", i ? ", " : "",
+            sym->param_kinds && sym->param_kinds[i] == GP_CONST ? "8" : "i32");
+    return str_appendf(s, ">");
 }
 
 /* Wrapper around the per-kind type checker. Consumes the one-shot
- * `in_callee_position` / `in_reflection_position` / `in_typed_place` flags and rejects a generic
+ * `in_callee_position` / `in_reflection_position` flags and rejects a generic
  * or extern function used as a value (anywhere other than directly in call
  * position or a `%T` reflection slot). */
 static Type *check_expr(CheckCtx *ctx, Expr *e) {
     /* Callee and reflection positions are not value positions, so the two
      * function-value checks below are skipped there. */
     bool in_value_position = !(ctx->in_callee_position || ctx->in_reflection_position);
-    bool in_typed_place = ctx->in_typed_place;
     ctx->in_callee_position = false;
     ctx->in_reflection_position = false;
-    ctx->in_typed_place = false;
     /* Track conditional context for static_assert placement (see the
      * CheckCtx field). */
     bool saved_cond_ctx = ctx->in_conditional;
@@ -6065,8 +6019,14 @@ static Type *check_expr(CheckCtx *ctx, Expr *e) {
      * a function type, not merely a type that mentions type variables: a
      * function-typed parameter like `f: ('a) -> 'b` carries the enclosing
      * generic's type vars and is concrete in each instance. */
-    Symbol *named = in_value_position && !in_typed_place ? generic_fn_named(e) : NULL;
-    if (named) return reject_generic_value(ctx, e, named);
+    Symbol *named = in_value_position ? generic_fn_named(e) : NULL;
+    if (named) {
+        char *eg = fn_inst_example(named, value_ref_display(ctx->arena, e));
+        diag_error(e->loc, "generic function '%s' as a value needs its types written, e.g. %s",
+            value_ref_display(ctx->arena, e), eg);
+        free(eg);
+        return poison(e);
+    }
     /* An extern function is a value like any function: codegen reaches it
      * through a wrapper that takes the context argument. A variadic one has
      * no single function type to be a value of. */
@@ -6212,10 +6172,7 @@ static Type *check_variant_call(CheckCtx *ctx, Expr *e, Type *ft) {
                 return poison(e);
             }
             if (!check_arg_names(e, NULL)) return poison(e);
-            ctx->in_typed_place = true;
             Type *arg_type = check_expr(ctx, e->call.args[0]);
-            if (!type_is_error(arg_type))
-                arg_type = fit_generic_fn(ctx, e->call.args[0], payload_type);
             if (type_is_error(arg_type)) { return poison(e); }
 
             if (!type_eq(arg_type, payload_type) && !type_contains_type_var(payload_type)) {
@@ -6518,10 +6475,8 @@ static const Type *const_open_var(const Type *t) {
 /* The order a generic call's parameters or a generic struct's fields are
  * matched in: those that hold their variables exactly, those that fix one only
  * up to `const` (bind_const_open), functions, which may widen to what the
- * others fix (unify_function), those typed 'a alone, and the names of generic
- * functions, which take their types from all the others (item_turn). */
-enum { MATCH_EXACT, MATCH_CONST_OPEN, MATCH_FUNCTION, MATCH_BARE, MATCH_GENERIC_FN,
-       MATCH_COUNT };
+ * others fix (unify_function), and those typed 'a alone. */
+enum { MATCH_EXACT, MATCH_CONST_OPEN, MATCH_FUNCTION, MATCH_BARE, MATCH_COUNT };
 
 static int match_turn(const Type *t) {
     return t->kind == TYPE_TYPE_VAR ? MATCH_BARE
@@ -6534,10 +6489,6 @@ static int match_turn(const Type *t) {
  * which is NULL for a value already rejected. */
 typedef struct { Expr **slot; Type *type; } MatchItem;
 
-static int item_turn(const MatchItem *m) {
-    return generic_fn_named(*m->slot) ? MATCH_GENERIC_FN : match_turn(m->type);
-}
-
 /* What a const-open item gives its variable by itself, or NULL. */
 static Type *const_open_binding(CheckCtx *ctx, const MatchItem *m, const char **name) {
     Type *b = NULL;
@@ -6549,7 +6500,7 @@ static Type *const_open_binding(CheckCtx *ctx, const MatchItem *m, const char **
 static bool const_open_items_take(CheckCtx *ctx, const MatchItem *items, int n,
                                   const char *name, Type *to) {
     for (int i = 0; i < n; i++) {
-        if (!items[i].type || item_turn(&items[i]) != MATCH_CONST_OPEN) continue;
+        if (!items[i].type || match_turn(items[i].type) != MATCH_CONST_OPEN) continue;
         const char *var;
         Type *b = const_open_binding(ctx, &items[i], &var);
         if (!b || var != name) continue;
@@ -6572,7 +6523,7 @@ static void bind_const_open(CheckCtx *ctx, const MatchItem *items, int n,
         if (bindings[k]) continue;
         Type *base = NULL;
         for (int i = 0; i < n && !base; i++) {
-            if (!items[i].type || item_turn(&items[i]) != MATCH_CONST_OPEN) continue;
+            if (!items[i].type || match_turn(items[i].type) != MATCH_CONST_OPEN) continue;
             const char *var;
             Type *b = const_open_binding(ctx, &items[i], &var);
             if (b && var == names[k] && const_open_items_take(ctx, items, n, var, b)) base = b;
@@ -6693,77 +6644,35 @@ static Expr fn_inst_expr(CheckCtx *ctx, Symbol *sym, Type **bindings, Type *type
     return e;
 }
 
-/* Fit `e`, just checked for a place that wants a value of type `want`. When it
- * names a generic function, the parameter types of the wanted function type
- * decide its type variables, and where they leave one open the wanted result
- * does; `e` becomes that instance. Returns the type of `e`. With
- * `result_open`, the wanted result is not known yet: it is what `e` gives. */
-static Type *fit_generic_to(CheckCtx *ctx, Expr *e, Type *want, bool result_open) {
-    Symbol *sym = generic_fn_named(e);
-    if (!sym) return e->type;
-    if (want->kind != TYPE_FUNC && want->kind != TYPE_C_FUNC)
-        return reject_generic_value(ctx, e, sym);
-    Type *ft = e->type;
-    int n = sym->type_param_count, pc = ft->func.param_count;
-    Type **bindings = arena_alloc(ctx->arena, sizeof(Type *) * (size_t)(n + 1));
-    memset(bindings, 0, sizeof(Type *) * (size_t)(n + 1));
-    bool fits = pc == want->func.param_count;
-    for (int i = 0; fits && i < pc; i++)
-        fits = unify_function_part(ctx, ft->func.param_types[i], want->func.param_types[i],
-                                   false, sym->type_params, bindings, n);
-    bool open = false;
-    for (int i = 0; i < n; i++) open = open || !bindings[i];
-    if (fits && open && !result_open)
-        fits = unify_function_part(ctx, ft->func.return_type, want->func.return_type, true,
-                                   sym->type_params, bindings, n);
-    open = false;
-    for (int i = 0; i < n; i++) open = open || !bindings[i];
-    if (fits && open && result_open)
-        return reject_generic_value(ctx, e, sym);
-    if (!fits || open) {
-        diag_error(e->loc, "generic function '%s', %s, does not fit %s",
-            value_ref_display(ctx->arena, e), type_name(ft), type_name(want));
+/* `name<Types>` as a value, parsed as a call without arguments: `e` becomes the
+ * instance of generic function `sym`, of type `ft`, at the types written. With no
+ * arguments to decide any, all of them are: those in the function's <> first,
+ * then the others as its parameters mention them, the order of type_params. */
+static Type *check_fn_inst(CheckCtx *ctx, Expr *e, Symbol *sym, Type *ft) {
+    int n = sym->type_param_count;
+    Expr *name = e->call.func;
+    if (e->call.type_arg_count != n) {
+        char *vars = str_dup("");
+        for (int i = 0; i < n; i++)
+            vars = str_appendf(vars, "%s%s", i ? ", " : "", sym->type_params[i]);
+        diag_error(e->loc, "generic function '%s' as a value takes %d type argument%s (%s), got %d",
+            value_ref_display(ctx->arena, name), n, n == 1 ? "" : "s", vars,
+            e->call.type_arg_count);
+        free(vars);
         return poison(e);
     }
+    Type **args = resolve_generic_args(ctx, sym->name, sym->type_params, sym->param_kinds,
+                                       e->call.type_args, n, e->loc);
+    if (!args) return poison(e);
     Type *t = arena_alloc(ctx->arena, sizeof(Type));
-    *t = *type_substitute(ctx->arena, ft, sym->type_params, bindings, n);
+    *t = *type_substitute(ctx->arena, ft, sym->type_params, args, n);
     t->func.type_params = NULL;
     t->func.type_param_count = 0;
     if (!type_contains_type_var(t)) t = resolve_generic_types_in_ret(ctx, t);
-    Expr *name = arena_alloc(ctx->arena, sizeof(Expr));
-    *name = *e;
-    *e = fn_inst_expr(ctx, sym, bindings, t, e->loc);
+    *e = fn_inst_expr(ctx, sym, args, t, name->loc);
     e->fn_inst.name = name;
     /* Last, since in a recursive function it walks the body `e` is in. */
-    return check_fn_instance(ctx, sym, bindings, ft, e->loc) ? t : poison(e);
-}
-
-static Type *fit_generic_fn(CheckCtx *ctx, Expr *e, Type *want) {
-    return fit_generic_to(ctx, e, want, false);
-}
-
-/* fit_generic_fn for a place of type `t` in a generic call or struct literal,
- * whose variables `names` are bound as far as `bindings`: the parameter types
- * wanted must be known by now. */
-static Type *fit_generic_item(CheckCtx *ctx, Expr *e, Type *t, const char **names,
-                              Type **bindings, int count) {
-    Symbol *sym = generic_fn_named(e);
-    if (!sym) return e->type;
-    for (int k = 0; k < count; k++) {
-        if (bindings[k]) continue;
-        bool blocks = t->kind == TYPE_TYPE_VAR && t->type_var.name == names[k];
-        if (t->kind == TYPE_FUNC || t->kind == TYPE_C_FUNC)
-            for (int i = 0; i < t->func.param_count; i++)
-                blocks = blocks || type_mentions_var(t->func.param_types[i], names[k]);
-        if (blocks) return reject_generic_value(ctx, e, sym);
-    }
-    bool result_open = false;
-    if (t->kind == TYPE_FUNC || t->kind == TYPE_C_FUNC)
-        for (int k = 0; k < count; k++)
-            result_open = result_open ||
-                          (!bindings[k] && type_mentions_var(t->func.return_type, names[k]));
-    return fit_generic_to(ctx, e, with_bindings_so_far(ctx, t, names, bindings, count),
-                          result_open);
+    return check_fn_instance(ctx, sym, args, ft, e->loc) ? t : poison(e);
 }
 
 /* A call of a generic function: its type arguments, written or inferred
@@ -6811,7 +6720,6 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
     bool *rejected = arena_alloc(ctx->arena, sizeof(bool) * (size_t)(e->call.arg_count + 1));
     memset(rejected, 0, sizeof(bool) * (size_t)(e->call.arg_count + 1));
     for (int i = 0; i < e->call.arg_count; i++) {
-        ctx->in_typed_place = true;
         Type *at = check_expr(ctx, e->call.args[i]);
         if (type_is_error(at)) { arg_err = rejected[i] = true; continue; }
         /* A concrete parameter rejects void by type mismatch, but a
@@ -6844,15 +6752,12 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
         for (int k = 0; k < ntp; k++) anchored[k] = bindings[k] != NULL;
         for (int i = 0; i < e->call.arg_count; i++) {
             Type *pt = items[i].type;
-            if (!pt || item_turn(&items[i]) != turn) continue;
-            Type *at = turn == MATCH_GENERIC_FN
-                ? fit_generic_item(ctx, e->call.args[i], pt, tps, bindings, ntp)
-                : e->call.args[i]->type;
-            if (type_is_error(at)) { arg_err = true; continue; }
+            if (!pt || match_turn(pt) != turn) continue;
+            Type *at = e->call.args[i]->type;
             if (turn == MATCH_BARE &&
                 widen_to_anchor(ctx, &e->call.args[i], pt, tps, bindings, anchored, ntp))
                 continue;
-            if (match_turn(pt) == MATCH_FUNCTION &&
+            if (turn == MATCH_FUNCTION &&
                 unify_function(ctx, &e->call.args[i], pt, tps, bindings, ntp))
                 continue;
             if (unify(ctx->arena, pt, at, tps, bindings, ntp)) continue;
@@ -6933,7 +6838,7 @@ static const Expr *static_fn_of(CheckCtx *ctx, Expr *e) {
  * function value or extern. */
 /* A call of the built-in hash: `e` becomes an EXPR_HASH. */
 static Type *check_hash_call(CheckCtx *ctx, Expr *e) {
-    if (e->call.bare_inst || e->call.type_arg_count > 0) {
+    if (e->call.type_arg_count > 0) {
         diag_error(e->loc, "hash takes no type arguments; write hash(x)");
         return poison(e);
     }
@@ -6967,30 +6872,25 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
     Type *ft = check_operand(ctx, e->call.func);
     ctx->in_callee_position = false;
     if (e->call.func->kind == EXPR_IDENT && e->call.func->ident.is_hash)
-        return check_hash_call(ctx, e);
+        return e->call.bare_inst ? check_fn_inst(ctx, e, hash_fn(ctx), hash_fn(ctx)->type)
+                                 : check_hash_call(ctx, e);
 
-    /* `name<Types>` written in value position with no call (parser-marked).
-     * Explicit type arguments are only meaningful on a function call (or
-     * `.variant` construction), so this is always an error. The callee was
-     * checked in callee position above, which skips check_expr's
-     * generic-as-value check, so the message here can be tailored to what
-     * `name` is. */
+    /* `name<Types>` with no call (parser-marked): an instance of a generic
+     * function as a value. Of anything else it is an error. */
     if (e->call.bare_inst) {
         if (!type_is_error(ft)) {
             Symbol *sym = find_callee_symbol(ctx, e->call.func);
             const char *nm = e->call.func->kind == EXPR_IDENT ? e->call.func->ident.name
                            : e->call.func->kind == EXPR_FIELD ? e->call.func->field.name
                            : "?";
-            if (sym && sym->is_generic && sym->kind == DECL_LET) {
-                diag_error(e->loc,
-                    "a generic function cannot be used as a value; call it with "
-                    "arguments, e.g. %s(...), or wrap it in a lambda", nm);
-            } else if (sym && sym->is_generic) {
+            if (sym && sym->is_generic && sym->kind == DECL_LET)
+                return check_fn_inst(ctx, e, sym, ft);
+            if (sym && sym->is_generic) {
                 diag_error(e->loc,
                     "generic type '%s' cannot be used as a value", nm);
             } else {
                 diag_error(e->loc,
-                    "explicit type arguments require a function call: write '%s(...)'", nm);
+                    "'%s' is not generic, so it takes no type arguments", nm);
             }
         }
         return poison(e);
@@ -7036,15 +6936,12 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
     }
     bool arg_err = false;
     for (int i = 0; i < e->call.arg_count; i++) {
-        /* Variadic args beyond fixed params: type-check the expr but skip param matching */
-        Type *pt = i < ft->func.param_count
-                 ? ft->func.param_types[arg_param_index(e, fn, i)] : NULL;
-        ctx->in_typed_place = pt != NULL;
         Type *at = check_expr(ctx, e->call.args[i]);
         if (reject_unresolved_recursive_value(ctx, e->call.args[i])) { arg_err = true; continue; }
-        if (pt && !type_is_error(at)) at = fit_generic_fn(ctx, e->call.args[i], pt);
         if (type_is_error(at)) { arg_err = true; continue; }
-        if (!pt) continue;
+        /* Variadic args beyond fixed params: type-check the expr but skip param matching */
+        if (i >= ft->func.param_count) continue;
+        Type *pt = ft->func.param_types[arg_param_index(e, fn, i)];
         /* Inside a generic body a type variable on either side defers the
          * check to each instance (check_generic_call_args). */
         if (type_contains_type_var(at) || type_contains_type_var(pt))
@@ -8169,11 +8066,8 @@ static void resolve_local_fns(Expr *e, void *ctx) {
  * reporting. */
 static Expr *check_param_default(CheckCtx *ctx, Param *p) {
     int errs = diag_error_count();
-    ctx->in_typed_place = true;
     Type *t = check_let_init(ctx, p->default_value);
     if (type_is_error(t) || type_is_error(p->type)) return NULL;
-    t = fit_generic_fn(ctx, p->default_value, p->type);
-    if (type_is_error(t)) return NULL;
     resolve_local_fns(p->default_value, ctx);
     Expr *v = p->default_value;
     if (!type_eq(t, p->type)) {
@@ -8739,8 +8633,6 @@ static Type *check_unary_prefix(CheckCtx *ctx, Expr *e) {
     return e->type;
 }
 
-/* An identifier: a local binding (a capture when it crosses a lambda
- * boundary), else a member, import or global found by name resolution. */
 /* The built-in hash as a generic function, for its name used as a value:
  * `(x: 'a) -> hash(x)`, checked. */
 static Symbol *hash_fn(CheckCtx *ctx) {
@@ -8784,6 +8676,8 @@ static Symbol *hash_fn(CheckCtx *ctx) {
     return ctx->hash_fn = s;
 }
 
+/* An identifier: a local binding (a capture when it crosses a lambda
+ * boundary), else a member, import or global found by name resolution. */
 static Type *check_ident(CheckCtx *ctx, Expr *e) {
     /* Already rewritten as a by-reference capture (a re-check). */
     if (e->ident.is_by_ref_capture && e->type) return e->type;
@@ -9107,13 +9001,9 @@ static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
         bool found = false;
         for (int j = 0; j < st->struc.field_count; j++) {
             if (st->struc.fields[j].name == fi->name) {
-                Type *expected = resolve_type(ctx, st->struc.fields[j].type);
-                ctx->in_typed_place = true;
                 Type *fval = check_operand(ctx, fi->value);
-                /* A generic struct's fields are fitted when they are matched. */
-                if (!type_is_error(fval) && !sym->is_generic)
-                    fval = fit_generic_fn(ctx, fi->value, expected);
                 if (type_is_error(fval)) { field_error = true; found = true; break; }
+                Type *expected = resolve_type(ctx, st->struc.fields[j].type);
                 if (expected->kind == TYPE_FIXED_ARRAY) {
                     if (!type_contains_type_var(expected) &&
                         !fixed_array_copy_ok(fval, expected)) {
@@ -9125,8 +9015,7 @@ static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
                     break;
                 }
                 Type *check_type = expected;
-                if (!type_eq(fval, check_type) && !type_contains_type_var(check_type) &&
-                    !generic_fn_named(fi->value)) {
+                if (!type_eq(fval, check_type) && !type_contains_type_var(check_type)) {
                     if (type_can_widen(fval, check_type)) {
                         fi->value = wrap_widen(ctx, fi->value, check_type);
                     } else {
@@ -9189,18 +9078,12 @@ static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
             for (int i = 0; i < nf; i++) {
                 FieldInit *fi = &e->struct_lit.fields[i];
                 Type *ft = items[i].type;
-                if (item_turn(&items[i]) != turn) continue;
-                if (turn == MATCH_GENERIC_FN &&
-                    type_is_error(fit_generic_item(ctx, fi->value, ft, sym->type_params,
-                                                   bindings, ntp))) {
-                    unify_err = true;
-                    continue;
-                }
+                if (match_turn(ft) != turn) continue;
                 if (turn == MATCH_BARE &&
                     widen_to_anchor(ctx, &fi->value, ft, sym->type_params,
                                     bindings, anchored, ntp))
                     continue;
-                if (match_turn(ft) == MATCH_FUNCTION &&
+                if (turn == MATCH_FUNCTION &&
                     unify_function(ctx, &fi->value, ft, sym->type_params, bindings, ntp))
                     continue;
                 if (unify(ctx->arena, ft, fi->value->type, sym->type_params, bindings, ntp))
@@ -9415,9 +9298,7 @@ static Type *check_array_lit(CheckCtx *ctx, Expr *e) {
     e->array_lit.elem_type = elem_type;
     bool elem_error = false;
     for (int i = 0; i < e->array_lit.elem_count; i++) {
-        ctx->in_typed_place = true;
         Type *et = check_operand(ctx, e->array_lit.elems[i]);
-        if (!type_is_error(et)) et = fit_generic_fn(ctx, e->array_lit.elems[i], elem_type);
         if (type_is_error(et)) { elem_error = true; continue; }
         /* The element type is written at the literal, so each element sits
            in an anchored position and widens as a struct-literal field
@@ -9908,9 +9789,7 @@ static void report_iteration_escape(SrcLoc loc, Expr *value, Type *vt) {
  * the value may not escape a stack address into longer-lived storage. */
 static Type *check_assign(CheckCtx *ctx, Expr *e) {
     Type *lt = check_expr(ctx, e->assign.target);
-    ctx->in_typed_place = true;
     Type *vt = check_operand(ctx, e->assign.value);
-    if (!type_is_error(lt) && !type_is_error(vt)) vt = fit_generic_fn(ctx, e->assign.value, lt);
     if (type_is_error(lt) || type_is_error(vt)) {
         e->type = type_void();
         return e->type;
@@ -14799,6 +14678,9 @@ static void note_expr_refs(Expr *e, void *graph) {
     case EXPR_IDENT:
         module_graph_add(g, e->ident.resolved_sym);
         module_graph_add(g, e->ident.companion_module);
+        break;
+    case EXPR_FN_INST:
+        note_type_args(g, e->fn_inst.type_args, e->fn_inst.type_arg_count);
         break;
     case EXPR_STRUCT_LIT:
         module_graph_add(g, e->struct_lit.resolved_sym);

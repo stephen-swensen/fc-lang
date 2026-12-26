@@ -202,8 +202,8 @@ Not decided. `==` and `hash` work on every type; ordering does not.
   union orders by its variants' positions, and whether `<` itself is extended or only a
   `compare` exists. Strings by their bytes are the case that keeps coming up
   (`demos/fq/json.fc` has its own); `slice.sort(names)` would then need no function.
-- **Operators as functions.** `(==)` as a value, as in F#, its type taken from the parameter
-  it is given for, as a generic function's name and `hash` are.
+- **Operators as functions.** `(==)` as a value, as in F#, with its type written as a
+  generic function's is: `(==)<i32>`, or some better spelling.
 
 ## Diagnostics: known cascades and gaps
 

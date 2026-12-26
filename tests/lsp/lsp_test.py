@@ -343,10 +343,10 @@ gvuri = "file://" + os.path.join(gvdir, "doc.fc")
 GENERIC_VALUE = (
     "// Doubles it.\n"
     "let twice = (x: 'a) -> x + x\n"                             # line 1
-    "let run = (x: i32, f: (i32) -> i32 = twice) -> f(x)\n"      # line 2: 'twice' col 37
-    "let main = (args: str[]) -> run(1, twice)\n"                # line 3: 'twice' col 35
+    "let run = (x: i32, f: (i32) -> i32 = twice<i32>) -> f(x)\n"      # line 2: 'twice' col 37
+    "let main = (args: str[]) -> run(1, twice<i32>)\n"                # line 3: 'twice' col 35
     "let key = (f: (i32) -> i64) -> f(1)\n"
-    "let k = () -> key(hash)\n"                                  # line 5: 'hash' col 18
+    "let k = () -> key(hash<i32>)\n"                                  # line 5: 'hash' col 18
 )
 gvresp, _, _, _, _ = run_session([
     req(1, "initialize", {"capabilities": {}}),

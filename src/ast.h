@@ -63,8 +63,8 @@ typedef enum {
     EXPR_RETURN,
     EXPR_BLOCK,
     EXPR_FUNC,
-    EXPR_FN_INST,       /* an instance of a generic function, as a value. Pass2 makes it of a
-                           generic function's name where a function type is wanted, and of a
+    EXPR_FN_INST,       /* an instance of a generic function, as a value. Pass2 makes it of
+                           `name<Types>`, and of a
                            default's lambda that uses type variables, in a call that leaves
                            the argument out */
     EXPR_STRUCT_LIT,
@@ -304,8 +304,8 @@ struct Expr {
             int type_arg_count;
             bool is_indirect;     /* callee is a function value (fat pointer) */
             bool is_extern_call;  /* callee is an extern function (no _ctx) */
-            bool bare_inst;       /* `name<Types>` in value position with no '(': explicit type
-                                     args but no call; always an error, rejected in pass2 */
+            bool bare_inst;       /* `name<Types>` as a value, with no '(': pass2 makes it an
+                                     EXPR_FN_INST or rejects it */
             const char *mangled_name;   /* C function name for monomorphized call, NULL for non-generic */
             struct Symbol *resolved_callee; /* resolved in pass2, used by mono discovery */
         } call;

@@ -1,5 +1,5 @@
-// A generic function passed directly as an argument is the instance the
-// parameter's type asks for.
+// Nor is it one where the type wanted would settle its own: a value has its
+// type before it is used.
 let identity = (x: 'a) -> x
 let apply_it = (f: (i32) -> i32, n: i32) -> f(n)
 

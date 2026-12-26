@@ -1823,7 +1823,7 @@ Since no type can define an equality of its own, no type needs a hash of its own
 - **A NaN is not equal to itself**, so a `NaN` key put in a table is never found there again.
 - **The hash of a value is the same throughout a program, and on every run of it** unless the value holds an address, as a pointer and a function do. It may differ between versions of the compiler and between targets, so it is not for storing in a file or sending to another program.
 - **It is not keyed.** Someone who chooses the values can make many of them collide. A table that takes its keys from an untrusted source needs a hash made for that.
-- **Its name is a value as any generic function's is** (§Implicit and explicit type arguments): `hash_ops.of(hash, (a: const str, b: const str) -> same_name(a, b))` takes it, since the other argument says for which type, and `let f = hash` is a compile error. A call of it is not a constant expression.
+- **Its name is a value as any generic function's is** (§Implicit and explicit type arguments): `hash<i32>` is an `(i32) -> i64`, and `hash` alone is a compile error. A call of it is not a constant expression.
 
 The cost is that of `==`: O(n) in the elements of the slices `x` holds. The containers of `std::data` hash their keys with it (§std::data).
 
@@ -2854,7 +2854,7 @@ So only a function declared with `let` can have defaults, at the top level, in a
 
 **Generic functions.** The arguments a call writes, and its explicit type arguments, decide the type variables; a default never does. It may use them, and takes the types the call gives (`(xs: 'a[], x: 'a = default('a)) -> ...`), under the rules those types have there: `(x: 'a, most: 'a = 'a.max)` called with a `bool` is a compile error, unless the call passes `most`. A default that a call does not use need not make sense for its types.
 
-A lambda or a generic function's name in a default may use the type variables too. There is one function for each set of types, as for a lambda in a generic body, and its body is checked for the types of the calls that use it:
+A lambda in a default, or a generic function's type arguments, may use the type variables too. There is one function for each set of types, as for a lambda in a generic body, and its body is checked for the types of the calls that use it:
 
 ```fc
 let max_of = (x: 'a, y: 'a, less: ('a, 'a) -> bool = (a: 'a, b: 'a) -> a < b) ->
@@ -4724,50 +4724,28 @@ let map = (l: array_list<'a>*, f: ('a) -> 'b) ->
 
 It is written there too: a bare `array_list.make()` is a compile error in generic code as in concrete code, since nothing at the call says which type is meant.
 
-**Generic functions as values** — a generic function has no single type, so its name is a value only where the type wanted is known: as an argument, a parameter's default, a struct field, a variant's payload, a slice literal's element, or the value assigned to a variable. It must be a function type there, and its parameter types decide the type variables. The result type then follows from the function:
+**Generic functions as values** — a generic function has no single type, so its name alone is not a value. Followed by its type arguments it is one, of the function type they give, and it goes wherever any function value does:
 
 ```fc
 let descending = (a: 'a, b: 'a) -> if a > b then -1 else if b > a then 1 else 0
-let wrap = (x: 'a) -> some(x)
-
-slice.sort(xs, descending)          // xs is an i32[]: ('a, 'a) -> i32 at 'a = i32
-let ys = slice.map(xs, wrap)        // an i32?[]: map's 'b is what wrap returns
-
-let f = wrap                        // compile error: nothing says for which types
-let g = (x: i32) -> wrap(x)         // ok
-```
-
-In a call of a generic function, the other arguments must fix the parameter types wanted. A type variable of the named function that is in none of its parameters is decided by the wanted result, if that is known. The instance is checked as one that a call makes. There is one function for each set of types, so two uses at the same types compare equal.
-
-`<type>` syntax is only valid in call position, never as a standalone expression. Where the wanted type leaves the choice open, a wrapper says it:
-
-```fc
-import array_list from std::data
-
 let factory = <'a>() -> default('a)
+let convert = <'to>(x: 'from) -> { default('to), x }
 
-// a list of n values, each made by a call to f
-let repeat = (n: i64, f: () -> 'a) ->
-    let l = array_list.make<'a>()
-    for _ in 0..n do array_list.add(l, f())
-    l
+slice.sort(xs, descending<i32>)
+let f = descending<i32>             // (i32, i32) -> i32
+let g = factory<str>                // () -> str
+let h = convert<i64, str>           // (str) -> {i64, str}
 
-// wrapper function instantiates factory at a specific type
-let str_factory = () -> factory<str>()
-
-let main = (args: str[]) ->
-    let l = repeat(5, str_factory)
-
-    // or inline
-    let l = repeat(5, () -> factory<str>())
-    0
+slice.sort(xs, descending)          // compile error: its types are not written
 ```
 
-The wrapper is a plain concrete `() -> str` — no new language mechanism required. This covers all practical factory and callback patterns without rank-2 polymorphism.
+A value has no arguments to decide any type variable, so all of them are written: those in the function's `<>` first, then the others in the order its parameters mention them. A call is the opposite case. There the arguments decide, and only the variables in `<>` are written.
 
-**Rank-2 polymorphism is not supported** — a function parameter typed as "a generic function that works for any type" (e.g. `f: <'a>() -> 'a`) would require the callee to invoke `f` at multiple different types, which implies runtime type information or a constraint system. FC has neither, and this pattern is explicitly out of scope. The wrapper lambda approach covers all realistic cases without it.
+The type wanted where the name stands does not stand in for its type arguments, even where it could: like every expression, the value has its type before it is used (§Type inference as a design theorem). In a generic body the arguments may be the body's own type variables, as in `cmp: ('a, 'a) -> i32 = ascending<'a>`. The instance is checked as one that a call makes. There is one function for each set of types, so two uses at the same types compare equal.
 
-**Parsing** — an expression-position `name<...>` is read as a generic instantiation only when `name` is a **generic declaration** — a generic function, struct, or union declared anywhere in the program (or an `as` import alias). The compiler knows every declaration's genericness before it parses expression bodies, so the decision is per name, exactly as in C++: for a generic `f`, `f<i32>(x)` and `f<10>(x)` are generic calls; for any other name, `<` keeps its ordinary comparison reading — `both(x < 2, x > (c))` passes two comparisons, and `a < (b + 1) > (c)` is a (type-erroneous) comparison chain, never a call. When the name is generic, the tokens between `<` and `>` form a valid argument spelling, and the `>` is followed by `(` (or `.` for generic variant construction like `maybe<m.point>.just(v)`), the generic-call reading wins over the comparison one — so `g < m.b > (c)` is a generic call *for a generic `g`*; parenthesize the comparisons (`(g < m.b) > (c)`) to force the value reading in the rare shadowing case where a local binding shares a generic declaration's name. Type arguments may be any type spelling: built-in names (`i32`, `str`), type variables (`'a`), user-defined names (`point`), module-qualified names (`m.point`), suffixed forms (`point*`, `m.point?`, `m.point[]`) — and const-generic value expressions (see §Const Parameters), which is why the name gate exists: integer literals are as at home in a comparison as in an argument list. No disambiguation sigil (such as Rust's `::<>` turbofish) is required. A generic call is a call, so it binds at call precedence in any operand position — `1 + width_of<i32>()` and `!is_big<i32>()` parse the same way `1 + f()` and `!g()` do. Nested type arguments need no space between the closing angle brackets: a `>>` token is split into two closers in type-argument position, so `box<box<i32>>` and `zero<box<i32>>()` parse like their spaced equivalents (this applies to all type-argument positions — parameter, field, and return types, generic calls, and variant construction). As in C++11, Java, and Rust, the split is confined to type-argument context; in expression position `>>` remains the right-shift operator, so `a < b >> c` is `a < (b >> c)`.
+**Rank-2 polymorphism is not supported** — a function parameter typed as "a generic function that works for any type" (e.g. `f: <'a>() -> 'a`) would require the callee to invoke `f` at multiple different types, which implies runtime type information or a constraint system. FC has neither, and this pattern is explicitly out of scope. A function value at the types needed (`factory<str>`) covers the realistic cases without it.
+
+**Parsing** — an expression-position `name<...>` is read as a generic instantiation only when `name` is a **generic declaration** — a generic function, struct, or union declared anywhere in the program (or an `as` import alias). The compiler knows every declaration's genericness before it parses expression bodies, so the decision is per name, exactly as in C++: for a generic `f`, `f<i32>(x)` and `f<10>(x)` are generic calls; for any other name, `<` keeps its ordinary comparison reading — `both(x < 2, x > (c))` passes two comparisons, and `a < (b + 1) > (c)` is a (type-erroneous) comparison chain, never a call. When the name is generic, the tokens between `<` and `>` form a valid argument spelling, and the `>` is followed by `(` (or `.` for generic variant construction like `maybe<m.point>.just(v)`), the generic-call reading wins over the comparison one — so `g < m.b > (c)` is a generic call *for a generic `g`*; parenthesize the comparisons (`(g < m.b) > (c)`) to force the value reading in the rare shadowing case where a local binding shares a generic declaration's name. The built-in `hash` counts as a generic function here. Where the `>` is followed by something that cannot begin an expression, such as `)`, `,`, `else` or the end of the line, no comparison is possible, and `name<...>` is a function value whatever `name` is. Type arguments may be any type spelling: built-in names (`i32`, `str`), type variables (`'a`), user-defined names (`point`), module-qualified names (`m.point`), suffixed forms (`point*`, `m.point?`, `m.point[]`) — and const-generic value expressions (see §Const Parameters), which is why the name gate exists: integer literals are as at home in a comparison as in an argument list. No disambiguation sigil (such as Rust's `::<>` turbofish) is required. A generic call is a call, so it binds at call precedence in any operand position — `1 + width_of<i32>()` and `!is_big<i32>()` parse the same way `1 + f()` and `!g()` do. Nested type arguments need no space between the closing angle brackets: a `>>` token is split into two closers in type-argument position, so `box<box<i32>>` and `zero<box<i32>>()` parse like their spaced equivalents (this applies to all type-argument positions — parameter, field, and return types, generic calls, and variant construction). As in C++11, Java, and Rust, the split is confined to type-argument context; in expression position `>>` remains the right-shift operator, so `a < b >> c` is `a < (b >> c)`.
 
 ---
 

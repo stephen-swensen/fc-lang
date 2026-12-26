@@ -1,0 +1,1 @@
+generic function 'identity' as a value needs its types written, e.g. identity<i32>

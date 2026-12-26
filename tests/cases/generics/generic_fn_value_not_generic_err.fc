@@ -1,0 +1,5 @@
+let plain = (x: i32) -> x
+
+let main = (args: str[]) ->
+    let f = plain<i32>
+    0

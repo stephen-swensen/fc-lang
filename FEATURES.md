@@ -58,7 +58,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 - **Monomorphized at compile time** — zero runtime cost, no boxing, no dictionaries
 - **Type variables** (`'a`) on functions, structs, and unions, with implicit or explicit type arguments
-- **Generic functions as values** — `slice.sort(xs, descending)`: where a function type is wanted, its parameter types decide the type variables of the function named
+- **Generic functions as values** — `slice.sort(xs, descending<i32>)`: a generic function's name with its type arguments is a function value
 - **Const parameters** (`'n`) — compile-time integer arguments that parameterize layout, e.g. `wide<256>`
 - **`static_assert(cond, "msg")`** — per-instantiation predicates in type and function bodies
 - **No traits or interfaces** — constraints are built-in (numeric, ordering, bitwise) and checked at instantiation; user-defined constraints are just passed functions

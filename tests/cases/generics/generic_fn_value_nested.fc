@@ -1,0 +1,12 @@
+// Type arguments that end in >>, and a generic body's own variables.
+struct box =
+    v: 'a
+let make = <'a>() -> default('a)
+let boxed = (x: 'a) -> box { v = x }
+let twice_boxed = (x: 'a) ->
+    let f = boxed<box<'a>>
+    f(box { v = x })
+
+let main = (args: str[]) ->
+    let f = make<box<i32>>
+    f().v + twice_boxed(3).v.v - 3

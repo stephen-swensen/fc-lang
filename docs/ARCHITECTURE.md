@@ -278,11 +278,9 @@ Besides typing, pass2 does:
   default that uses type variables becomes a generic function with no name of
   its own (`make_default_fns`, `func.default_fn`), and the copy holds an
   `EXPR_FN_INST`, the instance for the call's types (`default_fn_inst`). So it
-  is checked and emitted like any instance, and only where a call uses it. A
-  generic function's name becomes one too where a function type is wanted
-  (`fit_generic_fn`); a place with a wanted type sets `in_typed_place` before
-  it checks the value, and any other place rejects the name. The
-  function a call names is `named_fn`: a function's type, and so
+  is checked and emitted like any instance, and only where a call uses it.
+  `name<Types>` becomes one too (`check_fn_inst`): the parser marks it as a call
+  with `bare_inst`. The function a call names is `named_fn`: a function's type, and so
   a function value, has no defaults.
 - **Generics.** A generic body is checked once, with type variables abstract.
   Each instantiation is registered with the mono table, and the checks that

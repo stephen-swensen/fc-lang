@@ -1,0 +1,5 @@
+// It has the type written, whatever is wanted.
+let same = (a: 'a, b: 'a) -> a == b
+let use = (f: (i32, i32) -> bool) -> f(1, 1)
+
+let main = (args: str[]) -> if use(same<i64>) then 0 else 1

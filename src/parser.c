@@ -80,6 +80,7 @@ static bool gn_range_has_type_var(Token *toks, int i, int end) {
 
 void parser_collect_generic_names(Token *toks, int count, InternTable *it,
                                   const char ***names, int *n, int *cap) {
+    gn_add(names, n, cap, intern_cstr(it, "hash"));     /* the built-in */
     for (int i = 0; i < count; i++) {
         switch (toks[i].kind) {
         case TOK_STRUCT: case TOK_UNION: {
@@ -635,20 +636,21 @@ static bool generic_call_scan(Parser *p, int start) {
                         p->tokens[end].kind == TOK_DOT);
 }
 
-/* A bare generic instantiation in value position: the list is followed by a
- * token that cannot begin an expression, so `name<Type>` there cannot be a
- * comparison chain (`a < b > c` stays a comparison because `c` starts an
- * expression). The node goes to pass2, which reports that a generic cannot be
- * used as a value, instead of '>' failing later as a parse error. The set
- * lists only tokens that cannot start an expression, so no valid comparison
- * is misread; a terminator missing from it only costs the clearer message. */
+/* An instance of a generic function as a value, `name<Types>`: the list is
+ * followed by a token that cannot begin an expression, so it cannot be a
+ * comparison chain (`a < b > c` stays one because `c` starts an expression).
+ * No valid comparison is misread, whatever `name` is, so this reading needs no
+ * generic-name gate. */
 static bool bare_inst_scan(Parser *p, int start) {
     int end = typearg_scan(p, start);
     if (end < 0) return false;
     switch (p->tokens[end].kind) {
     case TOK_NEWLINE: case TOK_DEDENT: case TOK_EOF:
     case TOK_RPAREN: case TOK_RBRACKET: case TOK_RBRACE:
-    case TOK_COMMA:
+    case TOK_COMMA: case TOK_SEMICOLON: case TOK_EQ:
+    case TOK_THEN: case TOK_ELSE: case TOK_DO: case TOK_WITH: case TOK_WHEN:
+    case TOK_INTERP_MID: case TOK_INTERP_END:
+    case TOK_EQEQ: case TOK_BANGEQ: case TOK_AMPAMP: case TOK_PIPEPIPE: case TOK_PIPE:
         return true;
     default:
         return false;
@@ -2397,9 +2399,11 @@ static Expr *parse_paren_prefix(Parser *p, SrcLoc loc) {
             advance_p(p); /* N */
             advance_p(p); /* ] */
         }
-        /* No cast targets an FC function type, so `(() -> x)` is a lambda. */
+        /* No cast targets an FC function type, so `(() -> x)` is a lambda, nor a
+         * generic struct or union, so `(f<i32>)` is an instance of a function. */
         if (check(p, TOK_RPAREN) && !name_suffix_only(target, name_led) &&
-            target->kind != TYPE_FUNC) {
+            target->kind != TYPE_FUNC &&
+            !(target->kind == TYPE_STUB && target->stub.type_arg_count > 0)) {
             diag_speculate_end(held, true);
             if (fixed_size) {
                 bool oor = false;
@@ -3423,18 +3427,16 @@ static Expr *parse_generic_suffix(Parser *p, Expr *left, SrcLoc loc) {
             e->call.type_arg_count = ta_count;
             return e;
         }
-        if (bare_inst_scan(p, p->pos)) {
-            /* `name<Types>` with no '(': explicit type args in value
-             * position. Consume the type args and build a marked EXPR_CALL
-             * with no arguments; pass2 rejects it with a located diagnostic
-             * (a generic function or type cannot be a value). */
-            Expr *e = alloc_expr(p, EXPR_CALL, loc);
-            e->call.func = left;
-            e->call.type_args = parse_type_arg_list(p, &e->call.type_arg_count);
-            expect_typearg_gt(p);
-            e->call.bare_inst = true;
-            return e;
-        }
+    }
+    if ((left->kind == EXPR_IDENT || left->kind == EXPR_FIELD) && bare_inst_scan(p, p->pos)) {
+        /* `name<Types>` as a value: a marked EXPR_CALL with no arguments, which
+         * pass2 makes an EXPR_FN_INST. */
+        Expr *e = alloc_expr(p, EXPR_CALL, loc);
+        e->call.func = left;
+        e->call.type_args = parse_type_arg_list(p, &e->call.type_arg_count);
+        expect_typearg_gt(p);
+        e->call.bare_inst = true;
+        return e;
     }
     return NULL;
 }
@@ -3563,8 +3565,8 @@ static Expr *parse_expr(Parser *p, Prec min_prec) {
          * never be reached with the bare name as `left`. */
         if (t->kind == TOK_LT &&
             (left->kind == EXPR_IDENT || left->kind == EXPR_FIELD) &&
-            gate_generic_name(p, left) &&
-            generic_call_scan(p, p->pos + 1))
+            ((gate_generic_name(p, left) && generic_call_scan(p, p->pos + 1)) ||
+             bare_inst_scan(p, p->pos + 1)))
             prec = PREC_POSTFIX;
         if (prec == PREC_NONE || prec < min_prec) break;
         Token *op_tok = advance_p(p);

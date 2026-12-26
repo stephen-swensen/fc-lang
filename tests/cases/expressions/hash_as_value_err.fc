@@ -1,5 +1,4 @@
-// The built-in hash is a value as any generic function is: where something
-// says for which type.
+// The built-in hash is a value as any generic function is: with its type.
 let main = (args: str[]) ->
     let f = hash
     0

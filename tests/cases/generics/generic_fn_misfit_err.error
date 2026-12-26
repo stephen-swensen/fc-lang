@@ -1,1 +1,0 @@
-generic function 'same', ('a, 'a) -> bool, does not fit (i32, f64) -> bool

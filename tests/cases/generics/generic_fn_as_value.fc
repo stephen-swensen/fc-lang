@@ -1,5 +1,4 @@
-// A generic function cannot be used as a value (it has no single concrete type
-// until instantiated); doing so must be an FC error, not uncompilable C.
+// A generic function's name alone has no single type, so it is not a value.
 let identity = (x: 'a) -> x
 
 let main = (args: str[]) ->

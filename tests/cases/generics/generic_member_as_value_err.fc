@@ -1,8 +1,8 @@
-// A module's generic function bound to a name: nothing says for which types.
+// The name is spelled as it was written.
 module m =
     module inner =
-        let same = (a: 'a, b: 'a) -> a == b
+        let convert = <'to>(x: 'from) -> { default('to), x }
 
 let main = (args: str[]) ->
-    let f = m.inner.same
-    if f(1, 1) then 0 else 1
+    let f = m.inner.convert
+    0

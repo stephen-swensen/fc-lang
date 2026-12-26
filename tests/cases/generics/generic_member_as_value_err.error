@@ -1,1 +1,1 @@
-generic function 'm.inner.same' cannot be used as a value where nothing says for which types; a lambda that calls it does, e.g. (a: i32, b: i32) -> m.inner.same(a, b)
+generic function 'm.inner.convert' as a value needs its types written, e.g. m.inner.convert<i32, i32>
