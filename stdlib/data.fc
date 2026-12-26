@@ -26,12 +26,14 @@ namespace std::
 //
 // Memory comes from the heap, or from the allocator given to make as its last
 // argument. The container keeps that allocator and takes everything from it:
-// the header, the storage and any scratch space. A container built from
-// another by map, filter or scan has the same allocator. copy is always told
-// which: copy(l, heap) outlives the arena l is in, and copy(l, l.mem) stays
-// where l is. A function that returns a plain slice (to_slice, keys and those
-// of the slice module) takes it from the heap too, for the caller to free, or
-// from the allocator given as its last argument, mem.
+// the header, the storage and any scratch space.
+//
+// A function that returns something new, a container (copy, map, filter, scan)
+// or a plain slice (to_slice, keys and those of the slice module), takes its
+// memory from the heap too, or from the allocator given as its last argument,
+// mem. It never takes the allocator of the container it is called on unless
+// told to: map(l, f) outlives the arena l is in, and map(l, f, l.mem) stays
+// where l is.
 //
 // Internal allocations are unwrapped with alloc(...)!, so a container aborts
 // when the heap or its allocator has no memory to give, rather than reporting
@@ -76,10 +78,9 @@ module data =
             free(l.data, l.mem)
             free(l, l.mem)
 
-        // Returns a copy whose memory all comes from mem (l.mem for l's own
-        // allocator). Elements are copied as they are, so heap data they point to
-        // is shared. Caller must destroy.
-        let copy = (l: const array_list<'a>*, mem: allocator) ->
+        // Returns a copy whose memory all comes from mem. Elements are copied as
+        // they are, so heap data they point to is shared. Caller must destroy.
+        let copy = (l: const array_list<'a>*, mem: allocator = heap) ->
             let new_data = alloc('a[] { len = l.data.len }, mem)!
             for i, e in l.data[0..l.len] do
                 new_data[i] = e
@@ -230,8 +231,8 @@ module data =
 
         // Like fold, returns all intermediate accumulator values.
         // Result has length(l) + 1 elements. Caller must destroy.
-        let scan = (l: const array_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
-            let result = array_list.make<'b>(l.len + 1, l.mem)
+        let scan = (l: const array_list<'a>*, init: 'b, f: ('b, 'a) -> 'b, mem: allocator = heap) ->
+            let result = array_list.make<'b>(l.len + 1, mem)
             let mut acc = init
             array_list.add(result, acc)
             for e in l.data[0..l.len] do
@@ -240,22 +241,22 @@ module data =
             result
 
         // Transforms each element. Returns new array_list. Caller must destroy.
-        let map = (l: const array_list<'a>*, f: ('a) -> 'b) ->
-            let result = array_list.make<'b>(l.len, l.mem)
+        let map = (l: const array_list<'a>*, f: ('a) -> 'b, mem: allocator = heap) ->
+            let result = array_list.make<'b>(l.len, mem)
             for e in l.data[0..l.len] do
                 array_list.add(result, f(e))
             result
 
         // Transforms each element with index. Caller must destroy.
-        let mapi = (l: const array_list<'a>*, f: (i64, 'a) -> 'b) ->
-            let result = array_list.make<'b>(l.len, l.mem)
+        let mapi = (l: const array_list<'a>*, f: (i64, 'a) -> 'b, mem: allocator = heap) ->
+            let result = array_list.make<'b>(l.len, mem)
             for i, e in l.data[0..l.len] do
                 array_list.add(result, f(i, e))
             result
 
         // Returns new array_list with matching elements. Caller must destroy.
-        let filter = (l: const array_list<'a>*, pred: ('a) -> bool) ->
-            let result = array_list.make<'a>(mem = l.mem)
+        let filter = (l: const array_list<'a>*, pred: ('a) -> bool, mem: allocator = heap) ->
+            let result = array_list.make<'a>(mem = mem)
             for e in l.data[0..l.len] do
                 if pred(e) then array_list.add(result, e)
             result
@@ -782,10 +783,9 @@ module data =
                         i = i + 1
                         cur = at.next
 
-        // Returns a copy whose memory all comes from mem (l.mem for l's own
-        // allocator). Elements are copied as they are, so heap data they point to
-        // is shared. Caller must destroy.
-        let copy = (l: const linked_list<'a>*, mem: allocator) ->
+        // Returns a copy whose memory all comes from mem. Elements are copied as
+        // they are, so heap data they point to is shared. Caller must destroy.
+        let copy = (l: const linked_list<'a>*, mem: allocator = heap) ->
             let result = linked_list.make<'a>(mem)
             let mut cur = l.head
             loop
@@ -887,8 +887,8 @@ module data =
 
         // Like fold, returns all intermediate accumulator values, in a new
         // linked_list of length(l) + 1 elements. Caller must destroy.
-        let scan = (l: const linked_list<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
-            let result = linked_list.make<'b>(l.mem)
+        let scan = (l: const linked_list<'a>*, init: 'b, f: ('b, 'a) -> 'b, mem: allocator = heap) ->
+            let result = linked_list.make<'b>(mem)
             let mut acc = init
             linked_list.append(result, acc)
             let mut cur = l.head
@@ -901,8 +901,8 @@ module data =
                     cur = ptr.next
 
         // Transforms each element. Returns new linked_list. Caller must destroy.
-        let map = (l: const linked_list<'a>*, f: ('a) -> 'b) ->
-            let result = linked_list.make<'b>(l.mem)
+        let map = (l: const linked_list<'a>*, f: ('a) -> 'b, mem: allocator = heap) ->
+            let result = linked_list.make<'b>(mem)
             let mut cur = l.head
             loop
                 match cur with
@@ -912,8 +912,8 @@ module data =
                     cur = ptr.next
 
         // Transforms each element with index. Returns new linked_list. Caller must destroy.
-        let mapi = (l: const linked_list<'a>*, f: (i64, 'a) -> 'b) ->
-            let result = linked_list.make<'b>(l.mem)
+        let mapi = (l: const linked_list<'a>*, f: (i64, 'a) -> 'b, mem: allocator = heap) ->
+            let result = linked_list.make<'b>(mem)
             let mut cur = l.head
             let mut idx = 0i64
             loop
@@ -925,8 +925,8 @@ module data =
                     cur = ptr.next
 
         // Returns new linked_list with matching elements. Caller must destroy.
-        let filter = (l: const linked_list<'a>*, pred: ('a) -> bool) ->
-            let result = linked_list.make<'a>(l.mem)
+        let filter = (l: const linked_list<'a>*, pred: ('a) -> bool, mem: allocator = heap) ->
+            let result = linked_list.make<'a>(mem)
             let mut cur = l.head
             loop
                 match cur with
@@ -1177,9 +1177,9 @@ module data =
             free(d, d.mem)
 
         // Returns a copy with the same ops, whose memory all comes from
-        // mem (d.mem for d's own allocator). Keys and values are copied as they
-        // are, so heap data they point to is shared. Caller must destroy.
-        let copy = (d: const hash_dict<'a, 'b>*, mem: allocator) ->
+        // mem. Keys and values are copied as they are, so heap data they point to
+        // is shared. Caller must destroy.
+        let copy = (d: const hash_dict<'a, 'b>*, mem: allocator = heap) ->
             alloc(hash_dict { buckets = alloc_copy(d.buckets, mem)!, len = d.len, used = d.used, ops = d.ops, mem = mem }, mem)!
 
         // Moves the live entries to fresh buckets without the tombstones: twice as
@@ -1384,9 +1384,9 @@ module data =
             free(s, s.mem)
 
         // Returns a copy with the same ops, whose memory all comes from
-        // mem (s.mem for s's own allocator). Elements are copied as they are, so
-        // heap data they point to is shared. Caller must destroy.
-        let copy = (s: const hash_set<'a>*, mem: allocator) ->
+        // mem. Elements are copied as they are, so heap data they point to is
+        // shared. Caller must destroy.
+        let copy = (s: const hash_set<'a>*, mem: allocator = heap) ->
             alloc(hash_set { buckets = alloc_copy(s.buckets, mem)!, len = s.len, used = s.used, ops = s.ops, mem = mem }, mem)!
 
         // Moves the live entries to fresh buckets without the tombstones: twice as
@@ -1496,8 +1496,8 @@ module data =
                     f(entry.key)
 
         // Returns new hash_set with matching elements. Caller must destroy.
-        let filter = (s: const hash_set<'a>*, pred: ('a) -> bool) ->
-            let result = hash_set.make<'a>(s.ops, 16, s.mem)
+        let filter = (s: const hash_set<'a>*, pred: ('a) -> bool, mem: allocator = heap) ->
+            let result = hash_set.make<'a>(s.ops, 16, mem)
             for i in 0..s.buckets.len do
                 let entry = s.buckets[i]
                 if entry.state == 1 && pred(entry.key) then

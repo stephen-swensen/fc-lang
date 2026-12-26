@@ -1,8 +1,9 @@
 import array_list, linked_list, hash_dict, hash_set from std::data
 import arena, tracking from std::memory
 
-// A container made with an allocator takes everything from it, as does each
-// container built from it, and destroy gives everything back.
+// A container made with an allocator takes everything from it, and destroy
+// gives everything back. A container built from another takes everything from
+// the allocator the call gives, or from the heap.
 let even = (x: i32) -> x % 2 == 0
 let twice = (x: i32) -> x * 2
 let down = (a: i32, b: i32) -> b - a
@@ -22,13 +23,13 @@ let lists = (t: tracking*) ->
     for i in 0..50 do array_list.add(sized, i)
     assert(t.total == made, "a sized list grew")
     let copied = array_list.copy(l, mem)
-    let mapped = array_list.map(l, twice)
-    let indexed = array_list.mapi(l, (i: i64, x: i32) -> i + (i64) x)
-    let kept = array_list.filter(l, even)
-    let sums = array_list.scan(l, 0, (acc: i32, x: i32) -> acc + x)
+    let mapped = array_list.map(l, twice, mem)
+    let indexed = array_list.mapi(l, (i: i64, x: i32) -> i + (i64) x, mem)
+    let kept = array_list.filter(l, even, mem)
+    let sums = array_list.scan(l, 0, (acc: i32, x: i32) -> acc + x, mem)
     expect(t, 14)
-    // a list built from one that was built from l has the allocator too
-    let again = array_list.map(kept, twice)
+    // the result keeps the allocator it was given
+    let again = array_list.map(kept, twice, kept.mem)
     expect(t, 16)
     assert(array_list.len(kept) == 50 && array_list.last(sums) == 4950)
     assert(array_list.get(copied, 99) == 99 && array_list.get(again, 49) == 196)
@@ -50,10 +51,10 @@ let links = (t: tracking*) ->
     linked_list.insert(l, 5, 200)
     expect(t, 13)
     let copied = linked_list.copy(l, l.mem)
-    let mapped = linked_list.map(l, twice)
-    let indexed = linked_list.mapi(l, (i: i64, x: i32) -> i + (i64) x)
-    let kept = linked_list.filter(l, even)
-    let sums = linked_list.scan(l, 0i64, (acc: i64, x: i32) -> acc + (i64) x)
+    let mapped = linked_list.map(l, twice, l.mem)
+    let indexed = linked_list.mapi(l, (i: i64, x: i32) -> i + (i64) x, l.mem)
+    let kept = linked_list.filter(l, even, l.mem)
+    let sums = linked_list.scan(l, 0i64, (acc: i64, x: i32) -> acc + (i64) x, l.mem)
     assert(linked_list.len(sums) == 13 && linked_list.last(sums) == 345i64)
     expect(t, 13 * 3 + 1 + linked_list.len(kept) + 14 + 13)
     linked_list.destroy(sums)
@@ -89,7 +90,7 @@ let hashes = (t: tracking*) ->
     let s = hash_set.make<i32>(cap = 16, mem = mem)
     for i in 0..100 do hash_set.add(s, i)
     let scopy = hash_set.copy(s, s.mem)
-    let kept = hash_set.filter(s, even)
+    let kept = hash_set.filter(s, even, s.mem)
     let ssized = hash_set.make<i32>(cap = 200, mem = mem)
     expect(t, 14)
     assert(hash_set.len(kept) == 50 && hash_set.has(scopy, 99))
@@ -146,6 +147,58 @@ let moves = (src: tracking*, dst: tracking*) ->
     array_list.destroy(h)
     expect(dst, 0)
 
+// Without an allocator the new container is on the heap, wherever the one it
+// was built from is, so it outlives that one's arena.
+let defaults = (t: tracking*) ->
+    let a = arena.make(1024, tracking.as_allocator(t))
+    let mem = arena.as_allocator(a)
+    let l = array_list.make<i32>(4, mem)
+    let k = linked_list.make<i32>(mem)
+    let d = hash_dict.make<i32, i32>(cap = 16, mem = mem)
+    let s = hash_set.make<i32>(cap = 16, mem = mem)
+    for i in 0..10 do
+        array_list.add(l, i)
+        linked_list.append(k, i)
+        hash_dict.put(d, i, i * i)
+        hash_set.add(s, i)
+    let lcopy = array_list.copy(l)
+    let lmap = array_list.map(l, twice)
+    let lmapi = array_list.mapi(l, (i: i64, x: i32) -> i + (i64) x)
+    let lkept = array_list.filter(l, even)
+    let lsums = array_list.scan(l, 0, (acc: i32, x: i32) -> acc + x)
+    let kcopy = linked_list.copy(k)
+    let kmap = linked_list.map(k, twice)
+    let kmapi = linked_list.mapi(k, (i: i64, x: i32) -> i + (i64) x)
+    let kkept = linked_list.filter(k, even)
+    let ksums = linked_list.scan(k, 0, (acc: i32, x: i32) -> acc + x)
+    let dcopy = hash_dict.copy(d)
+    let scopy = hash_set.copy(s)
+    let skept = hash_set.filter(s, even)
+    assert(lcopy.mem == heap && lmap.mem == heap && lmapi.mem == heap && lkept.mem == heap && lsums.mem == heap)
+    assert(kcopy.mem == heap && kmap.mem == heap && kmapi.mem == heap && kkept.mem == heap && ksums.mem == heap)
+    assert(dcopy.mem == heap && scopy.mem == heap && skept.mem == heap)
+    arena.destroy(a)
+    expect(t, 0)
+    assert(array_list.last(lcopy) == 9 && array_list.last(lmap) == 18 && array_list.last(lmapi) == 18i64)
+    assert(array_list.last(lkept) == 8 && array_list.last(lsums) == 45)
+    assert(linked_list.last(kcopy) == 9 && linked_list.last(kmap) == 18 && linked_list.last(kmapi) == 18i64)
+    assert(linked_list.last(kkept) == 8 && linked_list.last(ksums) == 45)
+    assert(hash_dict.get(dcopy, 9) == 81 && hash_set.has(scopy, 9))
+    assert(hash_set.len(skept) == 5 && !hash_set.has(skept, 9))
+    array_list.destroy(lcopy)
+    array_list.destroy(lmap)
+    array_list.destroy(lmapi)
+    array_list.destroy(lkept)
+    array_list.destroy(lsums)
+    linked_list.destroy(kcopy)
+    linked_list.destroy(kmap)
+    linked_list.destroy(kmapi)
+    linked_list.destroy(kkept)
+    linked_list.destroy(ksums)
+    hash_dict.destroy(dcopy)
+    hash_set.destroy(scopy)
+    hash_set.destroy(skept)
+
 let main = (args: str[]) ->
     let mut t = tracking.make()
     lists(&t)
@@ -153,6 +206,7 @@ let main = (args: str[]) ->
     hashes(&t)
     let mut t2 = tracking.make()
     moves(&t, &t2)
+    defaults(&t)
     assert(t.live_bytes == 0)
 
     // From an arena, nothing needs destroy but the arena.
