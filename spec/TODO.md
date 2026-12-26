@@ -192,6 +192,31 @@ To settle:
 - Errors: a mismatch is found at the call and should name the missing function and the
   signature it needs.
 
+## To consider: `void` as an ordinary type
+
+Not decided. `void` has no value, and each place where that shows has its own rule. No one
+of them is wrong, but together they are exceptions to rules that hold for every other type:
+
+- `ok` of a `void!` is written and matched bare. `ok(_)` on it is an error, except in a
+  generic body, where it matches every `'a!`, and where a bare `ok` is an error.
+- `ignore x` is an error when `x` is void, except in a generic body.
+- `let x = f()` is an error when `f` returns void.
+- There is no `void?`, `void[]`, `void*`, void field or void parameter, so
+  `slice.map(xs, f)` with a void `f` is an error, and a type argument may be `void` only
+  where no value of it is needed (spec §Void as a type argument).
+- `void()` is the expression that does nothing, but not a value that can be passed.
+
+The uniform alternative is a type with one value, as in ML, Rust and Swift (`()`) and Zig
+(`void`). The rules above would go, and `ok(_)` would mean the same everywhere. To settle:
+- What it is in C, which has no type of size 0: whether a field, parameter or element of it
+  is left out of the emitted code, and what `&x`, `size_of` and a slice of it then mean.
+- Whether `ok` stays as a short way to write `ok(void())`.
+- What becomes of the mistakes the errors catch now, such as binding the result of a function
+  that returns nothing.
+
+A smaller step would be to accept `ok(_)` on a `void!` everywhere, which removes the
+difference between generic and other code but leaves two spellings.
+
 ## To consider: operators as functions
 
 Not decided. `(==)` as a value, as in F#, with its type written as a generic function's is:
