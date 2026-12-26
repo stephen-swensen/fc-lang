@@ -168,10 +168,33 @@ the reverse of the order it runs. `eval.fc` does this often.
 
 ### 11. An error carries only a number
 
-Nearly every failure in fq has something to say: a position, a name, the two
-values that could not be added. The message goes in a struct that is passed
-everywhere, and the code says "look there". It works, and it is C's `errno`
-with better manners. This one may be the right trade for FC.
+**Mostly fixed**, in fq. Nearly every failure in fq has something to say: a
+position, a name, the two values that could not be added. The message goes in
+the struct that is passed everywhere, which is how the spec says detail
+travels. That part is right for fq. The struct is passed for its allocator
+anyway, and the message lives as long as the arena its owner chose.
+
+What grated was making each error. fq had 56 of these, with the function
+twice for a second type:
+
+```fc
+| _ -> err(json, fail(m, "Repeat string result too long"))
+```
+
+`fail` returned the code. Returning the whole result takes a type argument:
+
+```fc
+let fail = <'a>(m: machine*, message: const str) ->
+    m.message = message
+    err('a, eval_error.failed)
+
+| _ -> fail<json>(m, "Repeat string result too long")
+```
+
+It is also the only place that makes that error, so there is none without a
+message. What is left: `fail<void>` is refused, because `void` cannot be a
+type argument, though `void!` is a type like any other. One function in
+`syntax.fc` is there only for that.
 
 ### 12. Smaller
 

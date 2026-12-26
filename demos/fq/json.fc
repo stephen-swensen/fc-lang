@@ -177,9 +177,10 @@ module json =
             else col = col + 1
         { line, col }
 
-    private let bad = (r: reader*, message: const str) ->
+    // Fails with a message, where an 'a was wanted.
+    private let bad = <'a>(r: reader*, message: const str) ->
         r.message = if r.at < r.text.len then message else "the input ends too soon"
-        json_error.syntax
+        err('a, json_error.syntax)
 
     // The byte at the reader, or 0 at the end. No valid JSON has a 0 outside
     // of a string.
@@ -207,10 +208,10 @@ module json =
         | 'f' -> word(r, "false", json.boolean(false))
         | 'n' -> word(r, "null", json.null)
         | c when c == '-' || is_digit(c) -> read_number(r)
-        | _ -> err(json, bad(r, "expected a value"))
+        | _ -> bad<json>(r, "expected a value")
 
     private let nested = (r: reader*, read_body: (reader*) -> json!) ->
-        if r.depth == max_depth then return err(json, bad(r, "nested too deeply"))
+        if r.depth == max_depth then return bad<json>(r, "nested too deeply")
         r.depth = r.depth + 1
         r.at = r.at + 1
         let v = read_body(r)?
@@ -218,7 +219,7 @@ module json =
         ok(v)
 
     private let word = (r: reader*, spelling: const str, v: json) ->
-        if !text.starts_with(r.text[r.at..], spelling) then return err(json, bad(r, "expected a value"))
+        if !text.starts_with(r.text[r.at..], spelling) then return bad<json>(r, "expected a value")
         r.at = r.at + spelling.len
         ok(v)
 
@@ -234,7 +235,7 @@ module json =
             match peek(r) with
             | ',' -> r.at = r.at + 1
             | ']' -> break
-            | _ -> return err(json, bad(r, "expected ',' or ']'"))
+            | _ -> return bad<json>(r, "expected ',' or ']'")
         r.at = r.at + 1
         ok(json.array(array_list.to_slice(items)))
 
@@ -246,17 +247,17 @@ module json =
             return ok(json.object(o))
         loop
             skip_space(r)
-            if peek(r) != '"' then return err(json, bad(r, "expected a key in quotes"))
+            if peek(r) != '"' then return bad<json>(r, "expected a key in quotes")
             let key = read_string(r)?
             skip_space(r)
-            if peek(r) != ':' then return err(json, bad(r, "expected ':'"))
+            if peek(r) != ':' then return bad<json>(r, "expected ':'")
             r.at = r.at + 1
             object.put(o, key, value(r)?)
             skip_space(r)
             match peek(r) with
             | ',' -> r.at = r.at + 1
             | '}' -> break
-            | _ -> return err(json, bad(r, "expected ',' or '}'"))
+            | _ -> return bad<json>(r, "expected ',' or '}'")
         r.at = r.at + 1
         ok(json.object(o))
 
@@ -276,44 +277,44 @@ module json =
         if peek(r) == '-' then r.at = r.at + 1
         let leading_zero = peek(r) == '0'
         let int_at = r.at
-        if !digits(r) then return err(json, bad(r, "expected a digit"))
+        if !digits(r) then return bad<json>(r, "expected a digit")
         if leading_zero && r.at > int_at + 1 then
             r.at = int_at
-            return err(json, bad(r, "a number cannot start with 0"))
+            return bad<json>(r, "a number cannot start with 0")
         if peek(r) == '.' then
             r.at = r.at + 1
-            if !digits(r) then return err(json, bad(r, "expected a digit after '.'"))
+            if !digits(r) then return bad<json>(r, "expected a digit after '.'")
         if peek(r) == 'e' || peek(r) == 'E' then
             r.at = r.at + 1
             if peek(r) == '+' || peek(r) == '-' then r.at = r.at + 1
-            if !digits(r) then return err(json, bad(r, "expected a digit in the exponent"))
+            if !digits(r) then return bad<json>(r, "expected a digit in the exponent")
         let spelling = r.text[start..r.at]
         match text.parse_f64(spelling) with
         | ok(x) -> ok(json.number(number { value = x, text = spelling }))
         | err(text.parse.overflow) ->
             let x = if spelling[0] == '-' then -f64.max else f64.max
             ok(json.number(number { value = x, text = spelling }))
-        | err(_) -> err(json, bad(r, "the number is too long"))
+        | err(_) -> bad<json>(r, "the number is too long")
 
     private let read_string = (r: reader*) ->
         r.at = r.at + 1
         let start = r.at
         loop
-            if r.at >= r.text.len then return err(const str, bad(r, "unterminated string"))
+            if r.at >= r.text.len then return bad<const str>(r, "unterminated string")
             match r.text[r.at] with
             | '"' ->
                 r.at = r.at + 1
                 return ok(r.text[start..r.at - 1])
             | '\\' -> break
-            | c when c < ' ' -> return err(const str, bad(r, "a control character must be escaped"))
+            | c when c < ' ' -> return bad<const str>(r, "a control character must be escaped")
             | _ -> r.at = r.at + 1
         // An escape: build the string instead.
         let out = array_list.make<u8>(r.at - start + 16, r.mem)
         array_list.add_all(out, r.text[start..r.at])
         loop
-            if r.at >= r.text.len then return err(const str, bad(r, "unterminated string"))
+            if r.at >= r.text.len then return bad<const str>(r, "unterminated string")
             let c = r.text[r.at]
-            if c < ' ' then return err(const str, bad(r, "a control character must be escaped"))
+            if c < ' ' then return bad<const str>(r, "a control character must be escaped")
             r.at = r.at + 1
             if c == '"' then break
             if c == '\\' then read_escape(r, out)?
@@ -325,12 +326,6 @@ module json =
         let c = peek(r)
         r.at = r.at + 1
         match c with
-        | '"' | '\\' | '/' -> array_list.add(out, c)
-        | 'n' -> array_list.add(out, '\n')
-        | 't' -> array_list.add(out, '\t')
-        | 'r' -> array_list.add(out, '\r')
-        | 'b' -> array_list.add(out, '\x08')
-        | 'f' -> array_list.add(out, '\x0c')
         | 'u' ->
             let unit = read_hex4(r)?
             let is_high = unit >= 0xd800u32 && unit < 0xdc00u32
@@ -344,10 +339,21 @@ module json =
                     r.at = back
                     put_utf8(out, unit)
             else put_utf8(out, unit)
+        | _ -> array_list.add(out, escaped(r, c)?)
+        ok
+
+    // The byte that `c`, just read, stands for after a backslash.
+    private let escaped = (r: reader*, c: u8) ->
+        match c with
+        | '"' | '\\' | '/' -> ok(c)
+        | 'n' -> ok('\n')
+        | 't' -> ok('\t')
+        | 'r' -> ok('\r')
+        | 'b' -> ok('\x08')
+        | 'f' -> ok('\x0c')
         | _ ->
             r.at = r.at - 1
-            return err(void, bad(r, "unknown escape"))
-        ok
+            bad<u8>(r, "unknown escape")
 
     private let read_hex4 = (r: reader*) ->
         let mut n = 0u32
@@ -355,7 +361,7 @@ module json =
             let c = text.to_lower_char(peek(r))
             let digit = if is_digit(c) then c - '0'
                         else if c >= 'a' && c <= 'f' then c - 'a' + 10u8
-                        else return err(u32, bad(r, "expected four hex digits"))
+                        else return bad<u32>(r, "expected four hex digits")
             n = n * 16u32 + digit
             r.at = r.at + 1
         ok(n)

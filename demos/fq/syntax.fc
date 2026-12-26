@@ -206,7 +206,7 @@ module filter =
         skip_space(p)
         if at_end(p) then return ok(new(p, filter.identity))
         let f = parse_pipe(p)?
-        if !at_end(p) then return err(filter*, bad(p, "unexpected text after the filter"))
+        if !at_end(p) then return bad<filter*>(p, "unexpected text after the filter")
         ok(f)
 
     let parser_of = (source: const str, mem: allocator) ->
@@ -216,9 +216,10 @@ module filter =
     // Characters and words
     // ------------------------------------------------------------
 
-    private let bad = (p: parser*, message: const str) ->
+    // Fails with a message, where an 'a was wanted.
+    private let bad = <'a>(p: parser*, message: const str) ->
         p.reader.message = message
-        syntax_error.invalid
+        err('a, syntax_error.invalid)
 
     private let new = (p: parser*, f: filter) -> alloc_copy(f, p.reader.mem)!
 
@@ -252,8 +253,7 @@ module filter =
         true
 
     private let expect = (p: parser*, symbol: const str) ->
-        if take(p, symbol) then ok
-        else err(void, bad(p, alloc("expected '%s{symbol}'", p.reader.mem)!))
+        if take(p, symbol) then ok else missing(p, symbol)
 
     private let is_name_start = (c: u8) ->
         c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
@@ -276,8 +276,12 @@ module filter =
         true
 
     private let expect_word = (p: parser*, word: const str) ->
-        if take_word(p, word) then ok
-        else err(void, bad(p, alloc("expected '%s{word}'", p.reader.mem)!))
+        if take_word(p, word) then ok else missing(p, word)
+
+    // `bad<void>`, which cannot be written: void is not a type argument.
+    private let missing = (p: parser*, wanted: const str) ->
+        p.reader.message = alloc("expected '%s{wanted}'", p.reader.mem)!
+        err(void, syntax_error.invalid)
 
     // ------------------------------------------------------------
     // Variables
@@ -297,10 +301,10 @@ module filter =
 
     // The name of `$name`.
     private let parse_dollar_name = (p: parser*) ->
-        if peek(p) != '$' then return err(const str, bad(p, "expected a $variable"))
+        if peek(p) != '$' then return bad<const str>(p, "expected a $variable")
         advance(p, 1)
         let name = peek_name(p)
-        if name.len == 0 then return err(const str, bad(p, "expected a name after '$'"))
+        if name.len == 0 then return bad<const str>(p, "expected a name after '$'")
         advance(p, name.len)
         skip_space(p)
         ok(name)
@@ -378,7 +382,7 @@ module filter =
                 if level(op) == 3 then
                     match peek_operator(p) with
                     | some({ again, _ }) when level(again) == 3 ->
-                        return err(filter*, bad(p, "comparisons do not chain; use 'and'"))
+                        return bad<filter*>(p, "comparisons do not chain; use 'and'")
                     | _ -> void()
             | _ -> break
         ok(left)
@@ -429,7 +433,7 @@ module filter =
         let start = if peek(p) == ':' then none(filter*) else some(parse_pipe(p)?)
         if take(p, ":") then
             let end = if peek(p) == ']' then none(filter*) else some(parse_pipe(p)?)
-            if start.is_none && end.is_none then return err(filter*, bad(p, "a slice needs a start or an end"))
+            if start.is_none && end.is_none then return bad<filter*>(p, "a slice needs a start or an end")
             expect(p, "]")?
             return ok(new(p, filter.range({ target, start, end, take(p, "?") })))
         expect(p, "]")?
@@ -450,7 +454,7 @@ module filter =
             let name = parse_dollar_name(p)?
             if is_declared(p, name) then return ok(new(p, filter.variable(name)))
             p.reader.at = at
-            err(filter*, bad(p, alloc("$%s{name} is not defined", p.reader.mem)!))
+            bad<filter*>(p, alloc("$%s{name} is not defined", p.reader.mem)!)
         else if take(p, "(") then
             let f = parse_pipe(p)?
             expect(p, ")")?
@@ -462,8 +466,8 @@ module filter =
             ok(new(p, filter.collect(some(f))))
         else if take(p, "{") then parse_object(p)
         else if is_name_start(c) then parse_word(p)
-        else if at_end(p) then err(filter*, bad(p, "the filter ends too soon"))
-        else err(filter*, bad(p, "expected a filter"))
+        else if at_end(p) then bad<filter*>(p, "the filter ends too soon")
+        else bad<filter*>(p, "expected a filter")
 
     private let parse_dot = (p: parser*) ->
         if take(p, "..") then ok(new(p, filter.recurse))
@@ -502,8 +506,8 @@ module filter =
                 named = true
         p.reader.at = at
         let n = array_list.len(args)
-        err(filter*, bad(p, if named then alloc("%s{name} does not take %d{n} argument(s)", p.reader.mem)!
-                            else alloc("no function is named %s{name}", p.reader.mem)!))
+        bad<filter*>(p, if named then alloc("%s{name} does not take %d{n} argument(s)", p.reader.mem)!
+                        else alloc("no function is named %s{name}", p.reader.mem)!)
 
     // After `if` or `elif`.
     private let parse_if = (p: parser*) ->
@@ -549,10 +553,10 @@ module filter =
         let key = if computed then parse_pipe(p)?
                   else if peek(p) == '"' then parse_string(p)?
                   else if is_name_start(peek(p)) then string_of(p, take_name(p))
-                  else return err(entry, bad(p, "expected a key"))
+                  else return bad<entry>(p, "expected a key")
         if computed then expect(p, ")")?
         if take(p, ":") then ok(entry { key = key, value = parse_binary(p, 0)? })
-        else if computed then err(entry, bad(p, "expected ':'"))
+        else if computed then bad<entry>(p, "expected ':'")
         else ok(entry { key = key, value = new(p, filter.index({ new(p, filter.identity), key, false })) })
 
     // A string, a literal unless it has a \(filter) in it.
@@ -565,7 +569,7 @@ module filter =
         loop
             if at_end(p) then
                 r.at = open
-                return err(filter*, bad(p, "unterminated string"))
+                return bad<filter*>(p, "unterminated string")
             let c = peek(p)
             r.at = r.at + 1
             if c == '"' then break
@@ -576,7 +580,7 @@ module filter =
                 skip_space(p)
                 array_list.add(parts, string_of(p, array_list.to_slice(piece)))
                 array_list.add(parts, parse_pipe(p)?)
-                if peek(p) != ')' then return err(filter*, bad(p, "expected ')'"))
+                if peek(p) != ')' then return bad<filter*>(p, "expected ')'")
                 r.at = r.at + 1
                 piece = array_list.make<u8>(16, r.mem)
         skip_space(p)

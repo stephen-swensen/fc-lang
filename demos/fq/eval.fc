@@ -30,9 +30,10 @@ struct keyed =
     value: json
 
 module machine =
-    private let fail = (m: machine*, message: const str) ->
+    // Fails with a message, where an 'a was wanted.
+    private let fail = <'a>(m: machine*, message: const str) ->
         m.message = message
-        eval_error.failed
+        err('a, eval_error.failed)
 
     // A value as it appears in an error message: its type and the start of it.
     private let shown = (m: machine*, v: json) ->
@@ -41,8 +42,8 @@ module machine =
         if s.len <= 30 then alloc("%s{kind} (%s{s})", m.mem)!
         else alloc("%s{kind} (%.27s{s}...)", m.mem)!
 
-    private let cannot = (m: machine*, v: json, what: const str) ->
-        fail(m, alloc("%s{shown(m, v)} %s{what}", m.mem)!)
+    private let cannot = <'a>(m: machine*, v: json, what: const str) ->
+        fail<'a>(m, alloc("%s{shown(m, v)} %s{what}", m.mem)!)
 
     // Runs f on input, calling emit with each value it yields.
     let eval = (m: machine*, f: filter*, env: scope*?, input: json, emit: (json) -> void!) ->
@@ -193,12 +194,10 @@ module machine =
         if entries.len == 0 then return emit(json.object(built))
         let entry = entries[0]
         let with_pair = (k: json, v: json) ->
-            match k with
-            | string(name) ->
-                let next = object.copy(built, m.mem)
-                object.put(next, name, v)
-                eval_build(m, entries[1..], next, env, input, emit)
-            | _ -> err(void, cannot(m, k, "cannot be an object key"))
+            let name = string_of(m, k, "cannot be an object key")?
+            let next = object.copy(built, m.mem)
+            object.put(next, name, v)
+            eval_build(m, entries[1..], next, env, input, emit)
         eval(m, entry.key, env, input, (k: json) ->
             eval(m, entry.value, env, input, (v: json) -> with_pair(k, v)))
 
@@ -231,10 +230,7 @@ module machine =
         | _ -> false
 
     private let iterate_value = (m: machine*, v: json, emit: (json) -> void!) ->
-        match v with
-        | array(xs) -> for x in xs do emit(x)?
-        | object(o) -> for member in object.members(o) do emit(member.value)?
-        | _ -> return err(void, fail(m, alloc("Cannot iterate over %s{shown(m, v)}", m.mem)!))
+        for x in elements(m, v)? do emit(x)?
         ok
 
     private let index_value = (m: machine*, v: json, key: json) ->
@@ -249,9 +245,9 @@ module machine =
             ok(if at >= 0 && at < xs.len then xs[at] else json.null)
         | { null, string(_) } | { null, number(_) } | { null, null } -> ok(json.null)
         | { _, string(name) } ->
-            err(json, fail(m, alloc("Cannot index %s{json.type_name(v)} with \"%s{name}\"", m.mem)!))
+            fail<json>(m, alloc("Cannot index %s{json.type_name(v)} with \"%s{name}\"", m.mem)!)
         | _ ->
-            err(json, fail(m, alloc("Cannot index %s{json.type_name(v)} with %s{json.type_name(key)}", m.mem)!))
+            fail<json>(m, alloc("Cannot index %s{json.type_name(v)} with %s{json.type_name(key)}", m.mem)!)
 
     // Where a slice of something of length `len` starts or ends.
     private let bound = (m: machine*, v: json, missing: i64, len: i64) ->
@@ -261,7 +257,7 @@ module machine =
             let at = (i64) n.value
             let at = if at < 0 then at + len else at
             ok(if at < 0 then 0i64 else if at > len then len else at)
-        | _ -> err(i64, cannot(m, v, "cannot be the start or end of a slice"))
+        | _ -> cannot<i64>(m, v, "cannot be the start or end of a slice")
 
     private let range_value = (m: machine*, v: json, start: json, end: json) ->
         match v with
@@ -275,7 +271,7 @@ module machine =
             let from_at = bound(m, start, 0, n)?
             let to_at = bound(m, end, n, n)?
             ok(json.string(if from_at < to_at then s[char_offset(s, from_at)..char_offset(s, to_at)] else ""))
-        | _ -> err(json, fail(m, alloc("Cannot slice %s{json.type_name(v)}", m.mem)!))
+        | _ -> fail<json>(m, alloc("Cannot slice %s{json.type_name(v)}", m.mem)!)
 
     // ------------------------------------------------------------
     // Strings, which are UTF-8 and counted in code points
@@ -310,7 +306,7 @@ module machine =
     private let to_number = (m: machine*, v: json, otherwise: const str) ->
         match v with
         | number(n) -> ok(n.value)
-        | _ -> err(f64, cannot(m, v, otherwise))
+        | _ -> cannot<f64>(m, v, otherwise)
 
     private let combine = (m: machine*, op: operator, a: json, b: json) ->
         match op with
@@ -327,8 +323,8 @@ module machine =
         | modulo -> modulo(m, a, b)
         | alternative | either | both -> assert(false); ok(json.null)    // eval_binary's
 
-    private let mismatch = (m: machine*, a: json, b: json, what: const str) ->
-        err(json, fail(m, alloc("%s{shown(m, a)} and %s{shown(m, b)} cannot be %s{what}", m.mem)!))
+    private let mismatch = <'a>(m: machine*, a: json, b: json, what: const str) ->
+        fail<'a>(m, alloc("%s{shown(m, a)} and %s{shown(m, b)} cannot %s{what}", m.mem)!)
 
     private let add = (m: machine*, a: json, b: json) ->
         match { a, b } with
@@ -345,7 +341,7 @@ module machine =
             let out = object.copy(x, m.mem)
             for member in object.members(y) do object.put(out, member.key, member.value)
             ok(json.object(out))
-        | _ -> mismatch(m, a, b, "added")
+        | _ -> mismatch<json>(m, a, b, "be added")
 
     private let subtract = (m: machine*, a: json, b: json) ->
         match { a, b } with
@@ -353,7 +349,7 @@ module machine =
         | { array(x), array(y) } ->
             let kept = (v: json) -> !slice.any(y, (w: json) -> json.order(v, w, m.mem) == 0)
             ok(json.array(slice.filter(x, kept, m.mem)))
-        | _ -> mismatch(m, a, b, "subtracted")
+        | _ -> mismatch<json>(m, a, b, "be subtracted")
 
     private let multiply = (m: machine*, a: json, b: json) ->
         match { a, b } with
@@ -361,11 +357,11 @@ module machine =
         | { string(s), number(n) } -> repeat(m, s, n.value)
         | { number(n), string(s) } -> repeat(m, s, n.value)
         | { object(x), object(y) } -> ok(json.object(merge(m, x, y)))
-        | _ -> mismatch(m, a, b, "multiplied")
+        | _ -> mismatch<json>(m, a, b, "be multiplied")
 
     private let repeat = (m: machine*, s: const str, times: f64) ->
         if times <= 0.0 then return ok(json.null)
-        if times * (f64) s.len > 1e9 then return err(json, fail(m, "Repeat string result too long"))
+        if times * (f64) s.len > 1e9 then return fail<json>(m, "Repeat string result too long")
         let n = (i64) math.ceil(times)
         let out = array_list.make<u8>(s.len * n, m.mem)
         for _ in 0..n do array_list.add_all(out, s)
@@ -384,18 +380,18 @@ module machine =
     private let divide = (m: machine*, a: json, b: json) ->
         match { a, b } with
         | { number(_), number(y) } when y.value == 0.0 ->
-            mismatch(m, a, b, "divided because the divisor is zero")
+            mismatch<json>(m, a, b, "be divided because the divisor is zero")
         | { number(x), number(y) } -> ok(json.of_f64(x.value / y.value))
         | { string(x), string(y) } -> ok(split(m, x, y))
-        | _ -> mismatch(m, a, b, "divided")
+        | _ -> mismatch<json>(m, a, b, "be divided")
 
     private let modulo = (m: machine*, a: json, b: json) ->
         match { a, b } with
         | { number(x), number(y) } ->
             let by = (i64) y.value
-            if by == 0 then mismatch(m, a, b, "divided because the divisor is zero")
+            if by == 0 then mismatch<json>(m, a, b, "be divided because the divisor is zero")
             else ok(json.of_i64((i64) x.value % by))
-        | _ -> mismatch(m, a, b, "divided")
+        | _ -> mismatch<json>(m, a, b, "be divided")
 
     // ------------------------------------------------------------
     // Functions
@@ -478,17 +474,17 @@ module machine =
         match v with
         | array(xs) -> ok(xs)
         | object(o) -> ok((const json[]) slice.map(object.members(o), (member: member) -> member.value, m.mem))
-        | _ -> err(const json[], fail(m, alloc("Cannot iterate over %s{shown(m, v)}", m.mem)!))
+        | _ -> fail<const json[]>(m, alloc("Cannot iterate over %s{shown(m, v)}", m.mem)!)
 
     private let array_of = (m: machine*, v: json, otherwise: const str) ->
         match v with
         | array(xs) -> ok(xs)
-        | _ -> err(const json[], cannot(m, v, otherwise))
+        | _ -> cannot<const json[]>(m, v, otherwise)
 
     private let string_of = (m: machine*, v: json, otherwise: const str) ->
         match v with
         | string(s) -> ok(s)
-        | _ -> err(const str, cannot(m, v, otherwise))
+        | _ -> cannot<const str>(m, v, otherwise)
 
     // The elements of an array beside what f yields for them, in that order.
     private let sort_by = (m: machine*, f: filter*, env: scope*?, input: json) ->
@@ -528,7 +524,7 @@ module machine =
                 object.put(e, "value", member.value)
                 json.object(e)
             ok(slice.map(object.members(o), entry_of, m.mem))
-        | _ -> err(json[], cannot(m, v, "has no entries"))
+        | _ -> cannot<json[]>(m, v, "has no entries")
 
     private let from_entries = (m: machine*, entries: const json[]) ->
         let out = object.make(m.mem)
@@ -538,7 +534,7 @@ module machine =
                       | null -> "null"
                       | boolean(b) -> if b then "true" else "false"
                       | number(n) -> json.to_str(json.number(n), m.mem)
-                      | v -> return err(json, cannot(m, v, "cannot be an object key"))
+                      | v -> return cannot<json>(m, v, "cannot be an object key")
             object.put(out, key, entry_field(m, e, (const str)[] { "value", "v" })?)
         ok(json.object(out))
 
@@ -564,14 +560,14 @@ module machine =
             | array(xs) -> ok(json.of_i64(xs.len))
             | object(o) -> ok(json.of_i64(object.members(o).len))
             | number(n) -> ok(json.of_f64(math.abs(n.value)))
-            | boolean(_) -> err(json, cannot(m, v, "has no length"))
+            | boolean(_) -> cannot<json>(m, v, "has no length")
         | type_of -> ok(json.string(json.type_name(v)))
         | negated -> ok(json.boolean(!json.is_truthy(v)))
         | keys ->
             match v with
             | object(o) -> ok(json.array(slice.map(object.sorted(o, m.mem), (x: member) -> json.string(x.key), m.mem)))
             | array(xs) -> ok(json.array(slice.mapi(xs, (i: i64, x: json) -> json.of_i64(i), m.mem)))
-            | _ -> err(json, cannot(m, v, "has no keys"))
+            | _ -> cannot<json>(m, v, "has no keys")
         | add_all ->
             let mut total = json.null
             for x in elements(m, v)? do total = add(m, total, x)?
@@ -613,8 +609,8 @@ module machine =
             | string(s) ->
                 match parse_one(m, s) with
                 | ok(number(n)) -> ok(json.number(n))
-                | _ -> err(json, cannot(m, v, "cannot be parsed as a number"))
-            | _ -> err(json, cannot(m, v, "cannot be parsed as a number"))
+                | _ -> cannot<json>(m, v, "cannot be parsed as a number")
+            | _ -> cannot<json>(m, v, "cannot be parsed as a number")
         | fromjson -> parse_one(m, string_of(m, v, "cannot be parsed, as it is not a string")?)
         | ascii_downcase -> ok(json.string(text.to_lower(string_of(m, v, "cannot change case")?, m.mem)))
         | ascii_upcase -> ok(json.string(text.to_upper(string_of(m, v, "cannot change case")?, m.mem)))
@@ -630,10 +626,10 @@ module machine =
         let v = match json.read(&r) with
                 | ok(some(v)) -> v
                 | ok(none) -> json.null
-                | err(_) -> return err(json, fail(m, alloc("%s{r.message} (while parsing '%.40s{s}')", m.mem)!))
+                | err(_) -> return fail<json>(m, alloc("%s{r.message} (while parsing '%.40s{s}')", m.mem)!)
         match json.read(&r) with
         | ok(none) -> ok(v)
-        | _ -> err(json, fail(m, alloc("Unexpected extra JSON values (while parsing '%.40s{s}')", m.mem)!))
+        | _ -> fail<json>(m, alloc("Unexpected extra JSON values (while parsing '%.40s{s}')", m.mem)!)
 
     private let flatten_into = (out: array_list<json>*, xs: const json[]) ->
         for x in xs do
@@ -644,13 +640,13 @@ module machine =
     // Functions of the input and one argument.
     private let apply_to = (m: machine*, op: builtin, v: json, arg: json) ->
         match op with
-        | error_with -> err(json, fail(m, to_text(m, arg)))
+        | error_with -> fail<json>(m, to_text(m, arg))
         | has ->
             match { v, arg } with
             | { object(o), string(key) } -> ok(json.boolean(object.try_get(o, key).is_some))
             | { array(xs), number(n) } -> ok(json.boolean(n.value >= 0.0 && n.value < (f64) xs.len))
             | _ ->
-                err(json, fail(m, alloc("Cannot check whether %s{json.type_name(v)} has a %s{json.type_name(arg)} key", m.mem)!))
+                fail<json>(m, alloc("Cannot check whether %s{json.type_name(v)} has a %s{json.type_name(arg)} key", m.mem)!)
         | contains -> ok(json.boolean(does_contain(m, v, arg)?))
         | startswith ->
             ok(json.boolean(text.starts_with(string_of(m, v, "is not a string")?, string_of(m, arg, "is not a string")?)))
@@ -677,7 +673,7 @@ module machine =
                 if i > 0 then array_list.add_all(out, by)
                 match x with
                 | null -> void()
-                | array(_) | object(_) -> return mismatch(m, json.string(array_list.to_slice(out)), x, "added")
+                | array(_) | object(_) -> return mismatch<json>(m, json.string(array_list.to_slice(out)), x, "be added")
                 | _ -> array_list.add_all(out, to_text(m, x))
             ok(json.string(array_list.to_slice(out)))
         | _ -> assert(false); ok(json.null)         // eval_call's and apply's
@@ -701,7 +697,4 @@ module machine =
                 | none -> return ok(false)
             ok(true)
         | _ when json.type_name(a) == json.type_name(b) -> ok(json.order(a, b, m.mem) == 0)
-        | _ -> mismatch_bool(m, a, b)
-
-    private let mismatch_bool = (m: machine*, a: json, b: json) ->
-        err(bool, fail(m, alloc("%s{shown(m, a)} and %s{shown(m, b)} cannot have their containment checked", m.mem)!))
+        | _ -> mismatch<bool>(m, a, b, "have their containment checked")
