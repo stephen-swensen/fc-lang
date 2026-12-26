@@ -273,7 +273,7 @@ Besides typing, pass2 does:
   and payload types are canonicalized: stub names become mangled names and
   constant generic arguments are folded. Then each generic instance a field
   type names is judged as the same type written as a parameter's would be
-  (argument count and kinds, `void`, sizes) and, when concrete, registered,
+  (argument count and kinds, where `void` stands, sizes) and, when concrete, registered,
   since the struct holding it may be all that names it. The field keeps its
   stub (see [Walkers](#walkers)). An extern's type is resolved at the same
   point, in its module's scope (`resolve_extern_type`), and a type C does not
@@ -299,7 +299,8 @@ Besides typing, pass2 does:
   a function value, has no defaults.
 - **Generics.** A generic body is checked once, with type variables abstract.
   Each instantiation is registered with the mono table, and the checks that
-  depend on the concrete types (operator operands, sizes, const arguments) are
+  depend on the concrete types (operator operands, sizes, const arguments, where
+  a type argument of `void` stands) are
   made per instance by `validate_generic_expr`, which walks the body under
   that instance's bindings and reports through the chain of instantiations
   that led to it (see [Invariants](#invariants)). The instances form one
@@ -644,6 +645,12 @@ written with the concrete types would: the same result types, the same
 widening, the same checks. A generic body may not type an operation
 differently from its concrete counterpart, and a check the generic body
 cannot make is made per instance by the concrete rule.
+
+A type argument may be `void`, so in a generic body the type `'a` does not say
+that there is a value. pass2 refuses the instances where one is needed
+(`check_generic_void`, `type_void_misuse`); a backend deciding whether an
+expression yields a value has to ask the instance's type (`type_is_void` in
+codegen.c, `conc` in x86gen.c), not the node's.
 
 ### Generated C
 

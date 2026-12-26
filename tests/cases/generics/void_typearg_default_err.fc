@@ -1,0 +1,6 @@
+// default('a) needs a value type; the error names the chain that led to it.
+let f = <'a>() -> default('a)
+let g = <'a>() -> f<'a>()
+let main = (args: str[]) ->
+    g<void>()
+    0

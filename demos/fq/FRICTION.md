@@ -168,7 +168,7 @@ the reverse of the order it runs. `eval.fc` does this often.
 
 ### 11. An error carries only a number
 
-**Mostly fixed**, in fq. Nearly every failure in fq has something to say: a
+**Fixed**, in fq. Nearly every failure in fq has something to say: a
 position, a name, the two values that could not be added. The message goes in
 the struct that is passed everywhere, which is how the spec says detail
 travels. That part is right for fq. The struct is passed for its allocator
@@ -192,9 +192,9 @@ let fail = <'a>(m: machine*, message: const str) ->
 ```
 
 It is also the only place that makes that error, so there is none without a
-message. What is left: `fail<void>` is refused, because `void` cannot be a
-type argument, though `void!` is a type like any other. One function in
-`syntax.fc` is there only for that.
+message. `fail<void>` was refused, because `void` could not be a type argument
+though `void!` is a type like any other. It can be now, where the instance
+needs no value of it.
 
 ### 12. Smaller
 

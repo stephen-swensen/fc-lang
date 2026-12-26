@@ -1,0 +1,7 @@
+// A struct the body makes with a void field.
+struct box =
+    v: 'a
+let f = (g: () -> 'a) -> box { v = g() }
+let main = (args: str[]) ->
+    let b = f(() -> void())
+    0

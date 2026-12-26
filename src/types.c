@@ -1998,6 +1998,55 @@ char *type_inst_display(const char *name, Type **args, int count) {
     return s;
 }
 
+static bool is_void(const Type *t) {
+    return t && t->kind == TYPE_VOID;
+}
+
+static char *void_misuse(const char *part, Type *t) {
+    return str_sprintf("%s of '%s' is void, which is not a value type", part, type_name(t));
+}
+
+char *type_void_misuse(Type *t) {
+    switch (t->kind) {
+    case TYPE_POINTER:     return is_void(t->pointer.pointee) ? void_misuse("the target", t) : NULL;
+    case TYPE_SLICE:       return is_void(t->slice.elem) ? void_misuse("the element type", t) : NULL;
+    case TYPE_FIXED_ARRAY: return is_void(t->fixed_array.elem) ? void_misuse("the element type", t) : NULL;
+    case TYPE_OPTION:      return is_void(t->option.inner) ? void_misuse("the payload", t) : NULL;
+    case TYPE_FUNC: case TYPE_C_FUNC:
+        for (int i = 0; i < t->func.param_count; i++)
+            if (is_void(t->func.param_types[i])) return void_misuse("a parameter", t);
+        return NULL;
+    case TYPE_STRUCT:
+        for (int i = 0; i < t->struc.field_count; i++) {
+            if (!is_void(t->struc.fields[i].type)) continue;
+            if (t->struc.is_tuple) return void_misuse("an element", t);
+            return str_sprintf("field '%s' of '%s' is void, which is not a value type",
+                               t->struc.fields[i].name, type_name(t));
+        }
+        return NULL;
+    case TYPE_UNION:
+        for (int i = 0; i < t->unio.variant_count; i++)
+            if (is_void(t->unio.variants[i].payload))
+                return str_sprintf("the payload of '%s' in '%s' is void, which is not a value type",
+                                   t->unio.variants[i].name, type_name(t));
+        return NULL;
+    CASE_TYPE_PRIMITIVES:
+    case TYPE_RESULT:
+    case TYPE_ENUM:
+    case TYPE_ANY_PTR:
+    case TYPE_TYPE_VAR:
+    case TYPE_STUB:
+    case TYPE_CONST_INT:
+    case TYPE_CONST_EXPR:
+    case TYPE_ERROR:
+    case TYPE_NEVER:
+    case TYPE_UNRESOLVED:
+    case TYPE_COUNT:
+        break;
+    }
+    return NULL;
+}
+
 static int max_arg_depth(Type **args, int count, int m) {
     for (int i = 0; i < count; i++) {
         int d = type_arg_depth(args[i]);

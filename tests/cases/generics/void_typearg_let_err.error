@@ -1,0 +1,1 @@
+in f(() -> void) at 3:14: this has no value: its type 'a is void

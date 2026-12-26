@@ -1,0 +1,6 @@
+// A field that points at void.
+struct box =
+    v: 'a*?
+let main = (args: str[]) ->
+    let b = default(box<void>)
+    0

@@ -1,0 +1,4 @@
+// Nor one for ok to wrap.
+let f = (g: () -> 'a) -> ok(g())
+let main = (args: str[]) ->
+    if f(() -> void()).is_ok then 0 else 1

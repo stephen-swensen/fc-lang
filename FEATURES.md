@@ -59,6 +59,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 - **Monomorphized at compile time** — zero runtime cost, no boxing, no dictionaries
 - **Type variables** (`'a`) on functions, structs, and unions, with implicit or explicit type arguments
+- **`void` as a type argument** — `fail<void>(p, "...")`, `timed(() -> draw())`: allowed wherever the instance needs no value of it (a return type, `'a!`), so one generic covers `void!` and every other result
 - **Generic functions as values** — `slice.sort(xs, descending<i32>)`: a generic function's name with its type arguments is a function value
 - **Const parameters** (`'n`) — compile-time integer arguments that parameterize layout, e.g. `wide<256>`
 - **`static_assert(cond, "msg")`** — per-instantiation predicates in type and function bodies

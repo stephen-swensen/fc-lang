@@ -1,0 +1,7 @@
+// In the instance for void, an expression of type 'a has no value to bind.
+let f = (g: () -> 'a) ->
+    let x = g()
+    x
+let main = (args: str[]) ->
+    f(() -> void())
+    0

@@ -1,0 +1,12 @@
+// A union payload of type 'a! holds a void! in the instance for void.
+union step =
+    | done('a!)
+    | more(i32)
+let f = <'a>(n: i32) -> if n == 0 then step<'a>.done(err('a, 3)) else step<'a>.more(n)
+let g = (s: step<'a>) ->
+    match s with
+    | done(err(e)) -> { e, s }
+    | _ -> { 0, s }
+let main = (args: str[]) ->
+    let { e, s } = g(f<void>(0))
+    if e == 3 && s == step<void>.done(err(void, 3)) && hash(s) == hash(s) && g(f<void>(1)) != g(f<void>(0)) then 0 else 1

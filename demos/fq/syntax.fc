@@ -253,7 +253,8 @@ module filter =
         true
 
     private let expect = (p: parser*, symbol: const str) ->
-        if take(p, symbol) then ok else missing(p, symbol)
+        if take(p, symbol) then ok
+        else bad<void>(p, alloc("expected '%s{symbol}'", p.reader.mem)!)
 
     private let is_name_start = (c: u8) ->
         c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
@@ -276,12 +277,8 @@ module filter =
         true
 
     private let expect_word = (p: parser*, word: const str) ->
-        if take_word(p, word) then ok else missing(p, word)
-
-    // `bad<void>`, which cannot be written: void is not a type argument.
-    private let missing = (p: parser*, wanted: const str) ->
-        p.reader.message = alloc("expected '%s{wanted}'", p.reader.mem)!
-        err(void, syntax_error.invalid)
+        if take_word(p, word) then ok
+        else bad<void>(p, alloc("expected '%s{word}'", p.reader.mem)!)
 
     // ------------------------------------------------------------
     // Variables

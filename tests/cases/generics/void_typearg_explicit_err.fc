@@ -1,6 +1,6 @@
-// The written spelling on a call: an explicit `void` type argument.
-let idv = <'a>(x: 'a) -> x
+// The written spelling on a call, of a function that makes a slice of 'a.
+let zeros = <'a>(n: i64) -> alloc('a[] { len = n })!
 
 let main = (args: str[]) ->
-    idv<void>(5)
+    let xs = zeros<void>(5)
     0

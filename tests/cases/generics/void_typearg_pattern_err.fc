@@ -1,0 +1,6 @@
+// ok of void! has no payload, however deep in the pattern it stands.
+let f = (r: 'a!) ->
+    match { r, 1 } with
+    | { ok(_), _ } | { _, 2 } -> 1
+    | _ -> 0
+let main = (args: str[]) -> f(ok)

@@ -1,6 +1,5 @@
-// A struct field's type never goes through resolve_type, so `box<void>` there
-// reached neither the type-resolution check nor mono_register's backstop
-// (mono is never invoked for a field type that names no valid instance).
+// `box<void>` as a struct field's type is judged as it is anywhere else: box
+// has a field of its type argument, which would be void.
 struct box =
     value: 'a
 

@@ -1983,18 +1983,6 @@ static bool reject_args_on_plain_type(Symbol *sym, const char *disp,
     return true;
 }
 
-/* void has no value representation, so an instance binding a type parameter to
- * it emits `void x;`. Shared by the type-resolution path (resolve_generic_arg)
- * and the field-type path (canonicalize_field_stubs), which judges a field
- * type before its instances are made. Returns true when it reported (the
- * caller poisons). */
-static bool reject_void_type_arg(Type *arg, SrcLoc loc) {
-    if (!arg || arg->kind != TYPE_VOID) return false;
-    diag_error(loc, "void cannot be a generic type argument; "
-        "it is not a value type");
-    return true;
-}
-
 /* Walk a type tree and rewrite TYPE_STUB names to their canonical mangled
  * form. For dotted names (e.g., "a.foo") resolve via the module chain; for
  * bare names (e.g., "point" from a member import) resolve via the normal
@@ -2046,14 +2034,8 @@ static void canonicalize_field_stubs(CheckCtx *ctx, Type *t) {
         canonicalize_field_stubs(ctx, t->func.return_type);
         return;
     case TYPE_STUB:
-        for (int i = 0; i < t->stub.type_arg_count; i++) {
-            /* A field type never reaches resolve_generic_arg, so the void
-             * judgment has to happen here too; `inner: box<void>` would
-             * otherwise emit a reference to an instance that is never generated. */
-            if (reject_void_type_arg(t->stub.type_args[i], ctx->type_loc))
-                return;
+        for (int i = 0; i < t->stub.type_arg_count; i++)
             canonicalize_field_stubs(ctx, t->stub.type_args[i]);
-        }
         if (t->stub.name) {
             if (reject_hidden_name(ctx, t->stub.name, ctx->type_loc)) return;
             Symbol *sym = resolve_type_symbol(ctx, t->stub.name);
@@ -2604,13 +2586,7 @@ static Type *resolve_generic_arg(CheckCtx *ctx, Type *raw, uint8_t want, SrcLoc 
         Type *c = try_named_const_arg(ctx, raw->stub.name, loc);
         if (c) return c;
     }
-    Type *r = resolve_type(ctx, raw);
-    /* Both written spellings come through here: an explicit call type
-     * argument `f<void>(...)` and a type-position one `box<void>`, a field
-     * type's included (instantiate_field_type). canonicalize_field_stubs
-     * judges a field's first, and poisons it. */
-    if (reject_void_type_arg(r, loc)) return type_error();
-    return r;
+    return resolve_type(ctx, raw);
 }
 
 /* ---- static_assert in type bodies ----
@@ -2788,8 +2764,9 @@ static bool check_stub_instance_sizes(Type *t, const InstFrame *frame, SrcLoc lo
     return ok;
 }
 
-/* Validate the sizes in a fully-substituted (concrete) instance type: every
- * fixed array must have folded to a positive size that fits --len-repr.
+/* Validate a fully-substituted (concrete) instance type: every fixed array must
+ * have folded to a positive size that fits --len-repr, and void, which a type
+ * argument may be, must not stand where a value type is needed.
  * Recurses through value constructors, the instance's own fields/payloads,
  * and the instances its fields name (check_stub_instance_sizes). Reports
  * (through gen_inst_diag: the instantiation chain when there is one, else at
@@ -2797,6 +2774,12 @@ static bool check_stub_instance_sizes(Type *t, const InstFrame *frame, SrcLoc lo
 static bool check_inst_sizes_frame(Type *t, const InstFrame *frame, SrcLoc loc,
                                    InstSizeWalk *w) {
     if (!t) return true;
+    char *misuse = type_void_misuse(t);
+    if (misuse) {
+        gen_inst_diag(frame, loc, "%s", misuse);
+        free(misuse);
+        return false;
+    }
     switch (t->kind) {
     case TYPE_FIXED_ARRAY: {
         int64_t sz;
@@ -4593,10 +4576,10 @@ static void gen_inst_diag(const InstFrame *frame, SrcLoc err_loc, const char *fm
     free(buf);
 }
 
-/* Per-instance validation of a type operand (default/alloc/size_of/align_of
- * target) in a generic body: substitute the concrete bindings, surface any
- * const-expression evaluation failure, and check folded sizes are positive. */
-static bool check_inst_type_operand(const InstFrame *frame, Arena *arena,
+/* Per-instance validation of a type in a generic body: substitute the concrete
+ * bindings, surface any const-expression evaluation failure, and check the
+ * folded sizes and where void stands. */
+static bool check_inst_type(const InstFrame *frame, Arena *arena,
                                     SymbolTable *symtab, Type *t,
                                     const char **type_params, Type **bindings,
                                     int ntp, SrcLoc loc) {
@@ -4629,6 +4612,8 @@ typedef struct {
 } GenericCheck;
 
 static void validate_generic_expr(Expr *e, void *check);
+static void check_generic_signature(const Type *fn_type, SrcLoc loc, GenericCheck *gc);
+static bool void_reported(const GenericCheck *gc);
 
 /* widened_int_quotient's type test for a generic instance: `ud` is the
  * GenericCheck whose bindings give the node's type. */
@@ -5044,7 +5029,8 @@ static void validate_generic_callee(Expr *e, GenericCheck *gc) {
     if (!callee || !callee->is_generic || callee->type_param_count == 0 ||
         !callee->decl || callee->decl->kind != DECL_LET || !callee->decl->let.init ||
         callee->decl->let.init->kind != EXPR_FUNC || e->call.mangled_name ||
-        !e->call.type_args || e->call.type_arg_count != callee->type_param_count)
+        !e->call.type_args || e->call.type_arg_count != callee->type_param_count ||
+        void_reported(gc))
         return;
     validate_generic_use(callee, e->call.type_args, e->call.func ? e->call.func->type : NULL,
                          e->loc, gc);
@@ -5128,6 +5114,7 @@ static bool gen_finish(GenRun *run, Arena *arena) {
         GenericCheck sub = { arena, sym->type_params, n->bindings, sym->type_param_count,
                              p.frame, true, run, p.depth, p.node, !n->walked };
         Expr *fn = sym->decl->let.init;
+        check_generic_signature(sym->type, fn->loc, &sub);
         for (int i = 0; i < fn->func.body_count; i++)
             validate_generic_expr(fn->func.body[i], &sub);
         n = &g->nodes[p.node];
@@ -5231,10 +5218,107 @@ static void check_generic_call_args(Expr *e, GenericCheck *gc) {
     }
 }
 
+/* Whether `t`, a type in the body `gc` walks, is void in this instance. */
+static bool is_void_in_instance(Type *t, const GenericCheck *gc) {
+    if (!t || t->kind != TYPE_TYPE_VAR) return false;
+    return type_substitute(gc->arena, t, gc->type_params, gc->bindings, gc->ntp)->kind == TYPE_VOID;
+}
+
+static bool binds_void(const GenericCheck *gc) {
+    for (int i = 0; i < gc->ntp; i++)
+        if (gc->bindings[i] && gc->bindings[i]->kind == TYPE_VOID) return true;
+    return false;
+}
+
+/* One misplaced void tends to show at each use of the variable, and in what the
+ * body calls with it; the first is reported. */
+static bool void_reported(const GenericCheck *gc) {
+    return !gc->ok && binds_void(gc);
+}
+
+/* The type operand of default, alloc, size_of or align_of: a value type. */
 static void check_generic_type_operand(Expr *e, Type *t, GenericCheck *gc) {
-    if (!check_inst_type_operand(gc->frame, gc->arena, gc->run->g->symtab, t, gc->type_params,
-                                 gc->bindings, gc->ntp, e->loc))
+    if (void_reported(gc)) return;
+    if (is_void_in_instance(t, gc)) {
+        gen_inst_diag(gc->frame, e->loc, "%s is void, which is not a value type",
+                      t->type_var.name);
         gc->ok = false;
+    } else if (!check_inst_type(gc->frame, gc->arena, gc->run->g->symtab, t, gc->type_params,
+                                gc->bindings, gc->ntp, e->loc))
+        gc->ok = false;
+}
+
+/* Whether `child` stands in `parent` where an expression of type void may:
+ * as a statement, or as what a construct with statements in it results in. */
+static bool may_be_void_in(const Expr *child, const Expr *parent) {
+    switch (parent->kind) {
+    case EXPR_BLOCK: case EXPR_FUNC: case EXPR_LOOP: case EXPR_FOR: case EXPR_IF:
+    case EXPR_RETURN: case EXPR_GUARD: case EXPR_DEFER: case EXPR_IGNORE:
+        return true;
+    case EXPR_MATCH:
+        return child != parent->match_expr.subject;
+    default:
+        return false;
+    }
+}
+
+typedef struct { GenericCheck *gc; const Expr *parent; } VoidChild;
+
+static void check_void_child(Expr *child, void *check) {
+    VoidChild *vc = check;
+    if (!vc->gc->ok || !is_void_in_instance(child->type, vc->gc) ||
+        may_be_void_in(child, vc->parent))
+        return;
+    gen_inst_diag(vc->gc->frame, child->loc, "this has no value: its type %s is void",
+                  child->type->type_var.name);
+    vc->gc->ok = false;
+}
+
+static void check_void_pattern(Pattern *p, void *check) {
+    GenericCheck *gc = check;
+    if (!gc->ok) return;
+    if (p->kind == PAT_OK && is_void_in_instance(p->some_pat.ok_type, gc)) {
+        gen_inst_diag(gc->frame, p->loc, "ok has no payload to match: %s is void; "
+            "match err and leave ok to '_'", p->some_pat.ok_type->type_var.name);
+        gc->ok = false;
+        return;
+    }
+    pattern_for_each_child(p, check_void_pattern, check);
+}
+
+/* In an instance with void for a type variable, refuse at `e` what the same
+ * code written with void would be refused: a type that needs a value type
+ * there, an operand with no value, and a pattern for a payload ok lacks. */
+static void check_generic_void(Expr *e, GenericCheck *gc) {
+    if (!gc->ok || !binds_void(gc)) return;
+    /* A name's type is judged where the name is declared. */
+    if (e->type && type_contains_type_var(e->type) && e->kind != EXPR_IDENT &&
+        !(e->kind == EXPR_FIELD && e->field.resolved_member) &&
+        !check_inst_type(gc->frame, gc->arena, gc->run->g->symtab, e->type, gc->type_params,
+                         gc->bindings, gc->ntp, e->loc)) {
+        gc->ok = false;
+        return;
+    }
+    VoidChild vc = { gc, e };
+    expr_for_each_child(e, check_void_child, &vc);
+    if (e->kind == EXPR_MATCH)
+        for (int i = 0; i < e->match_expr.arm_count; i++)
+            check_void_pattern(e->match_expr.arms[i].pattern, gc);
+}
+
+/* The same for the parameters and return type of the instance `gc` checks. */
+static void check_generic_signature(const Type *fn_type, SrcLoc loc, GenericCheck *gc) {
+    if (!fn_type || !binds_void(gc)) return;
+    for (int i = 0; i <= fn_type->func.param_count && gc->ok; i++) {
+        bool is_ret = i == fn_type->func.param_count;
+        Type *t = is_ret ? fn_type->func.return_type : fn_type->func.param_types[i];
+        if (!is_ret && is_void_in_instance(t, gc)) {
+            gen_inst_diag(gc->frame, loc, "parameter %d is void, which is not a value type", i + 1);
+            gc->ok = false;
+        } else if (!check_inst_type(gc->frame, gc->arena, gc->run->g->symtab, t,
+                                    gc->type_params, gc->bindings, gc->ntp, loc))
+            gc->ok = false;
+    }
 }
 
 /* Walk a generic function body under concrete type bindings and validate the
@@ -5274,6 +5358,7 @@ static void validate_generic_expr(Expr *e, void *check) {
         break;
     }
     expr_for_each_child(e, validate_generic_expr, check);
+    check_generic_void(e, gc);
     switch (e->kind) {
     case EXPR_BINARY:       check_generic_binary(e, gc); break;
     case EXPR_UNARY_PREFIX: check_generic_unary(e, gc); break;
@@ -8802,13 +8887,11 @@ static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
            and reach codegen as `void x;`. The non-generic path rejects this
            through the field's concrete type ("expected T, got void"), but a
            type-var field has no concrete type to compare against. Report it
-           here at the literal; mono_register's backstop would report it at
-           the template declaration with a mangled name. */
+           here at the literal, at the value itself. */
         for (int i = 0; i < e->struct_lit.field_count; i++) {
             FieldInit *fi = &e->struct_lit.fields[i];
             if (fi->value->type && fi->value->type->kind == TYPE_VOID) {
-                diag_error(fi->value->loc,
-                    "field '%s': void cannot be a generic type argument", fi->name);
+                diag_error(fi->value->loc, "field '%s' has no value (type void)", fi->name);
                 return poison(e);
             }
             if (fi->value->type && fi->value->type->kind == TYPE_NEVER) {
@@ -11027,8 +11110,8 @@ static void check_match_pattern(CheckCtx *ctx, Pattern *pat, Type *type, bool re
         }
         /* Bare `ok` matches only the payload-less ok of void! (as `| empty`
          * matches a no-payload variant); every other result needs a payload
-         * pattern. A type-var inner ('a!) is never void, so it takes the
-         * payload form. */
+         * pattern. A type-var inner ('a!) takes the payload form, which an
+         * instance with void there refuses (check_void_pattern). */
         bool void_inner = type->result.inner &&
                           type->result.inner->kind == TYPE_VOID;
         if (pat->some_pat.inner && void_inner) {
@@ -11041,6 +11124,7 @@ static void check_match_pattern(CheckCtx *ctx, Pattern *pat, Type *type, bool re
                 "write ok(<pattern>)", type_name(type));
             return;
         }
+        pat->some_pat.ok_type = type->result.inner;
         if (pat->some_pat.inner)
             check_match_pattern(ctx, pat->some_pat.inner, type->result.inner, reject_bindings);
         break;

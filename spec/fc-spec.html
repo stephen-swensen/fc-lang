@@ -742,7 +742,7 @@ A **type or module** may **not** be named after a built-in type. A `struct`, `un
 | f64 | 64-bit IEEE 754 float (default float) | double |
 | bool | Boolean — true or false | bool (stdbool.h) |
 | char | Alias for `u8`. Represents a single ASCII/UTF-8 byte. Supports character literal syntax. | uint8_t |
-| void | Non-instantiable type. Used by the compiler for type inference and control flow analysis. As a written type it has three places: a function's return type (`() -> void`), under `!` (`void!`) and the type in `err(void, code)`. Anywhere else a type is written, it is a compile error: a parameter, a field, a tuple element, a variant payload, a pointer, option or slice of it, or the operand of `size_of`, `align_of`, `default`, `none`, `alloc` or `alloca`. C's `void*` is `any*`, and a function type with no parameters is `() -> T`. It is never a value in expression positions — `void` cannot be assigned to a let binding, passed as an argument, compared with `==`, used as a `match` subject, or bound to a generic type parameter. | void |
+| void | Non-instantiable type. Used by the compiler for type inference and control flow analysis. As a written type it has three places: a function's return type (`() -> void`), under `!` (`void!`) and the type in `err(void, code)`. A type argument may be `void` where that leaves it only in such places (§Void as a type argument). Anywhere else a type is written, it is a compile error: a parameter, a field, a tuple element, a variant payload, a pointer, option or slice of it, or the operand of `size_of`, `align_of`, `default`, `none`, `alloc` or `alloca`. C's `void*` is `any*`, and a function type with no parameters is `() -> T`. It is never a value in expression positions — `void` cannot be assigned to a let binding, passed as an argument, compared with `==`, or used as a `match` subject. | void |
 | any* | Opaque pointer — a raw address with no associated type. Cannot be dereferenced. Used for C interop — wrapping opaque C handles (file handles, database connections, etc.) and pointer casts. See §any* — opaque pointers. | void* |
 | str | Alias for `u8[]`. An FC string — fat pointer with length. | — |
 | cstr | Alias for `u8*`. A null-terminated C string pointer. Use for C interop only. | char* |
@@ -3749,7 +3749,7 @@ point*!     // result carrying a pointer
 void!       // payload-less result — "can fail, returns nothing" (see below)
 ```
 
-**Why the error type is fixed.** Every known error model pays one of two prices. Exceptions are non-local control flow with unwinding machinery in the runtime — categorically incompatible with FC's cost transparency. A *generic* error type — Rust's `Result<T, E>` — infects signatures instead: every propagation across an abstraction boundary needs an `E → E′` conversion, which is why Rust's `?` grew an implicit `From::from` call (a hidden function call) and its ecosystem needed `anyhow`/`thiserror` to be livable. The two models that scaled without either price — kernel C's `errno` convention and Zig's error codes — share one move: **the error type is fixed globally, so propagation never converts anything.** A code passes through every boundary unchanged; only the success side is generic. FC adopts that move at its simplest point — one flat `i32` code space, no error sets, no translation layers. Diagnostic *detail* (message text, position info) travels via out-params, FC's established pattern: a decided limitation, not an oversight.
+**Why the error type is fixed.** Every known error model pays one of two prices. Exceptions are non-local control flow with unwinding machinery in the runtime — categorically incompatible with FC's cost transparency. A *generic* error type — Rust's `Result<T, E>` — infects signatures instead: every propagation across an abstraction boundary needs an `E → E′` conversion, which is why Rust's `?` grew an implicit `From::from` call (a hidden function call) and its ecosystem needed `anyhow`/`thiserror` to be livable. The two models that scaled without either price — kernel C's `errno` convention and Zig's error codes — share one move: **the error type is fixed globally, so propagation never converts anything.** A code passes through every boundary unchanged; only the success side is generic. FC adopts that move at its simplest point — one flat `i32` code space, no error sets, no translation layers. Diagnostic *detail* (message text, position info) travels via out-params, FC's established pattern: a decided limitation, not an oversight (§Failing with a message).
 
 That one decision is the root of a **system, not a feature list**. Because the code is a fixed `i32`, propagation (`x?`, below) needs no conversion at any boundary. Because codes want names, the compiler owns a global code space (§Named error codes, below). Because C's failure conventions are crisp and enumerable, extern declarations map C failures into `T!` mechanically (§Extern error protocols, Part 8), and the standard library maps the branchable platform conditions to named codes at its wrapper boundary (Part 9). Because the largest class of fallible calls returns nothing on success, `void!` exists (below). And because a carrier whose failures can be dropped on the floor defeats its own purpose, ignoring a result is a compile error (below). Each piece derives from the first decision, the same way the language's other restrictions trace back to the directional-inference theorem (§Type inference as a design theorem) — one principle, not accretion. The fixed error type is itself derived, not preferred: a generic `result<'a, 'b>` union would be perfectly consistent with FC's principles, just hostile to propagation — with no traits and no hidden conversions, every `?` crossing an abstraction boundary would need a hand-written error conversion. Conversion-free propagation under FC's constraints therefore requires a fixed error type; `T!` is that conclusion.
 
@@ -3909,10 +3909,42 @@ validate(x)!               // assert success: a plain void statement, aborts wit
 
 - **Construction**: bare `ok` (no parens) and `err(void, code)`. `ok(v)` with a void-typed `v` is a compile error pointing at the bare form.
 - **Matching**: the bare `ok` pattern, exactly like a payload-less union variant. `ok(v)` on a `void!` is a compile error, and bare `ok` on any other result is too — the pattern shape always tells you whether a payload exists.
-- **No void value exists.** `r!` is a void expression (legal exactly where a void call is); `let x = r!` is the usual "cannot bind void" error. There is no `void?`, no void parameter, and `void` remains invalid as a generic type argument — `void!` is not a unit type, it is a result with a bare variant.
+- **No void value exists.** `r!` is a void expression (legal exactly where a void call is); `let x = r!` is the usual "cannot bind void" error. There is no `void?`, no void parameter, and a type argument may be `void` only where no value of it is needed (§Void as a type argument) — `void!` is not a unit type, it is a result with a bare variant.
 - **Representation**: the `i32` tag alone — C's status integer reified as a type. `default(void!)` is `ok`, zero-filled memory is `ok`, equality compares the codes.
 
 `void!` composes like any type: struct fields, slice elements (`void![] { len = N }` zero-fills to `ok`), `void!?`, and generic instantiation (`identity(ok)`) all work.
+
+### Failing with a message
+
+An error is a code, so what else there is to say about a failure goes where the caller asked for it: in a struct the caller passes in. Usually one is passed already, a parser or a session with the state that the functions share, and the detail is one more field of it. A generic function then stores the message and makes the `err` in one step, for whatever type was wanted:
+
+```fc
+error syntax =
+    | invalid
+
+struct parser =
+    text: const str
+    at: i64
+    message: const str      // what was wrong, after a failure
+
+let fail = <'a>(p: parser*, message: const str) ->
+    p.message = message
+    err('a, syntax.invalid)
+
+let digit = (p: parser*) ->                         // (parser*) -> i32!
+    if p.at == p.text.len then return fail<i32>(p, "the text ends too soon")
+    let c = p.text[p.at]
+    if c < '0' || c > '9' then return fail<i32>(p, "expected a digit")
+    p.at = p.at + 1
+    ok((i32) (c - '0'))
+
+let comma = (p: parser*) ->                         // (parser*) -> void!
+    if p.at == p.text.len || p.text[p.at] != ',' then return fail<void>(p, "expected ','")
+    p.at = p.at + 1
+    ok
+```
+
+While `fail` is the only function that makes `syntax.invalid`, no such error is without its message. `?` hands the code on as ever, and whoever handles it reads `p.message` and `p.at`. The message lives as long as the storage its owner chose for it, however far the code travels.
 
 ### Results cannot be silently ignored
 
@@ -5066,6 +5098,46 @@ add("x", "y")       // compile error at this call site — const str does not su
 The error message identifies the call site and the substitution: the error at the call reads "in add(const str, const str) at 1:31: arithmetic requires numeric operands, got const str and const str", where 1:31 is the `+` in the generic's body. This makes it straightforward to diagnose in practice, even without a formal constraint declaration in the source.
 
 **Infinite instantiation.** Because instantiation is monomorphic, a generic that instantiates itself with an *ever-growing* type argument names an infinite family of concrete types and cannot be compiled. The two shapes are a generic **function** that recurses on a larger type and a recursive **type** that wraps its own parameter. A function diverges when each self-call wraps its argument in another generic layer — `let f = (x: 'a) -> if done then 0 else f(some(x))` forces `f<'a>` → `f<'a?>` → `f<'a??>` → …; the wrapper can be any generic, so `f(wrap { v = x })` (a generic struct) or a generic-union constructor diverge identically, through self-recursion or mutually between functions. Such a type diverges whether direct (`node<node<'a>>`, rejected at its definition) or arising mutually/indirectly across several generic types. The compiler detects all of these rather than looping: it reports an *infinite generic instantiation* error once an instantiation's type arguments nest past a fixed depth limit, or once a referenced instance is found to have no finite definition. (A chain of const arguments that never comes round is reported at its own limit; see §Recursion through const arguments.) Ordinary recursion is unaffected — a generic function that calls itself at the *same* type or with its arguments reordered, or a type that refers to itself with its own parameters (`list<'a>` whose field is `list<'a>*`), produces a finite instance set and compiles normally.
+
+### Void as a type argument
+
+A type argument, written or inferred, may be `void` where the instance is code that could be written with `void`. Two places in a type take it: a function's return type, and the payload of a result, since `void!` is a type.
+
+```fc
+let fail = <'a>(p: parser*, message: const str) -> ...     // returns 'a!
+fail<void>(p, "expected ','")                              // void!
+
+let timed = (work: () -> 'a) ->
+    defer stop_clock()
+    work()
+
+timed(() -> draw())                                        // 'a is void, and so is the call
+
+struct job =
+    done: bool
+    result: 'a!
+
+default(job<void>)                                         // its result is a void!
+```
+
+Anywhere else a value of the type would have to exist, and the instance is a compile error, reported as any error in an instance is (§Errors at monomorphization):
+
+- a parameter, field, union payload, tuple or slice element, option payload or pointer target of type `'a`, so `array_list<void>` and `box<void>` are errors;
+- `default('a)`, `size_of('a)`, `align_of('a)` and `alloc('a)`;
+- an expression of type `'a` whose value is used: bound by a `let`, passed, stored or wrapped by `ok`. As a statement, a branch, an arm, or what the function returns, it is fine;
+- the pattern `ok(p)` on an `'a!`, since the `ok` of a `void!` has no payload. A body for every `'a!` matches `err` and leaves `ok` to `_`, or asks `.is_ok`.
+
+`ignore x` with `x: 'a` is accepted in every instance: the generic body does not know that there is nothing to ignore.
+
+```fc
+let logged = (r: 'a!) ->                // for every result, void! included
+    match r with
+    | err(e) -> log_error(e)
+    | _ -> void()
+    r
+```
+
+> Precedent: Zig, Rust and Swift let a type parameter be the type with no information (`void`, `()`), which there is an ordinary type with one value. C++ accepts `void` as a template argument and rejects the instance only where it is ill-formed, the rule here. In C#, `void` cannot be a type argument, so its libraries hold each such type twice: `Action` and `Func`, `Task` and `Task<T>`.
 
 ### Scope of operations on type variables
 

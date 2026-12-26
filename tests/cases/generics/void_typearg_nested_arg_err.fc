@@ -1,0 +1,6 @@
+// A void argument for another generic is refused where it is passed, once.
+let id = (x: 'a) -> x
+let f = (g: () -> 'a) -> id(g())
+let main = (args: str[]) ->
+    f(() -> void())
+    0

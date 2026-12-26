@@ -158,8 +158,8 @@ in the spec. Left out, each to be added when a program needs it:
   programs use index pools with tagged heads, or take whole lists by exchange, instead.
 - **Thread results through `join`** — `spawn` takes `('a) -> void`, and results come back
   through a pointer in the argument, or through the variables a `parallel` body captures.
-  Returning a value through `join` needs the handle to
-  carry the result type, and a `void` instantiation to work.
+  Returning a value through `join` needs the handle to carry the result type; one for
+  a `void` thread is then an instance like any other.
 - **Timed waits, thread-local storage** — neither has had a use yet.
 
 ## To consider: interfaces, satisfied implicitly

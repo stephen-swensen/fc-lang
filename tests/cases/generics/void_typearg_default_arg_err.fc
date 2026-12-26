@@ -1,0 +1,3 @@
+// A parameter whose default names the void type argument.
+let f = <'a>(n: i32, d: 'a = default('a)) -> n
+let main = (args: str[]) -> f<void>(1)

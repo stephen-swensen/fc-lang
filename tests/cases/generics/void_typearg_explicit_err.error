@@ -1,1 +1,1 @@
-void cannot be a generic type argument
+in zeros<void>(i64) at 2:17: the element type of 'void[]' is void, which is not a value type

@@ -672,7 +672,11 @@ struct Pattern {
         struct { bool value; } bool_lit;
         struct { const char *value; int length; } string_lit;
         struct { const char **parts; int part_count; } const_path; /* PAT_CONST_PATH */
-        struct { Pattern *inner; } some_pat;   /* PAT_SOME, PAT_OK (inner over T), PAT_ERR (inner over i32) */
+        struct {
+            Pattern *inner;     /* over T for PAT_SOME and PAT_OK, over i32 for PAT_ERR */
+            Type *ok_type;      /* PAT_OK with an inner: T, set by pass2; it is void in some
+                                   instances of a generic body, where the pattern is an error */
+        } some_pat;
         struct {
             const char *variant;
             Pattern *payload;   /* NULL if no payload */

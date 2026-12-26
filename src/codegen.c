@@ -280,6 +280,8 @@ static void emit_asm(Expr *e, FILE *out);
 static Type *resolve_struct_stub(Type *t);
 static Type *instance_type(Type *t);
 static void emit_enum_variant_literal(Type *et, const char *vname, FILE *out);
+static bool type_is_void(Type *t);
+static void emit_branch_stmts(Expr *branch, FILE *out);
 static bool type_valueless(Type *t);
 static void emit_c_escaped(const char *text, int len, FILE *out);
 static const char *unsigned_counterpart(Type *t);
@@ -2352,11 +2354,16 @@ static void emit_pat_bindings(Pattern *pat, const char *expr, Type *type, FILE *
     }
 }
 
+/* Whether `t` is void in the instance being emitted. */
+static bool type_is_void(Type *t) {
+    return t && subst_resolve(t)->kind == TYPE_VOID;
+}
+
 /* A type that materializes no C value: void, or never (return/break/continue).
    Used to decide whether an if/match needs a result temp and whether a tail
    expression should be wrapped in an implicit return. */
 static bool type_valueless(Type *t) {
-    return !t || t->kind == TYPE_VOID || t->kind == TYPE_NEVER;
+    return !t || type_is_void(t) || t->kind == TYPE_NEVER;
 }
 
 /* `let { a, b } = expr` in statement position: bind the RHS to a temp, then let
@@ -2430,7 +2437,13 @@ static void emit_block_stmts(Expr **stmts, int count, FILE *out, TailMode tail,
             emit_let_destruct_stmt(s, out);
         } else if (s->kind == EXPR_RETURN) {
             /* Emit defers before return */
-            if (s->return_expr.value && has_pending_defers()) {
+            if (s->return_expr.value && type_is_void(s->return_expr.value->type)) {
+                /* No value to return: the expression is a statement of its own. */
+                emit_branch_stmts(s->return_expr.value, out);
+                if (has_pending_defers()) emit_defers_to_func(out);
+                emit_indent(out);
+                fprintf(out, "return;\n");
+            } else if (s->return_expr.value && has_pending_defers()) {
                 emit_indent(out);
                 emit_return_through_defers(s->return_expr.value, out);
             } else {
@@ -2512,7 +2525,7 @@ static void emit_block_stmts(Expr **stmts, int count, FILE *out, TailMode tail,
                 fprintf(out, ";\n");
             }
         } else if (!as_return && i == value_idx && s->type &&
-                   s->type->kind != TYPE_VOID &&
+                   !type_is_void(s->type) &&
                    g_defer_scope && g_defer_scope->count > 0) {
             /* Last expression in a value-producing block with pending defers
              * in the current scope. Save to temp, emit defers, then produce
@@ -2535,7 +2548,7 @@ static void emit_block_stmts(Expr **stmts, int count, FILE *out, TailMode tail,
              * Prevents -Wunused-value for GCC statement expressions like
              * non-void match/block used as statements. */
             bool is_block_value = (i == value_idx);
-            bool void_cast = s->type && s->type->kind != TYPE_VOID &&
+            bool void_cast = s->type && !type_is_void(s->type) &&
                              (!is_block_value || discard_value);
             if (void_cast) fprintf(out, "(void)(");
             emit_expr(s, out);
@@ -2551,13 +2564,13 @@ static void emit_block_stmts(Expr **stmts, int count, FILE *out, TailMode tail,
         if ((as_return || tail == TAIL_ASSIGN) && value_idx >= 0) {
             Expr *last = stmts[value_idx];
             already_handled = last->type &&
-                last->type->kind != TYPE_VOID &&
+                !type_is_void(last->type) &&
                 last->kind != EXPR_RETURN;
         }
         if (!as_return && value_idx >= 0) {
             Expr *last = stmts[value_idx];
             already_handled = last->type &&
-                last->type->kind != TYPE_VOID;
+                !type_is_void(last->type);
         }
         if (!already_handled) {
             emit_scope_defers(g_defer_scope, out);
@@ -4465,7 +4478,7 @@ static void emit_unary_postfix(Expr *e, FILE *out) {
                 fprintf(out, " (error code %%lld)\\n\", (long long)_uw%d.err); ", tid);
             /* void! unwrap yields nothing: the statement expression ends
              * with the check and has void type. */
-            if (rt->result.inner && rt->result.inner->kind == TYPE_VOID)
+            if (type_is_void(rt->result.inner))
                 fprintf(out, "FC_ABORT(); } })");
             else
                 fprintf(out, "FC_ABORT(); } _uw%d.value; })", tid);
@@ -4504,7 +4517,7 @@ static void emit_unary_postfix(Expr *e, FILE *out) {
             fprintf(out, "){ .err = _pr%d.err }; } ", tid);
             /* void! propagation yields nothing: the statement expression
              * ends with the check and has void type. */
-            if (ot->result.inner && ot->result.inner->kind == TYPE_VOID)
+            if (type_is_void(ot->result.inner))
                 fprintf(out, "})");
             else
                 fprintf(out, "_pr%d.value; })", tid);
@@ -5740,7 +5753,7 @@ static void emit_expr(Expr *e, FILE *out) {
     }
 
     case EXPR_LOOP: {
-        if (e->type && e->type->kind != TYPE_VOID) {
+        if (e->type && !type_is_void(e->type)) {
             /* Loop as expression: produces value via break */
             fprintf(out, "({\n");
             g_indent_level++;

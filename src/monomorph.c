@@ -155,20 +155,6 @@ const char *mono_register(MonoTable *t, Arena *a, InternTable *intern_tbl,
      * name: types compare by it, those made before the error with those after. */
     if (diag_error_count() > diag_muted_count()) return mangled;
 
-    /* void has no value representation, so an instance binding a type
-     * parameter to it would emit `void x;`. pass2 rejects the written and
-     * inferred spellings at their use sites (with a source location); this
-     * catches any other path to instantiation, so no such instance reaches
-     * codegen. */
-    for (int i = 0; i < count; i++) {
-        if (type_args[i] && type_args[i]->kind == TYPE_VOID) {
-            diag_error(tmpl ? tmpl->loc : (SrcLoc){0},
-                "cannot instantiate '%s' with void: void is not a value type",
-                name);
-            return mangled;
-        }
-    }
-
     int depth = t->walking ? t->entries[t->walking - 1].depth + 1 : 0;
     if (reject_deep_chain(t, tmpl, name, type_args, count, depth)) return mangled;
 
@@ -450,12 +436,23 @@ static void discover_fn(Symbol *callee, Type **type_args, int count, DiscoverCtx
     free(concrete_args);
 }
 
-/* Report the first fixed array in `t` whose size is invalid, a member type of
- * the instance `inst` of `tmpl`; false after reporting. Descends through
+/* Report void where `t` needs a value type; false after reporting. */
+static bool check_member_void(Type *t, Decl *tmpl, const char *inst) {
+    char *misuse = type_void_misuse(t);
+    if (!misuse) return true;
+    diag_error(tmpl ? tmpl->loc : (SrcLoc){0}, "%s (in instance '%s')", misuse, inst);
+    free(misuse);
+    return false;
+}
+
+/* Report the first type in `t`, a member type of the instance `inst` of
+ * `tmpl`, that is a fixed array of invalid size or has void where it needs a
+ * value type; false after reporting. Descends through
  * wrappers and tuples but not into other named types: a generic one is
  * checked as it is made, and a plain one was checked at its declaration. */
 static bool check_member_sizes(Type *t, Decl *tmpl, const char *inst) {
     if (!t) return true;
+    if (!check_member_void(t, tmpl, inst)) return false;
     switch (t->kind) {
     case TYPE_FIXED_ARRAY: {
         int64_t sz;
@@ -500,7 +497,8 @@ static bool check_member_sizes(Type *t, Decl *tmpl, const char *inst) {
 }
 
 /* Completeness backstop for the sizes in an instance monomorphization makes:
- * every fixed array its fields or payloads hold must have a valid size.
+ * every fixed array its fields or payloads hold must have a valid size, and
+ * none of them may be void.
  * pass2 checks the instances checked code names, and those their fields name
  * a few steps on (`d: cbox<'n - 3>` in s<3>); a family can run further
  * (`next: s<'n * 2>*` reaches s<64> from s<1>), and this checks every
@@ -508,6 +506,10 @@ static bool check_member_sizes(Type *t, Decl *tmpl, const char *inst) {
 static void check_instance_sizes(Type *ct, Decl *tmpl, const char *disp,
                                  Type **args, int n) {
     char *inst = type_inst_display(disp, args, n);
+    if (!check_member_void(ct, tmpl, inst)) {
+        free(inst);
+        return;
+    }
     if (ct->kind == TYPE_STRUCT) {
         for (int i = 0; i < ct->struc.field_count; i++)
             if (!check_member_sizes(ct->struc.fields[i].type, tmpl, inst)) break;

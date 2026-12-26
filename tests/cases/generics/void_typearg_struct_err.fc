@@ -1,5 +1,5 @@
-// The written spelling in a type position: a generic struct instantiated with
-// void, reached through default(). alloc(box<void>) and a field/param
+// The written spelling in a type position: a generic struct with a field of
+// its type argument, which would be void, reached through default(). alloc(box<void>) and a field/param
 // annotation take the same path.
 struct box =
     value: 'a

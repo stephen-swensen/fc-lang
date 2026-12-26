@@ -274,6 +274,12 @@ Type *type_property_type(Type *t, const char *prop);
  * by mangled_source_name. Caller frees. */
 char *type_inst_display(const char *name, Type **args, int count);
 
+/* What is wrong with `t` when void stands where it needs a value type, as a type
+ * argument can put it: "the element type of 'void[]' is void, which is not a value
+ * type". NULL when nothing is. Looks at what `t` is made of directly, not deeper:
+ * void may be a function's return type and the payload of `void!`. Caller frees. */
+char *type_void_misuse(Type *t);
+
 /* The structural nesting depth of a type argument: the axis along which a
  * divergent instantiation grows. It recurses through wrapper constructors and
  * generic type arguments but never into struct/union fields, which the

@@ -1,0 +1,111 @@
+// void as a type argument: a return type and the payload of a result may be
+// void, in every place a body can put an expression of type 'a or 'a!.
+error e =
+    | bad
+    | worse
+struct log =
+    n: i32
+    message: const str
+struct job =
+    done: bool
+    result: 'a!
+let fail = <'a>(m: log*, s: const str) ->
+    m.message = s
+    m.n = m.n + 1
+    err('a, e.bad)
+// passes a result on, counting failures
+let noted = (m: log*, r: 'a!) ->
+    match r with
+    | err(code) when code == e.bad -> m.n = m.n + 10
+    | err(_) -> m.n = m.n + 100
+    | _ -> void()
+    r
+let call = (f: () -> 'a) -> f()
+let ret = (f: () -> 'a, m: log*) ->
+    defer m.n = m.n + 1000
+    return f()
+let pick = (c: bool, f: () -> 'a, g: () -> 'a) -> if c then f() else g()
+let choose = (c: i32, f: () -> 'a, g: () -> 'a) ->
+    match c with
+    | 0 -> f()
+    | 1 -> return g()
+    | _ -> f()
+let times = (n: i32, f: () -> 'a) ->
+    for _ in 0..n do f()
+    ignore f()
+let force = (r: 'a!) -> r!
+let chain = (r: 'a!, f: () -> 'b) ->
+    ignore r
+    r?
+    ok(1)
+let again = (n: i32, f: () -> 'a!) ->
+    let r = f()
+    if r.is_ok || n == 0 then return r
+    again(n - 1, f)
+let twice = (f: () -> 'a) ->
+    let g = () -> f()
+    g()
+    g()
+let deferred = (f: () -> 'a) ->
+    defer f()
+    1
+let same = (a: 'a!, b: 'a!) -> a == b && hash(a) == hash(b) && compare(a, b) == 0
+let get = (j: job<'a>*) -> j.result
+let list = (r: 'a!) ->
+    let xs = 'a![] { r, r }
+    xs[1]
+let zero = <'a>() -> default('a!)
+let maybe = (r: 'a!) -> some(r)
+let main = (args: str[]) ->
+    let mut m = log { n = 0, message = "" }
+    let mut failed = 0
+    let mut checks = 0
+    let check = (c: bool) ->
+        checks = checks + 1
+        if !c && failed == 0 then failed = checks
+    check(fail<void>(&m, "x") == err(void, e.bad))
+    check(fail<i32>(&m, "x") == err(i32, e.bad))
+    check(m.n == 2 && m.message == "x")
+    check(noted(&m, ok).is_ok)
+    check(noted(&m, err(void, e.bad)).is_err)
+    check(noted(&m, err(void, e.worse)).is_err)
+    check(noted(&m, ok(5)) == ok(5))
+    check(m.n == 112)
+    let mut n = 0
+    let inc = () -> n = n + 1
+    let two = () -> n = n + 2
+    call(inc)
+    check(n == 1)
+    ret(inc, &m)
+    check(n == 2 && m.n == 1112)
+    pick(true, inc, two)
+    pick(false, inc, two)
+    check(n == 5)
+    choose(0, inc, two)
+    choose(1, inc, two)
+    check(n == 8)
+    times(3, inc)
+    check(n == 12)
+    let good = (r: void!) -> r
+    force(good(ok))
+    check(chain(good(ok), inc) == ok(1))
+    check(chain(err(void, 7), inc) == err(i32, 7))
+    let failing = () -> (inc(); err(void, e.bad))
+    check(again(2, failing) == err(void, e.bad) && n == 15)
+    let w = call<void>
+    w(two)
+    check(n == 17)
+    n = 15
+    twice(inc)
+    check(n == 17)
+    check(deferred(inc) == 1 && n == 18)
+    check(same(good(ok), good(ok)) && !same(good(ok), err(void, 3)))
+    let mut j = job { done = true, result = good(ok) }
+    check(get(&j).is_ok && j == j)
+    j.result = err(void, 9)
+    check(get(&j) == err(void, 9))
+    check(default(job<void>).result.is_ok)
+    check(list(err(void, 4)) == err(void, 4))
+    check(zero<void>().is_ok)
+    check(maybe(err(void, 4)) == some(err(void, 4)))
+    failed

@@ -1,0 +1,5 @@
+// A function value's instance is judged by its signature too.
+let f = (g: ('a) -> 'b, d: () -> 'a) -> 1
+let main = (args: str[]) ->
+    let h = f<void, void>
+    0
