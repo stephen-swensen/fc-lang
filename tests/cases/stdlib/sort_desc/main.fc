@@ -1,0 +1,52 @@
+import array_list, linked_list, slice from std::data
+
+// The sorts take any type with an order, and sort_desc reverses it, or the
+// comparison given, keeping equal elements in the order they were in.
+struct person =
+    name: const str
+    age: i32
+
+let by_age = (a: person, b: person) -> compare(a.age, b.age)
+
+let main = (args: str[]) ->
+    let names = (const str)[] { "pear", "fig", "apple", "figs" }
+    slice.sort(names)
+    assert(names == (const str)[] { "apple", "fig", "figs", "pear" })
+    slice.sort_desc(names)
+    assert(names == (const str)[] { "pear", "figs", "fig", "apple" })
+
+    let pairs = {i32, char}[] { { 2, 'a' }, { 1, 'z' }, { 2, 'A' } }
+    slice.sort(pairs)
+    assert(pairs == {i32, char}[] { { 1, 'z' }, { 2, 'A' }, { 2, 'a' } })
+
+    let people = person[] {
+        person { name = "ann", age = 30 }, person { name = "bob", age = 40 },
+        person { name = "cy", age = 30 }, person { name = "di", age = 40 } }
+    slice.sort_desc(people, by_age)
+    assert(people[0].name == "bob" && people[1].name == "di")
+    assert(people[2].name == "ann" && people[3].name == "cy")
+    slice.sort_desc(people)
+    assert(people[0].name == "di" && people[3].name == "ann")
+
+    // Long enough to merge
+    let many = i64[] { len = 1000 }
+    for i in 0..many.len do many[i] = i * 7919 % 1000
+    slice.sort_desc(many)
+    for i in 0..many.len do assert(many[i] == 999 - i)
+
+    let l = array_list.make<i32>()
+    defer array_list.destroy(l)
+    for x in i32[] { 2, 3, 1 } do array_list.add(l, x)
+    array_list.sort_desc(l)
+    assert((l.data[0..l.len]) == i32[] { 3, 2, 1 })
+    array_list.sort_desc(l, (a: i32, b: i32) -> compare(b, a))
+    assert((l.data[0..l.len]) == i32[] { 1, 2, 3 })
+
+    let k = linked_list.make<const str>()
+    defer linked_list.destroy(k)
+    for x in (const str)[] { "b", "c", "a" } do linked_list.append(k, x)
+    linked_list.sort_desc(k)
+    let out = linked_list.to_slice(k)
+    defer free(out)
+    assert(out == (const str)[] { "c", "b", "a" })
+    0

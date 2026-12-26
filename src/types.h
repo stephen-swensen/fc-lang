@@ -417,6 +417,10 @@ bool option_inner_is_null_sentinel(const Type *inner);
 /* Does this type need a generated eq function (as opposed to C native ==)? */
 bool type_needs_eq_func(Type *t);
 
+/* The same for `<`: a bit-layout struct, one integer to `==`, is ordered by its
+ * fields. */
+bool type_needs_cmp_func(Type *t);
+
 /* Check if a type contains any type variables (recursively) */
 bool type_contains_type_var(Type *t);
 

@@ -192,18 +192,10 @@ To settle:
 - Errors: a mismatch is found at the call and should name the missing function and the
   signature it needs.
 
-## To consider: general ordering, and operators as functions
+## To consider: operators as functions
 
-Not decided. `==` and `hash` work on every type; ordering does not.
-
-- **Ordering.** F# generates `compare` for every type whose parts can be compared, in
-  declaration order. `<` in FC takes numbers, pointers and values of one enum. To settle:
-  what of a function or a pointer (F# refuses the function), where NaN goes, whether a
-  union orders by its variants' positions, and whether `<` itself is extended or only a
-  `compare` exists. Strings by their bytes are the case that keeps coming up
-  (`demos/fq/json.fc` has its own); `slice.sort(names)` would then need no function.
-- **Operators as functions.** `(==)` as a value, as in F#, with its type written as a
-  generic function's is: `(==)<i32>`, or some better spelling.
+Not decided. `(==)` as a value, as in F#, with its type written as a generic function's is:
+`(==)<i32>`, or some better spelling. `hash<i32>` and `compare<i32>` are values already.
 
 ## Diagnostics: known cascades and gaps
 

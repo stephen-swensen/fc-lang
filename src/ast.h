@@ -209,6 +209,10 @@ typedef enum {
     BIND_PATTERN,   /* a match-arm pattern binding */
 } BindingKind;
 
+/* The built-in functions whose names are predeclared, so a program's own hide
+ * them. A call becomes an EXPR_HASH, or an EXPR_BINARY of TOK_COMPARE. */
+typedef enum { BUILTIN_FN_NONE, BUILTIN_FN_HASH, BUILTIN_FN_COMPARE, BUILTIN_FN_COUNT } BuiltinFn;
+
 struct Expr {
     ExprKind kind;
     SrcLoc loc;
@@ -255,7 +259,7 @@ struct Expr {
                                                   (a `let` of a lambda), else NULL */
             bool resolved_local_is_param;      /* the block-local is a function parameter; hover shows name: type
                                                   only (a param has no doc comment of its own to scan for) */
-            bool is_hash;                     /* the built-in hash */
+            BuiltinFn builtin_fn;             /* the built-in hash or compare */
             bool is_std_stream;                /* the built-in stdin, stdout or stderr (not a binding
                                                   that happens to share the name) */
             struct Expr *static_fn;            /* a local `let` bound to a static function

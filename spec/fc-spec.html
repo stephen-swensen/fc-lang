@@ -710,7 +710,7 @@ The following are **built-in globals** — predefined identifiers typed `any*` t
 
 `stdin`, `stdout`, `stderr`
 
-`heap`, the C library's heap as an `allocator` (§Allocators), and the function `hash` (§Hashing) are predeclared in the same way. These five are ordinary names that a program's own declarations hide, so `heap` may still name a variable, and `hash` a field or a function.
+`heap`, the C library's heap as an `allocator` (§Allocators), and the functions `hash` (§Hashing) and `compare` (§Ordering) are predeclared in the same way. These six are ordinary names that a program's own declarations hide, so `heap` may still name a variable, and `hash` a field or a function.
 
 The following are **built-in type names**:
 
@@ -1655,7 +1655,7 @@ Operators are listed from highest to lowest precedence. Operators at the same le
 | `<<` `>>` | integer types | left operand type |
 | `&` `^` `\|` | integer types | same as operands (after widening) |
 | `==` `!=` | every type (§Structural Equality) | `bool` |
-| `<` `>` `<=` `>=` | integer types, float types, pointer types, two values of one enum | `bool` |
+| `<` `>` `<=` `>=` | every type but a function, a C union, and one that holds either (§Ordering) | `bool` |
 | `&&` `\|\|` | `bool` only | `bool` |
 
 Integer division truncates toward zero. `%` produces the remainder with the sign of the dividend. Division by zero is a hard failure (see §Division by zero); signed `min / -1` overflows and wraps by default, or aborts under `checked` (see §Integer overflow and §Checked arithmetic).
@@ -1808,6 +1808,55 @@ a == b      // true — tag and payload match
 let p = alloc(shape.circle(3.14))!
 *p == shape.circle(3.14)    // true — dereferences p, copies value, then compares
 ```
+
+### Ordering
+
+`<`, `<=`, `>` and `>=` work on every type except a function, a C union, and a type that holds either. Values made of parts are ordered by the first part in which they differ. The rules per type:
+
+| Type | Order |
+|------|-------|
+| Integers, floats, `char` | by value |
+| `bool` | `false` before `true` |
+| Enums | by value |
+| `T*` and `any*` pointers | by address: the pointed-to value is not read |
+| Structs | by field, in declaration order |
+| Tuples | by element, in order |
+| Slices | by element, in order; if one is the start of the other, the shorter comes first |
+| `T?` options | `none` before every `some`; two `some` by their values |
+| `T!` results | `ok` before every `err`; two `ok` by their values, two `err` by their codes |
+| Unions | by variant, in declaration order; two of one variant by their payloads |
+
+**The default case comes first**: `none`, `ok`, and a union's first variant, which are the cases `default` gives.
+
+The two operands have the same type, after the widening any comparison does (§Implicit Widening). A string is a slice, so strings are ordered by their bytes: `"Z" < "a"`, and a prefix comes before what it begins. The order of a struct depends on the order its fields are declared in.
+
+```fc
+"app" < "apple"             // true
+{ 1, "b" } < { 1, "c" }     // true: the first elements are equal
+none(i32) < some(-5)        // true
+
+struct version =
+    major: i32
+    minor: i32
+
+version { major = 1, minor = 9 } < version { major = 2, minor = 0 }     // true
+```
+
+The four operators agree with each other and with `==`: `a > b` is `b < a`, `a <= b` is `a < b || a == b`, and `a >= b` is `b < a || a == b`. In a bit-layout struct, values whose fields are all equal but whose uncovered bits differ are not `==`; the smaller integer comes first.
+
+**NaN.** As in IEEE 754, all four operators are false when either operand is a NaN. In values made of parts the first parts that are not `==` decide, so if one of those is a NaN, neither value comes before the other: `{ nan, 1 } < { 1.0, 2 }` is false, and so is `{ nan, 1 } > { 1.0, 2 }`.
+
+A type without an order is a compile error that names what it holds: "point has no order, since it holds (i32) -> i32: a function is before or after no other". The cost of a comparison is that of `==`: O(n) in the elements of the slices the values hold. On values made of parts it is not a constant expression.
+
+**`compare(a, b)`** reports which of two values comes first, as an `i32`: `-1` if `a < b`, `1` if `b < a`, and `0` otherwise. It takes what `<` takes. A `0` means that neither comes first, which for values that hold no NaN is `a == b`.
+
+```fc
+compare("fig", "pear")      // -1
+let by_age = (a: person, b: person) -> compare(a.age, b.age)
+slice.sort(people, by_age)
+```
+
+Its name is a value as any generic function's is (§Implicit and explicit type arguments): `compare<i32>` is an `(i32, i32) -> i32`, and `compare` alone is a compile error. A call of it is not a constant expression. The sorts of `std::data` use it unless given another comparison (§std::data).
 
 ### Hashing
 
@@ -3312,7 +3361,7 @@ let raw = bit_cast(u8, pit_command { channel = 0u8, access = 3u8, mode = 2u8 }) 
 - **Literal**: `pit_command { mode = 2u8, access = 3u8 }`. An omitted field is zero, as are the bits no field covers. Values are evaluated in written order.
 - **Field read**: `c.mode` is the field's bits as its type; a signed field sign-extends.
 - **Field write**: `c.mode = 3u8` replaces the field's bits and keeps every other bit of the integer, other fields and uncovered bits alike. The usual rules apply: the root binding must be `let mut` (§What a `let` freezes), and a write through a `pit_command*` changes the integer it points to.
-- `default` is zero, `==` compares the integers, and struct patterns and destructuring match on field values (`| { vretrace = true } -> ...`). A bit-layout struct may be a type argument, a field, a slice element and an option or union payload.
+- `default` is zero, `==` compares the integers, `<` goes by the fields in declaration order (§Ordering), and struct patterns and destructuring match on field values (`| { vretrace = true } -> ...`). A bit-layout struct may be a type argument, a field, a slice element and an option or union payload.
 
 **A value that does not fit its field.** A field holds fewer bits than its type, so a store could lose bits. FC never loses them silently:
 
@@ -3448,7 +3497,7 @@ Exhaustiveness is *sound*, not advisory: `enum_of` (below) is the only way an in
 | `default(E)` | The zero variant. |
 | Arithmetic, bitwise, shifts, unary ops | Compile errors on enum operands — any operation that could produce a value outside the declared set would break the closedness that makes exhaustive matching sound. Cast out first: `(i32) e + 1`. |
 
-Enums participate in generics as type **arguments**: the universal tier (`==`, `default`, `size_of`/`align_of`) works for any enum, and the built-in ordering constraint admits same-enum operands. The numeric and bitwise constraints do not — an instantiation that adds or masks type-variable operands rejects an enum argument, with the usual instantiation-chain diagnostic.
+Enums participate in generics as type **arguments**: the universal tier (`==`, `default`, `size_of`/`align_of`) works for any enum, and the built-in ordering constraint admits them. The numeric and bitwise constraints do not — an instantiation that adds or masks type-variable operands rejects an enum argument, with the usual instantiation-chain diagnostic.
 
 ### `enum_of` — checked conversion in
 
@@ -4727,7 +4776,7 @@ It is written there too: a bare `array_list.make()` is a compile error in generi
 **Generic functions as values** — a generic function has no single type, so its name alone is not a value. Followed by its type arguments it is one, of the function type they give, and it goes wherever any function value does:
 
 ```fc
-let descending = (a: 'a, b: 'a) -> if a > b then -1 else if b > a then 1 else 0
+let descending = (a: 'a, b: 'a) -> compare(b, a)
 let factory = <'a>() -> default('a)
 let convert = <'to>(x: 'from) -> { default('to), x }
 
@@ -4741,7 +4790,7 @@ slice.sort(xs, descending)          // compile error: its types are not written
 
 A value has no arguments to decide any type variable, so all of them are written: those in the function's `<>` first, then the others in the order its parameters mention them. A call is the opposite case. There the arguments decide, and only the variables in `<>` are written.
 
-The type wanted where the name stands does not stand in for its type arguments, even where it could: like every expression, the value has its type before it is used (§Type inference as a design theorem). In a generic body the arguments may be the body's own type variables, as in `cmp: ('a, 'a) -> i32 = ascending<'a>`. The instance is checked as one that a call makes. There is one function for each set of types, so two uses at the same types compare equal.
+The type wanted where the name stands does not stand in for its type arguments, even where it could: like every expression, the value has its type before it is used (§Type inference as a design theorem). In a generic body the arguments may be the body's own type variables, as in `cmp: ('a, 'a) -> i32 = compare<'a>`. The instance is checked as one that a call makes. There is one function for each set of types, so two uses at the same types compare equal.
 
 **Rank-2 polymorphism is not supported** — a function parameter typed as "a generic function that works for any type" (e.g. `f: <'a>() -> 'a`) would require the callee to invoke `f` at multiple different types, which implies runtime type information or a constraint system. FC has neither, and this pattern is explicitly out of scope. A function value at the types needed (`factory<str>`) covers the realistic cases without it.
 
@@ -5014,7 +5063,7 @@ The following operations are valid on type variables within a generic body, with
 
 - **Operators**: arithmetic (`+`, `-`, `*`, `/`, `%`), comparison (`==`, `!=`, `<`, `>`, `<=`, `>=`), bitwise (`&`, `|`, `^`, `~`, `<<`, `>>`)
 - **Built-in type operators**: `default('a)`, `size_of('a)`, `align_of('a)`
-- **The built-in function** `hash(x)` (§Hashing)
+- **The built-in functions** `hash(x)` (§Hashing) and `compare(a, b)` (§Ordering)
 - **Built-in static type properties**: `'a.min`, `'a.max`, `'a.bits`, `'a.nan`, `'a.inf`, `'a.neg_inf`, `'a.epsilon`
 
 **Result types.** A generic body gives each operation its type before any instantiation: a comparison is `bool`, and any other operator on a type variable has the type variable's type. An instantiation is accepted only if the same operation on the concrete types has that type too (§Errors at monomorphization). Mixing a type-variable operand with an operand of another type therefore works only where no widening happens:
@@ -7715,7 +7764,7 @@ arena.reset(a)                                      // hits is gone, kept is not
 
 A function that returns a plain slice (`to_slice`, `keys`, `values` and those of the `slice` module) takes it from its own `mem` argument, the heap by default, whichever allocator the container has, and the caller frees it.
 
-All sequential collections (array_list, linked_list, slice) share a consistent functional API: `fold_left`, `fold_right`, `reduce`, `scan`, `map`, `mapi`, `filter`, `iter`, `iteri`, `any`, `all`, `find`, `count`. In-place mutating variants: `sort`, `reverse`, `retain`, `apply`, `applyi`. `sort` puts elements in ascending order by `<`, or by the comparison function it is given (`slice.sort(xs)`, `slice.sort(people, by_age)`), which a type without `<` needs. It is stable (equal elements keep their order), and on a slice it allocates nothing. By `<` a NaN is neither before nor after any number, so floats that include one end up in no particular order. The callback of `iter` and `iteri` is `void`, so one with a value to drop says so with `ignore`.
+All sequential collections (array_list, linked_list, slice) share a consistent functional API: `fold_left`, `fold_right`, `reduce`, `scan`, `map`, `mapi`, `filter`, `iter`, `iteri`, `any`, `all`, `find`, `count`. In-place mutating variants: `sort`, `sort_desc`, `reverse`, `retain`, `apply`, `applyi`. `sort` puts elements in ascending order by `<`, or by the comparison function it is given (`slice.sort(xs)`, `slice.sort(people, by_age)`), which a type without an order needs (§Ordering). `sort_desc` sorts the other way: by `>`, or by the reverse of the function it is given. Each is stable (equal elements keep their order), and on a slice allocates nothing. By `<` a NaN is neither before nor after any number, so floats that include one end up in no particular order. The callback of `iter` and `iteri` is `void`, so one with a value to drop says so with `ignore`.
 
 **Keys.** By default a hash container hashes its keys with `hash` and tells them apart with `==`, so a key of any type works, a string by its contents. A `hash_ops` gives it another rule: `hash_ops.of(hash, equals)` makes one of two functions, which must agree as `hash` and `==` do. Its zero value is the default. A container of a program's own can take one the same way and call `hash_ops.hash(ops, key)` and `hash_ops.equals(ops, a, b)`, as it calls an allocator's functions.
 

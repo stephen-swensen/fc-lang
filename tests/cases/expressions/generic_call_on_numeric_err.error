@@ -1,1 +1,1 @@
-ordering comparison requires numeric or pointer types
+comparison type mismatch: bool vs i32

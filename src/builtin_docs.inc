@@ -232,6 +232,12 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "run of a program (unless it holds an address), but may change with the compiler's "
       "version, so don't store it. Someone who picks the values can make them collide." },
 
+    { "compare", "compare(a, b) -> i32",
+      "Which of two values comes first, by `<`: -1 if `a < b`, 1 if `b < a`, else 0. So strings "
+      "and slices go element by element, structs and tuples field by field, and `none` comes "
+      "before `some`. A function has no order.\n\n"
+      "`compare<i32>` is the comparison as a value, for example to sort by." },
+
     { "stdin", "stdin: any*",
       "The process's standard input stream as an opaque `any*` (a C `FILE*`). Pass it to extern C "
       "I/O functions that expect a `FILE*`; it cannot be dereferenced in FC." },

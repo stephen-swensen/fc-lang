@@ -1,0 +1,121 @@
+// `<` on every kind of type that has an order, and compare(a, b), which
+// reports it.
+struct pt =
+    x: i32
+    y: i32
+struct person =
+    name: const str
+    age: u8
+    scores: f64[3]
+struct node =
+    id: i32
+    kids: node[]
+struct box =
+    v: 'a
+struct flags of u8 =
+    low: u8 at 0..2
+    neg: i8 at 2..5
+    on: bool at 7
+union shape =
+    | dot
+    | circle(f64)
+    | rect(pt)
+    | tag
+enum level =
+    | low = -5
+    | mid = 0
+    | high = 3
+
+// Every operator and compare agree that a is before b.
+let before = (a: 'a, b: 'a) ->
+    a < b && a <= b && !(a > b) && !(a >= b) && b > a && b >= a && !(b < a) && !(b <= a) &&
+        a != b && compare(a, b) == -1 && compare(b, a) == 1 && compare(a, a) == 0 &&
+        a <= a && a >= a && !(a < a) && !(a > a)
+
+let same = (a: 'a, b: 'a) ->
+    a == b && a <= b && a >= b && !(a < b) && !(a > b) && compare(a, b) == 0
+
+let max = (a: 'a, b: 'a) -> if a < b then b else a
+
+let next = (n: i32*) ->
+    *n = *n + 1
+    *n
+
+let main = (args: str[]) ->
+    // Numbers of each signedness and width, chars, bools, enums, addresses
+    assert(before(1, 2) && before(-1, 1) && before(1u8, 200u8) && before(-128i8, 127i8))
+    assert(before(1u64, u64.max) && before(i64.min, i64.max) && before(-1.5, 0.5))
+    assert(before(1.0f32, 2.0f32) && before('a', 'b') && before(false, true))
+    assert(before(level.low, level.high) && same(-0.0, 0.0))
+    let mut cells = i32[] { 1, 2 }
+    assert(before(&cells[0], &cells[1]) && before((any*) &cells[0], (any*) &cells[1]))
+    assert(false < true && !(true < false) && compare(true, false) == 1)
+
+    // Slices and strings: element by element, a prefix first
+    assert(before("apple", "banana") && before("app", "apple") && before("", "a"))
+    assert(before("Z", "a") && before("a", "\xff") && same("ab", "ab") && same("", ""))
+    assert(before(i32[] { -1, 5 }, i32[] { 1 }) && before(i32[] { 1 }, i32[] { 1, 0 }))
+    assert(before(f64[] { 1.0 }, f64[] { 2.0 }) && before(bool[] { false, true }, bool[] { true }))
+    assert(before((const str)[] { "a", "c" }, (const str)[] { "b" }))
+    assert(before(i8[] { -1i8 }, i8[] { 1i8 }) && before(u16[] { 255u16 }, u16[] { 256u16 }))
+    let none_yet = i32[] { }
+    assert(same(none_yet, none_yet[0..0]) && before(none_yet, i32[] { 0 }))
+
+    // Structs and tuples: field by field, the first that differs
+    assert(before(pt { x = 1, y = 9 }, pt { x = 2, y = 0 }))
+    assert(before(pt { x = 1, y = 1 }, pt { x = 1, y = 2 }) && same(pt { x = 1 }, pt { x = 1 }))
+    assert(before({ 1, "b" }, { 1, "c" }) && before({ 1, "b" }, { 2, "a" }))
+    assert(before(box { v = "a" }, box { v = "b" }) && before(box { v = some(1) }, box { v = some(2) }))
+    let ann = person { name = "ann", age = 200u8 }
+    let mut ann2 = ann
+    ann2.scores[2] = 0.5
+    assert(before(ann, ann2) && before(ann, person { name = "bob" }) && same(ann, ann))
+    let leaf = node { id = 1, kids = node[] { } }
+    assert(before(node { id = 0, kids = node[] { leaf } },
+                  node { id = 0, kids = node[] { node { id = 2, kids = node[] { } } } }))
+
+    // A bit-layout struct is a struct: its first field comes first
+    assert(before(flags { low = 1u8, on = true }, flags { low = 2u8 }))
+    assert(before(flags { neg = -1i8 }, flags { neg = 1i8 }) && before(flags { }, flags { on = true }))
+    assert(before(bit_cast(flags, 0u8), bit_cast(flags, 0x20u8)))
+    assert(before(flags[] { flags { low = 1u8 } }, flags[] { flags { low = 2u8 } }))
+
+    // Cases: the one that is the default first
+    assert(before(none(i32), some(-5)) && before(some(1), some(2)) && same(none(i32), none(i32)))
+    assert(before(none(i32*), some(&cells[0])) && before(some(none(i32)), some(some(0))))
+    assert(before(shape.dot, shape.circle(-1.0)) && before(shape.circle(1.0), shape.circle(2.0)))
+    assert(before(shape.circle(9.0), shape.rect(pt { x = 0 })) && same(shape.tag, shape.tag))
+    assert(before(shape.rect(pt { x = 0 }), shape.rect(pt { y = 1 })))
+    assert(before(ok(5), err(i32, 1)) && before(ok(1), ok(2)) && before(err(i32, 1), err(i32, 2)))
+    assert(before(ok(5), err(i32, -3)) && before(err(i32, -3), err(i32, 1)) && same(err(i32, 4), err(i32, 4)))
+    let good = default(void!)
+    assert(before(good, err(void, 1)) && same(good, good))
+
+    // A NaN is neither before nor after, and settles the whole where it is met
+    let nan = f64.nan
+    assert(!(nan < 1.0) && !(nan > 1.0) && !(nan <= nan) && !(nan >= nan) && compare(nan, 1.0) == 0)
+    let a = { nan, 1 }
+    let b = { 1.0, 2 }
+    assert(!(a < b) && !(b < a) && !(a <= b) && !(a >= b) && a != b && compare(a, b) == 0)
+    assert({ 1, nan } < { 2, nan } && !({ 1, nan } <= { 1, nan }))
+    assert(!(f64[] { nan } < f64[] { nan, 1.0 }) && compare(f32[] { 0.0f32 / 0.0f32 }, f32[] { 1.0f32 }) == 0)
+
+    // Operands widen as those of any comparison, and are evaluated in order
+    assert(compare(1, 2i64) == -1 && compare(2u8, 1) == 1 && compare(1, 1.5) == -1)
+    let mut n = 0
+    assert(compare(next(&n), next(&n)) == -1 && n == 2)
+    assert({ next(&n), 0 } < { next(&n), 0 } && n == 4)
+    let mut p = pt { x = 1 }
+    assert(p < (p.x = 5; p) && !(p < p))
+    assert(max("pear", "apple") == "pear" && max({ 1, 2 }, { 1, 3 }) == { 1, 3 })
+
+    // compare as a value, and where a condition branches on it
+    let cmp = compare<const str>
+    assert(cmp("a", "b") == -1)
+    let word = "m"
+    let half = if word < "n" then 1 else 2
+    let mut i = 0
+    for s in (const str)[] { "a", "b", "z" } do
+        if s <= word || s > "y" then i = i + 1
+    assert(half == 1 && i == 3)
+    0

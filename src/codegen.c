@@ -138,6 +138,8 @@ static TypeSet *g_eq_set = NULL;
 /* The same for the types hash(x) needs a generated function for, and whether
  * the program hashes anything at all. */
 static TypeSet *g_hash_set = NULL;
+/* Types that need generated order functions (emit_cmp_func). */
+static TypeSet *g_cmp_set = NULL;
 static bool g_uses_hash;
 static TypeSet *g_results_set = NULL;   /* result (T!) types needing typedefs */
 static TypeSet *g_enum_of_set = NULL;   /* enum types needing an enum_of helper */
@@ -1034,6 +1036,27 @@ static bool needs_eq_func(Type *t) {
     return !is_null_sentinel(t) && type_needs_eq_func(t);
 }
 
+static bool needs_cmp_func(Type *t) {
+    t = subst_resolve(t);
+    return !is_null_sentinel(t) && type_needs_cmp_func(t);
+}
+
+/* Whether memcmp gives the order of slices of `elem`, whose own order function
+ * is then not needed. */
+static bool cmp_by_bytes(const Type *elem) {
+    return elem->kind == TYPE_UINT8 || elem->kind == TYPE_BOOL;
+}
+
+/* Whether binary operator `op` on operands of type `t` calls the type's
+ * generated order function. */
+static bool op_calls_cmp(int op, Type *t) {
+    switch (op) {
+    case TOK_LT: case TOK_GT: case TOK_LTEQ: case TOK_GTEQ: return needs_cmp_func(t);
+    case TOK_COMPARE: return true;
+    default: return false;
+    }
+}
+
 /* Concrete element count of a fixed array at emit time: the folded size, or
  * the symbolic size_ref evaluated under the active monomorphization
  * substitution (a generic body's template types keep 'n symbolic; g_subst
@@ -1523,6 +1546,7 @@ static void emit_fn_type_suffix(Type *t, FILE *out) {
 
 static void emit_expr(Expr *e, FILE *out);
 static void emit_eq_func_name(Type *t, FILE *out);
+static void emit_cmp_func_name(Type *t, FILE *out);
 static void emit_hash_of(Expr *x, FILE *out);
 
 /* ---- Left-to-right evaluation-order sequencing ---------------------------
@@ -1706,14 +1730,14 @@ static bool expr_structurally_equal(Expr *a, Expr *b) {
 
 /* A comparison whose two operands emit identical C (see
  * expr_structurally_equal).  Types that route through a generated `fc_eq_*`
- * helper are excluded: those emit a call, which is never tautological. */
+ * or `fc_cmp_*` helper are excluded: a call is never tautological. */
 static bool binary_is_self_compare(Expr *e) {
     switch (e->binary.op) {
     case TOK_EQEQ: case TOK_BANGEQ: case TOK_LT:
     case TOK_GT:   case TOK_LTEQ:   case TOK_GTEQ: break;
     default: return false;
     }
-    if (needs_eq_func(e->binary.left->type)) return false;
+    if (needs_cmp_func(e->binary.left->type)) return false;
     return expr_structurally_equal(e->binary.left, e->binary.right);
 }
 
@@ -3371,6 +3395,19 @@ static void emit_binary_op(Expr *e, FILE *out) {
         }
     }
     int op = e->binary.op;
+    /* The order function tells before (-1), equal (0), after (1) and, for a NaN
+     * and a number, neither (2). */
+    if (e->binary.left->type && op_calls_cmp(op, e->binary.left->type)) {
+        fputs(op == TOK_GTEQ ? "((unsigned)" : op == TOK_COMPARE ? "((int32_t)(" : "(", out);
+        emit_cmp_func_name(subst_resolve(e->binary.left->type), out);
+        fprintf(out, "(");
+        emit_expr(e->binary.left, out);
+        fprintf(out, ", ");
+        emit_expr(e->binary.right, out);
+        fputs(op == TOK_LT ? ") == -1)" : op == TOK_GT ? ") == 1)"
+            : op == TOK_LTEQ ? ") <= 0)" : op == TOK_GTEQ ? ") <= 1u)" : ") % 2))", out);
+        return;
+    }
     /* Resolve a type-var result type to its concrete instance type: every
      * defined-behavior decision below (wrap casts, shift mask, div guards,
      * checked traps) must see the monomorphized type, not the raw 'a. */
@@ -6670,6 +6707,41 @@ static void collect_eq_types(Type *t, TypeSet *eqs) {
     }
 }
 
+/* Collect the types whose order functions the one of `t` calls, and `t`. Numbers
+ * have one too: all parts of a value are ordered alike. */
+static void collect_cmp_types(Type *t, TypeSet *cmps) {
+    t = instance_type(t);
+    if (type_contains_type_var(t)) return;
+    t = resolve_struct_stub(t);
+    if (t->kind == TYPE_FIXED_ARRAY) {
+        collect_cmp_types(t->fixed_array.elem, cmps);
+        return;
+    }
+    if (t->is_const) {
+        Type *nc = arena_alloc(g_arena, sizeof(Type));
+        *nc = *t;
+        nc->is_const = false;
+        t = nc;
+    }
+    if (typeset_contains(cmps, t)) return;
+    typeset_add(cmps, t);
+    if (!needs_cmp_func(t)) return;     /* a scalar, or a pointer that may be NULL */
+    if (t->kind == TYPE_STRUCT) {
+        for (int i = 0; i < t->struc.field_count; i++)
+            collect_cmp_types(t->struc.fields[i].type, cmps);
+    } else if (t->kind == TYPE_UNION) {
+        for (int i = 0; i < t->unio.variant_count; i++)
+            if (t->unio.variants[i].payload)
+                collect_cmp_types(t->unio.variants[i].payload, cmps);
+    } else if (t->kind == TYPE_SLICE) {
+        if (!cmp_by_bytes(subst_resolve(t->slice.elem))) collect_cmp_types(t->slice.elem, cmps);
+    } else if (t->kind == TYPE_OPTION) {
+        collect_cmp_types(t->option.inner, cmps);
+    } else if (t->kind == TYPE_RESULT && t->result.inner->kind != TYPE_VOID) {
+        collect_cmp_types(t->result.inner, cmps);
+    }
+}
+
 /* Walk patterns looking for PAT_STRING_LIT to register str eq */
 static void collect_eq_from_pattern(Pattern *pat, TypeSet *eqs) {
     if (!pat) return;
@@ -6723,6 +6795,8 @@ static void collect_types_expr(Expr *e, void *sets) {
         if (g_eq_set && (e->binary.op == TOK_EQEQ || e->binary.op == TOK_BANGEQ) &&
             e->binary.left->type)
             collect_eq_types(e->binary.left->type, g_eq_set);
+        if (g_cmp_set && e->binary.left->type && op_calls_cmp(e->binary.op, e->binary.left->type))
+            collect_cmp_types(e->binary.left->type, g_cmp_set);
         return;
     case EXPR_CALL:
         /* A direct call emits its callee by name, so it needs no function-type
@@ -7222,6 +7296,139 @@ static void emit_hash_func(Type *t, FILE *out) {
         break;
     }
     fprintf(out, "    return h;\n}\n");
+}
+
+/* ---- Order function generation ----
+ * fc_cmp_T(a, b) is what `<` and its kin and compare(a, b) read: -1 when a is
+ * before b, 1 when it is after, 0 when a == b, and 2 when none of them holds,
+ * as of a NaN. The first part of the two values that is not 0 decides. The
+ * native backend's emit_cmp_helper computes the same. */
+
+static void emit_cmp_func_name(Type *t, FILE *out) {
+    Type nc = *t;
+    nc.is_const = false;
+    fprintf(out, "fc_cmp_");
+    emit_type_ident(&nc, out);
+}
+
+static void emit_cmp_signature(Type *t, FILE *out) {
+    fprintf(out, "static inline int ");
+    emit_cmp_func_name(t, out);
+    fprintf(out, "(");
+    emit_type(t, out);
+    fprintf(out, " a, ");
+    emit_type(t, out);
+    fprintf(out, " b)");
+}
+
+/* Return the order of two parts of type t unless they are equal. */
+static void emit_cmp_part(Type *t, const char *a_expr, const char *b_expr, FILE *out) {
+    if (t->kind == TYPE_STUB) t = resolve_struct_stub(t);
+    fprintf(out, "if ((r = ");
+    emit_cmp_func_name(t, out);
+    fprintf(out, "(%s, %s)) != 0) return r;\n", a_expr, b_expr);
+}
+
+static void emit_cmp_func(Type *t, FILE *out) {
+    emit_cmp_signature(t, out);
+    fprintf(out, " {\n");
+    if (!needs_cmp_func(t)) {
+        fprintf(out, type_is_float(t)
+            ? "    return a < b ? -1 : a > b ? 1 : a == b ? 0 : 2;\n}\n"
+            : "    return (a > b) - (a < b);\n}\n");
+        return;
+    }
+    switch (t->kind) {
+    case TYPE_STRUCT:
+        if (t->struc.field_count == 0) {
+            fprintf(out, "    (void)a; (void)b;\n    return 0;\n");
+            break;
+        }
+        fprintf(out, "    int r;\n");
+        for (int i = 0; i < t->struc.field_count; i++) {
+            Type *ft = t->struc.fields[i].type;
+            const char *name = c_safe_ident(g_intern, t->struc.fields[i].name);
+            const char *a = path_cat("a.", name, ""), *b = path_cat("b.", name, "");
+            BitsAccess ba;
+            if (bits_access(t, t->struc.fields[i].name, &ba)) {
+                const char *pre, *post;
+                bits_read_affixes(&ba, &pre, &post);
+                a = path_cat(pre, "a", post);
+                b = path_cat(pre, "b", post);
+            }
+            fprintf(out, "    ");
+            if (ft->kind == TYPE_FIXED_ARRAY) {
+                fprintf(out, "for (int64_t _k = 0; _k < %lld; _k++) ",
+                        (long long)fixarr_size(ft));
+                emit_cmp_part(ft->fixed_array.elem, path_cat(a, "[_k]", ""),
+                              path_cat(b, "[_k]", ""), out);
+            } else {
+                emit_cmp_part(ft, a, b, out);
+            }
+        }
+        /* Bits that no field covers count for ==, so they do here. */
+        fprintf(out, type_is_bits_struct(t) ? "    return (a > b) - (a < b);\n"
+                                            : "    return 0;\n");
+        break;
+    case TYPE_UNION: {
+        fprintf(out, "    if (a.tag != b.tag) return a.tag < b.tag ? -1 : 1;\n");
+        bool has_payload = false;
+        for (int i = 0; i < t->unio.variant_count; i++)
+            if (t->unio.variants[i].payload) has_payload = true;
+        if (has_payload) {
+            fprintf(out, "    int r;\n    switch (a.tag) {\n");
+            for (int i = 0; i < t->unio.variant_count; i++) {
+                const UnionVariant *v = &t->unio.variants[i];
+                fprintf(out, "    case %s: ", union_tag_value(t->unio.name, v->name));
+                if (v->payload) {
+                    const char *f = c_safe_ident(g_intern, v->name);
+                    emit_cmp_part(v->payload, path_cat("a." FC_PAYLOAD_MEMBER ".", f, ""),
+                                  path_cat("b." FC_PAYLOAD_MEMBER ".", f, ""), out);
+                    fprintf(out, "        ");
+                }
+                fprintf(out, "break;\n");
+            }
+            fprintf(out, "    }\n");
+        }
+        fprintf(out, "    return 0;\n");
+        break;
+    }
+    case TYPE_SLICE: {
+        Type *elem = subst_resolve(t->slice.elem);
+        fprintf(out, "    fc_len_t n = a.len < b.len ? a.len : b.len;\n");
+        if (cmp_by_bytes(elem)) {
+            fprintf(out, "    int r = n == 0 ? 0 : memcmp(a.ptr, b.ptr, fc_to_size(n));\n"
+                         "    if (r != 0) return r < 0 ? -1 : 1;\n");
+        } else {
+            fprintf(out, "    int r;\n    for (fc_len_t _i = 0; _i < n; _i++) ");
+            emit_cmp_part(elem, "a.ptr[_i]", "b.ptr[_i]", out);
+        }
+        fprintf(out, "    return (a.len > b.len) - (a.len < b.len);\n");
+        break;
+    }
+    case TYPE_OPTION:
+        fprintf(out, "    if (!a.has_value || !b.has_value) return a.has_value - b.has_value;\n"
+                     "    return ");
+        emit_cmp_func_name(resolve_struct_stub(t->option.inner), out);
+        fprintf(out, "(a.value, b.value);\n");
+        break;
+    case TYPE_RESULT:
+        /* ok, the zero value, is before every err; those go by their codes. */
+        fprintf(out, "    if (a.err != b.err) return a.err == 0 ? -1 : b.err == 0 ? 1"
+                     " : a.err < b.err ? -1 : 1;\n");
+        if (t->result.inner->kind == TYPE_VOID) {
+            fprintf(out, "    return 0;\n");
+            break;
+        }
+        fprintf(out, "    return a.err != 0 ? 0 : ");
+        emit_cmp_func_name(resolve_struct_stub(t->result.inner), out);
+        fprintf(out, "(a.value, b.value);\n");
+        break;
+    default:
+        internal_error((SrcLoc){0}, "no order for type %s", type_name(t));
+        break;
+    }
+    fprintf(out, "}\n");
 }
 
 /* enum_of(E, x) membership check: a signed/unsigned helper pair per enum.
@@ -8209,10 +8416,12 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
     TypeSet fns = {0};
     TypeSet eqs = {0};
     TypeSet hashes = {0};
+    TypeSet cmps = {0};
     TypeSet enum_ofs = {0};
     TypeSets sets = { &slices, &options, &fns };
     g_eq_set = &eqs;
     g_hash_set = &hashes;
+    g_cmp_set = &cmps;
     g_uses_hash = false;
     g_results_set = &results;
     g_enum_of_set = &enum_ofs;
@@ -8262,6 +8471,7 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
     }
     g_eq_set = NULL;
     g_hash_set = NULL;
+    g_cmp_set = NULL;
     g_results_set = NULL;
     g_enum_of_set = NULL;
 
@@ -8487,6 +8697,14 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
     for (int i = 0; i < hashes.count; i++)
         emit_hash_func(hashes.types[i], out);
 
+    /* And for order functions */
+    for (int i = 0; i < cmps.count; i++) {
+        emit_cmp_signature(cmps.types[i], out);
+        fprintf(out, ";\n");
+    }
+    for (int i = 0; i < cmps.count; i++)
+        emit_cmp_func(cmps.types[i], out);
+
     /* Emit enum_of membership-check helpers */
     for (int i = 0; i < enum_ofs.count; i++)
         emit_enum_of_helpers(enum_ofs.types[i], out);
@@ -8497,6 +8715,7 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
     free(fns.types);
     free(eqs.types);
     free(hashes.types);
+    free(cmps.types);
     free(enum_ofs.types);
 
     fprintf(out, "\n");

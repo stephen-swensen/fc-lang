@@ -1,1 +1,1 @@
-ordering comparison requires numeric or pointer types, got (i32) -> i32 and (i32) -> i32
+(i32) -> i32 has no order: a function is before or after no other

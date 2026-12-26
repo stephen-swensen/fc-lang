@@ -39,13 +39,6 @@ union json =
     | array(const json[])
     | object(const object*)
 
-module sorting =
-    let compare_str = (a: const str, b: const str) ->
-        let shared = if a.len < b.len then a.len else b.len
-        for i in 0..shared do
-            if a[i] != b[i] then return if a[i] < b[i] then -1 else 1
-        if a.len == b.len then 0 else if a.len < b.len then -1 else 1
-
 module object =
     private let index_from = 12
 
@@ -91,7 +84,7 @@ module object =
     // The members in key order.
     let sorted = (o: const object*, mem: allocator) ->
         let out = alloc_copy(members(o), mem)!
-        slice.sort(out, (a: member, b: member) -> sorting.compare_str(a.key, b.key))
+        slice.sort(out, (a: member, b: member) -> compare(a.key, b.key))
         (const member[]) out
 
 module json =
@@ -130,14 +123,14 @@ module json =
     // Negative, zero or positive, as a sorts before, with or after b. Objects
     // compare by their sets of keys, then by value, key by key; `mem` is for
     // putting those in order.
-    let compare = (a: json, b: json, mem: allocator) ->
+    let order = (a: json, b: json, mem: allocator) ->
         match { a, b } with
         | { number(x), number(y) } -> if x.value < y.value then -1 else if x.value == y.value then 0 else 1
-        | { string(x), string(y) } -> sorting.compare_str(x, y)
+        | { string(x), string(y) } -> compare(x, y)
         | { array(x), array(y) } ->
             for i, v in x do
                 if i == y.len then return 1
-                let c = compare(v, y[i], mem)
+                let c = order(v, y[i], mem)
                 if c != 0 then return c
             if x.len < y.len then -1 else 0
         | { object(x), object(y) } ->
@@ -145,11 +138,11 @@ module json =
             let ys = object.sorted(y, mem)
             for i, m in xs do
                 if i == ys.len then return 1
-                let c = sorting.compare_str(m.key, ys[i].key)
+                let c = compare(m.key, ys[i].key)
                 if c != 0 then return c
             if xs.len < ys.len then return -1
             for i, m in xs do
-                let c = compare(m.value, ys[i].value, mem)
+                let c = order(m.value, ys[i].value, mem)
                 if c != 0 then return c
             0
         | _ -> rank(a) - rank(b)

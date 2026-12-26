@@ -1,0 +1,3 @@
+let f = () -> ignore 1
+let main = (args: str[]) ->
+    if f() < f() then 1 else 0

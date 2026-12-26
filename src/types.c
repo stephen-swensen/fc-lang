@@ -1292,6 +1292,10 @@ bool type_needs_eq_func(Type *t) {
     return false;
 }
 
+bool type_needs_cmp_func(Type *t) {
+    return type_needs_eq_func(t) || type_is_bits_struct(t);
+}
+
 /* A fully substituted generic struct/union instance shares one subtree between
  * a field type and the matching type argument (type_substitute returns the
  * same node for both). So a chain like wrap<wrap<...<i32>>> is a linear-size

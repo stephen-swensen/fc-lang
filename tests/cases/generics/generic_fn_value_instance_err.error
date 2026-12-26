@@ -1,1 +1,1 @@
-in before(point, point) at 5:34: ordering comparison requires numeric or pointer types, got point and point
+in before(point, point) at 6:34: point has no order, since it holds (i32) -> i32: a function is before or after no other

@@ -389,6 +389,26 @@ static bool needs_eq_func(Type *t) {
     return !is_null_sentinel(t) && type_needs_eq_func(t);
 }
 
+static bool needs_cmp_func(Type *t) {
+    t = conc(t);
+    return !is_null_sentinel(t) && type_needs_cmp_func(t);
+}
+
+/* Whether binary operator `op` on operands of type `t` calls a helper: the
+ * type's equality or its order. */
+static bool op_calls_eq(int op, Type *t) {
+    return (op == TOK_EQEQ || op == TOK_BANGEQ) && needs_eq_func(t);
+}
+
+static bool op_calls_cmp(int op, Type *t) {
+    switch (op) {
+    case TOK_LT: case TOK_GT: case TOK_LTEQ: case TOK_GTEQ: case TOK_COMPARE:
+        return needs_cmp_func(t);
+    default:
+        return false;
+    }
+}
+
 static int64_t fixarr_size(Type *t) {
     if (!t || t->kind != TYPE_FIXED_ARRAY) return 0;
     if (!t->fixed_array.size_ref) return t->fixed_array.size;
@@ -1838,6 +1858,7 @@ static void gen_addr(Expr *e);
 static bool gen_stmts(Expr **stmts, int count, int tail);
 static void gen_return(Expr *v);
 static const char *eq_helper(Type *t);
+static const char *cmp_helper(Type *t);
 static void gen_hash(Expr *e);
 static void gen_scoped_branch(Expr *branch, int tail);
 static bool gen_call(Expr *e, bool want_tail);
@@ -2222,7 +2243,8 @@ static bool call_free(Expr *e) {
         return call_free(e->cast.operand);
     }
     case EXPR_BINARY:
-        if ((e->binary.op == TOK_EQEQ || e->binary.op == TOK_BANGEQ) && needs_eq_func(e->binary.left->type))
+        if (op_calls_eq(e->binary.op, e->binary.left->type) ||
+            op_calls_cmp(e->binary.op, e->binary.left->type))
             return false;
         return call_free(e->binary.left) && call_free(e->binary.right);
     case EXPR_UNARY_PREFIX:
@@ -3064,6 +3086,59 @@ static void gen_int_arith(Expr *e, int op, Type *rt, Opnd src) {
     }
 }
 
+/* A comparison of values whose type has an order helper (emit_cmp_helper), from
+ * what that returns. */
+static void gen_helper_order(Expr *e, Type *t) {
+    bool agg = val_kind(t) == VK_AGG;       /* else a bit-layout struct, an integer */
+    gen_expr(e->binary.left);
+    Snap l = snap_save(t);      /* the right operand may change the left's storage */
+    gen_expr(e->binary.right);
+    if (agg) {
+        movq(R(RAX), R(RSI));
+    } else {
+        Snap r = snap_save(t);
+        leaq(fp(r.slot), R(RSI));
+        spill_pop();
+    }
+    leaq(fp(l.slot), R(RDI));
+    if (!agg) spill_pop();
+    call_sym(cmp_helper(t));
+    switch (e->binary.op) {
+    case TOK_LT:   cmpl(IMM(-1), R(RAX)); setcc(CC_E, R(RAX)); break;
+    case TOK_GT:   cmpl(IMM(1), R(RAX)); setcc(CC_E, R(RAX)); break;
+    case TOK_LTEQ: cmpl(IMM(0), R(RAX)); setcc(CC_LE, R(RAX)); break;
+    case TOK_GTEQ: cmpl(IMM(1), R(RAX)); setcc(CC_BE, R(RAX)); break;
+    default:                                /* compare: 2, neither, is 0 */
+        movslq(R(RAX), R(RAX));
+        xorl(R(RCX), R(RCX));
+        cmpq(IMM(2), R(RAX));
+        cmovq(CC_E, R(RCX), R(RAX));
+        return;
+    }
+    movzbl(R(RAX), R(RAX));
+}
+
+/* compare(a, b) of two numbers or addresses: (a > b) - (a < b). */
+static void gen_scalar_compare(Expr *e, Type *t) {
+    Cond below;
+    if (val_kind(t) == VK_FLOAT) {
+        SseOp uc = is_f32(t) ? SSE_UCOMISS : SSE_UCOMISD;
+        Opnd src = gen_float_operands(e->binary.left, e->binary.right, true);
+        sse(uc, src, X(0));
+        setcc(CC_A, R(RAX));
+        sse(uc, X(0), src);
+        below = CC_A;               /* false when either is a NaN, unlike CC_B */
+    } else {
+        gen_int_compare(e->binary.left, e->binary.right);
+        setcc(int_signed(t) ? CC_G : CC_A, R(RAX));
+        below = int_signed(t) ? CC_L : CC_B;
+    }
+    setcc(below, R(RCX));
+    movzbl(R(RAX), R(RAX));
+    movzbl(R(RCX), R(RCX));
+    subq(R(RCX), R(RAX));
+}
+
 static void gen_binary_op(Expr *e) {
     int op = e->binary.op;
     Type *lt = conc(e->binary.left->type);
@@ -3080,6 +3155,8 @@ static void gen_binary_op(Expr *e) {
         if (op == TOK_BANGEQ) xorl(IMM(1), R(RAX));
         return;
     }
+    if (op_calls_cmp(op, lt)) { gen_helper_order(e, lt); return; }
+    if (op == TOK_COMPARE) { gen_scalar_compare(e, lt); return; }
     if (val_kind(lt) == VK_FLOAT) { gen_float_binary(e); return; }
 
     if (op == TOK_AMPAMP || op == TOK_PIPEPIPE) {
@@ -5430,7 +5507,7 @@ static bool cond_compare(Expr *e, bool when, int target) {
     binary_widen(e, unw);
     Type *lt = conc(e->binary.left->type);
     bool done = true;
-    if (needs_eq_func(lt)) {
+    if (op_calls_eq(op, lt) || op_calls_cmp(op, lt)) {
         done = false;
     } else if (val_kind(lt) == VK_INT) {
         gen_int_compare(e->binary.left, e->binary.right);
@@ -6614,7 +6691,8 @@ static int ra_calls(Expr *e) {
         return is_cstr_type(from) && is_str_type(to);
     }
     case EXPR_BINARY:
-        return (e->binary.op == TOK_EQEQ || e->binary.op == TOK_BANGEQ) && needs_eq_func(e->binary.left->type);
+        return op_calls_eq(e->binary.op, e->binary.left->type) ||
+               op_calls_cmp(e->binary.op, e->binary.left->type);
     case EXPR_HASH:
         return needs_eq_func(e->hash_expr.operand->type);
     case EXPR_MATCH:            /* a string pattern compares with memcmp */
@@ -7405,6 +7483,9 @@ static EqHelper *g_hashes;      /* the hash functions, by the same key */
 static int g_hash_n, g_hash_cap;
 static bool g_need_hash_bytes;
 
+static EqHelper *g_cmps;        /* the order functions, too */
+static int g_cmp_n, g_cmp_cap;
+
 /* The name of the helper for type t in `list`, added if it is new. */
 static const char *type_helper(Type *t, const char *prefix, EqHelper **list, int *n, int *cap) {
     t = conc(t);
@@ -7427,6 +7508,10 @@ static const char *eq_helper(Type *t) {
 
 static const char *hash_helper(Type *t) {
     return type_helper(t, "fc_xhash_", &g_hashes, &g_hash_n, &g_hash_cap);
+}
+
+static const char *cmp_helper(Type *t) {
+    return type_helper(t, "fc_xcmp_", &g_cmps, &g_cmp_n, &g_cmp_cap);
 }
 
 /* Compare the values of type t at aoff(*A) and boff(*B), where the frame
@@ -7486,8 +7571,11 @@ static bool plain_bytes_eq(Type *elem) {
 }
 
 /* Elementwise comparison of `count` elements (count in slot -24, or a
- * constant when count_slot is 0) of type elem starting at off(A)/off(B). */
-static void eq_elements(Type *elem, int64_t off, int64_t count, bool count_in_slot, int lfalse) {
+ * constant when count_slot is 0) of type elem starting at off(A)/off(B), each
+ * by `part`: eq_cmp or cmp_part, which jumps to ldiffer when it settles the
+ * whole. */
+static void compare_elements(Type *elem, int64_t off, int64_t count, bool count_in_slot,
+                             void (*part)(Type *, int64_t, int), int ldiffer) {
     int64_t es = ty_size(elem);
     int ltop = new_label(), ldone = new_label();
     /* save the bases, advance per element */
@@ -7502,7 +7590,7 @@ static void eq_elements(Type *elem, int64_t off, int64_t count, bool count_in_sl
     if (count_in_slot) cmpq(M(RBP, -24), R(RAX));
     else cmpq(IMM(count), R(RAX));
     jcc(CC_GE, ldone);
-    eq_cmp(elem, 0, lfalse);
+    part(elem, 0, ldiffer);
     addq(IMM(es), M(RBP, -8));
     addq(IMM(es), M(RBP, -16));
     incq(M(RBP, -32));
@@ -7530,7 +7618,7 @@ static void emit_eq_helper(EqHelper *h) {
             if (ft->kind == TYPE_FIXED_ARRAY) {
                 Type *elem = conc(ft->fixed_array.elem);
                 if (plain_bytes_eq(elem)) eq_memcmp_bytes(L->off[i], ty_size(ft), lfalse);
-                else eq_elements(elem, L->off[i], fixarr_size(ft), false, lfalse);
+                else compare_elements(elem, L->off[i], fixarr_size(ft), false, eq_cmp, lfalse);
             } else if (L->ext && L->ext[i].special) {
                 movq(M(RBP, -16), R(RDX));
                 load_ext_field(ft, &L->ext[i], RDX, 0, L->off[i]);
@@ -7593,7 +7681,7 @@ static void emit_eq_helper(EqHelper *h) {
             movq(R(RAX), M(RBP, -8));
             movq(M(RCX, 0), R(RCX));
             movq(R(RCX), M(RBP, -16));
-            eq_elements(elem, 0, 0, true, lfalse);
+            compare_elements(elem, 0, 0, true, eq_cmp, lfalse);
         }
         break;
     }
@@ -7634,6 +7722,209 @@ static void emit_eq_helper(EqHelper *h) {
     movl(IMM(1), R(RAX));
     jmp(g_ret_label);
     label(lfalse);
+    xorl(R(RAX), R(RAX));
+    end_function(h->name, false);
+}
+
+/* ---- Order ----
+ * What codegen.c's emit_cmp_func computes: int fc_xcmp_<T>(const T *a, const T
+ * *b), -1 before, 0 equal, 1 after, 2 none of these. The frame is that of an
+ * equality helper, with the lengths of two slices at -56 and -64. */
+
+/* From the flags of comparing a with b, when they differ: -1 or 1 in %rax, and
+ * on to lret. */
+static void cmp_decide(bool sgn, int lret) {
+    setcc(sgn ? CC_G : CC_A, R(RAX));
+    movzbl(R(RAX), R(RAX));
+    leaq(MI(RAX, RAX, 1, -1), R(RAX));
+    jmp(lret);
+}
+
+/* The order of the parts of type t at `off`: on to lret with it, unless they
+ * are equal. */
+static void cmp_part(Type *t, int64_t off, int lret) {
+    t = conc(t);
+    int lsame = new_label();
+    if (!needs_cmp_func(t) && val_kind(t) == VK_INT) {
+        movq(M(RBP, -16), R(RAX));
+        load_int(t, M(RAX, off));
+        movq(R(RAX), R(RDX));
+        movq(M(RBP, -8), R(RAX));
+        load_int(t, M(RAX, off));
+        cmpq(R(RDX), R(RAX));
+        jcc(CC_E, lsame);
+        cmp_decide(int_signed(t), lret);
+    } else if (val_kind(t) == VK_FLOAT) {
+        bool f = is_f32(t);
+        int lnan = new_label();
+        movq(M(RBP, -8), R(RAX));
+        movq(M(RBP, -16), R(RCX));
+        (f ? movss(M(RAX, off), X(0)) : movsd(M(RAX, off), X(0)));
+        (f ? ucomiss(M(RCX, off), X(0)) : ucomisd(M(RCX, off), X(0)));
+        jcc(CC_P, lnan);
+        jcc(CC_E, lsame);
+        cmp_decide(false, lret);
+        label(lnan);
+        movl(IMM(2), R(RAX));
+        jmp(lret);
+    } else {
+        movq(M(RBP, -8), R(RDI));
+        movq(M(RBP, -16), R(RSI));
+        if (off) { addq(IMM(off), R(RDI)); addq(IMM(off), R(RSI)); }
+        call_sym(cmp_helper(t));
+        testl(R(RAX), R(RAX));
+        jcc(CC_NE, lret);
+    }
+    label(lsame);
+}
+
+/* The same for a field that x describes. */
+static void cmp_ext_field(Type *ft, ExtField *x, int64_t off, int lret) {
+    int lsame = new_label();
+    movq(M(RBP, -16), R(RDX));
+    load_ext_field(ft, x, RDX, 0, off);
+    movq(R(RAX), R(RSI));
+    movq(M(RBP, -8), R(RDX));
+    load_ext_field(ft, x, RDX, 0, off);
+    cmpq(R(RSI), R(RAX));
+    jcc(CC_E, lsame);
+    cmp_decide(int_signed(ft), lret);
+    label(lsame);
+}
+
+static void emit_cmp_helper(EqHelper *h) {
+    Type *t = conc(h->type);
+    begin_function();
+    g_frame = 64;
+    int lret = g_ret_label, lequal = new_label();
+    movq(R(RDI), M(RBP, -8));
+    movq(R(RSI), M(RBP, -16));
+    switch (t->kind) {
+    case TYPE_STRUCT: {
+        if (t->struc.bits_repr) {
+            for (int i = 0; i < t->struc.field_count; i++) {
+                int64_t off;
+                Type *ft;
+                ExtField *x;
+                field_info_x(t, t->struc.fields[i].name, &off, &ft, &x);
+                cmp_ext_field(ft, x, off, lret);
+            }
+            /* Bits that no field covers count for ==, so they do here. */
+            cmp_part(t->struc.bits_repr, 0, lret);
+            break;
+        }
+        Layout *L = agg_layout(t);
+        for (int i = 0; i < L->n; i++) {
+            Type *ft = conc(L->ftype[i]);
+            if (ft->kind == TYPE_FIXED_ARRAY)
+                compare_elements(conc(ft->fixed_array.elem), L->off[i], fixarr_size(ft), false,
+                                 cmp_part, lret);
+            else if (L->ext && L->ext[i].special)
+                cmp_ext_field(ft, &L->ext[i], L->off[i], lret);
+            else
+                cmp_part(ft, L->off[i], lret);
+        }
+        break;
+    }
+    case TYPE_UNION: {
+        Layout *L = agg_layout(t);
+        int lsame = new_label();
+        movq(M(RBP, -8), R(RAX));
+        movq(M(RBP, -16), R(RCX));
+        movl(M(RAX, 0), R(RDX));
+        cmpl(M(RCX, 0), R(RDX));
+        jcc(CC_E, lsame);
+        cmp_decide(false, lret);
+        label(lsame);
+        for (int i = 0; i < L->n; i++) {
+            if (!L->ftype[i]) continue;
+            int lnext = new_label();
+            movq(M(RBP, -8), R(RAX));
+            cmpl(IMM(i), M(RAX, 0));
+            jcc(CC_NE, lnext);
+            cmp_part(L->ftype[i], L->payload_off, lret);
+            jmp(lequal);
+            label(lnext);
+        }
+        break;
+    }
+    case TYPE_SLICE: {
+        Type *elem = conc(t->slice.elem);
+        movq(M(RBP, -8), R(RSI));
+        movq(M(RBP, -16), R(RDI));
+        load_len_to(M(RSI, 8), RDX);
+        load_len_to(M(RDI, 8), RCX);
+        movq(R(RDX), M(RBP, -56));
+        movq(R(RCX), M(RBP, -64));
+        cmpq(R(RCX), R(RDX));
+        cmovq(CC_G, R(RCX), R(RDX));        /* the shorter */
+        movq(R(RDX), M(RBP, -24));
+        movq(M(RSI, 0), R(RAX));
+        movq(R(RAX), M(RBP, -8));
+        movq(M(RDI, 0), R(RAX));
+        movq(R(RAX), M(RBP, -16));
+        if (elem->kind == TYPE_UINT8 || elem->kind == TYPE_BOOL) {
+            int lsame = new_label();
+            movq(M(RBP, -8), R(RDI));
+            movq(M(RBP, -16), R(RSI));
+            call_c("memcmp");
+            cmpl(IMM(0), R(RAX));
+            jcc(CC_E, lsame);
+            cmp_decide(true, lret);
+            label(lsame);
+        } else {
+            compare_elements(elem, 0, 0, true, cmp_part, lret);
+        }
+        movq(M(RBP, -56), R(RAX));
+        cmpq(M(RBP, -64), R(RAX));
+        jcc(CC_E, lequal);
+        cmp_decide(true, lret);
+        break;
+    }
+    case TYPE_OPTION: {
+        int64_t is = ty_size(t->option.inner);
+        int lsame = new_label();
+        movq(M(RBP, -8), R(RAX));
+        movq(M(RBP, -16), R(RCX));
+        movzbl(M(RAX, is), R(RDX));
+        cmpb(M(RCX, is), R(RDX));
+        jcc(CC_E, lsame);
+        cmp_decide(false, lret);
+        label(lsame);
+        testb(R(RDX), R(RDX));
+        jcc(CC_E, lequal);
+        cmp_part(t->option.inner, 0, lret);
+        break;
+    }
+    case TYPE_RESULT: {
+        /* ok, the zero value, is before every err; those go by their codes. */
+        Type *in = conc(t->result.inner);
+        int lsame = new_label();
+        movq(M(RBP, -8), R(RAX));
+        movq(M(RBP, -16), R(RCX));
+        movslq(M(RAX, 0), R(RDX));
+        movslq(M(RCX, 0), R(RCX));
+        cmpq(R(RCX), R(RDX));
+        jcc(CC_E, lsame);
+        movq(IMM(-1), R(RAX));
+        testq(R(RDX), R(RDX));
+        jcc(CC_E, lret);
+        movl(IMM(1), R(RAX));
+        testq(R(RCX), R(RCX));
+        jcc(CC_E, lret);
+        cmpq(R(RCX), R(RDX));
+        cmp_decide(true, lret);
+        label(lsame);
+        testq(R(RDX), R(RDX));
+        jcc(CC_NE, lequal);
+        if (in->kind != TYPE_VOID) cmp_part(in, result_value_off(t), lret);
+        break;
+    }
+    default:
+        internal_error((SrcLoc){0}, "no order for type %s", type_name(t));
+        break;
+    }
+    label(lequal);
     xorl(R(RAX), R(RAX));
     end_function(h->name, false);
 }
@@ -9331,7 +9622,9 @@ static void collect_field_refs(Expr *e, void *ctx) {
         for (int i = 0; i < e->struct_lit.field_count; i++) note_field(e->type, e->struct_lit.fields[i].name);
         break;
     case EXPR_BINARY:
-        if (e->binary.op == TOK_EQEQ || e->binary.op == TOK_BANGEQ) note_eq_type(e->binary.left->type, 0);
+        if (op_calls_eq(e->binary.op, e->binary.left->type) ||
+            op_calls_cmp(e->binary.op, e->binary.left->type))
+            note_eq_type(e->binary.left->type, 0);
         break;
     case EXPR_MATCH:
         for (int i = 0; i < e->match_expr.arm_count; i++)
@@ -9598,8 +9891,9 @@ static void emit_program(Program *prog, Obj *obj, MonoTable *mono,
     }
 
     /* Helpers requested along the way, which may request more. */
-    int done_eq = 0, done_tr = 0, done_cw = 0, done_hash = 0;
-    while (done_eq < g_eq_n || done_hash < g_hash_n || done_tr < g_tramp_n || done_cw < g_cwrap_n) {
+    int done_eq = 0, done_tr = 0, done_cw = 0, done_hash = 0, done_cmp = 0;
+    while (done_eq < g_eq_n || done_hash < g_hash_n || done_cmp < g_cmp_n ||
+           done_tr < g_tramp_n || done_cw < g_cwrap_n) {
         while (done_cw < g_cwrap_n) emit_cwrap(g_cwraps[done_cw++]);
         while (done_tr < g_tramp_n) emit_trampoline(&g_tramps[done_tr++]);
         while (done_eq < g_eq_n) {      /* a copy: emitting it may grow the list */
@@ -9609,6 +9903,10 @@ static void emit_program(Program *prog, Obj *obj, MonoTable *mono,
         while (done_hash < g_hash_n) {
             EqHelper h = g_hashes[done_hash++];
             emit_hash_helper(&h);
+        }
+        while (done_cmp < g_cmp_n) {
+            EqHelper h = g_cmps[done_cmp++];
+            emit_cmp_helper(&h);
         }
     }
     if (g_need_hash_bytes) emit_hash_bytes_helper();
@@ -9643,6 +9941,7 @@ done:
     free(g_spills); g_spills = NULL; g_spill_cap = 0;
     free(g_eqs); g_eqs = NULL; g_eq_n = g_eq_cap = 0;
     free(g_hashes); g_hashes = NULL; g_hash_n = g_hash_cap = 0;
+    free(g_cmps); g_cmps = NULL; g_cmp_n = g_cmp_cap = 0;
     g_need_hash_bytes = false;
     g_need_put_msg = false;
     free(g_tramps); g_tramps = NULL; g_tramp_n = g_tramp_cap = 0;

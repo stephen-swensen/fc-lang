@@ -1,0 +1,7 @@
+module c from "stddef.h" =
+    extern union cell =
+        i: i32
+        f: f32
+
+let main = (args: str[]) ->
+    compare(default(c.cell), default(c.cell))

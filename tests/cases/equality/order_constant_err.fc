@@ -1,0 +1,4 @@
+// As == on strings: made by a function, so not a constant.
+let first = "a" < "b"
+
+let main = (args: str[]) -> 0

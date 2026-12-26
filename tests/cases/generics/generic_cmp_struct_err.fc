@@ -4,7 +4,7 @@ struct box =
 let cmp = (a: 'a, b: 'a) -> a > b
 
 let main = (args: str[]) ->
-    let a = box { val = 1 }
-    let b = box { val = 2 }
+    let a = box { val = (x: i32) -> x }
+    let b = box { val = (x: i32) -> x + 1 }
     cmp(a, b)
     0

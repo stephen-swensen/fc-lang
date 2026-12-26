@@ -347,6 +347,7 @@ GENERIC_VALUE = (
     "let main = (args: str[]) -> run(1, twice<i32>)\n"                # line 3: 'twice' col 35
     "let key = (f: (i32) -> i64) -> f(1)\n"
     "let k = () -> key(hash<i32>)\n"                                  # line 5: 'hash' col 18
+    "let c = compare<i32>\n"                                         # line 6: 'compare' col 8
 )
 gvresp, _, _, _, _ = run_session([
     req(1, "initialize", {"capabilities": {}}),
@@ -363,6 +364,8 @@ gvresp, _, _, _, _ = run_session([
         {"textDocument": {"uri": gvuri}, "position": {"line": 5, "character": 19}}),
     req(6, "textDocument/definition",
         {"textDocument": {"uri": gvuri}, "position": {"line": 5, "character": 19}}),
+    req(7, "textDocument/hover",
+        {"textDocument": {"uri": gvuri}, "position": {"line": 6, "character": 9}}),
     req(9, "shutdown", None),
     note("exit", None),
 ])
@@ -371,6 +374,8 @@ check("hover on a generic function used as a value",
       hover_text(gvresp, 2) + " | " + hover_text(gvresp, 3))
 check("hover on the built-in hash used as a value",
       "It agrees with `==`" in hover_text(gvresp, 5), hover_text(gvresp, 5))
+check("hover on the built-in compare used as a value",
+      "Which of two values comes first" in hover_text(gvresp, 7), hover_text(gvresp, 7))
 check("the built-in hash has no definition to go to",
       not gvresp.get(6, {}).get("result"), json.dumps(gvresp.get(6, {})))
 gvdef = gvresp.get(4, {}).get("result") or {}
@@ -1196,7 +1201,8 @@ BUILTIN_LINES = [
     "    let cp = alloc_copy(cur)",                     # 25
     "    let mem = heap",                               # 26
     "    ignore hash(b)",                               # 27
-    "    return x + a + b + c + e",                     # 28
+    "    ignore compare(a, b)",                         # 28
+    "    return x + a + b + c + e",                     # 29
 ]
 BUILTINS = "\n".join(BUILTIN_LINES) + "\n"
 biuri = "file://" + os.path.join(bid, "doc.fc")
@@ -1225,6 +1231,7 @@ probes = [
     (40, 25, "alloc_copy",           "**already exists**"),
     (41, 26, "heap",                 "The heap as an allocator"),
     (42, 27, "hash",                 "It agrees with `==`"),
+    (43, 28, "compare",              "Which of two values comes first"),
 ]
 bm = [
     req(1, "initialize", {"capabilities": {}}),

@@ -94,6 +94,7 @@ const char *token_kind_name(TokenKind kind) {
     case TOK_GT:            return "'>'";
     case TOK_LTEQ:          return "'<='";
     case TOK_GTEQ:          return "'>='";
+    case TOK_COMPARE:       return "'compare'";
     case TOK_LTLT:          return "'<<'";
     case TOK_GTGT:          return "'>>'";
     case TOK_AMPAMP:        return "'&&'";

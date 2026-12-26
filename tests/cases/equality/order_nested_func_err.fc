@@ -1,0 +1,8 @@
+// What keeps a type from having an order is named, however deep it is.
+struct node =
+    kids: node[]
+    on: {i32, (() -> void)?}[]
+
+let main = (args: str[]) ->
+    let n = default(node)
+    if some(n) < none(node) then 1 else 0

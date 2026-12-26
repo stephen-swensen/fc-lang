@@ -1,1 +1,1 @@
-ordering comparison requires numeric or pointer types, got pt and pt
+pt has no order, since it holds (i32) -> i32: a function is before or after no other

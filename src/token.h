@@ -101,6 +101,7 @@ typedef enum {
     TOK_GT,             /* > */
     TOK_LTEQ,          /* <= */
     TOK_GTEQ,          /* >= */
+    TOK_COMPARE,        /* the operator of an EXPR_BINARY made of compare(a, b); never lexed */
     TOK_LTLT,          /* << */
     TOK_GTGT,          /* >> */
     TOK_AMPAMP,         /* && */

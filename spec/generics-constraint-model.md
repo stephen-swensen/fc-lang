@@ -33,7 +33,7 @@ concrete type (the error names the instantiation, e.g. `in add(bool, bool) …`)
 | operators | constraint |
 |---|---|
 | `+ - * / %` (arithmetic) | numeric |
-| `< > <= >=` (ordering)   | numeric, pointer, or same enum |
+| `< > <= >=` (ordering)   | no function or C union in the type |
 | `& \| ^ << >>` (bitwise/shift) | integer |
 
 The built-in static type properties (`'a.min`, `'a.max`, `'a.bits`, and the float ones) belong
@@ -48,7 +48,8 @@ wrapped `u8`. An instance means exactly what the same code written with concrete
 ```fc
 let greater = (x: 'a, y: 'a) -> x > y    // body OK; checked per instantiation
 // greater(10, 5)      → 'a = i32   → OK
-// greater(box, box)   → error at the call: "ordering comparison requires numeric or pointer types"
+// greater("b", "a")   → 'a = const str → OK
+// greater(f, g)       → error at the call: "(i32) -> i32 has no order: a function is before or after no other"
 ```
 
 This tier is the key observation: FC *does* have constraints. It ships a **fixed set of built-in
@@ -85,7 +86,7 @@ type-safe and monomorphized. The stdlib follows it consistently: `data.fc` threa
 `pred: ('a) -> bool` and `cmp: ('a, 'a) -> i32` through `filter`/`any`/`all`/`find`/`sort`:
 
 ```fc
-let sort = (s: 'a[], cmp: ('a, 'a) -> i32) -> …       // ordering passed in, not resolved
+let sort = (s: 'a[], cmp: ('a, 'a) -> i32 = compare<'a>) -> …   // ordering passed in, not resolved
 ```
 
 Need to reach into `'a`'s structure? Pass an accessor `key_of: ('a) -> 'k`. That single rule

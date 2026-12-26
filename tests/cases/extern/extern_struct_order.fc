@@ -1,0 +1,15 @@
+// == , < and hash read the fields an extern struct declares, also those that
+// the program names nowhere else.
+module c from "time.h" =
+    extern struct tm =
+        tm_sec: i32
+        tm_min: i32
+
+let main = (args: str[]) ->
+    let a = default(c.tm)
+    let mut b = a
+    assert(a == b && compare(a, b) == 0 && hash(a) == hash(b))
+    let sec = (i32*) (any*) &b
+    *sec = 5
+    assert(a != b && a < b && b >= a && compare(b, a) == 1 && hash(a) != hash(b))
+    0

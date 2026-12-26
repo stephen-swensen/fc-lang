@@ -1,0 +1,10 @@
+// A program's own compare hides the built-in one where it is in scope.
+module versions =
+    let compare = (a: i32, b: i32) -> 7
+    let run = () -> compare(1, 2)
+
+let main = (args: str[]) ->
+    assert(versions.run() == 7 && compare(1, 2) == -1)
+    let compare = 3
+    assert(compare < 4 && compare > 2)
+    0

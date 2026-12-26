@@ -121,8 +121,8 @@ afterwards to tell which it was.
 - A hash for strings, to key a `hash_dict` by the most usual key. **Fixed**
   for every type: `hash(x)` is built in, and `hash_dict.make<const str, i64>()`
   uses it and `==`.
-- Ordering two strings. Still open: the answer may be one for every type
-  (`spec/TODO.md`, general ordering).
+- Ordering two strings. **Fixed** for every type: `<` works on them, and
+  `compare(a, b)` is built in.
 - The shortest digits that read back as the same `f64`. `%g` does not do it,
   though the spec's table said "shortest representation" (now corrected). The
   layout is JSON's concern, so it stays here, in `json.write_number`.

@@ -889,7 +889,7 @@ typedef struct {
        never emits it as a runtime value, so a generic function is permitted here
        even though it is rejected in ordinary value position. */
     bool in_reflection_position;
-    Symbol *hash_fn;    /* the built-in hash as a function (hash_fn), once made */
+    Symbol *builtin_fns[BUILTIN_FN_COUNT];  /* as generic functions, once made (builtin_fn_sym) */
     /* Nonzero while checking an operand the program never evaluates: the
        whole expression of a `%T` segment, which only its type is taken from.
        A name used there is not a capture, since nothing reads it at run
@@ -3696,7 +3696,7 @@ static bool concrete_is_int(Type *t, void *ud) {
 }
 
 static const Expr *static_fn_of(CheckCtx *ctx, Expr *e);
-static Symbol *hash_fn(CheckCtx *ctx);
+static Symbol *builtin_fn_sym(CheckCtx *ctx, BuiltinFn which);
 
 /* Report that function value `e` has no C function pointer: only a static
  * function (static_fn_of) does, since C can hold only code it can name. */
@@ -4998,18 +4998,98 @@ static bool generic_is_int(Type *t, void *ud) {
     return type_is_integer(type_substitute(gc->arena, t, gc->type_params, gc->bindings, gc->ntp));
 }
 
+/* The operators whose operands must have an order. */
+static bool op_orders(TokenKind op) {
+    return op == TOK_LT || op == TOK_GT || op == TOK_LTEQ || op == TOK_GTEQ || op == TOK_COMPARE;
+}
+
+static bool type_is_c_union(const Type *t) {
+    return t->kind == TYPE_STRUCT && t->struc.is_c_union;
+}
+
+typedef struct {
+    SymbolTable *symtab;
+    Arena *arena;
+    char **names;       /* the structs and unions walked, by mangled name */
+    int count, cap;
+} OrderWalk;
+
+static Type *unordered_part_in(Type *t, OrderWalk *w) {
+    switch (t->kind) {
+    case TYPE_FUNC: case TYPE_C_FUNC:
+        return t;
+    case TYPE_SLICE:       return unordered_part_in(t->slice.elem, w);
+    case TYPE_FIXED_ARRAY: return unordered_part_in(t->fixed_array.elem, w);
+    case TYPE_OPTION:      return unordered_part_in(t->option.inner, w);
+    case TYPE_RESULT:      return unordered_part_in(t->result.inner, w);
+    case TYPE_STRUCT: case TYPE_UNION: case TYPE_STUB:
+        break;
+    CASE_TYPE_PRIMITIVES:
+    case TYPE_POINTER:
+    case TYPE_ENUM:
+    case TYPE_ANY_PTR:
+    case TYPE_TYPE_VAR:
+    case TYPE_CONST_INT:
+    case TYPE_CONST_EXPR:
+    case TYPE_ERROR:
+    case TYPE_NEVER:
+    case TYPE_UNRESOLVED:
+    case TYPE_COUNT:
+        return NULL;
+    }
+    if (type_is_c_union(t)) return t;
+    /* A slice field can lead back to its own struct, or on through ever new
+     * instances, a family monomorphization rejects. */
+    if (w->count >= INST_SIZE_WALK_MAX) return NULL;
+    char *name = mangle_type_name(t);
+    for (int i = 0; i < w->count; i++)
+        if (strcmp(w->names[i], name) == 0) {
+            free(name);
+            return NULL;
+        }
+    DA_APPEND(w->names, w->count, w->cap, name);
+    if (t->kind == TYPE_STUB) {
+        Symbol *sym = symtab_lookup(w->symtab, t->stub.name);
+        if (!sym || !sym->type) return NULL;
+        t = sym->is_generic ? type_substitute(w->arena, sym->type, sym->type_params,
+                                              t->stub.type_args, t->stub.type_arg_count)
+                            : sym->type;
+        if (type_is_c_union(t)) return t;
+    }
+    Type *part = NULL;
+    if (t->kind == TYPE_STRUCT)
+        for (int i = 0; i < t->struc.field_count && !part; i++)
+            part = unordered_part_in(t->struc.fields[i].type, w);
+    else if (t->kind == TYPE_UNION)
+        for (int i = 0; i < t->unio.variant_count && !part; i++)
+            if (t->unio.variants[i].payload)
+                part = unordered_part_in(t->unio.variants[i].payload, w);
+    return part;
+}
+
+/* The type that keeps values of type `t` from having an order: `t` itself or
+ * one its values hold, a function or a C union; NULL when `<` works on them. */
+static Type *unordered_part(SymbolTable *symtab, Arena *arena, Type *t) {
+    OrderWalk w = { .symtab = symtab, .arena = arena };
+    Type *part = unordered_part_in(t, &w);
+    for (int i = 0; i < w.count; i++) free(w.names[i]);
+    free(w.names);
+    return part;
+}
+
 /* The operand rule for a binary operator, shared by the type checker and the
  * per-instance check of generic bodies. Pointer arithmetic (`p + n`, `p - q`)
  * is the type checker's own addition: arithmetic in a generic body is
  * numeric-only. Returns NULL when lt and rt qualify, else the diagnostic
  * (malloc'd). Qualifying numeric operands may still need widening to their
  * common type. */
-static char *binary_operand_error(TokenKind op, Type *lt, Type *rt) {
+static char *binary_operand_error(SymbolTable *symtab, Arena *arena, TokenKind op,
+                                  Type *lt, Type *rt) {
     bool arith = op == TOK_PLUS || op == TOK_MINUS || op == TOK_STAR ||
                  op == TOK_SLASH || op == TOK_PERCENT;
     bool bitwise = op == TOK_AMP || op == TOK_PIPE || op == TOK_CARET;
     bool shift = op == TOK_LTLT || op == TOK_GTGT;
-    bool ordering = op == TOK_LT || op == TOK_GT || op == TOK_LTEQ || op == TOK_GTEQ;
+    bool ordering = op_orders(op);
     bool mismatch = !type_eq(lt, rt) && !type_common_numeric(lt, rt);
 
     /* Enums are not numeric; say how to get the number out. */
@@ -5028,7 +5108,7 @@ static char *binary_operand_error(TokenKind op, Type *lt, Type *rt) {
         return mismatch ? str_sprintf("type mismatch: %s vs %s", type_name(lt), type_name(rt))
                         : NULL;
     }
-    if ((op == TOK_EQEQ || op == TOK_BANGEQ) &&
+    if ((op == TOK_EQEQ || op == TOK_BANGEQ || ordering) &&
         (lt->kind == TYPE_VOID || lt->kind == TYPE_NEVER) && lt->kind == rt->kind)
         return str_sprintf("cannot compare expressions that have no value (type %s)",
                            type_name(lt));
@@ -5037,21 +5117,16 @@ static char *binary_operand_error(TokenKind op, Type *lt, Type *rt) {
                                       type_name(lt), type_name(rt))
                         : NULL;
     if (ordering) {
-        /* Two pointers of the same type, two values of the same enum (its
-         * declared values are ordered), or two numbers. */
-        if (lt->kind == TYPE_POINTER && rt->kind == TYPE_POINTER)
-            return type_eq(lt, rt) ? NULL
-                : str_sprintf("comparison type mismatch: %s vs %s", type_name(lt), type_name(rt));
-        if (lt->kind == TYPE_ENUM || rt->kind == TYPE_ENUM)
-            return type_eq(lt, rt) ? NULL
-                : str_sprintf("ordering comparison requires both operands to be the same "
-                              "enum type, got %s and %s", type_name(lt), type_name(rt));
-        if (!type_is_numeric(lt) || !type_is_numeric(rt))
-            return str_sprintf("ordering comparison requires numeric or pointer types, "
-                               "got %s and %s", type_name(lt), type_name(rt));
-        return mismatch ? str_sprintf("comparison type mismatch: %s vs %s",
-                                      type_name(lt), type_name(rt))
-                        : NULL;
+        if (mismatch)
+            return str_sprintf("comparison type mismatch: %s vs %s",
+                               type_name(lt), type_name(rt));
+        Type *part = unordered_part(symtab, arena, lt);
+        if (!part) return NULL;
+        const char *why = type_is_c_union(part) ? "it is not known which field of a C union is in use"
+                                                : "a function is before or after no other";
+        return part == lt ? str_sprintf("%s has no order: %s", type_name(lt), why)
+                          : str_sprintf("%s has no order, since it holds %s: %s", type_name(lt),
+                                        type_name(part), why);
     }
     if (op == TOK_AMPAMP || op == TOK_PIPEPIPE)
         return type_eq(lt, type_bool()) && type_eq(rt, type_bool()) ? NULL
@@ -5083,7 +5158,7 @@ static void check_generic_binary(Expr *e, GenericCheck *gc) {
     TokenKind op = e->binary.op;
     Type *lt = type_substitute(gc->arena, lt_raw, gc->type_params, gc->bindings, gc->ntp);
     Type *rt = type_substitute(gc->arena, rt_raw, gc->type_params, gc->bindings, gc->ntp);
-    char *err = binary_operand_error(op, lt, rt);
+    char *err = binary_operand_error(gc->run->g->symtab, gc->arena, op, lt, rt);
     if (err) {
         gen_inst_diag(gc->frame, e->loc, "%s", err);
         free(err);
@@ -6836,28 +6911,43 @@ static const Expr *static_fn_of(CheckCtx *ctx, Expr *e) {
 /* A call: a variant constructor, a generic call (inferring its type
  * arguments and checking the instance), or a plain call of a function,
  * function value or extern. */
-/* A call of the built-in hash: `e` becomes an EXPR_HASH. */
-static Type *check_hash_call(CheckCtx *ctx, Expr *e) {
+/* A call of the built-in hash or compare: `e` becomes an EXPR_HASH, or an
+ * EXPR_BINARY of TOK_COMPARE, whose operands are those of a comparison. */
+static Type *check_builtin_fn_call(CheckCtx *ctx, Expr *e) {
+    bool hash = e->call.func->ident.builtin_fn == BUILTIN_FN_HASH;
+    const char *name = hash ? "hash" : "compare", *form = hash ? "hash(x)" : "compare(a, b)";
     if (e->call.type_arg_count > 0) {
-        diag_error(e->loc, "hash takes no type arguments; write hash(x)");
+        diag_error(e->loc, "%s takes no type arguments; write %s", name, form);
         return poison(e);
     }
-    if (e->call.arg_count != 1 || (e->call.arg_names && e->call.arg_names[0].name)) {
-        diag_error(e->loc, "hash takes one value, as in hash(x)");
+    bool named = false;
+    for (int i = 0; e->call.arg_names && i < e->call.arg_count; i++)
+        named = named || e->call.arg_names[i].name;
+    if (e->call.arg_count != (hash ? 1 : 2) || named) {
+        diag_error(e->loc, "%s takes %s, as in %s", name, hash ? "one value" : "two values", form);
         return poison(e);
     }
-    Expr *operand = e->call.args[0];
+    Expr **args = e->call.args;
     SrcLoc loc = e->call.func->loc;
-    Type *t = check_operand(ctx, operand);
+    if (!hash) {
+        memset(&e->call, 0, sizeof e->call);
+        e->kind = EXPR_BINARY;
+        e->loc = loc;
+        e->binary.op = TOK_COMPARE;
+        e->binary.left = args[0];
+        e->binary.right = args[1];
+        return check_expr(ctx, e);
+    }
+    Type *t = check_operand(ctx, args[0]);
     if (type_is_error(t)) return poison(e);
     if (t->kind == TYPE_VOID || t->kind == TYPE_NEVER) {
-        diag_error(operand->loc, "hash: the argument has no value (type %s)", type_name(t));
+        diag_error(args[0]->loc, "hash: the argument has no value (type %s)", type_name(t));
         return poison(e);
     }
     memset(&e->call, 0, sizeof e->call);
     e->kind = EXPR_HASH;
     e->loc = loc;
-    e->hash_expr.operand = operand;
+    e->hash_expr.operand = args[0];
     e->type = type_int64();
     return e->type;
 }
@@ -6871,9 +6961,9 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
     ctx->in_callee_position = true;
     Type *ft = check_operand(ctx, e->call.func);
     ctx->in_callee_position = false;
-    if (e->call.func->kind == EXPR_IDENT && e->call.func->ident.is_hash)
-        return e->call.bare_inst ? check_fn_inst(ctx, e, hash_fn(ctx), hash_fn(ctx)->type)
-                                 : check_hash_call(ctx, e);
+    if (e->call.func->kind == EXPR_IDENT && e->call.func->ident.builtin_fn)
+        return e->call.bare_inst ? check_fn_inst(ctx, e, e->call.func->ident.resolved_sym, ft)
+                                 : check_builtin_fn_call(ctx, e);
 
     /* `name<Types>` with no call (parser-marked): an instance of a generic
      * function as a value. Of anything else it is an error. */
@@ -8633,39 +8723,54 @@ static Type *check_unary_prefix(CheckCtx *ctx, Expr *e) {
     return e->type;
 }
 
-/* The built-in hash as a generic function, for its name used as a value:
- * `(x: 'a) -> hash(x)`, checked. */
-static Symbol *hash_fn(CheckCtx *ctx) {
-    if (ctx->hash_fn) return ctx->hash_fn;
+/* A built-in function as a generic one, for its name used as a value:
+ * `(x: 'a) -> hash(x)` or `(a: 'a, b: 'a) -> compare(a, b)`, checked. */
+static Symbol *builtin_fn_sym(CheckCtx *ctx, BuiltinFn which) {
+    if (ctx->builtin_fns[which]) return ctx->builtin_fns[which];
     Arena *a = ctx->arena;
-    const char *x = intern_cstr(ctx->intern, "x"), *var = intern_cstr(ctx->intern, "'a");
-    Type *tv = type_type_var(a, var);
-    Param *param = arena_alloc(a, sizeof *param);
-    *param = (Param){ .name = x, .codegen_name = local_c_name(a, x), .type = tv };
-    Expr *use = arena_alloc(a, sizeof *use);
-    *use = (Expr){ .kind = EXPR_IDENT, .type = tv };
-    use->ident.name = x;
-    use->ident.codegen_name = param->codegen_name;
-    use->ident.is_local = true;
-    use->ident.binding_kind = BIND_PARAM;
+    bool hash = which == BUILTIN_FN_HASH;
+    static const char *const NAMES[] = { "a", "b" };
+    int n = hash ? 1 : 2;
+    const char *var = intern_cstr(ctx->intern, "'a");
+    Type *tv = type_type_var(a, var), *ret = hash ? type_int64() : type_int32();
+    Param *params = arena_alloc(a, sizeof *params * (size_t)n);
+    Type **param_types = arena_alloc(a, sizeof *param_types * (size_t)n);
+    Expr *uses[2];
+    for (int i = 0; i < n; i++) {
+        const char *name = intern_cstr(ctx->intern, NAMES[i]);
+        params[i] = (Param){ .name = name, .codegen_name = local_c_name(a, name), .type = tv };
+        param_types[i] = tv;
+        uses[i] = arena_alloc(a, sizeof(Expr));
+        *uses[i] = (Expr){ .kind = EXPR_IDENT, .type = tv };
+        uses[i]->ident.name = name;
+        uses[i]->ident.codegen_name = params[i].codegen_name;
+        uses[i]->ident.is_local = true;
+        uses[i]->ident.binding_kind = BIND_PARAM;
+    }
     Expr *body = arena_alloc(a, sizeof *body);
-    *body = (Expr){ .kind = EXPR_HASH, .type = type_int64() };
-    body->hash_expr.operand = use;
+    *body = (Expr){ .kind = hash ? EXPR_HASH : EXPR_BINARY, .type = ret };
+    if (hash) {
+        body->hash_expr.operand = uses[0];
+    } else {
+        body->binary.op = TOK_COMPARE;
+        body->binary.left = uses[0];
+        body->binary.right = uses[1];
+    }
     Type *ft = arena_alloc(a, sizeof *ft);
     *ft = (Type){ .kind = TYPE_FUNC };
-    ft->func.param_types = arena_dup(a, &tv, 1, sizeof tv);
-    ft->func.param_count = 1;
-    ft->func.return_type = type_int64();
+    ft->func.param_types = param_types;
+    ft->func.param_count = n;
+    ft->func.return_type = ret;
     Expr *fn = arena_alloc(a, sizeof *fn);
     *fn = (Expr){ .kind = EXPR_FUNC, .type = ft };
-    fn->func.params = param;
-    fn->func.param_count = 1;
+    fn->func.params = params;
+    fn->func.param_count = n;
     fn->func.body = arena_dup(a, &body, 1, sizeof body);
     fn->func.body_count = 1;
     Decl *d = arena_alloc(a, sizeof *d);
     *d = (Decl){ .kind = DECL_LET };
-    d->let.name = intern_cstr(ctx->intern, "hash");
-    d->let.codegen_name = "fc_hash_value";
+    d->let.name = intern_cstr(ctx->intern, hash ? "hash" : "compare");
+    d->let.codegen_name = hash ? "fc_hash_value" : "fc_compare_values";
     d->let.init = fn;
     d->let.is_generic = true;
     d->let.resolved_type = ft;
@@ -8673,7 +8778,7 @@ static Symbol *hash_fn(CheckCtx *ctx) {
     *s = (Symbol){ .name = d->let.name, .kind = DECL_LET, .decl = d, .type = ft,
                    .is_generic = true, .type_param_count = 1 };
     s->type_params = arena_dup(a, &var, 1, sizeof var);
-    return ctx->hash_fn = s;
+    return ctx->builtin_fns[which] = s;
 }
 
 /* An identifier: a local binding (a capture when it crosses a lambda
@@ -8858,14 +8963,12 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
             e->type = al;
             return e->type;
         }
-        if (n == intern_cstr(ctx->intern, "hash")) {
-            e->ident.is_hash = true;
-            if (!ctx->in_value_position) {      /* check_call makes the EXPR_HASH */
-                e->type = type_int64();
-                return e->type;
-            }
-            /* Its name alone is a value as any generic function's is. */
-            e->ident.resolved_sym = hash_fn(ctx);
+        BuiltinFn fn = n == intern_cstr(ctx->intern, "hash") ? BUILTIN_FN_HASH
+                     : n == intern_cstr(ctx->intern, "compare") ? BUILTIN_FN_COMPARE
+                     : BUILTIN_FN_NONE;
+        if (fn) {       /* check_call rewrites a call of it */
+            e->ident.builtin_fn = fn;
+            e->ident.resolved_sym = builtin_fn_sym(ctx, fn);
             e->type = e->ident.resolved_sym->type;
             return e->type;
         }
@@ -10111,7 +10214,9 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
                 return poison(e);
             }
             /* Comparison/logical always returns bool */
-            if (op == TOK_EQEQ || op == TOK_BANGEQ || op == TOK_LT ||
+            if (op == TOK_COMPARE) {
+                e->type = type_int32();
+            } else if (op == TOK_EQEQ || op == TOK_BANGEQ || op == TOK_LT ||
                 op == TOK_GT || op == TOK_LTEQ || op == TOK_GTEQ ||
                 op == TOK_AMPAMP || op == TOK_PIPEPIPE) {
                 e->type = type_bool();
@@ -10148,7 +10253,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
             }
         }
 
-        char *err = binary_operand_error(op, lt, rt);
+        char *err = binary_operand_error(ctx->symtab, ctx->arena, op, lt, rt);
         if (err) {
             diag_error(e->loc, "%s", err);
             free(err);
@@ -10166,7 +10271,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         bool yields_bool = op == TOK_EQEQ || op == TOK_BANGEQ || op == TOK_LT ||
                            op == TOK_GT || op == TOK_LTEQ || op == TOK_GTEQ ||
                            op == TOK_AMPAMP || op == TOK_PIPEPIPE;
-        e->type = yields_bool ? type_bool() : lt;
+        e->type = yields_bool ? type_bool() : op == TOK_COMPARE ? type_int32() : lt;
         return e->type;
     }
 
@@ -10460,7 +10565,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         return e->type;
     }
 
-    case EXPR_HASH:     /* checked where check_hash_call made it */
+    case EXPR_HASH:     /* checked where check_builtin_fn_call made it */
         return e->type;
 
     case EXPR_ENUM_OF: {
@@ -13831,6 +13936,12 @@ static bool is_const_expr(Expr *e) {
         case TOK_EQEQ: case TOK_BANGEQ:
             /* aggregate equality calls a generated comparison function */
             if (e->binary.left->type && type_needs_eq_func(e->binary.left->type))
+                return false;
+            break;
+        case TOK_LT: case TOK_GT: case TOK_LTEQ: case TOK_GTEQ: case TOK_COMPARE:
+            /* so does their order, and compare always */
+            if (e->binary.op == TOK_COMPARE ||
+                (e->binary.left->type && type_needs_cmp_func(e->binary.left->type)))
                 return false;
             break;
         default:

@@ -880,7 +880,7 @@ static void find_in_expr(Expr *e, void *find_ctx) {
                           e->type->kind == TYPE_POINTER ? e->type->pointer.pointee : e->type;
             if (!consider(c, e->loc.line, e->loc.col, (int)strlen(e->ident.name),
                           shown, e->ident.name,
-                          e->ident.is_hash ? NULL : e->ident.resolved_sym,
+                          e->ident.builtin_fn ? NULL : e->ident.resolved_sym,
                           e->ident.resolved_local_loc, e->ident.resolved_local_loc, false))
                 break;
             /* Block-locals carry a doc site (the line above their binding) so a
@@ -899,7 +899,7 @@ static void find_in_expr(Expr *e, void *find_ctx) {
             }
             /* The built-in streams resolve to no Symbol and no local binding;
              * attach their doc. */
-            if (e->ident.is_std_stream || e->ident.is_hash)
+            if (e->ident.is_std_stream || e->ident.builtin_fn)
                 c->builtin = builtin_doc_lookup(e->ident.name);
             break;
         }
@@ -1017,7 +1017,10 @@ static void find_in_expr(Expr *e, void *find_ctx) {
          * or reached through a child: only the children are searched. */
         case EXPR_INT_LIT: case EXPR_FLOAT_LIT: case EXPR_BOOL_LIT: case EXPR_CHAR_LIT:
         case EXPR_STRING_LIT: case EXPR_CSTRING_LIT: case EXPR_VOID_LIT:
-        case EXPR_BINARY: case EXPR_UNARY_PREFIX: case EXPR_UNARY_POSTFIX:
+        case EXPR_BINARY:
+            if (e->binary.op == TOK_COMPARE) consider_builtin(c, e);
+            break;
+        case EXPR_UNARY_PREFIX: case EXPR_UNARY_POSTFIX:
         case EXPR_INDEX: case EXPR_SLICE: case EXPR_IF: case EXPR_MATCH:
         case EXPR_LOOP: case EXPR_FOR: case EXPR_BREAK: case EXPR_CONTINUE:
         case EXPR_RETURN: case EXPR_BLOCK: case EXPR_TUPLE_LIT: case EXPR_INTERP_STRING:
@@ -3464,6 +3467,7 @@ static void handle_completion(LspServer *S, JsonValue *id, JsonValue *params) {
         static const struct { const char *name, *type; } PREDECLARED[] = {
             { "heap", "allocator" }, { "stdin", "any*" },
             { "stdout", "any*" }, { "stderr", "any*" }, { "hash", "('a) -> i64" },
+            { "compare", "('a, 'a) -> i32" },
         };
         for (size_t i = 0; i < sizeof PREDECLARED / sizeof PREDECLARED[0]; i++) {
             bool hidden = false;

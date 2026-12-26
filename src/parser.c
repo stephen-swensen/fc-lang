@@ -80,7 +80,8 @@ static bool gn_range_has_type_var(Token *toks, int i, int end) {
 
 void parser_collect_generic_names(Token *toks, int count, InternTable *it,
                                   const char ***names, int *n, int *cap) {
-    gn_add(names, n, cap, intern_cstr(it, "hash"));     /* the built-in */
+    gn_add(names, n, cap, intern_cstr(it, "hash"));     /* the built-in ones */
+    gn_add(names, n, cap, intern_cstr(it, "compare"));
     for (int i = 0; i < count; i++) {
         switch (toks[i].kind) {
         case TOK_STRUCT: case TOK_UNION: {

@@ -1,4 +1,0 @@
-let main = (args: str[]) ->
-    let a = "hello"
-    let b = "world"
-    if a <= b then 1 else 0
