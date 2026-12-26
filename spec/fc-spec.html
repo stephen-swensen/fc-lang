@@ -2828,7 +2828,7 @@ make<i32>(100, mem)
 The call is the one with every argument written: the default is copied in where the argument would stand, and evaluated there. Nothing is added to the function, and nothing is chosen at run time.
 
 - **Defaults are trailing.** A parameter after one with a default has a default too (a compile error otherwise). Arguments passed by position are left out from the end; to pass a later one and leave out an earlier one, a call names it (§Named arguments).
-- **A default is a constant expression** (§Statements vs. expressions) of the parameter's type, or one that widens to it: a literal, `none(T)`, `default(T)`, a struct, tuple or slice literal, a `let` outside a function, a function's name, a lambda that captures nothing, an address `&g` of a global. It cannot call a function, or read a local variable, a `let mut` or a session binding (§Interactive sessions).
+- **A default is a constant expression** (§Statements vs. expressions) of the parameter's type, or one that widens to it: a literal, `none(T)`, `default(T)`, a struct, tuple or slice literal, a `let` outside a function, a function's name (a function declared in a function body too, if it captures nothing), a lambda that captures nothing, an address `&g` of a global. It cannot call a function, or read any other local variable, a `let mut` or a session binding (§Interactive sessions).
 - **Its names are looked up where the function is declared**, not where it is called. A default may be a private member of the function's module, and a name of the caller's never changes it. The other parameters are not in scope in it.
 - **A slice literal is a new slice for each call**, with its storage in the caller's frame, as if it were written at the call. A `const` one is static data (§Read-only slice literals). A default that names a global slice is that slice, and shares its storage.
 
@@ -2854,7 +2854,7 @@ So only a function declared with `let` can have defaults, at the top level, in a
 
 **Generic functions.** The arguments a call writes, and its explicit type arguments, decide the type variables; a default never does. It may use them, and takes the types the call gives (`(xs: 'a[], x: 'a = default('a)) -> ...`), under the rules those types have there: `(x: 'a, most: 'a = 'a.max)` called with a `bool` is a compile error, unless the call passes `most`. A default that a call does not use need not make sense for its types.
 
-A lambda in a default may use the type variables too. There is one function for each set of types, as for a lambda in a generic body, and its body is checked for the types of the calls that use it:
+A lambda or a generic function's name in a default may use the type variables too. There is one function for each set of types, as for a lambda in a generic body, and its body is checked for the types of the calls that use it:
 
 ```fc
 let max_of = (x: 'a, y: 'a, less: ('a, 'a) -> bool = (a: 'a, b: 'a) -> a < b) ->
@@ -4724,7 +4724,22 @@ let map = (l: array_list<'a>*, f: ('a) -> 'b) ->
 
 It is written there too: a bare `array_list.make()` is a compile error in generic code as in concrete code, since nothing at the call says which type is meant.
 
-**Passing generic functions as arguments** — `<type>` syntax is only valid in call position, never as a standalone expression. A generic function cannot be passed as a value directly — it has no single concrete type until instantiated. The idiomatic pattern is a wrapper lambda that instantiates at the required type:
+**Generic functions as values** — a generic function has no single type, so its name is a value only where the type wanted is known: as an argument, a parameter's default, a struct field, a variant's payload, a slice literal's element, or the value assigned to a variable. It must be a function type there, and its parameter types decide the type variables. The result type then follows from the function:
+
+```fc
+let descending = (a: 'a, b: 'a) -> if a > b then -1 else if b > a then 1 else 0
+let wrap = (x: 'a) -> some(x)
+
+slice.sort(xs, descending)          // xs is an i32[]: ('a, 'a) -> i32 at 'a = i32
+let ys = slice.map(xs, wrap)        // an i32?[]: map's 'b is what wrap returns
+
+let f = wrap                        // compile error: nothing says for which types
+let g = (x: i32) -> wrap(x)         // ok
+```
+
+In a call of a generic function, the other arguments must fix the parameter types wanted. A type variable of the named function that is in none of its parameters is decided by the wanted result, if that is known. The instance is checked as one that a call makes. There is one function for each set of types, so two uses at the same types compare equal.
+
+`<type>` syntax is only valid in call position, never as a standalone expression. Where the wanted type leaves the choice open, a wrapper says it:
 
 ```fc
 import array_list from std::data

@@ -220,6 +220,7 @@ void expr_for_each_written_child(Expr *e, ExprVisitFn fn, void *ctx) {
     if (e->kind == EXPR_FUNC)
         for (int i = 0; i < e->func.param_count; i++)
             if (e->func.params[i].default_value) fn(e->func.params[i].default_value, ctx);
+    if (e->kind == EXPR_FN_INST && e->fn_inst.name) fn(e->fn_inst.name, ctx);
     if (e->kind == EXPR_CALL && e->call.default_count > 0) {
         fn(e->call.func, ctx);
         for (int k = 0; k < e->call.arg_count - e->call.default_count; k++)

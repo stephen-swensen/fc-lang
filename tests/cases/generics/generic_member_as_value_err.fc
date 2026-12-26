@@ -1,8 +1,8 @@
-// A module's generic function is no value either.
+// A module's generic function bound to a name: nothing says for which types.
 module m =
     module inner =
         let same = (a: 'a, b: 'a) -> a == b
 
-let use = (f: (i32, i32) -> bool) -> f(1, 1)
-
-let main = (args: str[]) -> if use(m.inner.same) then 0 else 1
+let main = (args: str[]) ->
+    let f = m.inner.same
+    if f(1, 1) then 0 else 1

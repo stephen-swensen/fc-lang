@@ -1,0 +1,4 @@
+let main = (args: str[]) ->
+    let step = (y: i64) -> y + args.len
+    let f = (x: i64, g: (i64) -> i64 = step) -> g(x)
+    (i32) f(1)

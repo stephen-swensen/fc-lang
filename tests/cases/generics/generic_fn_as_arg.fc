@@ -1,6 +1,7 @@
-// Passing a generic function directly as an argument is likewise rejected.
+// A generic function passed directly as an argument is the instance the
+// parameter's type asks for.
 let identity = (x: 'a) -> x
 let apply_it = (f: (i32) -> i32, n: i32) -> f(n)
 
 let main = (args: str[]) ->
-    apply_it(identity, 5)
+    apply_it(identity, 5) - 5

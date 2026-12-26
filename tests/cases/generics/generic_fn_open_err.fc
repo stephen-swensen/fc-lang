@@ -1,0 +1,5 @@
+// Nothing else in the call says what 'a is.
+let id = (x: 'a) -> x
+let probe = (f: ('a) -> i32) -> 0
+
+let main = (args: str[]) -> probe(id)

@@ -1,0 +1,9 @@
+// The instance is checked, here for the type a generic caller has.
+struct point =
+    x: i32
+
+let before = (a: 'a, b: 'a) -> a < b
+let pick = (a: 'a, b: 'a, less: ('a, 'a) -> bool) -> if less(a, b) then b else a
+let pick_later = (a: 'a, b: 'a) -> pick(a, b, before)
+
+let main = (args: str[]) -> pick_later(point { x = 1 }, point { x = 2 }).x

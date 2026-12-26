@@ -1,0 +1,1 @@
+in before(point, point) at 5:34: ordering comparison requires numeric or pointer types, got point and point

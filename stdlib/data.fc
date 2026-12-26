@@ -306,7 +306,7 @@ module data =
         // Sorts elements in place, as slice.sort does: in ascending order by <
         // unless cmp is given. Equal elements stay in the order they were in.
         // cmp(a, b) returns negative if a < b, 0 if equal, positive if a > b.
-        let sort = (l: array_list<'a>*, cmp: ('a, 'a) -> i32 = (a: 'a, b: 'a) -> ascending(a, b)) ->
+        let sort = (l: array_list<'a>*, cmp: ('a, 'a) -> i32 = ascending) ->
             slice.sort(l.data[0..l.len], cmp)
 
         // Reverses element order in place.
@@ -634,7 +634,7 @@ module data =
         // cmp(a, b) returns negative if a < b, 0 if equal, positive if a > b.
         // By <, a NaN is neither before nor after any number, so floats that
         // include one end up in no particular order.
-        let sort = (s: 'a[], cmp: ('a, 'a) -> i32 = (a: 'a, b: 'a) -> ascending(a, b)) ->
+        let sort = (s: 'a[], cmp: ('a, 'a) -> i32 = ascending) ->
             let run = 16i64
             let mut at = 0i64
             loop
@@ -1012,7 +1012,7 @@ module data =
         // Sorts elements in place, as slice.sort does: in ascending order by <
         // unless cmp is given. Equal elements stay in the order they were in.
         // cmp(a, b) returns negative if a < b, 0 if equal, positive if a > b.
-        let sort = (l: linked_list<'a>*, cmp: ('a, 'a) -> i32 = (a: 'a, b: 'a) -> ascending(a, b)) ->
+        let sort = (l: linked_list<'a>*, cmp: ('a, 'a) -> i32 = ascending) ->
             if l.len <= 1 then return
             let s = linked_list.to_slice(l, l.mem)
             slice.sort(s, cmp)

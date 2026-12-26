@@ -1,0 +1,28 @@
+// A function declared in a function body is a default there, if it captures
+// nothing.
+let outer = (v: 'a) ->
+    let step = (y: 'a) ->
+        let k = y + y
+        k + y
+    let f = (n: i32, g: ('a) -> 'a = step) -> if n == 0 then g(v) else v
+    f(0)
+
+let plain = (y: i32) -> y + 100
+
+let main = (args: str[]) ->
+    let step = (y: i32) ->
+        let k = y * 2
+        k + 1
+    let fact = (n: i32) -> if n < 2 then 1 else n * fact(n - 1)
+    let alias = step
+    let f = (x: i32, g: (i32) -> i32 = step, h: (i32) -> i32 = fact, k: (i32) -> i32 = alias) -> g(h(k(x)))
+    assert(f(1) == 13 && f(1, plain) == 106)
+    // Called from a closure, and where the name means something else
+    let again = (x: i32) ->
+        let step = x
+        f(step)
+    assert(again(1) == 13)
+    let both = (x: i32, p: {(i32) -> i32, i32} = { step, 5 }) -> p[0](x) + p[1]
+    assert(both(1) == 8)
+    assert(outer(1) == 3 && outer(0.5) == 1.5)
+    0

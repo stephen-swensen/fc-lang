@@ -1,0 +1,5 @@
+// The wanted function type must fit the generic one.
+let same = (a: 'a, b: 'a) -> a == b
+let use = (f: (i32, f64) -> bool) -> f(1, 1.0)
+
+let main = (args: str[]) -> if use(same) then 0 else 1

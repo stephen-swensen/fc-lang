@@ -336,6 +336,38 @@ check("definition of a shared 'let mut' inside a closure finds its let",
       isinstance(cdef, dict) and cdef.get("range", {}).get("start", {}).get("line") == 1,
       json.dumps(cdef))
 
+# --- A generic function named as a value is still the name to the editor, in an
+# argument and in a parameter's default. ---
+gvdir = tmpdir("fc_lsp_generic_value_")
+gvuri = "file://" + os.path.join(gvdir, "doc.fc")
+GENERIC_VALUE = (
+    "// Doubles it.\n"
+    "let twice = (x: 'a) -> x + x\n"                             # line 1
+    "let run = (x: i32, f: (i32) -> i32 = twice) -> f(x)\n"      # line 2: 'twice' col 37
+    "let main = (args: str[]) -> run(1, twice)\n"                # line 3: 'twice' col 35
+)
+gvresp, _, _, _, _ = run_session([
+    req(1, "initialize", {"capabilities": {}}),
+    note("initialized", {}),
+    note("textDocument/didOpen", {"textDocument": {"uri": gvuri, "languageId": "fc",
+         "version": 1, "text": GENERIC_VALUE}}),
+    req(2, "textDocument/hover",
+        {"textDocument": {"uri": gvuri}, "position": {"line": 2, "character": 38}}),
+    req(3, "textDocument/hover",
+        {"textDocument": {"uri": gvuri}, "position": {"line": 3, "character": 36}}),
+    req(4, "textDocument/definition",
+        {"textDocument": {"uri": gvuri}, "position": {"line": 3, "character": 36}}),
+    req(9, "shutdown", None),
+    note("exit", None),
+])
+check("hover on a generic function used as a value",
+      "Doubles it." in hover_text(gvresp, 2) and "Doubles it." in hover_text(gvresp, 3),
+      hover_text(gvresp, 2) + " | " + hover_text(gvresp, 3))
+gvdef = gvresp.get(4, {}).get("result") or {}
+check("definition of a generic function used as a value",
+      isinstance(gvdef, dict) and gvdef.get("range", {}).get("start", {}).get("line") == 1,
+      json.dumps(gvdef))
+
 # --- Hover says where the data a `let` names is kept: read-only data for a
 # `const` slice literal wherever it is written, writable data for a global's
 # plain one, and nothing where there is nothing to say. ---

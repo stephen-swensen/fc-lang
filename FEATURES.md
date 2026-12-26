@@ -50,7 +50,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 - **Return types are always inferred** — `->` introduces the body, never a return type
 - **No overloading** — a name resolves to exactly one function
-- **Default arguments** — a trailing parameter of a `let` function may have a constant default (`mem: allocator = heap`), copied in by calls that leave it out; a lambda in one may use the function's type variables, and is checked only for calls that use it; it belongs to the declaration, so a function value takes every argument
+- **Default arguments** — a trailing parameter of a `let` function may have a constant default (`mem: allocator = heap`), copied in by calls that leave it out; one may be a function, by name or a lambda, that uses the function's type variables, and is checked only for calls that use it; it belongs to the declaration, so a function value takes every argument
 - **Named arguments** — a call may name a parameter that has a default, after the arguments passed by position and in any order (`make<i32>(mem = mem)`); arguments still run in written order
 - **Closures see the variables around them** — a `let` is read-only inside as outside (copied into the context), a `let mut` is shared by reference; `alloc` builds a capturing closure on the heap, and `alloc_copy` copies one there, so it can outlive its creator
 
@@ -58,6 +58,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 - **Monomorphized at compile time** — zero runtime cost, no boxing, no dictionaries
 - **Type variables** (`'a`) on functions, structs, and unions, with implicit or explicit type arguments
+- **Generic functions as values** — `slice.sort(xs, descending)`: where a function type is wanted, its parameter types decide the type variables of the function named
 - **Const parameters** (`'n`) — compile-time integer arguments that parameterize layout, e.g. `wide<256>`
 - **`static_assert(cond, "msg")`** — per-instantiation predicates in type and function bodies
 - **No traits or interfaces** — constraints are built-in (numeric, ordering, bitwise) and checked at instantiation; user-defined constraints are just passed functions

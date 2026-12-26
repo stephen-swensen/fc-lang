@@ -1,0 +1,7 @@
+// A generic function that hands itself, or one that calls it, to another.
+let apply = (f: (i32) -> i32, x: i32) -> f(x)
+let down = (x: 'a, n: i32) -> if n == 0 then 0 else apply(again, n - 1)
+let again = (n: 'b) -> down(n, 0)
+let once = (n: 'a) -> if size_of('a) == 4 then 1 else apply(once, 3)
+
+let main = (args: str[]) -> down("s", 2) + once(1i64) - 1

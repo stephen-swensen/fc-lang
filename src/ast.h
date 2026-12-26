@@ -64,6 +64,7 @@ typedef enum {
     EXPR_BLOCK,
     EXPR_FUNC,
     EXPR_FN_INST,       /* an instance of a generic function, as a value. Pass2 makes it of a
+                           generic function's name where a function type is wanted, and of a
                            default's lambda that uses type variables, in a call that leaves
                            the argument out */
     EXPR_STRUCT_LIT,
@@ -408,6 +409,7 @@ struct Expr {
             Type **type_args;           /* one per type parameter of sym */
             int type_arg_count;
             const char *mangled_name;   /* C name; NULL while type_args hold type variables */
+            Expr *name;                 /* the name as written; NULL for a default's lambda */
         } fn_inst;
 
         /* EXPR_STRUCT_LIT */
