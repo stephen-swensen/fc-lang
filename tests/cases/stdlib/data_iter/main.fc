@@ -30,15 +30,13 @@ let main = (args: str[]) ->
     linked_list.iteri(k, add_at)
     assert(n == 559)
 
-    let hash = (x: i64) -> x
-    let eq = (a: i64, b: i64) -> a == b
-    let d = hash_dict.make<i64>(hash, eq)
+    let d = hash_dict.make<i64, i64>()
     defer hash_dict.destroy(d)
     hash_dict.put(d, 1, 1000)
     hash_dict.iter(d, (key: i64, value: i64) -> n = n + key + value)
     assert(n == 1560)
 
-    let s = hash_set.make(hash, eq)
+    let s = hash_set.make<i64>()
     defer hash_set.destroy(s)
     hash_set.add(s, 40)
     hash_set.iter(s, add)

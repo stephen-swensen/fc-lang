@@ -1,0 +1,116 @@
+// hash(x) works on every type and agrees with ==: values that are equal have
+// the same hash, however they are stored.
+struct gap =                    // three bytes of padding after a
+    a: u8
+    b: i32
+    c: f64
+
+struct holder =
+    grid: i32[3]
+    waves: f32[2]
+    names: (const str)[2]
+
+struct none_at_all =
+    unit: {i32, i32}
+
+enum color of u8 =
+    | red = 0
+    | blue = 200
+
+union shape =
+    | dot
+    | circle(f64)
+    | label(const str)
+    | both({i32, const str})
+
+union light =
+    | on
+    | off
+
+struct flags of u16 =
+    low: u16 at 0..3
+    high: u16 at 3..16
+
+let agree = (a: 'a, b: 'a) -> a == b && hash(a) == hash(b)
+let differ = (a: 'a, b: 'a) -> a != b && hash(a) != hash(b)
+
+// The same bytes everywhere but in the padding.
+let on_dirt = (dirt: u8, v: gap) ->
+    let p = alloc(gap)!
+    let bytes = u8[] { ptr = (u8*) p, len = size_of(gap) }
+    for i in 0..bytes.len do bytes[i] = dirt
+    p.a = v.a
+    p.b = v.b
+    p.c = v.c
+    p
+
+let main = (args: str[]) ->
+    assert(agree(5, 5) && differ(5, 6) && differ(0, 1) && differ(-1i64, 1i64))
+    assert(agree(true, true) && differ(true, false))
+    assert(agree(color.red, color.red) && differ(color.red, color.blue))
+    assert(agree(0.0, -0.0) && differ(1.0, -1.0))
+    assert(agree(0.0f32, -0.0f32) && differ(1.0f32, 1.5f32))
+    let nan = f64.nan
+    assert(nan != nan)
+
+    // Strings, by content, at every length around a word
+    let text = "the quick brown fox jumps over the lazy dog"
+    for n in 0..text.len + 1 do
+        let copy = alloc_copy(text[..n])!
+        defer free(copy)
+        assert(agree((const str) copy, text[..n]))
+        if n > 0 then assert(differ(text[..n - 1], text[..n]))
+    let zeros = u8[] { len = 9 }
+    assert(differ(zeros[..3], zeros[..4]) && differ(zeros[..8], zeros[..9]))
+    assert(agree(i32[] { 1, 2, 3 }, i32[] { 1, 2, 3 }) && differ(i32[] { 1, 2 }, i32[] { 2, 1 }))
+    assert(agree(f64[] { 0.0, 1.0 }, f64[] { -0.0, 1.0 }))
+    assert(agree((const str)[] { "a", "bc" }, (const str)[] { "a", "bc" }))
+    assert(differ((const str)[] { "a", "bc" }, (const str)[] { "ab", "c" }))
+
+    // Structs, whose padding does not count
+    let v = gap { a = 7u8, b = -9, c = 0.0 }
+    let p = on_dirt(0u8, v)
+    let q = on_dirt(255u8, v)
+    defer free(p)
+    defer free(q)
+    q.c = -0.0
+    assert(agree(*p, *q) && agree(*p, v))
+    assert(differ(p, q))                    // two addresses
+    assert(agree(p, p))
+    let h = holder { grid = i32[] { 1, 2, 3 }, waves = f32[] { 0.0f32, 2.0f32 }, names = (const str)[] { "x", "yy" } }
+    let mut k = h
+    k.waves[0] = -0.0f32
+    assert(agree(h, k))
+    k.grid[2] = 4
+    assert(differ(h, k))
+    assert(agree(none_at_all { unit = { 1, 2 } }, none_at_all { unit = { 1, 2 } }))
+    assert(agree({ 1, "a", 2.5 }, { 1, "a", 2.5 }) && differ({ 1, 2 }, { 2, 1 }))
+    assert(differ(flags { low = 1u16, high = 2u16 }, flags { low = 2u16, high = 1u16 }))
+
+    // Unions, options and results
+    assert(agree(shape.dot, shape.dot) && differ(shape.dot, shape.circle(0.0)))
+    assert(agree(shape.circle(0.0), shape.circle(-0.0)))
+    assert(agree(shape.label("ab"), shape.label("ab")) && differ(shape.label("ab"), shape.label("ac")))
+    assert(agree(shape.both({ 1, "z" }), shape.both({ 1, "z" })))
+    assert(differ(light.on, light.off))
+    assert(agree(none(i32), none(i32)) && differ(none(i32), some(0)) && differ(some(1), some(2)))
+    assert(agree(some(p), some(p)) && differ(none(gap*), some(p)))
+    assert(agree(ok(3), ok(3)) && differ(ok(3), err(i32, 3)) && differ(err(i32, 4), err(i32, 3)))
+    assert(differ(ok, err(void, 9)) && agree(ok, ok))
+
+    // Functions, by identity
+    let n = args.len
+    let f = (x: i64) -> x + n
+    assert(agree(f, f))
+
+    // const makes no difference, and the operand is evaluated once
+    assert(hash(zeros) == hash((const str) zeros))
+    let mut calls = 0
+    let next = () ->
+        calls = calls + 1
+        calls
+    assert(hash(next()) == hash(1) && calls == 1)
+
+    // An i64, for any type
+    let codes = i64[] { hash("a"), hash(1), hash(2.0) }
+    (i32) codes.len - 3

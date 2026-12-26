@@ -1,0 +1,4 @@
+// Computed when the program runs, so not a constant.
+let h = hash("a")
+
+let main = (args: str[]) -> (i32) h

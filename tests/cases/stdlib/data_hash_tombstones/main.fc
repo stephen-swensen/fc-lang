@@ -3,14 +3,12 @@ import hash_dict, hash_set from std::data
 // Deleted buckets count towards the load, so there is always an empty one to
 // end a probe, and a table with few live entries is rebuilt at the same size.
 // Before they counted, looking up a missing key looped for good.
-let hash = (x: i32) -> (i64) x
-let eq = (a: i32, b: i32) -> a == b
 
 let main = (args: str[]) ->
-    let s = hash_set.make(hash, eq)
-    let d = hash_dict.make<i32>(hash, eq)
+    let s = hash_set.make<i32>()
+    let d = hash_dict.make<i32, i32>()
     // the smallest table
-    let tiny = hash_set.make(hash, eq, 1)
+    let tiny = hash_set.make<i32>(cap = 1)
     for i in 0..1000 do
         hash_set.add(s, i)
         hash_dict.put(d, i, i)

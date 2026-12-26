@@ -72,6 +72,8 @@ typedef enum {
     EXPR_SIZE_OF,
     EXPR_ALIGN_OF,
     EXPR_BIT_CAST,      /* bit_cast(T, x): reinterpret x's bits as scalar type T */
+    EXPR_HASH,          /* hash(x): the built-in hash of a value, which agrees with ==. The
+                           parser makes a call; check_call turns it into this */
     EXPR_ENUM_OF,       /* enum_of(E, x): checked integer-to-enum conversion, yields E? */
     EXPR_DEFAULT,
     EXPR_INTERP_STRING,
@@ -249,6 +251,7 @@ struct Expr {
                                                   (a `let` of a lambda), else NULL */
             bool resolved_local_is_param;      /* the block-local is a function parameter; hover shows name: type
                                                   only (a param has no doc comment of its own to scan for) */
+            bool is_hash;                     /* the callee of the built-in hash(x) */
             bool is_std_stream;                /* the built-in stdin, stdout or stderr (not a binding
                                                   that happens to share the name) */
             struct Expr *static_fn;            /* a local `let` bound to a static function
@@ -483,6 +486,9 @@ struct Expr {
          * target and operand must be equal-size fixed-width scalars (checked in
          * pass2); no runtime failure mode, so no guard/checked variant. */
         struct { Type *target; Expr *operand; } bit_cast_expr;
+
+        /* EXPR_HASH */
+        struct { Expr *operand; } hash_expr;
 
         /* EXPR_ENUM_OF: enum_of(E, x), a membership-checked conversion of an
          * integer to enum E; yields E? (some on a declared value, none otherwise). */

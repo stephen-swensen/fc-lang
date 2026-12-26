@@ -528,7 +528,7 @@ bool expr_has_side_effects(Expr *e) {
     /* Operations with no effect of their own: an effect in an operand. */
     case EXPR_BINARY: case EXPR_UNARY_PREFIX: case EXPR_FIELD:
     case EXPR_DEREF_FIELD: case EXPR_INDEX: case EXPR_SLICE: case EXPR_CAST:
-    case EXPR_BIT_CAST: case EXPR_ENUM_OF: case EXPR_GUARD: case EXPR_SOME:
+    case EXPR_BIT_CAST: case EXPR_HASH: case EXPR_ENUM_OF: case EXPR_GUARD: case EXPR_SOME:
     case EXPR_OK: case EXPR_ERROR_NAME: case EXPR_INTERP_STRING:
     case EXPR_STRUCT_LIT: case EXPR_TUPLE_LIT: case EXPR_ARRAY_LIT:
     case EXPR_SLICE_LIT:

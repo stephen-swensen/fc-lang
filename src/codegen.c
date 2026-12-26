@@ -135,6 +135,10 @@ static const char *union_tag_value(const char *uname, const char *variant) {
 /* Forward declaration for TypeSet (defined later) */
 typedef struct TypeSet TypeSet;
 static TypeSet *g_eq_set = NULL;
+/* The same for the types hash(x) needs a generated function for, and whether
+ * the program hashes anything at all. */
+static TypeSet *g_hash_set = NULL;
+static bool g_uses_hash;
 static TypeSet *g_results_set = NULL;   /* result (T!) types needing typedefs */
 static TypeSet *g_enum_of_set = NULL;   /* enum types needing an enum_of helper */
 
@@ -1498,6 +1502,7 @@ static void emit_fn_type_suffix(Type *t, FILE *out) {
 
 static void emit_expr(Expr *e, FILE *out);
 static void emit_eq_func_name(Type *t, FILE *out);
+static void emit_hash_of(Expr *x, FILE *out);
 
 /* ---- Left-to-right evaluation-order sequencing ---------------------------
  *
@@ -1666,7 +1671,7 @@ static bool expr_structurally_equal(Expr *a, Expr *b) {
     case EXPR_CONTINUE: case EXPR_RETURN: case EXPR_BLOCK: case EXPR_FUNC:
     case EXPR_STRUCT_LIT: case EXPR_TUPLE_LIT: case EXPR_ARRAY_LIT:
     case EXPR_SLICE_LIT: case EXPR_ALLOC: case EXPR_FREE: case EXPR_SIZE_OF:
-    case EXPR_ALIGN_OF: case EXPR_BIT_CAST: case EXPR_ENUM_OF: case EXPR_DEFAULT:
+    case EXPR_ALIGN_OF: case EXPR_BIT_CAST: case EXPR_HASH: case EXPR_ENUM_OF: case EXPR_DEFAULT:
     case EXPR_INTERP_STRING: case EXPR_ASSIGN: case EXPR_SOME: case EXPR_OK:
     case EXPR_ERR: case EXPR_ERROR_NAME: case EXPR_LET: case EXPR_LET_DESTRUCT:
     case EXPR_TYPE_VAR_REF: case EXPR_ASSERT: case EXPR_STATIC_ASSERT:
@@ -5790,6 +5795,14 @@ static void emit_expr(Expr *e, FILE *out) {
         break;
     }
 
+    case EXPR_HASH: {
+        /* The operand is evaluated once: a function's argument. */
+        fprintf(out, "((int64_t)");
+        emit_hash_of(e->hash_expr.operand, out);
+        fprintf(out, ")");
+        break;
+    }
+
     case EXPR_ENUM_OF: {
         /* Membership check via the per-enum helper pair. u64/usize operands
          * take the unsigned entry point; everything else fits int64. */
@@ -6588,7 +6601,8 @@ static Type *resolve_struct_stub(Type *t) {
     return t;
 }
 
-/* Recursively collect types that need generated eq functions */
+/* Recursively collect types that need generated eq functions. hash(x) walks a
+ * value as == does, so the types it needs functions for are collected alike. */
 static void collect_eq_types(Type *t, TypeSet *eqs) {
     if (!t) return;
     t = instance_type(t);
@@ -6732,6 +6746,12 @@ static void collect_types_expr(Expr *e, void *sets) {
         break;
     case EXPR_CAST:
         collect_types_in_type(e->cast.target, s->slices, s->options, s->fns);
+        break;
+    case EXPR_HASH:
+        if (g_hash_set) {
+            g_uses_hash = true;
+            collect_eq_types(e->hash_expr.operand->type, g_hash_set);
+        }
         break;
     case EXPR_ENUM_OF:
         /* the enum needs its membership-check helper pair */
@@ -7022,6 +7042,180 @@ static void emit_value_eq(Type *t, const char *a_expr, const char *b_expr, FILE 
     } else {
         fprintf(out, "%s == %s", a_expr, b_expr);
     }
+}
+
+/* ---- Hash function generation ----
+ * hash(x) folds x into a running 64-bit state, visiting exactly what the
+ * generated == compares, so values that are equal hash alike: fields and not
+ * the padding between them, a union's active payload, a slice's elements, and
+ * +0.0 for -0.0. The native backend's emit_hash_helper computes the same. */
+
+/* fc_hash_bytes takes eight bytes at a time, then the rest as one word, read by
+ * loads of a fixed size that overlap: a copy of 1 to 7 bytes would be a call,
+ * and reading back what it stored a stall. */
+static void emit_hash_support(FILE *out) {
+    fprintf(out,
+        "__attribute__((unused)) static inline uint64_t fc_hash_mix(uint64_t h, uint64_t w) {\n"
+        "    h = (h ^ w) * UINT64_C(0x%llx);\n"
+        "    return h ^ (h >> 32);\n"
+        "}\n", HASH_MUL);
+    fprintf(out,
+        "__attribute__((unused)) static inline uint64_t fc_hash_bytes(uint64_t h, const void *p, size_t n) {\n"
+        "    const unsigned char *b = p;\n"
+        "    uint64_t w;\n"
+        "    for (; n >= 8; n -= 8, b += 8) { memcpy(&w, b, 8); h = fc_hash_mix(h, w); }\n"
+        "    if (n >= 4) {\n"
+        "        uint32_t lo, hi;\n"
+        "        memcpy(&lo, b, 4);\n"
+        "        memcpy(&hi, b + n - 4, 4);\n"
+        "        return fc_hash_mix(h, lo | (uint64_t)hi << 32);\n"
+        "    }\n"
+        "    if (n == 0) return h;\n"
+        "    return fc_hash_mix(h, b[0] | (uint64_t)b[n / 2] << 8 | (uint64_t)b[n - 1] << 16);\n"
+        "}\n"
+        "__attribute__((unused)) static inline uint64_t fc_hash_f64(uint64_t h, double x) {\n"
+        "    uint64_t w = 0;\n"
+        "    if (x != 0) memcpy(&w, &x, sizeof w);\n"
+        "    return fc_hash_mix(h, w);\n"
+        "}\n"
+        "__attribute__((unused)) static inline uint64_t fc_hash_f32(uint64_t h, float x) {\n"
+        "    uint32_t w = 0;\n"
+        "    if (x != 0) memcpy(&w, &x, sizeof w);\n"
+        "    return fc_hash_mix(h, w);\n"
+        "}\n");
+}
+
+/* What hashes a value of type t: the call up to its last argument, the value,
+ * which the caller writes with one closing parenthesis for each returned. */
+static int emit_hash_open(Type *t, const char *state, FILE *out) {
+    t = subst_resolve(t);
+    if (t->kind == TYPE_STUB) t = resolve_struct_stub(t);
+    if (needs_eq_func(t)) {
+        Type nc = *t;
+        nc.is_const = false;
+        fprintf(out, "fc_hashof_");
+        emit_type_ident(&nc, out);
+        fprintf(out, "(%s, ", state);
+        return 1;
+    }
+    if (type_is_float(t)) {
+        fprintf(out, "fc_hash_f%d(%s, ", t->kind == TYPE_FLOAT32 ? 32 : 64, state);
+        return 1;
+    }
+    bool ptr = t->kind == TYPE_OPTION || option_inner_is_null_sentinel(t);
+    fprintf(out, "fc_hash_mix(%s, (uint64_t)%s(", state, ptr ? "(uintptr_t)" : "");
+    return 2;
+}
+
+static void emit_value_hash(Type *t, const char *a_expr, FILE *out) {
+    int n = emit_hash_open(t, "h", out);
+    fprintf(out, "%s%s", a_expr, n == 2 ? "))" : ")");
+}
+
+static void emit_hash_of(Expr *x, FILE *out) {
+    const char *seed = arena_sprintf(g_arena, "UINT64_C(0x%llx)", HASH_SEED);
+    fprintf(out, "fc_hash_mix(");
+    int n = emit_hash_open(x->type, seed, out);
+    emit_expr(x, out);
+    fprintf(out, n == 2 ? ")), 0)" : "), 0)");
+}
+
+static void emit_hash_signature(Type *t, FILE *out) {
+    fprintf(out, "static inline uint64_t fc_hashof_");
+    emit_type_ident(t, out);
+    fprintf(out, "(uint64_t h, ");
+    emit_type(t, out);
+    fprintf(out, " a)");
+}
+
+static void emit_hash_func(Type *t, FILE *out) {
+    emit_hash_signature(t, out);
+    fprintf(out, " {\n");
+    t = resolve_struct_stub(t);
+    switch (t->kind) {
+    case TYPE_STRUCT:
+        if (t->struc.is_c_union) {
+            fprintf(out, "    h = fc_hash_bytes(h, &a, sizeof a);\n");
+            break;
+        }
+        if (t->struc.field_count == 0) fprintf(out, "    (void)a;\n");
+        for (int i = 0; i < t->struc.field_count; i++) {
+            Type *ft = t->struc.fields[i].type;
+            const char *f = path_cat("a.", c_safe_ident(g_intern, t->struc.fields[i].name), "");
+            if (ft->kind != TYPE_FIXED_ARRAY) {
+                fprintf(out, "    h = ");
+                emit_value_hash(ft, f, out);
+                fprintf(out, ";\n");
+                continue;
+            }
+            Type *elem = ft->fixed_array.elem;
+            if (!needs_eq_func(elem) && !type_is_float(elem)) {
+                fprintf(out, "    h = fc_hash_bytes(h, %s, sizeof(%s));\n", f, f);
+                continue;
+            }
+            fprintf(out, "    for (int64_t _k = 0; _k < %lld; _k++) h = ",
+                    (long long)fixarr_size(ft));
+            emit_value_hash(elem, path_cat(f, "[_k]", ""), out);
+            fprintf(out, ";\n");
+        }
+        break;
+    case TYPE_UNION: {
+        fprintf(out, "    h = fc_hash_mix(h, (uint64_t)a.tag);\n");
+        bool has_payload = false;
+        for (int i = 0; i < t->unio.variant_count; i++)
+            if (t->unio.variants[i].payload) has_payload = true;
+        if (!has_payload) break;
+        fprintf(out, "    switch (a.tag) {\n");
+        for (int i = 0; i < t->unio.variant_count; i++) {
+            const UnionVariant *v = &t->unio.variants[i];
+            fprintf(out, "    case %s: ", union_tag_value(t->unio.name, v->name));
+            if (v->payload) {
+                fprintf(out, "h = ");
+                emit_value_hash(v->payload, path_cat("a." FC_PAYLOAD_MEMBER ".",
+                                                     c_safe_ident(g_intern, v->name), ""), out);
+                fprintf(out, "; ");
+            }
+            fprintf(out, "break;\n");
+        }
+        fprintf(out, "    }\n");
+        break;
+    }
+    case TYPE_SLICE: {
+        Type *elem = t->slice.elem;
+        fprintf(out, "    h = fc_hash_mix(h, (uint64_t)a.len);\n");
+        if (!needs_eq_func(elem) && !type_is_float(elem)) {
+            fprintf(out, "    h = fc_hash_bytes(h, a.ptr, fc_to_size(a.len) * sizeof(");
+            emit_type(elem, out);
+            fprintf(out, "));\n");
+        } else {
+            fprintf(out, "    for (fc_len_t _i = 0; _i < a.len; _i++) h = ");
+            emit_value_hash(elem, "a.ptr[_i]", out);
+            fprintf(out, ";\n");
+        }
+        break;
+    }
+    case TYPE_OPTION:
+        fprintf(out, "    h = fc_hash_mix(h, a.has_value);\n");
+        fprintf(out, "    if (a.has_value) h = ");
+        emit_value_hash(t->option.inner, "a.value", out);
+        fprintf(out, ";\n");
+        break;
+    case TYPE_RESULT:
+        fprintf(out, "    h = fc_hash_mix(h, (uint64_t)a.err);\n");
+        if (t->result.inner && t->result.inner->kind == TYPE_VOID) break;
+        fprintf(out, "    if (a.err == 0) h = ");
+        emit_value_hash(t->result.inner, "a.value", out);
+        fprintf(out, ";\n");
+        break;
+    case TYPE_FUNC:
+        fprintf(out, "    h = fc_hash_mix(h, (uint64_t)(uintptr_t)a.fn_ptr);\n");
+        fprintf(out, "    h = fc_hash_mix(h, (uint64_t)(uintptr_t)a.ctx);\n");
+        break;
+    default:
+        internal_error((SrcLoc){0}, "no hash for type %s", type_name(t));
+        break;
+    }
+    fprintf(out, "    return h;\n}\n");
 }
 
 /* enum_of(E, x) membership check: a signed/unsigned helper pair per enum.
@@ -8008,9 +8202,12 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
     TypeSet results = {0};
     TypeSet fns = {0};
     TypeSet eqs = {0};
+    TypeSet hashes = {0};
     TypeSet enum_ofs = {0};
     TypeSets sets = { &slices, &options, &fns };
     g_eq_set = &eqs;
+    g_hash_set = &hashes;
+    g_uses_hash = false;
     g_results_set = &results;
     g_enum_of_set = &enum_ofs;
 
@@ -8058,6 +8255,7 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
         leave_instance();
     }
     g_eq_set = NULL;
+    g_hash_set = NULL;
     g_results_set = NULL;
     g_enum_of_set = NULL;
 
@@ -8274,6 +8472,15 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
     for (int i = 0; i < eqs.count; i++)
         emit_eq_func(eqs.types[i], out);
 
+    /* The same for hash functions */
+    if (g_uses_hash) emit_hash_support(out);
+    for (int i = 0; i < hashes.count; i++) {
+        emit_hash_signature(hashes.types[i], out);
+        fprintf(out, ";\n");
+    }
+    for (int i = 0; i < hashes.count; i++)
+        emit_hash_func(hashes.types[i], out);
+
     /* Emit enum_of membership-check helpers */
     for (int i = 0; i < enum_ofs.count; i++)
         emit_enum_of_helpers(enum_ofs.types[i], out);
@@ -8283,6 +8490,7 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
     free(results.types);
     free(fns.types);
     free(eqs.types);
+    free(hashes.types);
     free(enum_ofs.types);
 
     fprintf(out, "\n");

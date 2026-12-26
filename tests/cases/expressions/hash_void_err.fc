@@ -1,0 +1,5 @@
+let nothing = () -> void()
+
+let main = (args: str[]) ->
+    ignore hash(nothing())
+    0

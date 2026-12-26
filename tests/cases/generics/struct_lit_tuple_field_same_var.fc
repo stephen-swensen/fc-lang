@@ -1,0 +1,27 @@
+// A tuple in a generic struct's field binds the struct's variable even where
+// the enclosing function's own has the same name.
+struct wrap =
+    pair: {'k, i32}
+struct deep =
+    fns: {('k) -> i64, ('k, 'k) -> bool}?
+    twice: {{'k, 'v}, 'v}
+
+let wrap_of = (x: 'k) -> wrap { pair = { x, 1 } }
+let deep_of = (f: ('k) -> i64, g: ('k, 'k) -> bool, k: 'k, v: 'v) ->
+    deep { fns = some({ f, g }), twice = { { k, v }, v } }
+let swapped = (v: 'v, k: 'k) -> deep { fns = none({('v) -> i64, ('v, 'v) -> bool}), twice = { { v, k }, k } }
+let first = (p: {'k, 'v}) -> p[0]
+let through = (k: 'k, v: 'v) -> first({ k, v })
+let crossed = (k: 'k, v: 'v) -> first({ v, k })
+
+let main = (args: str[]) ->
+    assert(wrap_of(5).pair[0] == 5 && wrap_of("a").pair[0] == "a")
+    let d = deep_of((n: i32) -> (i64) n * 2, (a: i32, b: i32) -> a == b, 4, "v")
+    match d.fns with
+    | some({ f, g }) -> assert(f(4) == 8 && g(1, 1))
+    | none -> assert(false)
+    assert(d.twice[0][0] == 4 && d.twice[1] == "v")
+    let s = swapped(1, 2.5)
+    assert(s.twice[0][0] == 1 && s.twice[1] == 2.5)
+    assert(through(1, "x") == 1 && crossed(1, "x") == "x")
+    0

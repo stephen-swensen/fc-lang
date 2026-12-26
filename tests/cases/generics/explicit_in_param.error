@@ -1,1 +1,1 @@
-type variable 'a appears in parameter and in explicit <> declaration
+type variable 'a is written in <>, but parameter 'x' already decides it

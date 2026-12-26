@@ -33,7 +33,7 @@ syn keyword fcType allocator allocator_ops
 syn keyword fcType const
 
 " Built-in globals
-syn keyword fcBuiltinGlobal stdin stdout stderr heap
+syn keyword fcBuiltinGlobal stdin stdout stderr heap hash
 
 " Type variables: 'a, 'b, 'elem, etc.
 syn match fcTypeVar "'\a\w*"

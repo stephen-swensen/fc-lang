@@ -1,10 +1,8 @@
 import hash_set from std::data
 
-let hash_int = (x: i32) -> (i64) x * 2654435761i64
-let eq_int = (a: i32, b: i32) -> a == b
 
 let main = (args: str[]) ->
-    let s = hash_set.make(hash_int, eq_int)
+    let s = hash_set.make<i32>()
     assert(hash_set.is_empty(s))
 
     // add / has
@@ -64,7 +62,7 @@ let main = (args: str[]) ->
     // A capacity after hash and eq.
     // A capacity below the minimum still holds entries and grows past it.
     for cap in i64[] { 0i64, 3i64, 64i64 } do
-        let c = hash_set.make(hash_int, eq_int, cap)
+        let c = hash_set.make<i32>(cap = cap)
         assert(hash_set.is_empty(c))
         for i in 0..40 do
             hash_set.add(c, i * 3)
@@ -76,7 +74,7 @@ let main = (args: str[]) ->
 
     // copy: the same elements in buckets of its own, so either side changes
     // without the other seeing it, a tombstone (5 removed) included.
-    let src = hash_set.make(hash_int, eq_int)
+    let src = hash_set.make<i32>()
     for i in 0..10 do
         hash_set.add(src, i)
     let _ = hash_set.remove(src, 5)

@@ -1153,7 +1153,8 @@ BUILTIN_LINES = [
     "    let e = atomic_compare_exchange(&counter, 0, 1)", # 24
     "    let cp = alloc_copy(cur)",                     # 25
     "    let mem = heap",                               # 26
-    "    return x + a + b + c + e",                     # 27
+    "    ignore hash(b)",                               # 27
+    "    return x + a + b + c + e",                     # 28
 ]
 BUILTINS = "\n".join(BUILTIN_LINES) + "\n"
 biuri = "file://" + os.path.join(bid, "doc.fc")
@@ -1181,6 +1182,7 @@ probes = [
     (39, 24, "atomic_compare_exchange", "exchange happened exactly when"),
     (40, 25, "alloc_copy",           "**already exists**"),
     (41, 26, "heap",                 "The heap as an allocator"),
+    (42, 27, "hash",                 "It agrees with `==`"),
 ]
 bm = [
     req(1, "initialize", {"capabilities": {}}),

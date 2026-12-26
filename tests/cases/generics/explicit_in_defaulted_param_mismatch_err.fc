@@ -1,0 +1,7 @@
+// The written type arguments stand: an argument passed for the defaulted
+// parameter must agree with them.
+let make = <'a>(first: 'a? = none('a)) -> first
+
+let main = (args: str[]) ->
+    ignore make<i32>(some("x"))
+    0

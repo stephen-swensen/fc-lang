@@ -1,0 +1,18 @@
+// `hash` is an ordinary name that a program's own declarations hide.
+module table =
+    let hash = (x: i32) -> x + 1
+    let of = (x: i32) -> hash(x)
+
+struct entry =
+    hash: i64
+
+let built_in = (x: 'a) -> hash(x)
+
+let main = (args: str[]) ->
+    assert(table.of(1) == 2 && table.hash(1) == 2)
+    let e = entry { hash = hash(5) }
+    assert(e.hash == built_in(5))
+    let run = (hash: (i32) -> i32) -> hash(5)
+    assert(run((x: i32) -> x * 2) == 10)
+    let hash = 3
+    hash - 3

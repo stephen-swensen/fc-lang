@@ -192,31 +192,26 @@ To settle:
 - Errors: a mismatch is found at the call and should name the missing function and the
   signature it needs.
 
-## To consider: general equality, hashing and ordering
+## To consider: defaults that contain generic lambdas
 
-Not decided. `hash_dict` and `hash_set` take a hash and an equality function from the
-caller, and `slice.sort` a comparison, so every program writes the same ones for strings
-(`demos/fq/json.fc` has all three). String-only helpers in `std::text` were written and
-taken out again (2026-12-25): the need is not particular to strings.
+A lambda in a parameter's default may not use a type variable (spec §Default arguments):
+`eq: ('a, 'a) -> bool = (a: 'a, b: 'a) -> a == b` is an error. Each call already copies the
+default with its types filled in, and a lambda in a generic body already has an instance per
+type, so the two should be able to meet. `check_param_default` (`pass2.c`) has the check.
 
-- **Equality.** `==` already works on every type, a type variable included, but cannot be
-  passed as a function, and neither can a generic `equals`, since a generic function is not
-  a value. Either `(==)` becomes one, as in F#, its type taken from the parameter it is
-  given for, or there is a global `equals`, which needs the same thing. The containers may
-  need neither: they could use `==` on the key themselves and take no equality function,
-  which loses keys that are equal by another rule (ignoring case, say).
-- **Hashing.** A `hash` the compiler generates for each type, as it does `==`. It must
-  agree with `==`: equal values hash alike. So it cannot be the bytes of the value
-  everywhere: a struct has padding, `0.0 == -0.0`, and a union's inactive bytes are not
-  compared. It would follow §Structural Equality field by field, a slice by its elements
-  and a pointer by its address. `NaN != NaN`, so a NaN key is never found again. To
-  settle: whether it is keyed against chosen collisions, and whether its values are
-  promised to stay the same between versions.
+## To consider: general ordering, and operators as functions
+
+Not decided. `==` and `hash` work on every type; ordering does not.
+
 - **Ordering.** F# generates `compare` for every type whose parts can be compared, in
   declaration order. `<` in FC takes numbers, pointers and values of one enum. To settle:
   what of a function or a pointer (F# refuses the function), where NaN goes, whether a
   union orders by its variants' positions, and whether `<` itself is extended or only a
-  `compare` exists. Strings by their bytes are the case that keeps coming up.
+  `compare` exists. Strings by their bytes are the case that keeps coming up
+  (`demos/fq/json.fc` has its own).
+- **Operators as functions.** `(==)` as a value, as in F#, its type taken from the parameter
+  it is given for. `hash` and any generic function are not values for the same reason. The
+  hash containers no longer need it.
 
 ## Diagnostics: known cascades and gaps
 

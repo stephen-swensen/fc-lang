@@ -1,0 +1,33 @@
+// A type variable in <> may appear in a parameter that has a default: a call
+// that leaves the argument out has nothing else to fix it.
+struct rule =
+    same: (('a, 'a) -> bool)?
+
+struct bag =
+    rule: rule<'a>
+    items: 'a[]
+    seen: 'b?
+
+let make = <'a, 'b>(r: rule<'a> = default(rule<'a>), cap: i64 = 4, first: 'b? = none('b)) ->
+    bag { rule = r, items = alloc('a[] { len = cap })!, seen = first }
+
+let same = (b: bag<'a, 'b>*, x: 'a, y: 'a) ->
+    match b.rule.same with
+    | some(f) -> f(x, y)
+    | none -> x == y
+
+// Through another generic, whose own variable is the argument
+let make_ints = <'b>(cap: i64 = 2) -> make<i32, 'b>(cap = cap)
+
+let main = (args: str[]) ->
+    let mut a = make<const str, i32>()
+    let mut b = make<const str, i32>(rule { same = some((x: const str, y: const str) -> x.len == y.len) }, 9)
+    let mut c = make<i32, i64>(first = some(5i64))
+    let mut d = make_ints<bool>()
+    defer free(a.items)
+    defer free(b.items)
+    defer free(c.items)
+    defer free(d.items)
+    assert(same(&a, "x", "x") && !same(&a, "x", "y") && same(&b, "x", "y"))
+    assert(b.items.len == 9 && c.seen! == 5 && c.items.len == 4 && d.items.len == 2)
+    0

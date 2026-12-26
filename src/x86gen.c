@@ -1817,6 +1817,7 @@ static void gen_addr(Expr *e);
 static bool gen_stmts(Expr **stmts, int count, int tail);
 static void gen_return(Expr *v);
 static const char *eq_helper(Type *t);
+static void gen_hash(Expr *e);
 static void gen_scoped_branch(Expr *branch, int tail);
 static bool gen_call(Expr *e, bool want_tail);
 static void gen_pat_test(Pattern *pat, int32_t off, Type *t, int fail);
@@ -6281,6 +6282,7 @@ static void gen_expr(Expr *e) {
     case EXPR_SIZE_OF: mov_imm(ty_size(e->size_of_expr.target)); return;
     case EXPR_ALIGN_OF: mov_imm(ty_align(e->align_of_expr.target)); return;
     case EXPR_BIT_CAST: gen_bit_cast(e); return;
+    case EXPR_HASH: gen_hash(e); return;
     case EXPR_ENUM_OF: gen_enum_of(e); return;
     case EXPR_DEFAULT: gen_default(e->default_expr.target); return;
     case EXPR_FREE: gen_free(e); return;
@@ -6601,6 +6603,8 @@ static int ra_calls(Expr *e) {
     }
     case EXPR_BINARY:
         return (e->binary.op == TOK_EQEQ || e->binary.op == TOK_BANGEQ) && needs_eq_func(e->binary.left->type);
+    case EXPR_HASH:
+        return needs_eq_func(e->hash_expr.operand->type);
     case EXPR_MATCH:            /* a string pattern compares with memcmp */
         for (int i = 0; i < e->match_expr.arm_count; i++)
             if (pat_has_string(e->match_expr.arms[i].pattern)) return 2;
@@ -7385,19 +7389,32 @@ typedef struct { const char *name; Type *type; } EqHelper;
 static EqHelper *g_eqs;
 static int g_eq_n, g_eq_cap;
 
-static const char *eq_helper(Type *t) {
+static EqHelper *g_hashes;      /* the hash functions, by the same key */
+static int g_hash_n, g_hash_cap;
+static bool g_need_hash_bytes;
+
+/* The name of the helper for type t in `list`, added if it is new. */
+static const char *type_helper(Type *t, const char *prefix, EqHelper **list, int *n, int *cap) {
     t = conc(t);
     Type nc = *t;
     nc.is_const = false;
     char *m = mangle_type_name(&nc);
-    const char *name = arena_sprintf(g_arena, "fc_xeq_%s", m);
+    const char *name = arena_sprintf(g_arena, "%s%s", prefix, m);
     free(m);
-    for (int i = 0; i < g_eq_n; i++) if (strcmp(g_eqs[i].name, name) == 0) return name;
+    for (int i = 0; i < *n; i++) if (strcmp((*list)[i].name, name) == 0) return name;
     Type *copy = arena_alloc(g_arena, sizeof(Type));
     *copy = nc;
     EqHelper h = { name, copy };
-    DA_APPEND(g_eqs, g_eq_n, g_eq_cap, h);
+    DA_APPEND(*list, *n, *cap, h);
     return name;
+}
+
+static const char *eq_helper(Type *t) {
+    return type_helper(t, "fc_xeq_", &g_eqs, &g_eq_n, &g_eq_cap);
+}
+
+static const char *hash_helper(Type *t) {
+    return type_helper(t, "fc_xhash_", &g_hashes, &g_hash_n, &g_hash_cap);
 }
 
 /* Compare the values of type t at aoff(*A) and boff(*B), where the frame
@@ -7607,6 +7624,263 @@ static void emit_eq_helper(EqHelper *h) {
     label(lfalse);
     xorl(R(RAX), R(RAX));
     end_function(h->name, false);
+}
+
+/* ---- hash(x) ----
+ * What codegen.c's emit_hash_func computes, over the same parts of a value as
+ * the equality helpers above. A helper takes the state in %rdi and the value's
+ * address in %rsi. Its frame holds the address at -8 and the state at -16. */
+
+/* Mix the word in %rax into the state in %rdx; the new state in %rax. */
+static void hash_mix(void) {
+    xorq(R(RDX), R(RAX));
+    movabsq((int64_t)HASH_MUL, R(RCX));
+    imulq(R(RCX), R(RAX));
+    movq(R(RAX), R(RDX));
+    shrq(IMM(32), R(RDX));
+    xorq(R(RDX), R(RAX));
+}
+
+/* The float whose bits are in %rax: 0 for either zero. */
+static void hash_float_word(Type *t) {
+    movq(R(RAX), R(RDX));
+    shlq(IMM(is_f32(t) ? 33 : 1), R(RDX));
+    cmovq(CC_E, R(RDX), R(RAX));
+}
+
+static void hash_mix_state(void) {
+    movq(M(RBP, -16), R(RDX));
+    hash_mix();
+    movq(R(RAX), M(RBP, -16));
+}
+
+/* Hash the value of type t at `off` from the address at -8. */
+static void hash_part(Type *t, int64_t off) {
+    t = conc(t);
+    switch (val_kind(t)) {
+    case VK_VOID: return;
+    case VK_INT:
+        movq(M(RBP, -8), R(RAX));
+        load_int(t, M(RAX, off));
+        hash_mix_state();
+        return;
+    case VK_FLOAT:
+        movq(M(RBP, -8), R(RAX));
+        (is_f32(t) ? movl(M(RAX, off), R(RAX)) : movq(M(RAX, off), R(RAX)));
+        hash_float_word(t);
+        hash_mix_state();
+        return;
+    case VK_AGG:
+        break;
+    }
+    movq(M(RBP, -16), R(RDI));
+    movq(M(RBP, -8), R(RSI));
+    if (off) addq(IMM(off), R(RSI));
+    call_sym(hash_helper(t));
+    movq(R(RAX), M(RBP, -16));
+}
+
+/* Hash the bytes at `off`, as many as %rdx holds. */
+static void hash_run(int64_t off) {
+    movq(M(RBP, -16), R(RDI));
+    movq(M(RBP, -8), R(RSI));
+    if (off) addq(IMM(off), R(RSI));
+    g_need_hash_bytes = true;
+    call_sym("fc_xhash_bytes_");
+    movq(R(RAX), M(RBP, -16));
+}
+
+/* Hash as many elements as -24 holds, from `off` on. */
+static void hash_elements(Type *elem, int64_t off) {
+    int ltop = new_label(), ldone = new_label();
+    movq(M(RBP, -8), R(RAX));
+    movq(R(RAX), M(RBP, -32));
+    if (off) addq(IMM(off), M(RBP, -8));
+    label(ltop);
+    cmpq(IMM(0), M(RBP, -24));
+    jcc(CC_E, ldone);
+    hash_part(elem, 0);
+    addq(IMM(ty_size(elem)), M(RBP, -8));
+    subq(IMM(1), M(RBP, -24));
+    jmp(ltop);
+    label(ldone);
+    movq(M(RBP, -32), R(RAX));
+    movq(R(RAX), M(RBP, -8));
+}
+
+static void emit_hash_helper(EqHelper *h) {
+    Type *t = conc(h->type);
+    begin_function();
+    g_frame = 32;
+    movq(R(RSI), M(RBP, -8));
+    movq(R(RDI), M(RBP, -16));
+    switch (t->kind) {
+    case TYPE_STRUCT: {
+        Layout *L = agg_layout(t);
+        if (t->struc.is_c_union) {
+            mov_imm_to(L->size, RDX);
+            hash_run(0);
+            break;
+        }
+        for (int i = 0; i < L->n; i++) {
+            Type *ft = conc(L->ftype[i]);
+            if (ft->kind == TYPE_FIXED_ARRAY) {
+                if (plain_bytes_eq(ft->fixed_array.elem)) {
+                    mov_imm_to(ty_size(ft), RDX);
+                    hash_run(L->off[i]);
+                } else {
+                    mov_imm(fixarr_size(ft));
+                    movq(R(RAX), M(RBP, -24));
+                    hash_elements(ft->fixed_array.elem, L->off[i]);
+                }
+            } else if (L->ext && L->ext[i].special) {
+                movq(M(RBP, -8), R(RDX));
+                load_ext_field(ft, &L->ext[i], RDX, 0, L->off[i]);
+                hash_mix_state();
+            } else {
+                hash_part(ft, L->off[i]);
+            }
+        }
+        break;
+    }
+    case TYPE_UNION: {
+        Layout *L = agg_layout(t);
+        movq(M(RBP, -8), R(RAX));
+        movl(M(RAX, 0), R(RAX));
+        hash_mix_state();
+        for (int i = 0; i < L->n; i++) {
+            if (!L->ftype[i]) continue;
+            int lnext = new_label();
+            movq(M(RBP, -8), R(RAX));
+            cmpl(IMM(i), M(RAX, 0));
+            jcc(CC_NE, lnext);
+            hash_part(L->ftype[i], L->payload_off);
+            jmp(g_ret_label);
+            label(lnext);
+        }
+        break;
+    }
+    case TYPE_SLICE: {
+        Type *elem = conc(t->slice.elem);
+        movq(M(RBP, -8), R(RSI));
+        load_len_to(M(RSI, 8), RAX);
+        movq(R(RAX), M(RBP, -24));
+        movq(M(RSI, 0), R(RSI));
+        movq(R(RSI), M(RBP, -8));
+        hash_mix_state();
+        if (plain_bytes_eq(elem)) {
+            movq(M(RBP, -24), R(RDX));
+            scale_reg(ty_size(elem), RDX);
+            hash_run(0);
+        } else {
+            hash_elements(elem, 0);
+        }
+        break;
+    }
+    case TYPE_OPTION: {
+        int64_t is = ty_size(t->option.inner);
+        int lnone = new_label();
+        movq(M(RBP, -8), R(RAX));
+        movzbl(M(RAX, is), R(RAX));
+        hash_mix_state();
+        movq(M(RBP, -8), R(RAX));
+        cmpb(IMM(0), M(RAX, is));
+        jcc(CC_E, lnone);
+        hash_part(t->option.inner, 0);
+        label(lnone);
+        break;
+    }
+    case TYPE_RESULT: {
+        int lerr = new_label();
+        movq(M(RBP, -8), R(RAX));
+        movslq(M(RAX, 0), R(RAX));
+        hash_mix_state();
+        movq(M(RBP, -8), R(RAX));
+        cmpl(IMM(0), M(RAX, 0));
+        jcc(CC_NE, lerr);
+        Type *in = conc(t->result.inner);
+        if (in && in->kind != TYPE_VOID) hash_part(in, result_value_off(t));
+        label(lerr);
+        break;
+    }
+    case TYPE_FUNC:
+        for (int off = 0; off < 16; off += 8) {
+            movq(M(RBP, -8), R(RAX));
+            movq(M(RAX, off), R(RAX));
+            hash_mix_state();
+        }
+        break;
+    default:
+        internal_error((SrcLoc){0}, "no hash for type %s", type_name(t));
+        break;
+    }
+    label(g_ret_label);
+    g_ret_label = new_label();
+    movq(M(RBP, -16), R(RAX));
+    end_function(h->name, false);
+}
+
+/* fc_xhash_bytes_(%rdi: state, %rsi: bytes, %rdx: how many): eight at a time,
+ * then the rest as one word, from loads that overlap. */
+static void emit_hash_bytes_helper(void) {
+    begin_function();
+    int lwords = new_label(), lrest = new_label(), lfew = new_label(), lmix = new_label();
+    movq(R(RDX), R(R8));
+    label(lwords);
+    cmpq(IMM(8), R(R8));
+    jcc(CC_B, lrest);
+    movq(M(RSI, 0), R(RAX));
+    movq(R(RDI), R(RDX));
+    hash_mix();
+    movq(R(RAX), R(RDI));
+    addq(IMM(8), R(RSI));
+    subq(IMM(8), R(R8));
+    jmp(lwords);
+    label(lrest);
+    movq(R(RDI), R(RAX));
+    testq(R(R8), R(R8));
+    jcc(CC_E, g_ret_label);
+    cmpq(IMM(4), R(R8));
+    jcc(CC_B, lfew);
+    movl(M(RSI, 0), R(RAX));
+    movl(MI(RSI, R8, 1, -4), R(RCX));
+    shlq(IMM(32), R(RCX));
+    orq(R(RCX), R(RAX));
+    jmp(lmix);
+    label(lfew);                /* the first, middle and last of 1 to 3 */
+    movzbl(M(RSI, 0), R(RAX));
+    movq(R(R8), R(RCX));
+    shrq(IMM(1), R(RCX));
+    movzbl(MI(RSI, RCX, 1, 0), R(RCX));
+    shlq(IMM(8), R(RCX));
+    orq(R(RCX), R(RAX));
+    movzbl(MI(RSI, R8, 1, -1), R(RCX));
+    shlq(IMM(16), R(RCX));
+    orq(R(RCX), R(RAX));
+    label(lmix);
+    movq(R(RDI), R(RDX));
+    hash_mix();
+    end_function("fc_xhash_bytes_", false);
+}
+
+static void gen_hash(Expr *e) {
+    Type *t = conc(e->hash_expr.operand->type);
+    gen_expr(e->hash_expr.operand);
+    if (needs_eq_func(t)) {
+        movq(R(RAX), R(RSI));
+        movabsq((int64_t)HASH_SEED, R(RDI));
+        call_sym(hash_helper(t));
+    } else {
+        if (val_kind(t) == VK_FLOAT) {
+            (is_f32(t) ? movd(X(0), R(RAX)) : movq(X(0), R(RAX)));
+            hash_float_word(t);
+        }
+        movabsq((int64_t)HASH_SEED, R(RDX));
+        hash_mix();
+    }
+    movq(R(RAX), R(RDX));       /* the last word, 0 */
+    xorl(R(RAX), R(RAX));
+    hash_mix();
 }
 
 /* ================================================================
@@ -9312,12 +9586,20 @@ static void emit_program(Program *prog, Obj *obj, MonoTable *mono,
     }
 
     /* Helpers requested along the way, which may request more. */
-    int done_eq = 0, done_tr = 0, done_cw = 0;
-    while (done_eq < g_eq_n || done_tr < g_tramp_n || done_cw < g_cwrap_n) {
+    int done_eq = 0, done_tr = 0, done_cw = 0, done_hash = 0;
+    while (done_eq < g_eq_n || done_hash < g_hash_n || done_tr < g_tramp_n || done_cw < g_cwrap_n) {
         while (done_cw < g_cwrap_n) emit_cwrap(g_cwraps[done_cw++]);
         while (done_tr < g_tramp_n) emit_trampoline(&g_tramps[done_tr++]);
-        while (done_eq < g_eq_n) emit_eq_helper(&g_eqs[done_eq++]);
+        while (done_eq < g_eq_n) {      /* a copy: emitting it may grow the list */
+            EqHelper h = g_eqs[done_eq++];
+            emit_eq_helper(&h);
+        }
+        while (done_hash < g_hash_n) {
+            EqHelper h = g_hashes[done_hash++];
+            emit_hash_helper(&h);
+        }
     }
+    if (g_need_hash_bytes) emit_hash_bytes_helper();
 
     if (g_need_put_msg) emit_put_msg_helper();
     if (g_backtraces) emit_backtrace_helper();
@@ -9348,6 +9630,8 @@ done:
     g_errnames_label = 0;
     free(g_spills); g_spills = NULL; g_spill_cap = 0;
     free(g_eqs); g_eqs = NULL; g_eq_n = g_eq_cap = 0;
+    free(g_hashes); g_hashes = NULL; g_hash_n = g_hash_cap = 0;
+    g_need_hash_bytes = false;
     g_need_put_msg = false;
     free(g_tramps); g_tramps = NULL; g_tramp_n = g_tramp_cap = 0;
     free(g_cwraps); g_cwraps = NULL; g_cwrap_n = g_cwrap_cap = 0;

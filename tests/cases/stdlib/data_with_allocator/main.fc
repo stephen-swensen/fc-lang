@@ -3,8 +3,6 @@ import arena, tracking from std::memory
 
 // A container made with an allocator takes everything from it, as does each
 // container built from it, and destroy gives everything back.
-let hash = (x: i32) -> (i64) x * 2654435761i64
-let eq = (a: i32, b: i32) -> a == b
 let even = (x: i32) -> x % 2 == 0
 let twice = (x: i32) -> x * 2
 let down = (a: i32, b: i32) -> b - a
@@ -80,19 +78,19 @@ let links = (t: tracking*) ->
 
 let hashes = (t: tracking*) ->
     let mem = tracking.as_allocator(t)
-    let d = hash_dict.make<i32>(hash, eq, 16, mem)
+    let d = hash_dict.make<i32, i32>(cap = 16, mem = mem)
     for i in 0..100 do hash_dict.put(d, i, i * i)
     expect(t, 2)
     let dcopy = hash_dict.copy(d, d.mem)
     for i in 100..300 do hash_dict.put(dcopy, i, i)
     expect(t, 4)
     assert(hash_dict.get(dcopy, 9) == 81 && hash_dict.len(d) == 100)
-    let dsized = hash_dict.make<i32>(hash, eq, 200, mem)
-    let s = hash_set.make(hash, eq, 16, mem)
+    let dsized = hash_dict.make<i32, i32>(cap = 200, mem = mem)
+    let s = hash_set.make<i32>(cap = 16, mem = mem)
     for i in 0..100 do hash_set.add(s, i)
     let scopy = hash_set.copy(s, s.mem)
     let kept = hash_set.filter(s, even)
-    let ssized = hash_set.make(hash, eq, 200, mem)
+    let ssized = hash_set.make<i32>(cap = 200, mem = mem)
     expect(t, 14)
     assert(hash_set.len(kept) == 50 && hash_set.has(scopy, 99))
     hash_dict.destroy(d)
@@ -112,8 +110,8 @@ let moves = (src: tracking*, dst: tracking*) ->
     let dest = tracking.as_allocator(dst)
     let l = array_list.make<i32>(4, mem)
     let k = linked_list.make<i32>(mem)
-    let d = hash_dict.make<i32>(hash, eq, 16, mem)
-    let s = hash_set.make(hash, eq, 16, mem)
+    let d = hash_dict.make<i32, i32>(cap = 16, mem = mem)
+    let s = hash_set.make<i32>(cap = 16, mem = mem)
     for i in 0..10 do
         array_list.add(l, i)
         linked_list.append(k, i)
@@ -161,7 +159,7 @@ let main = (args: str[]) ->
     let a = arena.make(1024)
     let mem = arena.as_allocator(a)
     let l = array_list.make<i32>(8, mem)
-    let d = hash_dict.make<i32>(hash, eq, 16, mem)
+    let d = hash_dict.make<i32, i32>(cap = 16, mem = mem)
     let k = linked_list.make<i32>(mem)
     for i in 0..1000 do
         array_list.add(l, i)

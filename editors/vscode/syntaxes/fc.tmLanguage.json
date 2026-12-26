@@ -78,7 +78,7 @@
       "patterns": [
         { "name": "constant.language.boolean.fc", "match": "\\b(true|false)\\b" },
         { "name": "constant.language.fc", "match": "\\b(none|void)\\b" },
-        { "name": "support.variable.builtin.fc", "match": "\\b(stdin|stdout|stderr|heap)\\b" }
+        { "name": "support.variable.builtin.fc", "match": "\\b(stdin|stdout|stderr|heap|hash)\\b" }
       ]
     },
     "types": {

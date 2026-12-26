@@ -1,0 +1,4 @@
+// The built-in hash is called, never passed around.
+let main = (args: str[]) ->
+    let f = hash
+    0

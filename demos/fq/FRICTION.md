@@ -118,9 +118,11 @@ afterwards to tell which it was.
 
 - Appending a slice to an `array_list`. It is most of what a string builder
   is. **Fixed**: `array_list.add_all`, which fq uses.
-- Ordering two strings, and a hash for strings to key a `hash_dict` by the
-  most usual key. Still open: the answer may be one for every type rather than
-  for strings (`spec/TODO.md`, general equality, hashing and ordering).
+- A hash for strings, to key a `hash_dict` by the most usual key. **Fixed**
+  for every type: `hash(x)` is built in, and `hash_dict.make<const str, i64>()`
+  uses it and `==`.
+- Ordering two strings. Still open: the answer may be one for every type
+  (`spec/TODO.md`, general ordering).
 - The shortest digits that read back as the same `f64`. `%g` does not do it,
   though the spec's table said "shortest representation" (now corrected). The
   layout is JSON's concern, so it stays here, in `json.write_number`.

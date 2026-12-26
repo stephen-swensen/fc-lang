@@ -1,10 +1,10 @@
-import hash_dict from std::data
+import hash_dict, hash_ops from std::data
 
 let hash_int = (x: i32) -> (i64) x * 2654435761i64
 let eq_int = (a: i32, b: i32) -> a == b
 
 let main = (args: str[]) ->
-    let d = hash_dict.make<i32>(hash_int, eq_int)
+    let d = hash_dict.make<i32, i32>(hash_ops.of(hash_int, eq_int))
     assert(hash_dict.is_empty(d))
 
     // put / get
@@ -63,7 +63,7 @@ let main = (args: str[]) ->
     // A capacity after hash and eq.
     // A capacity below the minimum still holds entries and grows past it.
     for cap in i64[] { 0i64, 3i64, 64i64 } do
-        let c = hash_dict.make<i32>(hash_int, eq_int, cap)
+        let c = hash_dict.make<i32, i32>(hash_ops.of(hash_int, eq_int), cap)
         assert(hash_dict.is_empty(c))
         for i in 0..40 do
             hash_dict.put(c, i, i * 7)
@@ -75,7 +75,7 @@ let main = (args: str[]) ->
     // copy: the same entries in buckets of its own, so either side changes
     // without the other seeing it. The source has a tombstone (5 removed),
     // which the copy keeps, and later puts and removes probe past it.
-    let src = hash_dict.make<i32>(hash_int, eq_int)
+    let src = hash_dict.make<i32, i32>(hash_ops.of(hash_int, eq_int))
     for i in 0..10 do
         hash_dict.put(src, i, i * 10)
     let _ = hash_dict.remove(src, 5)

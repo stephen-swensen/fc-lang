@@ -49,14 +49,6 @@ module sorting =
 module object =
     private let index_from = 12
 
-    // FNV-1a.
-    private let hash = (s: const str) ->
-        let mut h = 0xcbf29ce484222325u64
-        for b in s do h = (h ^ b) * 0x100000001b3u64
-        (i64) h
-
-    private let same = (a: const str, b: const str) -> a == b
-
     let make = (mem: allocator, cap: i64 = 4) ->
         alloc(object { members = array_list.make<member>(cap, mem) }, mem)!
 
@@ -87,7 +79,7 @@ module object =
             | none -> if at + 1 == index_from then build_index(o)
 
     private let build_index = (o: object*) ->
-        let index = hash_dict.make<i64>(hash, same, 32, o.members.mem)
+        let index = hash_dict.make<const str, i64>(cap = 32, mem = o.members.mem)
         for i, m in members(o) do hash_dict.put(index, m.key, i)
         o.index = some(index)
 

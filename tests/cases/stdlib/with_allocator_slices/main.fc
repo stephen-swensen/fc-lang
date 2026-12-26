@@ -5,8 +5,6 @@ import uwide, iwide from std::wideint
 
 // Each function that returns a slice takes it, and any scratch space, from the
 // allocator it is given.
-let hash = (x: i32) -> (i64) x
-let eq = (a: i32, b: i32) -> a == b
 
 let expect = (t: const tracking*, live: i64) ->
     assert(t.live == live, "%d{t.live} live, not %d{live}")
@@ -30,8 +28,8 @@ let main = (args: str[]) ->
 
     // The container is on the heap; only the slice is from mem.
     let l = linked_list.make<i32>()
-    let d = hash_dict.make<i32>(hash, eq)
-    let s = hash_set.make(hash, eq)
+    let d = hash_dict.make<i32, i32>()
+    let s = hash_set.make<i32>()
     for x in xs do
         linked_list.append(l, x)
         hash_dict.put(d, x, x * 10)
@@ -41,8 +39,12 @@ let main = (args: str[]) ->
     let vs = hash_dict.values(d, mem)
     let st = hash_set.to_slice(s, mem)
     expect(&t, 4)
-    assert(lt == xs && ks == i32[] { 1, 2, 3, 4 })
-    assert(vs == i32[] { 10, 20, 30, 40 } && st == ks)
+    // A hash container's order is its own; keys and values share it.
+    for i, k in ks do assert(vs[i] == k * 10)
+    let ascending = (a: i32, b: i32) -> a - b
+    slice.sort(ks, ascending)
+    slice.sort(st, ascending)
+    assert(lt == xs && ks == i32[] { 1, 2, 3, 4 } && st == ks)
     free(lt, mem)
     free(ks, mem)
     free(vs, mem)

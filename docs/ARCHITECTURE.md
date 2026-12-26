@@ -567,7 +567,7 @@ emitted C apart:
   names are emitted as written, so the parser rejects one that starts with
   `fc__`.
 - `fc_<kind>_...` for names the compiler derives: `fc_str`, `fc_main`,
-  `fc_eq_*`, `fc_fn_*`, `fc_tag_*` (a union's tag enum), `fc_tv_*` (its
+  `fc_eq_*`, `fc_hashof_*`, `fc_fn_*`, `fc_tag_*` (a union's tag enum), `fc_tv_*` (its
   enumerators), `fc_slice_*`, `fc_option_*`, `fc_result_*`. The kind prefix
   is what keeps these apart from user names, and every join of two names must
   be shown injective: an FC identifier can start or end with `_`, so `a__b`

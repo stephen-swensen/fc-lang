@@ -1,0 +1,92 @@
+import hash_dict, hash_set, hash_ops from std::data
+
+// Keys of any type go by the built-in hash and == unless a hash_ops says
+// otherwise, in a program's own containers too.
+struct point =
+    x: i32
+    y: f64
+
+union key =
+    | id(i64)
+    | name(const str)
+
+let lower = (c: u8) -> if c >= 'A' && c <= 'Z' then c + 32u8 else c
+let any_case_hash = (s: const str) ->
+    let mut h = 0i64
+    for c in s do h = h * 31 + lower(c)
+    h
+let any_case_equals = (a: const str, b: const str) ->
+    if a.len != b.len then return false
+    for i in 0..a.len do
+        if lower(a[i]) != lower(b[i]) then return false
+    true
+
+// A constant, written out: `of` is a call.
+let any_case = hash_ops { custom = some({ any_case_hash, any_case_equals }) }
+
+// A container of the program's own: one key and how many times it was seen.
+struct tally =
+    ops: hash_ops<'a>
+    hash: i64
+    key: 'a
+    n: i32
+module tally =
+    let make = <'a>(ops: hash_ops<'a> = default(hash_ops<'a>)) ->
+        tally { ops = ops, hash = 0, key = default('a), n = 0 }
+    let see = (t: tally<'a>*, key: 'a) ->
+        let h = hash_ops.hash(t.ops, key)
+        if t.n > 0 && t.hash == h && hash_ops.equals(t.ops, t.key, key) then t.n = t.n + 1
+        else
+            t.key = key
+            t.hash = h
+            t.n = 1
+
+let main = (args: str[]) ->
+    let ages = hash_dict.make<const str, i32>()
+    defer hash_dict.destroy(ages)
+    hash_dict.put(ages, "ada", 36)
+    hash_dict.put(ages, "alan", 41)
+    let typed = u8[] { 'a', 'd', 'a' }
+    assert(hash_dict.get(ages, typed) == 36 && !hash_dict.has(ages, "ADA"))
+
+    let names = hash_dict.make<const str, i32>(any_case, cap = 4)
+    defer hash_dict.destroy(names)
+    for i, w in (const str)[] { "One", "two", "ONE", "Two", "three", "four", "five" } do
+        hash_dict.put(names, w, (i32) i)
+    assert(hash_dict.len(names) == 5 && hash_dict.get(names, "oNe") == 2 && hash_dict.get(names, "TWO") == 3)
+    let again = hash_dict.copy(names, heap)
+    defer hash_dict.destroy(again)
+    assert(hash_dict.get(again, "THREE") == 4)
+
+    // A captured variable in the caller's rule
+    let modulus = 10
+    let digits = hash_set.make<i32>(hash_ops.of((n: i32) -> (i64) (n % modulus), (a: i32, b: i32) -> a % modulus == b % modulus))
+    defer hash_set.destroy(digits)
+    for n in 0..100 do hash_set.add(digits, n)
+    assert(hash_set.len(digits) == 10 && hash_set.has(digits, 1007))
+    let odd = hash_set.filter(digits, (n: i32) -> n % 2 == 1)
+    defer hash_set.destroy(odd)
+    assert(hash_set.len(odd) == 5 && hash_set.has(odd, 33))
+
+    let points = hash_set.make<point>()
+    defer hash_set.destroy(points)
+    for i in 0..500 do hash_set.add(points, point { x = i % 50, y = 0.0 })
+    assert(hash_set.len(points) == 50 && hash_set.has(points, point { x = 7, y = -0.0 }))
+
+    let keys = hash_dict.make<key, i32>()
+    defer hash_dict.destroy(keys)
+    hash_dict.put(keys, key.id(1i64), 1)
+    hash_dict.put(keys, key.name("x"), 2)
+    assert(hash_dict.get(keys, key.name("x")) == 2 && !hash_dict.has(keys, key.name("y")))
+    let pairs = hash_set.make<{i32, const str}>()
+    defer hash_set.destroy(pairs)
+    hash_set.add(pairs, { 1, "a" })
+    assert(hash_set.has(pairs, { 1, "a" }) && !hash_set.has(pairs, { 2, "a" }))
+
+    let mut t = tally.make<i32>()
+    for n in i32[] { 4, 5, 5, 5 } do tally.see(&t, n)
+    let mut u = tally.make<const str>(any_case)
+    tally.see(&u, "Hi")
+    tally.see(&u, "hI")
+    assert(t.n == 3 && u.n == 2)
+    0

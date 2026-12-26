@@ -1076,6 +1076,43 @@ module data =
                     cur = ptr.next
 
     // =========================================================================
+    //   hash_ops
+    // =========================================================================
+
+    // How a hash container hashes its keys and tells them apart. The zero value
+    // is the built-in hash and ==; hash_ops.of makes one of two functions.
+    struct hash_ops =
+        custom: {('a) -> i64, ('a, 'a) -> bool}?    // hash and equals; none: the built-in ones
+
+    // The built-in hash, which hash_ops.hash hides from its module.
+    private let built_in_hash = (key: 'a) -> hash(key)
+
+    // Hashing and equality for a container of keys. One takes a hash_ops when it
+    // is made, by default the zero value, and calls hash and equals here:
+    // ```fc
+    // let make = <'a>(ops: hash_ops<'a> = default(hash_ops<'a>), mem: allocator = heap) -> ...
+    // let h = hash_ops.hash(d.ops, key)
+    // ```
+    module hash_ops =
+
+        // Keys by the caller's own rule. Keys that equals says are equal must have
+        // the same hash, or a container will not find them.
+        let of = (hash: ('a) -> i64, equals: ('a, 'a) -> bool) ->
+            hash_ops { custom = some({ hash, equals }) }
+
+        // The hash of key.
+        let hash = (ops: hash_ops<'a>, key: 'a) ->
+            match ops.custom with
+            | some({ f, _ }) -> f(key)
+            | none -> built_in_hash(key)
+
+        // True if a and b are the same key.
+        let equals = (ops: hash_ops<'a>, a: 'a, b: 'a) ->
+            match ops.custom with
+            | some({ _, f }) -> f(a, b)
+            | none -> a == b
+
+    // =========================================================================
     //   hash_dict
     // =========================================================================
 
@@ -1087,41 +1124,45 @@ module data =
         state: i32
 
     // Header for a hash_dict: the `buckets` probe array, live `len`, `used`
-    // (the occupied and deleted buckets), the caller-supplied `hash`/`eq`, and
+    // (the occupied and deleted buckets), `ops`, which hashes and compares keys, and
     // `mem`, where its memory comes from. You normally hold a
     // hash_dict<'a, 'b>*.
     struct hash_dict =
         buckets: hd_entry<'a, 'b>[]
         len:     i64
         used:    i64
-        hash:    ('a) -> i64
-        eq:      ('a, 'a) -> bool
+        ops:     hash_ops<'a>
         mem:     allocator
 
-    // Hash map with open addressing and linear probing. Hash/eq functions are
-    // stored in the header; deletions leave tombstones reclaimed on resize.
+    // Hash map with open addressing and linear probing. Any type can be a
+    // key: by default keys are hashed and compared by their contents, with the
+    // built-in hash and ==. A key that is a slice is not copied, so its elements
+    // must stay as they are while it is in the dict. Deletions leave tombstones
+    // reclaimed on resize.
     //
     // Reference-semantics container: make() allocates the header and
     // returns a hash_dict<'a, 'b>*; every operation takes that pointer.
     module hash_dict =
 
         // Creates an empty hash_dict of cap buckets, all its memory from mem.
-        // Caller must destroy. 'b must be explicitly provided; 'a is inferred from
-        // hash/eq.
-        let make = <'b>(hash: ('a) -> i64, eq: ('a, 'a) -> bool, cap: i64 = 16, mem: allocator = heap) ->
+        // Caller must destroy. The call writes the types of the key and the value:
+        // ```fc
+        // let ages = hash_dict.make<const str, i32>()
+        // ```
+        let make = <'a, 'b>(ops: hash_ops<'a> = default(hash_ops<'a>), cap: i64 = 16, mem: allocator = heap) ->
             let actual = if cap < 4i64 then 4i64 else cap
-            alloc(hash_dict { buckets = alloc(hd_entry<'a, 'b>[] { len = actual }, mem)!, len = 0, hash = hash, eq = eq, mem = mem }, mem)!
+            alloc(hash_dict { buckets = alloc(hd_entry<'a, 'b>[] { len = actual }, mem)!, len = 0, ops = ops, mem = mem }, mem)!
 
         // Frees bucket storage and the header. Does not free key/value heap data.
         let destroy = (d: hash_dict<'a, 'b>*) ->
             free(d.buckets, d.mem)
             free(d, d.mem)
 
-        // Returns a copy with the same hash and eq, whose memory all comes from
+        // Returns a copy with the same ops, whose memory all comes from
         // mem (d.mem for d's own allocator). Keys and values are copied as they
         // are, so heap data they point to is shared. Caller must destroy.
         let copy = (d: const hash_dict<'a, 'b>*, mem: allocator) ->
-            alloc(hash_dict { buckets = alloc_copy(d.buckets, mem)!, len = d.len, used = d.used, hash = d.hash, eq = d.eq, mem = mem }, mem)!
+            alloc(hash_dict { buckets = alloc_copy(d.buckets, mem)!, len = d.len, used = d.used, ops = d.ops, mem = mem }, mem)!
 
         // Moves the live entries to fresh buckets without the tombstones: twice as
         // many, or the same number when over half of those in use are tombstones.
@@ -1134,7 +1175,7 @@ module data =
             for i in 0..old_cap do
                 let entry = old[i]
                 if entry.state == 1 then
-                    let h = d.hash(entry.key)
+                    let h = hash_ops.hash(d.ops, entry.key)
                     let mut idx = h % new_cap
                     if idx < 0 then idx = idx + new_cap
                     loop
@@ -1153,7 +1194,7 @@ module data =
         let put = (d: hash_dict<'a, 'b>*, key: 'a, value: 'b) ->
             if d.used * 10 >= d.buckets.len * 7 then hash_dict.rehash(d)
             let cap = d.buckets.len
-            let h = d.hash(key)
+            let h = hash_ops.hash(d.ops, key)
             let mut idx = h % cap
             if idx < 0 then idx = idx + cap
             let mut first_del = -1i64
@@ -1169,7 +1210,7 @@ module data =
                     break
                 if entry.state == 2 && first_del < 0 then
                     first_del = idx
-                if entry.state == 1 && d.eq(entry.key, key) then
+                if entry.state == 1 && hash_ops.equals(d.ops, entry.key, key) then
                     d.buckets[idx].value = value
                     break
                 idx = (idx + 1) % cap
@@ -1177,13 +1218,13 @@ module data =
         // Returns value for key, or none.
         let try_get = (d: const hash_dict<'a, 'b>*, key: 'a) ->
             let cap = d.buckets.len
-            let h = d.hash(key)
+            let h = hash_ops.hash(d.ops, key)
             let mut idx = h % cap
             if idx < 0 then idx = idx + cap
             loop
                 let entry = d.buckets[idx]
                 if entry.state == 0 then break default('b?)
-                if entry.state == 1 && d.eq(entry.key, key) then
+                if entry.state == 1 && hash_ops.equals(d.ops, entry.key, key) then
                     break some(entry.value)
                 idx = (idx + 1) % cap
 
@@ -1206,13 +1247,13 @@ module data =
         // Removes entry for key. Returns value or none.
         let try_remove = (d: hash_dict<'a, 'b>*, key: 'a) ->
             let cap = d.buckets.len
-            let h = d.hash(key)
+            let h = hash_ops.hash(d.ops, key)
             let mut idx = h % cap
             if idx < 0 then idx = idx + cap
             loop
                 let entry = d.buckets[idx]
                 if entry.state == 0 then break default('b?)
-                if entry.state == 1 && d.eq(entry.key, key) then
+                if entry.state == 1 && hash_ops.equals(d.ops, entry.key, key) then
                     let val = entry.value
                     d.buckets[idx].state = 2
                     d.len = d.len - 1
@@ -1297,14 +1338,13 @@ module data =
         state: i32
 
     // Header for a hash_set: the `buckets` probe array, live `len`, `used`
-    // (the occupied and deleted buckets), the caller-supplied `hash`/`eq`, and
+    // (the occupied and deleted buckets), `ops`, which hashes and compares keys, and
     // `mem`, where its memory comes from. You normally hold a hash_set<'a>*.
     struct hash_set =
         buckets: hs_entry<'a>[]
         len:     i64
         used:    i64
-        hash:    ('a) -> i64
-        eq:      ('a, 'a) -> bool
+        ops:     hash_ops<'a>
         mem:     allocator
 
     // Hash set with open addressing and linear probing — the same probing
@@ -1316,20 +1356,20 @@ module data =
 
         // Creates an empty hash_set of cap buckets, all its memory from mem.
         // Caller must destroy.
-        let make = (hash: ('a) -> i64, eq: ('a, 'a) -> bool, cap: i64 = 16, mem: allocator = heap) ->
+        let make = <'a>(ops: hash_ops<'a> = default(hash_ops<'a>), cap: i64 = 16, mem: allocator = heap) ->
             let actual = if cap < 4i64 then 4i64 else cap
-            alloc(hash_set { buckets = alloc(hs_entry<'a>[] { len = actual }, mem)!, len = 0, hash = hash, eq = eq, mem = mem }, mem)!
+            alloc(hash_set { buckets = alloc(hs_entry<'a>[] { len = actual }, mem)!, len = 0, ops = ops, mem = mem }, mem)!
 
         // Frees bucket storage and the header.
         let destroy = (s: hash_set<'a>*) ->
             free(s.buckets, s.mem)
             free(s, s.mem)
 
-        // Returns a copy with the same hash and eq, whose memory all comes from
+        // Returns a copy with the same ops, whose memory all comes from
         // mem (s.mem for s's own allocator). Elements are copied as they are, so
         // heap data they point to is shared. Caller must destroy.
         let copy = (s: const hash_set<'a>*, mem: allocator) ->
-            alloc(hash_set { buckets = alloc_copy(s.buckets, mem)!, len = s.len, used = s.used, hash = s.hash, eq = s.eq, mem = mem }, mem)!
+            alloc(hash_set { buckets = alloc_copy(s.buckets, mem)!, len = s.len, used = s.used, ops = s.ops, mem = mem }, mem)!
 
         // Moves the live entries to fresh buckets without the tombstones: twice as
         // many, or the same number when over half of those in use are tombstones.
@@ -1342,7 +1382,7 @@ module data =
             for i in 0..old_cap do
                 let entry = old[i]
                 if entry.state == 1 then
-                    let h = s.hash(entry.key)
+                    let h = hash_ops.hash(s.ops, entry.key)
                     let mut idx = h % new_cap
                     if idx < 0 then idx = idx + new_cap
                     loop
@@ -1360,7 +1400,7 @@ module data =
         let add = (s: hash_set<'a>*, key: 'a) ->
             if s.used * 10 >= s.buckets.len * 7 then hash_set.rehash(s)
             let cap = s.buckets.len
-            let h = s.hash(key)
+            let h = hash_ops.hash(s.ops, key)
             let mut idx = h % cap
             if idx < 0 then idx = idx + cap
             let mut first_del = -1i64
@@ -1375,32 +1415,32 @@ module data =
                     break
                 if entry.state == 2 && first_del < 0 then
                     first_del = idx
-                if entry.state == 1 && s.eq(entry.key, key) then
+                if entry.state == 1 && hash_ops.equals(s.ops, entry.key, key) then
                     break
                 idx = (idx + 1) % cap
 
         // True if key exists.
         let has = (s: const hash_set<'a>*, key: 'a) ->
             let cap = s.buckets.len
-            let h = s.hash(key)
+            let h = hash_ops.hash(s.ops, key)
             let mut idx = h % cap
             if idx < 0 then idx = idx + cap
             loop
                 let entry = s.buckets[idx]
                 if entry.state == 0 then break false
-                if entry.state == 1 && s.eq(entry.key, key) then break true
+                if entry.state == 1 && hash_ops.equals(s.ops, entry.key, key) then break true
                 idx = (idx + 1) % cap
 
         // Removes key. Returns true if it was present.
         let remove = (s: hash_set<'a>*, key: 'a) ->
             let cap = s.buckets.len
-            let h = s.hash(key)
+            let h = hash_ops.hash(s.ops, key)
             let mut idx = h % cap
             if idx < 0 then idx = idx + cap
             loop
                 let entry = s.buckets[idx]
                 if entry.state == 0 then break false
-                if entry.state == 1 && s.eq(entry.key, key) then
+                if entry.state == 1 && hash_ops.equals(s.ops, entry.key, key) then
                     s.buckets[idx].state = 2
                     s.len = s.len - 1
                     break true
@@ -1439,7 +1479,7 @@ module data =
 
         // Returns new hash_set with matching elements. Caller must destroy.
         let filter = (s: const hash_set<'a>*, pred: ('a) -> bool) ->
-            let result = hash_set.make(s.hash, s.eq, 16, s.mem)
+            let result = hash_set.make<'a>(s.ops, 16, s.mem)
             for i in 0..s.buckets.len do
                 let entry = s.buckets[i]
                 if entry.state == 1 && pred(entry.key) then

@@ -987,6 +987,7 @@ static void find_in_expr(Expr *e, void *find_ctx) {
             break;
         }
         case EXPR_BIT_CAST:
+        case EXPR_HASH:
         case EXPR_FREE:
         case EXPR_SOME:
         case EXPR_OK:
@@ -3461,14 +3462,15 @@ static void handle_completion(LspServer *S, JsonValue *id, JsonValue *params) {
         /* The predeclared values, unless the program's own name hides one. */
         static const struct { const char *name, *type; } PREDECLARED[] = {
             { "heap", "allocator" }, { "stdin", "any*" },
-            { "stdout", "any*" }, { "stderr", "any*" },
+            { "stdout", "any*" }, { "stderr", "any*" }, { "hash", "('a) -> i64" },
         };
         for (size_t i = 0; i < sizeof PREDECLARED / sizeof PREDECLARED[0]; i++) {
             bool hidden = false;
             for (int k = 0; k < seen.n && !hidden; k++)
                 hidden = strcmp(seen.names[k], PREDECLARED[i].name) == 0;
             if (!hidden)
-                add_item(a, items, PREDECLARED[i].name, CIK_VARIABLE, PREDECLARED[i].type);
+                add_item(a, items, PREDECLARED[i].name, PREDECLARED[i].type[0] == '(' ? CIK_FUNCTION : CIK_VARIABLE,
+                         PREDECLARED[i].type);
         }
         free(seen.names);
     }

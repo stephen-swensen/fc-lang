@@ -149,6 +149,13 @@ bool expr_has_side_effects(Expr *e);
 
 /* The allocator an alloc or free names, or NULL for the heap: no operand, or
  * the name `heap` itself, which pass2 turned into the type's zero value. */
+/* The state hash(x) starts from and the multiplier that mixes each 64-bit word
+ * w into it: h = (h ^ w) * HASH_MUL, then h ^= h >> 32. A last word of 0 ends
+ * the hash: one step alone does not carry a word's high bits down to the low
+ * ones, which pick a bucket. Both backends compute the same hash. */
+#define HASH_SEED 0x243f6a8885a308d3ULL
+#define HASH_MUL  0x9e3779b97f4a7c15ULL
+
 Expr *custom_allocator(Expr *operand);
 
 /* Whether `e` is an address fixed when the program is built, and so itself a

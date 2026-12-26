@@ -224,6 +224,14 @@ static const BuiltinDoc BUILTIN_DOCS[] = {
       "`allocator`, so a struct's `allocator` field left out of a literal is the heap. "
       "Pass it where a function takes an allocator." },
 
+    { "hash", "hash(x) -> i64",
+      "A hash of `x`, a value of any type. It agrees with `==`: values that are equal have the "
+      "same hash. So a slice is hashed by its elements, a struct by its fields, and a pointer by "
+      "the address it holds.\n\n"
+      "`hash_dict` and `hash_set` use it for their keys. The hash of a value is the same on every "
+      "run of a program (unless it holds an address), but may change with the compiler's "
+      "version, so don't store it. Someone who picks the values can make them collide." },
+
     { "stdin", "stdin: any*",
       "The process's standard input stream as an opaque `any*` (a C `FILE*`). Pass it to extern C "
       "I/O functions that expect a `FILE*`; it cannot be dereferenced in FC." },

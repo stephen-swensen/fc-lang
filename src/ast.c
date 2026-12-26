@@ -131,6 +131,9 @@ bool expr_any_child(Expr *e, ExprPredFn pred, void *ctx) {
     case EXPR_BIT_CAST:
         CHILD(e->bit_cast_expr.operand);
         break;
+    case EXPR_HASH:
+        CHILD(e->hash_expr.operand);
+        break;
     case EXPR_ENUM_OF:
         CHILD(e->enum_of_expr.operand);
         break;

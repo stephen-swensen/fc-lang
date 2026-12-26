@@ -659,6 +659,7 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
     case EXPR_SIZE_OF:
     case EXPR_ALIGN_OF:
     case EXPR_BIT_CAST:
+    case EXPR_HASH:
     case EXPR_ENUM_OF:
     case EXPR_DEFAULT:
     case EXPR_ASSIGN:
@@ -1419,7 +1420,7 @@ static int sr_flow(Expr *e, const char *self, Type *ph) {
     case EXPR_INDEX: case EXPR_SLICE: case EXPR_CAST: case EXPR_STRUCT_LIT:
     case EXPR_TUPLE_LIT: case EXPR_ARRAY_LIT: case EXPR_SLICE_LIT:
     case EXPR_ALLOC: case EXPR_FREE: case EXPR_SIZE_OF: case EXPR_ALIGN_OF:
-    case EXPR_BIT_CAST: case EXPR_ENUM_OF: case EXPR_DEFAULT:
+    case EXPR_BIT_CAST: case EXPR_HASH: case EXPR_ENUM_OF: case EXPR_DEFAULT:
     case EXPR_INTERP_STRING: case EXPR_ASSIGN: case EXPR_SOME: case EXPR_OK:
     case EXPR_ERR: case EXPR_ERROR_NAME: case EXPR_LET_DESTRUCT:
     case EXPR_TYPE_VAR_REF: case EXPR_ASSERT:
@@ -4034,7 +4035,11 @@ static bool unify(Arena *arena, Type *param_type, Type *arg_type,
             }
             return true;
         }
-        if (param_type->struc.name == arg_type->struc.name)
+        /* A tuple's name comes from its element types, and it has no type
+         * arguments: {'k, i32} against {'k, i32}, the first a parameter's and the
+         * second written with the enclosing function's own 'k, still binds. */
+        if (param_type->struc.name == arg_type->struc.name &&
+            !(param_type->struc.is_tuple && type_contains_type_var(param_type)))
             return true;
         /* If param has type-var fields, try unifying field-by-field */
         if (param_type->struc.field_count > 0 &&
@@ -6736,6 +6741,32 @@ static const Expr *static_fn_of(CheckCtx *ctx, Expr *e) {
 /* A call: a variant constructor, a generic call (inferring its type
  * arguments and checking the instance), or a plain call of a function,
  * function value or extern. */
+/* A call of the built-in hash: `e` becomes an EXPR_HASH. */
+static Type *check_hash_call(CheckCtx *ctx, Expr *e) {
+    if (e->call.bare_inst || e->call.type_arg_count > 0) {
+        diag_error(e->loc, "hash takes no type arguments; write hash(x)");
+        return poison(e);
+    }
+    if (e->call.arg_count != 1 || (e->call.arg_names && e->call.arg_names[0].name)) {
+        diag_error(e->loc, "hash takes one value, as in hash(x)");
+        return poison(e);
+    }
+    Expr *operand = e->call.args[0];
+    SrcLoc loc = e->call.func->loc;
+    Type *t = check_operand(ctx, operand);
+    if (type_is_error(t)) return poison(e);
+    if (t->kind == TYPE_VOID || t->kind == TYPE_NEVER) {
+        diag_error(operand->loc, "hash: the argument has no value (type %s)", type_name(t));
+        return poison(e);
+    }
+    memset(&e->call, 0, sizeof e->call);
+    e->kind = EXPR_HASH;
+    e->loc = loc;
+    e->hash_expr.operand = operand;
+    e->type = type_int64();
+    return e->type;
+}
+
 static Type *check_call(CheckCtx *ctx, Expr *e) {
     /* If this call was already type-checked (e.g. during on-demand checking
      * of a forward-referenced function), return the cached result. A second
@@ -6745,6 +6776,8 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
     ctx->in_callee_position = true;
     Type *ft = check_operand(ctx, e->call.func);
     ctx->in_callee_position = false;
+    if (e->call.func->kind == EXPR_IDENT && e->call.func->ident.is_hash)
+        return check_hash_call(ctx, e);
 
     /* `name<Types>` written in value position with no call (parser-marked).
      * Explicit type arguments are only meaningful on a function call (or
@@ -7971,19 +8004,23 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
         ptypes = arena_alloc(ctx->arena, sizeof(Type*) * (size_t)pc);
     }
 
-    /* Validate explicit type vars: must not appear in any parameter type */
+    /* Validate explicit type vars: no parameter that every call passes may
+     * mention one, since the argument would decide it. One with a default may be
+     * left out, and a default decides nothing. */
     for (int i = 0; i < e->func.explicit_type_var_count; i++) {
         const char *tv = e->func.explicit_type_vars[i];
         for (int j = 0; j < pc; j++) {
-            if (type_contains_type_var(e->func.params[j].type)) {
+            if (!e->func.params[j].default_value &&
+                type_contains_type_var(e->func.params[j].type)) {
                 const char **vars = NULL;
                 int vc = 0, vcap = 0;
                 type_collect_vars(e->func.params[j].type, &vars, &vc, &vcap);
                 for (int k = 0; k < vc; k++) {
                     if (vars[k] == tv || strcmp(vars[k], tv) == 0) {
                         diag_error(e->loc,
-                            "type variable %s appears in parameter and in explicit <> declaration",
-                            tv);
+                            "type variable %s is written in <>, but parameter '%s' already decides "
+                            "it: leave it out of <>, or give the parameter a default",
+                            tv, e->func.params[j].name);
                         free(vars);
                         goto done_explicit_check;
                     }
@@ -8645,6 +8682,16 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
             e->default_expr.target = al;
             e->type = al;
             return e->type;
+        }
+        if (n == intern_cstr(ctx->intern, "hash")) {
+            if (!ctx->in_value_position) {      /* check_call makes the EXPR_HASH */
+                e->ident.is_hash = true;
+                e->type = type_int64();
+                return e->type;
+            }
+            diag_error(e->loc, "the built-in 'hash' is not a value; wrap it in a lambda, "
+                "e.g. (x: i32) -> hash(x)");
+            return poison(e);
         }
         /* Check if a module or value with this name exists in a different
          * namespace */
@@ -10232,6 +10279,9 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         e->type = to;
         return e->type;
     }
+
+    case EXPR_HASH:     /* checked where check_hash_call made it */
+        return e->type;
 
     case EXPR_ENUM_OF: {
         Type *target = resolve_type(ctx, e->enum_of_expr.target);
@@ -12929,6 +12979,7 @@ static Expr *const_clone_expr(CheckCtx *ctx, Expr *src, const ArgCopy *as) {
     case EXPR_ALLOC:
     case EXPR_FREE:
     case EXPR_BIT_CAST:
+    case EXPR_HASH:
     case EXPR_ENUM_OF:
     case EXPR_INTERP_STRING:
     case EXPR_ASSIGN:

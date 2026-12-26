@@ -13,6 +13,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 - **Fixed-width primitives** — `i8`–`i64`, `u8`–`u64`, `f32`/`f64`, `bool`, `char` (a `u8` with character-literal syntax), plus pointer-width `isize`/`usize`
 - **Structs** — named fields, struct literals, structural equality
+- **Hashing** — `hash(x)` for a value of any type, generated per type as `==` is and always agreeing with it
 - **Tagged unions** — one payload per variant, exhaustively matched
 - **Enums** — closed sets over an integer representation; `enum_of` is the only checked way in
 - **Tuples** — anonymous products with indexing, destructuring, and pattern matching
@@ -100,7 +101,7 @@ Ten modules, written in FC ([`stdlib/`](stdlib/)). Functions that return allocat
 - **`std::thread`** — `spawn`/`join`/`detach`, and `parallel` to run a closure on several threads and wait for them, with options (stack size, thread name), a zero-initialized `mutex` (with `try_lock`) and `cond`, `cpu_count`, `yield`; POSIX threads on Linux and macOS, Win32 on Windows
 - **`std::math`** — the usual `<math.h>` surface plus `min`/`max`/`is_nan`/`is_finite`
 - **`std::text`** — strict whole-string parsing to `T!`, search, trim, case, split/join
-- **`std::data`** — `array_list`, `linked_list`, `hash_dict`, `hash_set` (generic, reference-semantics handles, each with a `copy` into an allocator the call names, made with a capacity and an allocator that all its memory comes from, and with lookups and removals in two forms: `try_pop` returns an option, `pop` aborts) and a `slice` module of `map`/`filter`/`fold`-style operations
+- **`std::data`** — `array_list`, `linked_list`, `hash_dict`, `hash_set` (generic, reference-semantics handles, each with a `copy` into an allocator the call names, made with a capacity and an allocator that all its memory comes from, with keys of any type, by the built-in `hash` and `==` or a `hash_ops` of the caller's own, and with lookups and removals in two forms: `try_pop` returns an option, `pop` aborts) and a `slice` module of `map`/`filter`/`fold`-style operations
 - **`std::net`** — TCP, UDP, and raw ICMP sockets; address construction and DNS resolution. A send on a closed connection returns an error, never `SIGPIPE`
 - **`std::random`** — LCG and PCG generators
 - **`std::memory`** — allocators: `arena` (grows by blocks or works in a caller's buffer, `arena.over(buf)`; freed or reset all at once), `pool` (slots of one size, each freed and reused) and `tracking` (counts live allocations and bytes, for leak checks and sizing buffers)
