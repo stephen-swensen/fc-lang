@@ -894,6 +894,7 @@ typedef struct {
        assigned value). The name of a generic function is let through there, and
        the place makes an instance of it (fit_generic_fn). */
     bool in_typed_place;
+    Symbol *hash_fn;    /* the built-in hash as a function (hash_fn), once made */
     /* Nonzero while checking an operand the program never evaluates: the
        whole expression of a `%T` segment, which only its type is taken from.
        A name used there is not a capture, since nothing reads it at run
@@ -8740,6 +8741,49 @@ static Type *check_unary_prefix(CheckCtx *ctx, Expr *e) {
 
 /* An identifier: a local binding (a capture when it crosses a lambda
  * boundary), else a member, import or global found by name resolution. */
+/* The built-in hash as a generic function, for its name used as a value:
+ * `(x: 'a) -> hash(x)`, checked. */
+static Symbol *hash_fn(CheckCtx *ctx) {
+    if (ctx->hash_fn) return ctx->hash_fn;
+    Arena *a = ctx->arena;
+    const char *x = intern_cstr(ctx->intern, "x"), *var = intern_cstr(ctx->intern, "'a");
+    Type *tv = type_type_var(a, var);
+    Param *param = arena_alloc(a, sizeof *param);
+    *param = (Param){ .name = x, .codegen_name = local_c_name(a, x), .type = tv };
+    Expr *use = arena_alloc(a, sizeof *use);
+    *use = (Expr){ .kind = EXPR_IDENT, .type = tv };
+    use->ident.name = x;
+    use->ident.codegen_name = param->codegen_name;
+    use->ident.is_local = true;
+    use->ident.binding_kind = BIND_PARAM;
+    Expr *body = arena_alloc(a, sizeof *body);
+    *body = (Expr){ .kind = EXPR_HASH, .type = type_int64() };
+    body->hash_expr.operand = use;
+    Type *ft = arena_alloc(a, sizeof *ft);
+    *ft = (Type){ .kind = TYPE_FUNC };
+    ft->func.param_types = arena_dup(a, &tv, 1, sizeof tv);
+    ft->func.param_count = 1;
+    ft->func.return_type = type_int64();
+    Expr *fn = arena_alloc(a, sizeof *fn);
+    *fn = (Expr){ .kind = EXPR_FUNC, .type = ft };
+    fn->func.params = param;
+    fn->func.param_count = 1;
+    fn->func.body = arena_dup(a, &body, 1, sizeof body);
+    fn->func.body_count = 1;
+    Decl *d = arena_alloc(a, sizeof *d);
+    *d = (Decl){ .kind = DECL_LET };
+    d->let.name = intern_cstr(ctx->intern, "hash");
+    d->let.codegen_name = "fc_hash_value";
+    d->let.init = fn;
+    d->let.is_generic = true;
+    d->let.resolved_type = ft;
+    Symbol *s = arena_alloc(a, sizeof *s);
+    *s = (Symbol){ .name = d->let.name, .kind = DECL_LET, .decl = d, .type = ft,
+                   .is_generic = true, .type_param_count = 1 };
+    s->type_params = arena_dup(a, &var, 1, sizeof var);
+    return ctx->hash_fn = s;
+}
+
 static Type *check_ident(CheckCtx *ctx, Expr *e) {
     /* Already rewritten as a by-reference capture (a re-check). */
     if (e->ident.is_by_ref_capture && e->type) return e->type;
@@ -8921,14 +8965,15 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
             return e->type;
         }
         if (n == intern_cstr(ctx->intern, "hash")) {
+            e->ident.is_hash = true;
             if (!ctx->in_value_position) {      /* check_call makes the EXPR_HASH */
-                e->ident.is_hash = true;
                 e->type = type_int64();
                 return e->type;
             }
-            diag_error(e->loc, "the built-in 'hash' is not a value; wrap it in a lambda, "
-                "e.g. (x: i32) -> hash(x)");
-            return poison(e);
+            /* Its name alone is a value as any generic function's is. */
+            e->ident.resolved_sym = hash_fn(ctx);
+            e->type = e->ident.resolved_sym->type;
+            return e->type;
         }
         /* Check if a module or value with this name exists in a different
          * namespace */

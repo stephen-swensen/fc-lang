@@ -1823,7 +1823,7 @@ Since no type can define an equality of its own, no type needs a hash of its own
 - **A NaN is not equal to itself**, so a `NaN` key put in a table is never found there again.
 - **The hash of a value is the same throughout a program, and on every run of it** unless the value holds an address, as a pointer and a function do. It may differ between versions of the compiler and between targets, so it is not for storing in a file or sending to another program.
 - **It is not keyed.** Someone who chooses the values can make many of them collide. A table that takes its keys from an untrusted source needs a hash made for that.
-- **It is not a value.** `let f = hash` is a compile error; a lambda says for which type: `(x: i32) -> hash(x)`. Nor is a call of it a constant expression.
+- **Its name is a value as any generic function's is** (§Implicit and explicit type arguments): `hash_ops.of(hash, (a: const str, b: const str) -> same_name(a, b))` takes it, since the other argument says for which type, and `let f = hash` is a compile error. A call of it is not a constant expression.
 
 The cost is that of `==`: O(n) in the elements of the slices `x` holds. The containers of `std::data` hash their keys with it (§std::data).
 

@@ -1,0 +1,32 @@
+// The built-in hash passed by name, for the type wanted.
+struct point =
+    x: i32
+    y: f64
+struct keyed =
+    hash: ('k) -> i64
+    key: 'k
+
+let apply = (x: 'a, f: ('a) -> i64) -> f(x)
+let by_default = (x: 'a, f: ('a) -> i64 = hash) -> f(x)
+let through = (x: 'a) -> apply(some(x), hash)
+let give = (f: (i32) -> i64) -> f
+
+let table = const ((i32) -> i64)[] { hash }
+
+// A function of the program's own hides it.
+module own =
+    let hash = (x: i32) -> 7i64
+    let run = (x: i32, f: (i32) -> i64 = hash) -> f(x)
+
+let main = (args: str[]) ->
+    assert(apply(5, hash) == hash(5) && apply("ab", hash) == hash("ab"))
+    let p = point { x = 1, y = -0.0 }
+    assert(apply(p, hash) == hash(point { x = 1, y = 0.0 }) && by_default(p) == hash(p))
+    assert(through(3) == hash(some(3)) && by_default(2.5) == hash(2.5))
+    assert(give(hash) == give(hash) && table[0](9) == hash(9))
+    let k = keyed { key = "k", hash = hash }
+    assert(k.hash(k.key) == hash("k"))
+    let mut f = (x: i32) -> 0i64
+    f = hash
+    assert(f(3) == hash(3) && own.run(1) == 7)
+    0

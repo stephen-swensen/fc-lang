@@ -71,7 +71,7 @@ let main = (args: str[]) ->
     assert(xs == i32[] { 3, 2, 1 } && sorted(f64[] { 1.5, 2.5 }) == 2.5)
     assert(all_same(1) && all_same("s") && through(3, (f: (i32) -> i32) -> f(5)) == 10)
 
-    let s = hash_set.make<i32>(hash_ops.of((x: i32) -> hash(x), m.same))
+    let s = hash_set.make<i32>(hash_ops.of(hash, (a: i32, b: i32) -> a == b))
     defer hash_set.destroy(s)
     hash_set.add(s, 1)
     assert(hash_set.has(s, 1))

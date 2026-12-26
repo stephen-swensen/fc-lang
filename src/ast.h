@@ -255,7 +255,7 @@ struct Expr {
                                                   (a `let` of a lambda), else NULL */
             bool resolved_local_is_param;      /* the block-local is a function parameter; hover shows name: type
                                                   only (a param has no doc comment of its own to scan for) */
-            bool is_hash;                     /* the callee of the built-in hash(x) */
+            bool is_hash;                     /* the built-in hash */
             bool is_std_stream;                /* the built-in stdin, stdout or stderr (not a binding
                                                   that happens to share the name) */
             struct Expr *static_fn;            /* a local `let` bound to a static function

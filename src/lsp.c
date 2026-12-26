@@ -879,7 +879,8 @@ static void find_in_expr(Expr *e, void *find_ctx) {
             Type *shown = e->ident.is_by_ref_capture && e->type &&
                           e->type->kind == TYPE_POINTER ? e->type->pointer.pointee : e->type;
             if (!consider(c, e->loc.line, e->loc.col, (int)strlen(e->ident.name),
-                          shown, e->ident.name, e->ident.resolved_sym,
+                          shown, e->ident.name,
+                          e->ident.is_hash ? NULL : e->ident.resolved_sym,
                           e->ident.resolved_local_loc, e->ident.resolved_local_loc, false))
                 break;
             /* Block-locals carry a doc site (the line above their binding) so a
@@ -898,7 +899,7 @@ static void find_in_expr(Expr *e, void *find_ctx) {
             }
             /* The built-in streams resolve to no Symbol and no local binding;
              * attach their doc. */
-            if (e->ident.is_std_stream)
+            if (e->ident.is_std_stream || e->ident.is_hash)
                 c->builtin = builtin_doc_lookup(e->ident.name);
             break;
         }

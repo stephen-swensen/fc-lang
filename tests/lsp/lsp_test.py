@@ -345,6 +345,8 @@ GENERIC_VALUE = (
     "let twice = (x: 'a) -> x + x\n"                             # line 1
     "let run = (x: i32, f: (i32) -> i32 = twice) -> f(x)\n"      # line 2: 'twice' col 37
     "let main = (args: str[]) -> run(1, twice)\n"                # line 3: 'twice' col 35
+    "let key = (f: (i32) -> i64) -> f(1)\n"
+    "let k = () -> key(hash)\n"                                  # line 5: 'hash' col 18
 )
 gvresp, _, _, _, _ = run_session([
     req(1, "initialize", {"capabilities": {}}),
@@ -357,12 +359,20 @@ gvresp, _, _, _, _ = run_session([
         {"textDocument": {"uri": gvuri}, "position": {"line": 3, "character": 36}}),
     req(4, "textDocument/definition",
         {"textDocument": {"uri": gvuri}, "position": {"line": 3, "character": 36}}),
+    req(5, "textDocument/hover",
+        {"textDocument": {"uri": gvuri}, "position": {"line": 5, "character": 19}}),
+    req(6, "textDocument/definition",
+        {"textDocument": {"uri": gvuri}, "position": {"line": 5, "character": 19}}),
     req(9, "shutdown", None),
     note("exit", None),
 ])
 check("hover on a generic function used as a value",
       "Doubles it." in hover_text(gvresp, 2) and "Doubles it." in hover_text(gvresp, 3),
       hover_text(gvresp, 2) + " | " + hover_text(gvresp, 3))
+check("hover on the built-in hash used as a value",
+      "It agrees with `==`" in hover_text(gvresp, 5), hover_text(gvresp, 5))
+check("the built-in hash has no definition to go to",
+      not gvresp.get(6, {}).get("result"), json.dumps(gvresp.get(6, {})))
 gvdef = gvresp.get(4, {}).get("result") or {}
 check("definition of a generic function used as a value",
       isinstance(gvdef, dict) and gvdef.get("range", {}).get("start", {}).get("line") == 1,

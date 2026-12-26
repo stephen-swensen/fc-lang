@@ -1,1 +1,1 @@
-the built-in 'hash' is not a value; wrap it in a lambda, e.g. (x: i32) -> hash(x)
+generic function 'hash' cannot be used as a value where nothing says for which types; a lambda that calls it does, e.g. (x: i32) -> hash(x)

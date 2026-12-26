@@ -203,8 +203,7 @@ Not decided. `==` and `hash` work on every type; ordering does not.
   `compare` exists. Strings by their bytes are the case that keeps coming up
   (`demos/fq/json.fc` has its own); `slice.sort(names)` would then need no function.
 - **Operators as functions.** `(==)` as a value, as in F#, its type taken from the parameter
-  it is given for, as a generic function's name is a value now. The built-in `hash` is not
-  one either, and would follow the same rule.
+  it is given for, as a generic function's name and `hash` are.
 
 ## Diagnostics: known cascades and gaps
 

@@ -1,4 +1,5 @@
-// The built-in hash is called, never passed around.
+// The built-in hash is a value as any generic function is: where something
+// says for which type.
 let main = (args: str[]) ->
     let f = hash
     0
