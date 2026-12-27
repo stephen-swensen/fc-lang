@@ -212,6 +212,10 @@ Accepting `ok(_)` on a `void!` outside generic code is not planned either. It is
 the reason `ignore x` on a void `x` is: a mark that does nothing is an error where the
 compiler can see that it does nothing, and a generic body cannot.
 
+Nor is `()` as a shorter `void()`. In F#, ML and Rust it is the one value of the unit type, so
+it would suggest that `let x = ()` and `ok(())` work. It stays a syntax error, which keeps the
+spelling free for that value if this is ever reopened.
+
 Reopen this for a library function that has to unwrap and rewrap an `'a` and is wanted with
 `void`. Thread results through `join` (§Concurrency) may be one, if the thread stores
 `ok(f(arg))`; a function that returns `'a!` itself needs no rewrapping, so try that first.
