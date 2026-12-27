@@ -3447,6 +3447,38 @@ check("completion offers heap and allocator",
       dcomp(13).get("heap") == "allocator" and "allocator" in dcomp(13),
       str(sorted(dcomp(13))[:20]))
 
+# A document nested too deeply for the compiler's stack is an error in it, not a
+# crash of the server: a long chain (deep only once parsed), nested calls (deep
+# in the parser) and a long type. Every query is asked of each.
+DEEP = [
+    "let main = (args: str[]) ->\n    let x = 1\n    " + " + ".join(["x"] * 40000) + "\n",
+    "let f = (n: i32) -> n\nlet main = (args: str[]) ->\n    " + "f(" * 40000 + "1" + ")" * 40000 + "\n",
+    "let g = (p: i32" + "*" * 2000 + ") -> 1\nlet main = (args: str[]) -> 0\n",
+]
+def deep_queries(i):
+    at = {"textDocument": {"uri": URI}, "position": {"line": 0, "character": 5}}
+    return [hover(i, 0, 5), req(i + 1, "textDocument/definition", at),
+            req(i + 2, "textDocument/codeLens", {"textDocument": {"uri": URI}}),
+            req(i + 3, "textDocument/completion", at),
+            req(i + 4, "textDocument/inlayHint", {"textDocument": {"uri": URI},
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 2, "character": 0}}})]
+deep_msgs = [req(1, "initialize", {"capabilities": {}}), note("initialized", {}), open_doc(1, CLEAN),
+             hover(2, 3, 8)]
+for n, text in enumerate(DEEP):
+    deep_msgs += [change(n + 2, text)] + deep_queries(10 * (n + 1))
+deep_msgs += [change(len(DEEP) + 2, CLEAN), hover(90, 3, 8), req(99, "shutdown", None), note("exit", None)]
+# Leak checking is off here: an analysis abandoned partway drops the lists its
+# parser was building.
+rr, rd, _, rc, _ = run_session(deep_msgs, dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
+for n, what in enumerate(["a long chain", "nested calls", "a long type"]):
+    check(f"{what} nested too deeply is one error",
+          len(rd) > n + 1 and len(rd[n + 1]) == 1 and
+          "nested too deeply to compile" in rd[n + 1][0]["message"] and
+          rd[n + 1][0]["range"]["start"]["line"] == (0 if what == "a long type" else 2), json.dumps(rd[n + 1:])[:300])
+check("the server answers every query of a document nested too deeply, and goes on",
+      rc == 0 and all(i + 10 * (n + 1) in rr for n in range(len(DEEP)) for i in range(5)) and
+      "i32" in hover_text(rr, 90) and rd[-1] == [], f"rc={rc}, {sorted(rr)}")
+
 check("no session crashed or reported a sanitizer error",
       not CRASHES, "\n".join(f"session {n}: exit {rc}\n{err}" for n, rc, err in CRASHES))
 

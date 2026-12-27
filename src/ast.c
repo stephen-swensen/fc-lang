@@ -16,6 +16,7 @@ int call_eval_arg(const Expr *e, int k) {
 }
 
 bool expr_any_child(Expr *e, ExprPredFn pred, void *ctx) {
+    diag_stack_check(e->loc);
     switch (e->kind) {
     case EXPR_INT_LIT:
     case EXPR_FLOAT_LIT:
@@ -291,6 +292,7 @@ static Expr **clone_exprs(Arena *a, Expr **items, int n) {
 
 static Pattern *clone_pattern(Arena *a, const Pattern *p) {
     if (!p) return NULL;
+    diag_stack_check(p->loc);
     Pattern *n = arena_dup(a, p, 1, sizeof *p);
     switch (p->kind) {
     case PAT_WILDCARD:
@@ -338,6 +340,7 @@ static Pattern *clone_pattern(Arena *a, const Pattern *p) {
 
 Expr *expr_clone(Arena *a, const Expr *e) {
     if (!e) return NULL;
+    diag_stack_check(e->loc);
     Expr *n = arena_dup(a, e, 1, sizeof *e);
     switch (e->kind) {
     case EXPR_INT_LIT:

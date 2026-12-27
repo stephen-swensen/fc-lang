@@ -19,4 +19,8 @@ fi
 # Use the repo-relative stdlib so std:: imports resolve regardless of install.
 export FCC_STDLIB_DIR="$(pwd)/stdlib"
 
+# The usual Linux default stack limit, whatever the machine's is: the test of a
+# document nested too deeply relies on it.
+ulimit -s 8192 2>/dev/null || true
+
 python3 tests/lsp/lsp_test.py "$BIN"

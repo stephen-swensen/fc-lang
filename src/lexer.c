@@ -1007,6 +1007,7 @@ static bool eval_primary(CondEval *e) {
 }
 
 static bool eval_unary(CondEval *e) {
+    diag_stack_check(e->directive_loc);
     if (!at_expr_end(e) && e->tokens[e->pos].kind == TOK_BANG) {
         e->pos++;
         return !eval_unary(e);

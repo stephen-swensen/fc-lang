@@ -699,7 +699,11 @@ static Type *parse_type_suffix(Parser *p, Type *base) {
             base = type_error();   /* and read the suffixes, so nothing cascades */
         }
     }
-    for (;;) {
+    /* Suffixes nest the type without recursing here, and the walks over types
+     * have no location to report, so a run of them too long for those stops. */
+    for (int suffixes = 0;; suffixes++) {
+        if (suffixes == 1000)
+            diag_fatal(tok_loc(p, current(p)), "type nested too deeply to compile");
         /* A fixed array is a field's storage, not a general type: C spells it
          * as an inside-out declarator (`uint8_t m[3][2]`) that no other type
          * constructor here composes with, since `u8[2][3]`, `u8[2][]`,
@@ -820,6 +824,7 @@ static Type *parse_type(Parser *p) {
  * pass2, an extern's type in pass1. */
 static Type *parse_type_or_void(Parser *p) {
     Token *t = current(p);
+    diag_stack_check(tok_loc(p, t));
 
     if (t->kind == TOK_CONST) {
         SrcLoc loc = loc_from_token(t);
@@ -1264,6 +1269,7 @@ static Expr *parse_const_arith(Parser *p, int min_prec) {
 }
 
 static Expr *parse_const_arith_inner(Parser *p, int min_prec) {
+    diag_stack_check(tok_loc(p, current(p)));
     Expr *left = parse_const_atom(p);
     while (1) {
         TokenKind k = current(p)->kind;
@@ -3528,6 +3534,7 @@ static Expr *parse_infix(Parser *p, Expr *left, Token *op_tok) {
 }
 
 static Expr *parse_expr(Parser *p, Prec min_prec) {
+    diag_stack_check(tok_loc(p, current(p)));
     int saved_start = p->expr_start_pos;
     int saved_errs = p->expr_start_errs;
     p->expr_start_pos = p->pos;
@@ -3565,6 +3572,7 @@ static Pattern *parse_pattern(Parser *p);
 static Pattern *parse_pattern_atom(Parser *p) {
     Pattern *pat = arena_alloc(p->arena, sizeof(Pattern));
     pat->loc = tok_loc(p, current(p));
+    diag_stack_check(pat->loc);
 
     /* Negative integer pattern: -42 */
     if (check(p, TOK_MINUS) && peek_at(p, 1)->kind == TOK_INT_LIT) {

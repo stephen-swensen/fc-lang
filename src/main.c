@@ -13,6 +13,7 @@
 #include "lsp.h"
 #include "args.h"
 #include "repl.h"
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,6 +79,7 @@ static char *change_extension(const char *path, const char *new_ext) {
 }
 
 int main(int argc, char **argv) {
+    diag_stack_init();
     /* --help and --version answer before anything else, wherever they appear. */
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
@@ -253,7 +255,12 @@ int main(int argc, char **argv) {
             diag_fatal_simple("cannot open output '%s'", output_path);
         }
         CodegenOptions cg_opts = { .backtraces = backtraces };
-        codegen_emit(prog, out, &mono, &arena, &intern_table, &symtab, &cg_opts);
+        /* A fatal comes back here, so the partial output goes with it. */
+        jmp_buf fatal;
+        diag_set_abort_jmp(&fatal);
+        if (setjmp(fatal) == 0)
+            codegen_emit(prog, out, &mono, &arena, &intern_table, &symtab, &cg_opts);
+        diag_set_abort_jmp(NULL);
         fclose(out);
     }
 

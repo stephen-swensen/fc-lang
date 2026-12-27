@@ -74,7 +74,6 @@ void x86gen_emit_unit(Program *prog, Obj *obj, MonoTable *mono,
 #include <string.h>
 #include <math.h>
 #include <unistd.h>
-#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -264,34 +263,17 @@ static void internal_error(SrcLoc loc, const char *fmt, ...) {
 }
 
 /* ---- Stack guard ----
- * The emitter recurses with the expression tree, and a long chain such as
- * a + b + c + ... nests one level per operator. Rather than overflow the
- * stack, the walks stop with an error once they have used all but a margin
- * of the stack's limit; g_too_deep then makes every walk return at once.
- * Depth is measured with __builtin_frame_address, not the address of a local:
- * under AddressSanitizer's stack-use-after-return detection an address-taken
- * local lives in a heap-allocated fake frame, whose address says nothing about
- * how deep the stack is. */
+ * The emitter needs more stack for each level than the front end, so it can
+ * run low on an expression that passed there. The walks stop with an error
+ * then; g_too_deep makes every walk return at once. */
 
-static uintptr_t g_stack_base;
-static size_t g_stack_budget;
 static bool g_too_deep;
 
-static void stack_guard_init(void) {
-    size_t limit = (size_t)8 << 20, margin = (size_t)1 << 20;
-    struct rlimit rl;
-    if (getrlimit(RLIMIT_STACK, &rl) == 0)
-        limit = rl.rlim_cur == RLIM_INFINITY ? (size_t)64 << 20 : (size_t)rl.rlim_cur;
-    g_stack_base = (uintptr_t)__builtin_frame_address(0);
-    g_stack_budget = limit > 2 * margin ? limit - margin : limit / 2;
-    g_too_deep = false;
-}
-
-/* Whether the walk must stop at e: the stack is nearly used up (reported
- * once, at e), or was earlier. */
+/* Whether the walk must stop at e: the stack is low (reported once, at e), or
+ * was earlier. */
 static bool stack_exhausted(Expr *e) {
     if (g_too_deep) return true;
-    if (g_stack_base - (uintptr_t)__builtin_frame_address(0) < g_stack_budget) return false;
+    if (!diag_stack_low()) return false;
     g_too_deep = true;
     diag_error(e->loc, "native backend: expression nested too deeply to compile; "
                        "split it into smaller parts, for example with let bindings");
@@ -9826,7 +9808,7 @@ static void emit_program(Program *prog, Obj *obj, MonoTable *mono,
                          Arena *arena, InternTable *intern, SymbolTable *symtab,
                          const char *const *include_dirs, int ninclude_dirs, bool backtraces,
                          X86Unit *unit) {
-    stack_guard_init();
+    g_too_deep = false;
     g_backtraces = backtraces;
     g_mono = mono;
     g_arena = arena;

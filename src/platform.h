@@ -34,6 +34,9 @@ const char *platform_get_env(void);
  * platforms, so callers can keep their `/`-based path handling. */
 char *platform_realpath(const char *path);
 
+/* The most the main thread's stack can grow to, in bytes. */
+size_t platform_stack_limit(void);
+
 /* The size in bytes of the regular file `path` names (following a symbolic
  * link), or -1 when it names none: missing, a directory or a device. */
 int64_t platform_file_size(const char *path);

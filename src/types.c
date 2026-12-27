@@ -167,6 +167,7 @@ Type *type_copy(Arena *a, Type *t) {
  * which are not recursed into), never the embedded definition; by-value
  * self-embedding is rejected as infinite-size. So the recursion is finite. */
 Type *type_deep_copy(Arena *a, Type *t) {
+    diag_stack_check_here();
     if (!t) return NULL;
     switch (t->kind) {
     case TYPE_STRUCT: {
@@ -397,6 +398,7 @@ static const char *type_udt_name(Type *t) {
 /* Type equality, with or without the const qualifiers on pointers, slices and
  * any*. Every other part of the comparison is the same for both. */
 static bool types_equal(Type *a, Type *b, bool with_const) {
+    diag_stack_check_here();
     if (a == b) return true;
     if (a->kind == TYPE_ERROR || b->kind == TYPE_ERROR) return true;
     if (a->kind != b->kind) {
@@ -1337,6 +1339,7 @@ static void clean_set_add(TypeVarCleanSet *s, Type *t) {
 }
 
 static bool type_contains_type_var_memo(Type *t, TypeVarCleanSet *clean) {
+    diag_stack_check_here();
     if (!t) return false;
     switch (t->kind) {
     case TYPE_TYPE_VAR: return true;
@@ -1424,6 +1427,7 @@ static uint8_t arg_slot_kind(VarWalk *w, Type *named, int i) {
 }
 
 static void walk_vars(VarWalk *w, Type *t, uint8_t pos_kind) {
+    diag_stack_check_here();
     if (!t) return;
     switch (t->kind) {
     case TYPE_TYPE_VAR: w->visit(t->type_var.name, pos_kind, w->ctx); return;
@@ -1521,6 +1525,7 @@ void type_collect_vars_kinds(Type *t, const char ***vars, uint8_t **kinds,
  * node when nothing changed. */
 static Expr *const_expr_subst(Arena *a, Expr *e, const char **var_names,
                               Type **concrete, int count) {
+    diag_stack_check_here();
     if (!e) return NULL;
     switch (e->kind) {
     case EXPR_TYPE_VAR_REF: {
@@ -1579,6 +1584,7 @@ static Expr *const_expr_subst(Arena *a, Expr *e, const char **var_names,
 }
 
 Type *type_substitute(Arena *a, Type *t, const char **var_names, Type **concrete, int count) {
+    diag_stack_check_here();
     if (!t) return NULL;
     switch (t->kind) {
     case TYPE_TYPE_VAR:
@@ -1838,6 +1844,7 @@ const char *instance_base_name(Type *t) {
 }
 
 char *mangle_type_name(Type *t) {
+    diag_stack_check_here();
     if (!t) return str_dup("void");
     /* Const types get a "__c" structural tag. Only pointer/slice/any* carry a
      * const qualifier, so the inner mangling always begins with its own "__"
@@ -2056,6 +2063,7 @@ static int max_arg_depth(Type **args, int count, int m) {
 }
 
 int type_arg_depth(Type *t) {
+    diag_stack_check_here();
     if (!t) return 0;
     switch (t->kind) {
     case TYPE_POINTER:     return 1 + type_arg_depth(t->pointer.pointee);

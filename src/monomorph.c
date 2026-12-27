@@ -271,6 +271,7 @@ MonoInstance *mono_find(MonoTable *t, const char *mangled_name) {
 }
 
 void mono_resolve_type_names(MonoTable *t, Arena *a, InternTable *intern, Type *type) {
+    diag_stack_check_here();
     if (!type) return;
     switch (type->kind) {
     case TYPE_POINTER: mono_resolve_type_names(t, a, intern, type->pointer.pointee); return;

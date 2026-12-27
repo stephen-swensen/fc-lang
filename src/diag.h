@@ -52,6 +52,26 @@ void diag_forget_muted(int keep);
 int diag_speculate_begin(void);
 void diag_speculate_end(int mark, bool keep);
 
+/* ---- Stack guard ----
+ *
+ * The compiler's walks recurse with the program's nesting, and a long chain
+ * such as a + b + c + ... nests one level per operator. A walk that can go
+ * deep checks the stack at each level, so an input too deep for it is an error
+ * and not a crash. */
+
+/* Measure the stack from here. main calls it first. */
+void diag_stack_init(void);
+
+/* Whether all but a margin of the stack is used. */
+bool diag_stack_low(void);
+
+/* Fatal, at loc, when the stack is low. */
+void diag_stack_check(SrcLoc loc);
+
+/* The same for a walk over something that carries no location, such as a type:
+ * the error is reported where diag_stack_check last looked. */
+void diag_stack_check_here(void);
+
 /* ---- Server mode (fcc --lsp) ----
  *
  * By default diagnostics print to stderr and diag_fatal* calls exit(1). The

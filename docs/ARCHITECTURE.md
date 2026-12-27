@@ -422,14 +422,10 @@ cannot see the caller's frame (no pending defer, no address of a local,
 stack slice literal, interpolation buffer, `alloca` or capturing closure in
 the function, all arguments in registers).
 
-The emitter and the register walk recurse with the expression tree, and a
-long chain such as `a + b + c + ...` nests one level per operator. Each
-recursion checks the stack used since `emit_program` began against the stack
-limit (`RLIMIT_STACK`, less a 1 MB margin; 64 MB when unlimited): past it, the
-backend reports that the expression is nested too deeply and every walk
-returns at once, so a long input is a compile error, not a crash, and an
-interactive session goes on. At the default 8 MB stack that is about a
-thousand levels.
+The emitter and the register walk recurse with the expression tree, and use
+more stack for each level than the front end does. They check the stack as it
+does (see [Walkers](#walkers)) but report an ordinary error, after which every walk
+returns at once. At the default 8 MB stack that is about a thousand levels.
 
 The backend is built only on Linux x86-64, since its objects are ELF, its
 calls name the Linux C library's symbols (`stderr`, `__errno_location`) and it
@@ -735,6 +731,20 @@ function, in `types.c` or `facts.c`, that both read. The same holds within a
 pass: a rule that several checks or emitters apply (the length limits in
 pass2's `static_length_error`, codegen's `union_variant_payload` and
 `needs_eq_func`, the parser's `parse_body_lines`) is one function they call.
+
+Walks recurse with the program's nesting, and a long chain such as
+`a + b + c + ...` nests one level per operator. The central ones (the parser's
+`parse_expr`, `parse_type` and `parse_pattern`, `check_expr`,
+`expr_any_child`, `expr_clone`, `emit_expr`, and the commonest type walks) call
+`diag_stack_check` at each level. Once the stack used since `main` began is
+within 1 MB of its limit (`platform_stack_limit`; at half of a limit under
+2 MB), it reports that the program is nested too deeply, as a fatal: a deep
+input is a compile error, not a crash, and a language server or an
+interactive session goes on. A smaller walk needs no check of its own when it
+uses less stack for each level than one that has already passed over the same
+tree. A new one that runs before those, or uses more, does. A walk over types has
+no location and calls `diag_stack_check_here`, which reports the last one
+checked; the parser's limit of 1000 suffixes on a type keeps that rare.
 
 ### Memory and re-entry
 

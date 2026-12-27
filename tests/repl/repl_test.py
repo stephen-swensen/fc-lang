@@ -1097,6 +1097,22 @@ check("an input nested too deeply is an error, and the session goes on",
       "val it: i32 = 43" in shown[deep[0]:],
       "exit %s, lines:\n%s" % (t.status, "\n".join(l[:160] for l in shown)))
 
+# So is one too deep for the type checker, which runs before the backend.
+t = Term()
+t.send("let keep = 42\n")
+t.paste("let big = " + " + ".join("keep" for _ in range(20000)))
+os.write(t.fd, b"\r")
+t.send("keep + 1\n")
+t.send("\x04")
+t.finish()
+shown = [l.rstrip() for l in t.lines()]
+deep = [i for i, l in enumerate(shown)
+        if re.fullmatch(r"stdin:1:\d+: error: nested too deeply to compile; split it into "
+                        r"smaller parts, for example with let bindings", l)]
+check("an input nested too deeply for the front end is an error, and the session goes on",
+      len(deep) == 1 and t.status == 0 and "val it: i32 = 43" in shown[deep[0]:],
+      "exit %s, lines:\n%s" % (t.status, "\n".join(l[:160] for l in shown)))
+
 t = Term()
 t.send("module m =\n")
 t.send("    let f = () -> 1\n")

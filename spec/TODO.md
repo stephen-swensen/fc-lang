@@ -217,6 +217,30 @@ The uniform alternative is a type with one value, as in ML, Rust and Swift (`()`
 A smaller step would be to accept `ok(_)` on a `void!` everywhere, which removes the
 difference between generic and other code but leaves two spellings.
 
+## To consider: storing a local's address through a parameter
+
+Not decided. This is accepted, and leaves the caller a dangling pointer:
+
+```fc
+let stash = (h: holder*, n: i32) ->
+    let mut c = n
+    h.p = &c
+```
+
+The spec allows it on purpose (§Escape analysis): what a parameter points to has unknown
+provenance, and a write through it is not rejected. But no call has to be followed to see
+this one, since the store and the local are in the same function, and the same store through
+a heap or global root is an error already. A closure that captures `c`, stored in `h`,
+dangles the same way. To settle:
+- Whether code stores such an address on purpose and takes it back before returning, or
+  passes a pointer to its own caller's shorter-lived struct. Try the rule on wolf-fc, doom-fc
+  and the demos first and see what it rejects.
+- What such code would write instead, if the rule stands.
+- Whether the rule covers every root of unknown provenance (a call's result, a loaded
+  pointer) or parameters only.
+- What stays accepted: a callee storing a pointer it was given, which does need the call
+  followed.
+
 ## To consider: operators as functions
 
 Not decided. `(==)` as a value, as in F#, with its type written as a generic function's is:
@@ -242,27 +266,18 @@ gets more than one error, or an error that reads worse than it should. None misc
 
 ---
 
-## Deeply nested expressions: two limits below the native backend's guard
+## Deeply nested expressions: clang's bracket limit
 
-The native backend stops with "expression nested too deeply to compile" before its
-recursion overflows the stack (about a thousand levels at the default 8 MB; a long chain
-such as `a + b + c + ...` nests one level per operator). Two other limits were found
-alongside it (2026-11-29); neither miscompiles, but the first crashes.
-
-- **The front end overflows its stack.** At the default 8 MB stack, `pass2`'s
-  `check_expr` (or, for nested calls, the parser) crashes with a segfault and no message:
-  a flat `+` chain, nested calls or an `&&` chain at about 10,500 terms,
-  under both backends and in the language server and the interactive session, which it
-  ends. The native backend's guard (`stack_exhausted` in `x86gen.c`) shows the shape of a
-  fix: the stack used against `RLIMIT_STACK` less a margin, checked at the recursive entry
-  points, an error once and then an immediate return.
-- **clang rejects the C backend's output for chains of about 130 terms.** Each binary
-  operator is emitted in its own parentheses, so a left-nested chain past about 128
-  operators exceeds clang's default bracket depth ("bracket nesting level exceeded
-  maximum of 256"; `-fbracket-depth=N` raises it). gcc has no such limit. This is the
-  lowest of the three limits and the one generated code reaches first. The fix is in the
-  emitted shape: fewer levels per operator (signed arithmetic goes through casts to
-  unsigned, so each operator now adds several), or a long chain split into temporaries.
+fcc reports an expression nested too deeply for its own stack (at the default 8 MB, about
+ten thousand levels, and a thousand with `--native`), where a long chain such as
+`a + b + c + ...` nests one level per operator. clang rejects the C backend's output for
+chains of about 130 terms (found 2026-11-29). Each binary operator is emitted in its own
+parentheses, so a left-nested chain past about 128 operators exceeds clang's default
+bracket depth ("bracket nesting level exceeded maximum of 256"; `-fbracket-depth=N` raises
+it). gcc has no such limit. This is the lowest of the limits and the one generated code
+reaches first. The fix is in the emitted shape: fewer levels per operator (signed
+arithmetic goes through casts to unsigned, so each operator now adds several), or a long
+chain split into temporaries.
 
 ---
 

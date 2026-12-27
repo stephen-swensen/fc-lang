@@ -1346,6 +1346,7 @@ static const char *c_scalar_name(TypeKind k) {
 }
 
 static void emit_type(Type *t, FILE *out) {
+    diag_stack_check_here();
     /* A type variable of the instance being emitted is its binding. */
     Type *bound = subst_resolve(t);
     if (bound != t) {
@@ -5308,6 +5309,7 @@ static void emit_unary_prefix(Expr *e, FILE *out) {
 }
 
 static void emit_expr(Expr *e, FILE *out) {
+    diag_stack_check(e->loc);
     switch (e->kind) {
     case EXPR_STATIC_ASSERT:
         /* Proven at compile time (pass2 for concrete conditions, mono_register
@@ -6573,6 +6575,7 @@ struct TypeSet {
  * wrong constness and the emitted C fails under -Wall -Werror. The comparison
  * is structural rather than rendered, so it needs no memstream. */
 static bool type_ident_eq(Type *a, Type *b) {
+    diag_stack_check_here();
     a = subst_resolve(a); b = subst_resolve(b);
     if (!a || !b) return a == b;
     if (a->kind != b->kind) return type_eq_ignore_const(a, b);   /* stub vs. resolved struct */
@@ -6630,6 +6633,7 @@ static void typeset_add(TypeSet *ts, Type *t) {
 }
 
 static void collect_types_in_type(Type *t, TypeSet *slices, TypeSet *options, TypeSet *fns) {
+    diag_stack_check_here();
     if (!t) return;
     t = instance_type(t);
     if (type_contains_type_var(t)) return;  /* still has unresolved type vars */

@@ -314,6 +314,7 @@ static Type *unify_branch(Type *a, Type *b) {
  * stack-allocated struct with a stack-pointer field is rejected at the same
  * return/escape sites as a bare stack pointer. */
 static bool type_has_provenance(Type *t) {
+    diag_stack_check_here();
     if (!t) return false;
     if (t->kind == TYPE_POINTER || t->kind == TYPE_SLICE ||
         t->kind == TYPE_ANY_PTR) return true;
@@ -1994,6 +1995,7 @@ static bool reject_args_on_plain_type(Symbol *sym, const char *disp,
  * full struct type) to avoid creating cycles for self-referential structs
  * like `node { next: node*? }`. */
 static void canonicalize_field_stubs(CheckCtx *ctx, Type *t) {
+    diag_stack_check_here();
     if (!t) return;
     switch (t->kind) {
     case TYPE_POINTER: canonicalize_field_stubs(ctx, t->pointer.pointee); return;
@@ -3054,6 +3056,7 @@ static void instantiate_field_type(CheckCtx *ctx, Type *t) {
 }
 
 static Type *resolve_type(CheckCtx *ctx, Type *t) {
+    diag_stack_check_here();
     if (!t || t->kind == TYPE_ERROR) return t;
 
     /* A type variable in a type position is a type: evidence that pins a
@@ -3527,6 +3530,7 @@ static Type *elem_arg(Arena *arena, bool readonly, Type *param_elem, Type *arg_e
  * Binds type variables in var_names/bindings. Returns true on success. */
 static bool unify(Arena *arena, Type *param_type, Type *arg_type,
                   const char **var_names, Type **bindings, int var_count) {
+    diag_stack_check_here();
     if (!param_type || !arg_type) return param_type == arg_type;
     if (arg_type->kind == TYPE_ERROR) return true;
 
@@ -5790,6 +5794,7 @@ static char *fn_inst_example(const Symbol *sym, const char *name) {
 static Type *type_despite_unknown(CheckCtx *ctx, Expr *e);
 
 static Type *check_expr(CheckCtx *ctx, Expr *e) {
+    diag_stack_check(e->loc);
     /* Callee and reflection positions are not value positions, so the two
      * function-value checks below are skipped there. */
     bool in_value_position = !(ctx->in_callee_position || ctx->in_reflection_position);
@@ -11601,6 +11606,7 @@ static int flatten_product(Flattener *f, Pattern **subs, int n, Pattern ***combo
    and emits a diagnostic if the expansion exceeds MAX_OR_EXPANSION. `sets` is
    non-NULL exactly when f->track is set; it receives each result's AltSet. */
 static int flatten_or_pattern(Flattener *f, Pattern *pat, Pattern ***out, AltSet **sets) {
+    diag_stack_check(pat->loc);
     Arena *a = f->ctx->arena;
 
     switch (pat->kind) {
@@ -14564,6 +14570,7 @@ static bool find_hidden_in(SymbolTable *symtab, Type **types, int count,
 
 static bool find_hidden_type(SymbolTable *symtab, Type *t, const Symbol *user,
                              HiddenType *out) {
+    diag_stack_check_here();
     if (!t) return false;
     switch (t->kind) {
     case TYPE_POINTER: return find_hidden_type(symtab, t->pointer.pointee, user, out);

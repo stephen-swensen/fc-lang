@@ -169,6 +169,7 @@ typedef struct {
 } ParamUseWalk;
 
 static void walk_param_uses(Type *t, bool wrapped, const ParamUseWalk *w) {
+    diag_stack_check_here();
     if (!t) return;
     switch (t->kind) {
     case TYPE_TYPE_VAR:
@@ -951,6 +952,7 @@ static const char *mangle_root(InternTable *intern, const char *ns) {
  * canonicalize_field_stubs completes the job (imported names, unknown-type
  * errors, size folding) before any body is checked. */
 static void canonicalize_stub_names(Type *t, SymbolTable *members) {
+    diag_stack_check_here();
     if (!t) return;
     switch (t->kind) {
     case TYPE_POINTER: canonicalize_stub_names(t->pointer.pointee, members); return;
@@ -1964,6 +1966,7 @@ static void kind_visit(const char *var, uint8_t kind, void *ctx) {
 }
 
 static void kind_walk(KindInferCtx *kc, Type *t) {
+    diag_stack_check_here();
     type_walk_vars(t, kind_visit, kind_arg_slot, kc);
 }
 

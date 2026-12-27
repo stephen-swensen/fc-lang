@@ -10,6 +10,7 @@
 #if defined(_WIN32)
 #include <windows.h>
 #else
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -108,6 +109,20 @@ char *platform_realpath(const char *path) {
     return buf;
 #else
     return realpath(path, NULL);
+#endif
+}
+
+size_t platform_stack_limit(void) {
+#if defined(_WIN32)
+    /* The reservation this frame lies in, from its lowest address up. */
+    MEMORY_BASIC_INFORMATION info;
+    char *frame = __builtin_frame_address(0);
+    if (VirtualQuery(frame, &info, sizeof info) == 0) return (size_t)1 << 20;
+    return (size_t)(frame - (char *)info.AllocationBase);
+#else
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_STACK, &rl) != 0) return (size_t)8 << 20;
+    return rl.rlim_cur == RLIM_INFINITY ? (size_t)64 << 20 : (size_t)rl.rlim_cur;
 #endif
 }
 
