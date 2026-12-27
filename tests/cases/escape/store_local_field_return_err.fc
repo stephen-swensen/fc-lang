@@ -1,0 +1,14 @@
+// A stack address stored in a local struct's field stays with the struct.
+struct holder =
+    p: i32*
+    n: i32
+
+let bad = () ->
+    let mut x = 42
+    let mut h = holder { p = default(i32*), n = 0 }
+    h.p = &x
+    h
+
+let main = (args: str[]) ->
+    let r = bad()
+    0

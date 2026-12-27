@@ -1,0 +1,61 @@
+// Stores into a local struct that leave it free to escape: numbers read out of
+// stack storage, heap and static values, and a struct only used in its frame.
+struct entry =
+    data: i32*
+    n: i32
+
+struct vec =
+    x: i32
+    y: i32
+
+struct grid =
+    cells: i32[2]
+    data: i32*
+
+let numbers = (src: const vec*) ->
+    let ks = i32[] { 10, 20, 30 }
+    let v = vec { x = 1, y = 2 }
+    let q = &v
+    let mut e = entry { data = default(i32*), n = 0 }
+    for i in 0..3 do
+        e.n = e.n + ks[i]
+        e.n = e.n + q.y
+        e.n = ks[i] + e.n - (*q).x
+        e.n = src.x + e.n
+    e
+
+let heap = (n: i32) ->
+    let mut e = entry { data = default(i32*), n = 0 }
+    for i in 0..1 do
+        e.data = alloc(i32)!
+        *e.data = n
+    e
+
+let inline_numbers = () ->
+    let mut g = default(grid)
+    let ks = i32[] { 1, 2 }
+    g.cells = ks
+    for i in 0..2 do
+        g.cells[0] = ks[i] + g.cells[0] + 1
+    g
+
+let through_param = (out: entry*, p: i32*) ->
+    out.data = p
+    out
+
+let main = (args: str[]) ->
+    let v = vec { x = 1, y = 1 }
+    assert(numbers(&v).n == 126)
+    let h = heap(7)
+    assert(*h.data == 7)
+    free(h.data)
+    let g = inline_numbers()
+    assert(g.cells[0] == 6)
+    assert(g.cells[1] == 2)
+    let mut x = 9
+    let mut used = entry { data = default(i32*), n = 0 }
+    used.data = &x
+    assert(*used.data == 9)
+    let mut e = default(entry)
+    assert(*through_param(&e, &x).data == 9)
+    0

@@ -425,6 +425,7 @@ static bool name_set_add(NameSet *set, const char *name) {
  * `stack_names` those bound or assigned a may-be-stack value. Both are
  * flow-insensitive: a name bound twice counts as stack if either binding is. */
 typedef struct {
+    struct CheckCtx *ctx;   /* to resolve field types (path_type) */
     Scope *scope;
     NameSet body_names;
     NameSet stack_names;
@@ -440,6 +441,53 @@ static void pretaint_add_name(Pretaint *pt, const char *name) {
 }
 
 static bool expr_may_yield_stack(const Pretaint *pt, Expr *e);
+static Type *resolve_type(struct CheckCtx *ctx, Type *t);
+
+/* The type of a path of fields, elements and dereferences from a binding in
+ * scope, or NULL when it is not known before the body is checked: the root is
+ * a name the body binds, or not a binding at all. An inline array has its
+ * TYPE_FIXED_ARRAY here, not the slice that reading it gives. */
+static Type *path_type(const Pretaint *pt, Expr *e) {
+    Type *t = NULL;
+    switch (e->kind) {
+    case EXPR_IDENT:
+        if (name_set_has(&pt->body_names, e->ident.name)) return NULL;
+        t = scope_lookup_capture(pt->scope, e->ident.name, NULL, NULL, NULL, NULL, NULL, NULL);
+        break;
+    case EXPR_FIELD: case EXPR_DEREF_FIELD:
+        t = path_type(pt, e->field.object);
+        if (t && t->kind == TYPE_POINTER) t = resolve_type(pt->ctx, t->pointer.pointee);
+        t = struct_field_type(t, e->field.name);
+        break;
+    case EXPR_INDEX:
+        t = path_type(pt, e->index.object);
+        if (!t) return NULL;
+        if (t->kind == TYPE_SLICE) t = t->slice.elem;
+        else if (t->kind == TYPE_POINTER) t = t->pointer.pointee;
+        else if (t->kind == TYPE_FIXED_ARRAY) t = t->fixed_array.elem;
+        else if (t->kind == TYPE_STRUCT && t->struc.is_tuple &&
+                 e->index.index->kind == EXPR_INT_LIT &&
+                 e->index.index->int_lit.value < (uint64_t)t->struc.field_count)
+            t = t->struc.fields[e->index.index->int_lit.value].type;
+        else return NULL;
+        break;
+    case EXPR_UNARY_PREFIX:
+        if (e->unary_prefix.op != TOK_STAR) return NULL;
+        t = path_type(pt, e->unary_prefix.operand);
+        t = t && t->kind == TYPE_POINTER ? t->pointer.pointee : NULL;
+        break;
+    default:
+        return NULL;
+    }
+    return t ? resolve_type(pt->ctx, t) : NULL;
+}
+
+/* Is `e` a path whose type is known to hold no pointer, such as a number read
+ * out of a stack buffer? An inline array is not: reading it gives a view. */
+static bool path_is_plain_data(const Pretaint *pt, Expr *e) {
+    Type *t = path_type(pt, e);
+    return t && t->kind != TYPE_FIXED_ARRAY && !type_has_provenance(t);
+}
 
 /* Could the values held by `e` (its elements) be stack-derived? Tracked one
  * level deep, as Expr.elem_prov is. */
@@ -575,7 +623,8 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
                    lvalue_may_be_stack(pt, operand);
         }
         if (e->unary_prefix.op == TOK_STAR)
-            return expr_may_yield_stack(pt, e->unary_prefix.operand);
+            return !path_is_plain_data(pt, e) &&
+                   expr_may_yield_stack(pt, e->unary_prefix.operand);
         return false;
     case EXPR_ATOMIC_LOAD:
         return atomic_cell_may_hold_stack(pt, e->atomic_load.ptr);
@@ -601,9 +650,9 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
         return expr_may_yield_stack(pt, e->ok_expr.value);
     case EXPR_FIELD:
     case EXPR_DEREF_FIELD:
-        return expr_may_yield_stack(pt, e->field.object);
+        return !path_is_plain_data(pt, e) && expr_may_yield_stack(pt, e->field.object);
     case EXPR_INDEX:
-        return elems_may_yield_stack(pt, e->index.object);
+        return !path_is_plain_data(pt, e) && elems_may_yield_stack(pt, e->index.object);
     case EXPR_SLICE:
         return expr_may_yield_stack(pt, e->slice.object);
     case EXPR_STRUCT_LIT:
@@ -703,6 +752,46 @@ static void pretaint_add_pattern_names(Pretaint *pt, Pattern *p, bool stack) {
     add_pattern_names_rec(p, &pn);
 }
 
+/* Pre-taint the binding a store of `value` into `target` changes, as
+ * taint_stored_binding does once the types are known: a later iteration reads
+ * back what an earlier one stored, so the tag has to be in place before the
+ * body is checked. */
+static void pretaint_store(Pretaint *pt, Expr *target, Expr *value) {
+    if (!expr_may_yield_stack(pt, value) || path_is_plain_data(pt, target)) return;
+    Type *tt = path_type(pt, target);
+    if (tt && tt->kind == TYPE_FIXED_ARRAY &&      /* copies the elements in */
+        !(type_has_provenance(tt) && elems_may_yield_stack(pt, value))) return;
+    Expr *root = target;
+    bool contents = false;
+    while (root->kind != EXPR_IDENT) {
+        if (root->kind == EXPR_GUARD) { root = root->guard.body; continue; }
+        bool index = root->kind == EXPR_INDEX;
+        if (!index && root->kind != EXPR_FIELD && root->kind != EXPR_DEREF_FIELD) return;
+        root = index ? root->index.object : root->field.object;
+        Type *ot = path_type(pt, root);
+        bool ref = ot && (ot->kind == TYPE_POINTER || ot->kind == TYPE_SLICE);
+        if (ref && !index) return;                 /* a field through a pointer */
+        if (ref) contents = true;
+    }
+    LocalBinding *b = scope_find(pt->scope, root->ident.name, false);
+    if (!b) {
+        pretaint_add_name(pt, root->ident.name);   /* a body-local binding */
+        return;
+    }
+    /* What a `let` container holds can change; the binding itself cannot. */
+    Provenance *tag = contents ? &b->elem_prov : &b->prov;
+    if ((contents || b->is_mut) && !prov_is_stack(*tag) && type_has_provenance(b->type)) {
+        *tag = PROV_STACK;
+        pt->changed = true;
+    }
+}
+
+/* An atomic write to a named cell, `&lv`, is an assignment to lv. */
+static void pretaint_atomic_store(Pretaint *pt, Expr *p, Expr *value) {
+    if (p->kind == EXPR_UNARY_PREFIX && p->unary_prefix.op == TOK_AMP)
+        pretaint_store(pt, p->unary_prefix.operand, value);
+}
+
 /* One pre-taint sweep over a loop-body expression tree: taint any in-scope mut
  * binding assigned a may-be-stack value, and collect the body's own names
  * bound to one. The caller repeats sweeps until nothing changes, which covers
@@ -740,34 +829,16 @@ static void pretaint_walk(Expr *e, void *pretaint) {
         if (e->for_expr.index_var) name_set_add(&pt->body_names, e->for_expr.index_var);
         break;
     }
-    case EXPR_ASSIGN: {
-        if (!expr_may_yield_stack(pt, e->assign.value)) break;
-        Expr *target = e->assign.target;
-        if (target->kind == EXPR_IDENT) {
-            LocalBinding *b = scope_find(pt->scope, target->ident.name, false);
-            if (!b)
-                pretaint_add_name(pt, target->ident.name);   /* a body-local mut */
-            else if (b->is_mut && !prov_is_stack(b->prov) && type_has_provenance(b->type)) {
-                b->prov = PROV_STACK;
-                pt->changed = true;
-            }
-        }
-        /* The same textual-order problem for `c[i] = &x`: a later iteration
-         * reads back what an earlier one stored, so the element taint has to
-         * be in place before the body is checked. Unlike the binding taint
-         * this needs no mutability, since `let` containers are content-mutable. */
-        if (target->kind == EXPR_INDEX && target->index.object->kind == EXPR_IDENT) {
-            const char *name = target->index.object->ident.name;
-            LocalBinding *b = scope_find(pt->scope, name, false);
-            if (!b)
-                pretaint_add_name(pt, name);
-            else if (!prov_is_stack(b->elem_prov)) {
-                b->elem_prov = PROV_STACK;
-                pt->changed = true;
-            }
-        }
+    case EXPR_ASSIGN:
+        pretaint_store(pt, e->assign.target, e->assign.value);
         break;
-    }
+    case EXPR_ATOMIC_STORE:
+        pretaint_atomic_store(pt, e->atomic_store.ptr, e->atomic_store.value);
+        break;
+    case EXPR_ATOMIC_RMW:
+        pretaint_atomic_store(pt, e->atomic_rmw.ptr,
+            e->atomic_rmw.desired ? e->atomic_rmw.desired : e->atomic_rmw.value);
+        break;
     default:
         break;
     }
@@ -775,8 +846,8 @@ static void pretaint_walk(Expr *e, void *pretaint) {
 }
 
 /* Pre-taint a loop body to a fixpoint before it is type-checked. */
-static void pretaint_loop_body(Scope *scope, Expr **body, int count) {
-    Pretaint pt = { .scope = scope, .changed = true };
+static void pretaint_loop_body(struct CheckCtx *ctx, Scope *scope, Expr **body, int count) {
+    Pretaint pt = { .ctx = ctx, .scope = scope, .changed = true };
     while (pt.changed) {
         pt.changed = false;
         for (int i = 0; i < count; i++)
@@ -821,7 +892,7 @@ typedef struct {
     struct Symbol *fn_sym;
 } LetToFunc;
 
-typedef struct {
+typedef struct CheckCtx {
     SymbolTable *symtab;
     Scope *scope;
     Arena *arena;
@@ -3449,10 +3520,49 @@ static void atomic_operand_fit(CheckCtx *ctx, Expr **slot, Type *vt, Type *cell,
     else diag_error(loc, "%s %s type mismatch: %s vs %s", op, what, type_name(cell), type_name(vt));
 }
 
+/* A store of a value tagged `v` into lvalue `lv` changes what the binding it
+ * lies in holds. A whole binding takes the value's tags. A field, tuple
+ * element or inline-array element lies in the binding's own bytes, and a
+ * struct has one tag for all it holds, so only a stack tag is merged into it:
+ * any other would weaken the tag of the fields not written. An element of a
+ * slice or pointer is among the binding's contents. Memory reached through a
+ * pointer's field or `*p` is no binding's. */
+static void taint_stored_binding(CheckCtx *ctx, Expr *lv, ProvPair v) {
+    bool contents = false;
+    Expr *root = lv;
+    while (root->kind != EXPR_IDENT) {
+        if (root->kind == EXPR_GUARD)
+            root = root->guard.body;
+        else if (root->kind == EXPR_FIELD && !root->field.resolved_member)
+            root = root->field.object;
+        else if (root->kind == EXPR_INDEX) {
+            root = root->index.object;
+            bool inside = (root->type && root->type->kind == TYPE_STRUCT) ||
+                ((root->kind == EXPR_FIELD || root->kind == EXPR_DEREF_FIELD) &&
+                 root->field.fixed_array_type);
+            if (!inside) contents = true;
+        } else
+            return;
+    }
+    if (!root->ident.is_local) return;
+    if (contents) {
+        scope_taint_elem_prov(ctx->scope, root->ident.name, v.prov);
+        return;
+    }
+    if (root == lv || prov_is_stack(v.prov))
+        scope_taint_prov(ctx->scope, root->ident.codegen_name, v.prov);
+    if (root == lv || prov_is_stack(v.elem_prov))
+        scope_taint_elem_prov(ctx->scope, root->ident.name, v.elem_prov);
+}
+
 /* An atomic write of v into the cell p points at escapes as `*p = v` does: a
- * stack address may not land in heap or static memory. */
-static void atomic_store_escape(Expr *p, Expr *v, const char *op, SrcLoc loc) {
-    if (!prov_is_stack(v->prov) || !type_has_provenance(v->type)) return;
+ * stack address may not land in heap or static memory, and a local cell, `&lv`,
+ * holds it from then on. */
+static void atomic_store_escape(CheckCtx *ctx, Expr *p, Expr *v, const char *op, SrcLoc loc) {
+    if (!type_has_provenance(v->type)) return;
+    if (p->kind == EXPR_UNARY_PREFIX && p->unary_prefix.op == TOK_AMP)
+        taint_stored_binding(ctx, p->unary_prefix.operand, prov_of(v));
+    if (!prov_is_stack(v->prov)) return;
     if (prov_is_alloc(p->prov) || p->prov == PROV_STATIC)
         diag_error(loc, "%s cannot store stack-allocated %s in %s memory", op,
                    type_name(v->type), p->prov == PROV_STATIC ? "static" : "heap-allocated");
@@ -3477,7 +3587,7 @@ static Type *check_atomic_rmw(CheckCtx *ctx, Expr *e) {
     atomic_operand_fit(ctx, &e->atomic_rmw.value, vt, cell, op,
                        rop == RMW_CAS ? "expected value" : "value", e->loc);
     if (dt) atomic_operand_fit(ctx, &e->atomic_rmw.desired, dt, cell, op, "desired value", e->loc);
-    atomic_store_escape(e->atomic_rmw.ptr, dt ? e->atomic_rmw.desired : e->atomic_rmw.value,
+    atomic_store_escape(ctx, e->atomic_rmw.ptr, dt ? e->atomic_rmw.desired : e->atomic_rmw.value,
                         op, e->loc);
     e->type = cell;
     return e->type;
@@ -7081,7 +7191,9 @@ static Type *check_value_field(CheckCtx *ctx, Expr *e, Type *obj_type) {
                  * for a local (or by-value parameter), static for a
                  * global, the pointee's for a path through a pointer. */
                 e->prov = lvalue_storage_prov(e->field.object);
-                e->elem_prov = e->field.object->elem_prov;
+                /* Its elements are the struct's own, so they carry the
+                 * struct's tag, as a pointer field read out of it does. */
+                e->elem_prov = prov_loaded(e->field.object->prov);
             } else {
                 e->type = ft;
                 /* Propagate provenance from the struct so reading a pointer
@@ -9440,7 +9552,7 @@ static Type *check_for(CheckCtx *ctx, Expr *e) {
     ctx->loop_break_prov = &break_prov;
     ctx->in_for = true;
 
-    pretaint_loop_body(ctx->scope, e->for_expr.body, e->for_expr.body_count);
+    pretaint_loop_body(ctx, ctx->scope, e->for_expr.body, e->for_expr.body_count);
     check_block(ctx, e->for_expr.body, e->for_expr.body_count, /*tail_used=*/false);
 
     ctx->scope = saved;
@@ -9772,27 +9884,13 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
                 report_iteration_escape(e->loc, e->assign.value, vt);
         }
     }
-    /* Reassignment of a mut local: merge the value's provenance into the
-     * binding so subsequent reads (return/global/heap sinks) see a stack
-     * taint that was assigned after the original binding. */
-    if (e->assign.target->kind == EXPR_IDENT && e->assign.target->ident.is_local &&
-        type_has_provenance(vt)) {
-        scope_taint_prov(ctx->scope, e->assign.target->ident.codegen_name,
-            e->assign.value->prov);
-        /* A whole-container reassignment also brings in new contents. */
-        scope_taint_elem_prov(ctx->scope, e->assign.target->ident.name,
-            e->assign.value->elem_prov);
-    }
-    /* `c[i] = v` stores v into c, so it is the element provenance that
-     * moves; the container's own backing is untouched. Without this, a
-     * stack pointer written into a slice would be invisible to the
-     * element loads that read it back. */
-    if (e->assign.target->kind == EXPR_INDEX &&
-        e->assign.target->index.object->kind == EXPR_IDENT &&
-        type_has_provenance(vt)) {
-        scope_taint_elem_prov(ctx->scope,
-            e->assign.target->index.object->ident.name, e->assign.value->prov);
-    }
+    /* Later reads of the binding written to see what it now holds. An
+     * inline-array field is a copy of the value's elements. */
+    ProvPair stored = prov_of(e->assign.value);
+    Type *carrier = vt;
+    if (fixed ? field_init_prov(fixed, e->assign.value, &stored, &carrier)
+              : type_has_provenance(vt))
+        taint_stored_binding(ctx, target, stored);
     e->type = type_void();
     return e->type;
 }
@@ -10685,7 +10783,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         ctx->loop_break_prov = &break_prov;
         ctx->in_for = false;
 
-        pretaint_loop_body(ctx->scope, e->loop_expr.body, e->loop_expr.body_count);
+        pretaint_loop_body(ctx, ctx->scope, e->loop_expr.body, e->loop_expr.body_count);
         check_block(ctx, e->loop_expr.body, e->loop_expr.body_count, /*tail_used=*/false);
 
         ctx->scope = saved;
@@ -10926,7 +11024,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         }
         atomic_operand_fit(ctx, &e->atomic_store.value, vt, pt->pointer.pointee, op, "value",
                            e->loc);
-        atomic_store_escape(e->atomic_store.ptr, e->atomic_store.value, op, e->loc);
+        atomic_store_escape(ctx, e->atomic_store.ptr, e->atomic_store.value, op, e->loc);
         return e->type;
     }
 

@@ -1,0 +1,14 @@
+// An atomic store into a local's field is a store into the local.
+struct holder =
+    p: i32*
+    n: i32
+
+let bad = () ->
+    let mut x = 42
+    let mut h = holder { p = default(i32*), n = 0 }
+    atomic_store_release(&h.p, &x)
+    h
+
+let main = (args: str[]) ->
+    let r = bad()
+    0

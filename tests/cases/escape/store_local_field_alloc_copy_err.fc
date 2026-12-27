@@ -1,0 +1,11 @@
+// Nor be copied to the heap.
+struct holder =
+    p: i32*
+    n: i32
+
+let main = (args: str[]) ->
+    let mut x = 42
+    let mut h = holder { p = default(i32*), n = 0 }
+    h.p = &x
+    let c = alloc_copy(h)!
+    0

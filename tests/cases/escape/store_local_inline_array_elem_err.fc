@@ -1,0 +1,13 @@
+// An inline array's element lies in the struct.
+struct holder =
+    ps: i32*[2]
+
+let bad = () ->
+    let mut x = 42
+    let mut h = default(holder)
+    h.ps[0] = &x
+    h
+
+let main = (args: str[]) ->
+    let r = bad()
+    0

@@ -1,0 +1,14 @@
+// A field of a slice's element is among what the slice holds.
+struct holder =
+    p: i32*
+    n: i32
+
+let bad = () ->
+    let mut x = 42
+    let hs = holder[] { len = 2 }
+    hs[0].p = &x
+    hs[0]
+
+let main = (args: str[]) ->
+    let r = bad()
+    0

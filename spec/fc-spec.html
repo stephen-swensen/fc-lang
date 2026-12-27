@@ -6513,6 +6513,18 @@ let bad = () ->
     return default(i32*)
 ```
 
+A store into part of a local binding counts the same way. A field, a tuple element or an inline array's element lies in the binding's own bytes, so storing a stack value there, by assignment or by an atomic store, makes the whole binding stack-derived:
+
+```fc
+let bad = () ->
+    let mut x = 42
+    let mut h = holder { p = default(i32*) }
+    h.p = &x
+    h                               // compile error: h holds &x
+```
+
+A struct or tuple has one provenance for everything it holds, whether a literal or a later store put it there. After `w.tmp = &x`, reading any pointer field of `w` gives a stack-derived value, so `free(w.buf)` is rejected even where `buf` is heap memory; keep the two in separate bindings. Fields that hold no pointers are unaffected. A store through a pointer to the binding (`let q = &h`, then `q.p = &x`) is not traced back to `h`.
+
 The analysis is **intraprocedural** — function parameters and call return values have unknown provenance. A function that receives a pointer (or a struct/union carrying one) may use it freely inside its body, including storing it in globals or heap-reachable structures; the compiler does not propagate stack-provenance across call boundaries. The caller is responsible for ensuring that any stack-derived value passed into a function does not outlive the frame that produced it. In particular, this pattern is accepted by the compiler but produces a dangling pointer:
 
 ```fc

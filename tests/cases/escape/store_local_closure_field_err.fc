@@ -1,0 +1,10 @@
+// A capturing closure's context is stack storage too.
+struct holder =
+    f: () -> i32
+
+let bad = (n: i32) ->
+    let mut h = holder { f = () -> 0 }
+    h.f = () -> n
+    h
+
+let main = (args: str[]) -> bad(3).f()

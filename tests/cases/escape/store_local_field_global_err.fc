@@ -1,0 +1,13 @@
+// A struct whose field was given a stack address cannot go in a global.
+struct holder =
+    p: i32*
+    n: i32
+
+let mut g = holder { p = default(i32*), n = 0 }
+
+let main = (args: str[]) ->
+    let mut x = 42
+    let mut h = holder { p = default(i32*), n = 0 }
+    h.p = &x
+    g = h
+    0

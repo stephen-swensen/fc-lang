@@ -1,0 +1,12 @@
+// An element read out of an inline array carries the struct's tag.
+struct holder =
+    ps: i32*[2]
+
+let bad = () ->
+    let mut x = 42
+    let h = holder { ps = i32*[] { &x, &x } }
+    h.ps[0]
+
+let main = (args: str[]) ->
+    let r = bad()
+    0

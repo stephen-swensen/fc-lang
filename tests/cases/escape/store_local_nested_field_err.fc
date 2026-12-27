@@ -1,0 +1,17 @@
+// The path may go through several fields held by value.
+struct holder =
+    p: i32*
+    n: i32
+
+struct outer =
+    h: holder
+
+let bad = () ->
+    let mut x = 42
+    let mut o = default(outer)
+    o.h.p = &x
+    o
+
+let main = (args: str[]) ->
+    let r = bad()
+    0

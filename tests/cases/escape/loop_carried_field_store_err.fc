@@ -1,0 +1,17 @@
+// The read comes first in the text, but follows the store on the next iteration.
+struct holder =
+    p: i32*
+    n: i32
+
+let bad = () ->
+    let mut x = 42
+    let mut h = holder { p = default(i32*), n = 0 }
+    let mut saved = default(i32*)
+    for i in 0..2 do
+        saved = h.p
+        h.p = &x
+    saved
+
+let main = (args: str[]) ->
+    let r = bad()
+    0

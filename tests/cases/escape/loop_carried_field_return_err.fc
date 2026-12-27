@@ -1,0 +1,16 @@
+// The same through a return inside the loop, and a struct the loop does not make.
+struct holder =
+    p: i32*
+    n: i32
+
+let bad = () ->
+    let mut x = 42
+    let mut h = holder { p = default(i32*), n = 0 }
+    for i in 0..2 do
+        if i > 0 then return h else void()
+        h.p = &x
+    return default(holder)
+
+let main = (args: str[]) ->
+    let r = bad()
+    0

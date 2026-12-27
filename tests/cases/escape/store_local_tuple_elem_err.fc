@@ -1,0 +1,10 @@
+// A tuple's element is stored as a struct's field is.
+let bad = () ->
+    let mut x = 42
+    let mut t = { default(i32*), 1 }
+    t[0] = &x
+    t
+
+let main = (args: str[]) ->
+    let r = bad()
+    0
