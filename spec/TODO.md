@@ -220,29 +220,25 @@ Reopen this for a library function that has to unwrap and rewrap an `'a` and is 
 `void`. Thread results through `join` (§Concurrency) may be one, if the thread stores
 `ok(f(arg))`; a function that returns `'a!` itself needs no rewrapping, so try that first.
 
-## To consider: storing a local's address through a parameter
+## Not doing: more escape analysis
 
-Not decided. This is accepted, and leaves the caller a dangling pointer:
+The analysis stays within one function, with no lifetimes to write and nothing followed
+across a call. These leave a dangling pointer and are accepted:
 
-```fc
-let stash = (h: holder*, n: i32) ->
-    let mut c = n
-    h.p = &c
-```
+- A local's address stored through a parameter, or any pointer of unknown provenance:
+  `h.p = &c` where `h` is a `holder*` parameter. Rejecting it would be a small change to
+  `check_assign`, and a trial (2026-12-27) rejected nothing in the tests, the stdlib, the
+  demos, wolf-fc, doom-fc or euler-fc. It would forbid linking a stack node into a caller's
+  list and unlinking it before returning.
+- A call that returns its argument, or part of it: `text.trim("  item %d{n}  ")` returned.
+- A call that keeps its argument: `array_list.add(xs, "n=%d{i}")` in a loop, where every
+  element ends up as the last string, since the loop reuses one buffer. Keeping the string
+  takes `alloc("n=%d{i}")!`.
+- A store through a pointer to a local (`let q = &h`, then `q.p = &x`), then returning `h`.
 
-The spec allows it on purpose (§Escape analysis): what a parameter points to has unknown
-provenance, and a write through it is not rejected. But no call has to be followed to see
-this one, since the store and the local are in the same function, and the same store through
-a heap or global root is an error already. A closure that captures `c`, stored in `h`,
-dangles the same way. To settle:
-- Whether code stores such an address on purpose and takes it back before returning, or
-  passes a pointer to its own caller's shorter-lived struct. Try the rule on wolf-fc, doom-fc
-  and the demos first and see what it rejects.
-- What such code would write instead, if the rule stands.
-- Whether the rule covers every root of unknown provenance (a call's result, a loaded
-  pointer) or parameters only.
-- What stays accepted: a callee storing a pointer it was given, which does need the call
-  followed.
+Reopen this if such a bug costs real time in a program. The first is the cheapest to close.
+The two about calls could be closed without annotations, by inferring for each function
+which arguments its result may point into and which it stores.
 
 ## To consider: operators as functions
 
