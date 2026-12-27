@@ -1135,11 +1135,13 @@ static int sr_flow(Expr *e, const SelfFn *self) {
         return sr_then(f, arms ? arms : SR_COMPLETE);
     }
     case EXPR_BINARY: {
-        /* The right side of && and || may not run. */
-        int f = sr_operands(e, self);
-        if (e->binary.op != TOK_AMPAMP && e->binary.op != TOK_PIPEPIPE) return f;
+        if (e->binary.op != TOK_AMPAMP && e->binary.op != TOK_PIPEPIPE)
+            return sr_operands(e, self);
+        /* The right side of && and || may not run. Each side is visited once:
+           a chain nests to the left, and twice would double at every level. */
         int l = sr_flow(e->binary.left, self);
-        return l & SR_COMPLETE ? f | SR_COMPLETE : l;
+        if (!(l & SR_COMPLETE)) return l;
+        return sr_then(l, sr_flow(e->binary.right, self)) | SR_COMPLETE;
     }
     case EXPR_LOOP: {
         /* A breakless loop never completes or continues outward on its own; only a

@@ -1,0 +1,14 @@
+// Long chains of && and || compile in time that grows with their length: the
+// check for a function that only calls itself once visited the left side twice
+// at each operator, so 60 terms never finished.
+let all = (b: bool) -> b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b && b
+let any = (b: bool) -> !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b || !b
+
+// The right side may not run, so a call there is not one made on every path.
+let down = (n: i32) -> n == 0 || n > 0 && down(n - 1)
+
+let main = (args: str[]) ->
+    assert(all(true) && !all(false))
+    assert(any(false) && !any(true))
+    assert(down(5) && !down(-1))
+    0
