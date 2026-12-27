@@ -3038,7 +3038,7 @@ static Expr *parse_prefix(Parser *p) {
          * targeted diagnostic when they are missing. */
         advance_p(p);
         if (!check(p, TOK_LPAREN)) {
-            diag_error(loc, "'void' is a type; use 'void()' to produce a void value");
+            diag_error(loc, "'void' is a type; use 'void()' to do nothing");
             return alloc_expr_error(p, loc);
         }
         advance_p(p); /* ( */

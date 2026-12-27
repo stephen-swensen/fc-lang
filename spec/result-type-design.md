@@ -398,9 +398,9 @@ surfaces the rest as an honest `void!`, not a quieter way to drop results.
 ## Smaller decisions
 
 - **Empty match arms are rejected.** `| ok ->` with nothing after the arrow was briefly adopted
-  as a do-nothing arm, then removed: `void()` (spec §`void()` — the explicit void value) already
-  is that arm, so an empty body is a second spelling, and it reads as an editing accident rather
-  than a decision. If no-op arms come up again, the answer is `void()`'s discoverability.
+  as a do-nothing arm, then removed: `void()` (spec §`void()` — the expression that does nothing)
+  already is that arm, so an empty body is a second spelling, and it reads as an editing accident
+  rather than a decision. If no-op arms come up again, the answer is `void()`'s discoverability.
 - **No `unwrap_or` / `ok_or` stdlib adapters.** The or-default shape is a three-line `match`, and
   a plain generic function (`(r: 'a!, d: 'a)`) can provide it today. `match` stays the idiom;
   small helpers invite an adapter zoo. Revisit if real code shows the three-line match
