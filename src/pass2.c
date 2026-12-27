@@ -4778,6 +4778,7 @@ static void check_generic_binary(Expr *e, GenericCheck *gc) {
     Type *rt_raw = e->binary.right->type;
     if (!lt_raw || !rt_raw) return;
     if (!type_contains_type_var(lt_raw) && !type_contains_type_var(rt_raw)) return;
+    if (void_reported(gc)) return;
 
     TokenKind op = e->binary.op;
     Type *lt = type_substitute(gc->arena, lt_raw, gc->type_params, gc->bindings, gc->ntp);

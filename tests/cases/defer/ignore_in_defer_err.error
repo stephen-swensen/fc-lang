@@ -1,0 +1,1 @@
+5:11: error: 'defer' already drops the value, a result included; leave out 'ignore'

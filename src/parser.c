@@ -1821,6 +1821,11 @@ static Expr *parse_block_item(Parser *p) {
                 "cannot defer a control-flow expression (break, continue, or return)");
             return parse_block_item(p);
         }
+        if (check(p, TOK_IGNORE)) {
+            diag_error(loc_from_token(current(p)),
+                "'defer' already drops the value, a result included; leave out 'ignore'");
+            advance_p(p);
+        }
         Expr *value = parse_expr(p, PREC_NONE + 1);
         Expr *e = alloc_expr(p, EXPR_DEFER, loc);
         e->defer_expr.value = value;

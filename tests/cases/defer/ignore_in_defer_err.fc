@@ -1,0 +1,6 @@
+// defer drops the value itself, so an ignore in it is redundant.
+let close = () -> ok(1)
+
+let main = (args: str[]) ->
+    defer ignore close()
+    0
