@@ -9830,13 +9830,21 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
     if (!ro_root && is_write_through_const_type(e->assign.target)) {
         diag_error(e->loc, "cannot assign through const pointer/slice");
     }
+    /* What the store leaves in the target: the value, or, for an inline-array
+     * field, a copy of the elements, which keeps nothing of the storage they
+     * came from. `carrier` is the type of what is stored. */
+    ProvPair stored = prov_of(e->assign.value);
+    Type *carrier = vt;
+    bool carries = fixed ? field_init_prov(fixed, e->assign.value, &stored, &carrier)
+                         : type_has_provenance(vt);
+    bool stores_stack = carries && prov_is_stack(stored.prov);
     /* Escape check: storing stack-allocated values where they outlive the stack frame. */
-    if (prov_is_stack(e->assign.value->prov) && type_has_provenance(vt)) {
+    if (stores_stack) {
         Expr *target = e->assign.target;
         if (target->kind == EXPR_IDENT && !target->ident.is_local) {
             /* Direct store to a global binding. */
             diag_error(e->loc, "cannot store stack-allocated %s in global '%s'",
-                type_name(vt), target->ident.name);
+                type_name(carrier), target->ident.name);
         } else if (target->kind != EXPR_IDENT) {
             /* Store through a field / index / deref path: reject when the
              * destination storage outlives the frame (heap or static). A
@@ -9848,7 +9856,7 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
                                  target->kind == EXPR_FIELD);
                 diag_error(e->loc,
                     "cannot store stack-allocated %s in %s %s",
-                    type_name(vt),
+                    type_name(carrier),
                     dest == PROV_STATIC ? "static" : "heap-allocated",
                     is_field ? "struct field" : "memory");
             }
@@ -9857,16 +9865,15 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
     /* From inside a closure, the enclosing function's variables outlive the
      * call: storing the address of the closure's own stack data there would
      * leave it dangling when the call returns. */
-    if (prov_is_stack(e->assign.value->prov) && type_has_provenance(vt) &&
-        target_in_enclosing_frame(target)) {
-        if (vt->kind == TYPE_FUNC)
+    if (stores_stack && target_in_enclosing_frame(target)) {
+        if (carrier->kind == TYPE_FUNC)
             diag_error(e->loc, "cannot store a capturing closure made in this call in a "
                 "variable of the enclosing function: its context dies when the call "
-                "returns; %s", heap_advice(e->assign.value, vt));
+                "returns; %s", heap_advice(e->assign.value, carrier));
         else
             diag_error(e->loc, "cannot store stack-allocated %s made in this call in a "
                 "variable of the enclosing function: it dies when the call returns; "
-                "%s", type_name(vt), heap_advice(e->assign.value, vt));
+                "%s", type_name(carrier), heap_advice(e->assign.value, carrier));
     }
     /* Storage the frame reuses on every iteration of a loop (a slice
      * literal's backing, an interpolated string's buffer, a closure's
@@ -9874,23 +9881,17 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
      * iteration: a value pointing into it may not be stored where it would
      * outlive that iteration. Stores into heap or static memory, and into a
      * global, were rejected above for any stack value. */
-    if (prov_is_stack(e->assign.value->prov) && type_has_provenance(vt) &&
-        prov_loop_level(e->assign.value->prov) > 0 &&
+    if (stores_stack && prov_loop_level(stored.prov) > 0 &&
         !(target->kind == EXPR_IDENT && !target->ident.is_local)) {
         Provenance dp = lvalue_storage_prov(target);
         if (!prov_is_alloc(dp) && dp != PROV_STATIC) {
             int dl = prov_is_stack(dp) ? prov_loop_level(dp) : 0;
-            if (prov_loop_level(e->assign.value->prov) > dl)
-                report_iteration_escape(e->loc, e->assign.value, vt);
+            if (prov_loop_level(stored.prov) > dl)
+                report_iteration_escape(e->loc, e->assign.value, carrier);
         }
     }
-    /* Later reads of the binding written to see what it now holds. An
-     * inline-array field is a copy of the value's elements. */
-    ProvPair stored = prov_of(e->assign.value);
-    Type *carrier = vt;
-    if (fixed ? field_init_prov(fixed, e->assign.value, &stored, &carrier)
-              : type_has_provenance(vt))
-        taint_stored_binding(ctx, target, stored);
+    /* Later reads of the binding written to see what it now holds. */
+    if (carries) taint_stored_binding(ctx, target, stored);
     e->type = type_void();
     return e->type;
 }

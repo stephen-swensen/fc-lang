@@ -1,0 +1,10 @@
+// The elements copied into a heap struct's inline array may not be stack
+// addresses themselves.
+struct holder =
+    ps: i32*[2]
+
+let main = (args: str[]) ->
+    let mut x = 42
+    let h = alloc(holder)!
+    h.ps = i32*[] { &x, &x }
+    0

@@ -1,0 +1,32 @@
+// Assigning an inline-array field copies the elements, so the source may be
+// stack storage, and storage a loop reuses, wherever the field lies.
+struct grid =
+    cells: i32[2]
+    names: (const str)[2]
+
+let mut g = default(grid)
+
+let fill = (out: grid*, n: i32) ->
+    out.cells = i32[] { n, n + 1 }
+
+let make = () ->
+    let mut l = default(grid)
+    for i in 0..3 do
+        l.cells = i32[] { i, i * 2 }
+        l.names = (const str)[] { "a", "b" }
+    l
+
+let main = (args: str[]) ->
+    let l = make()
+    assert(l.cells[0] == 2 && l.cells[1] == 4)
+    assert(l.names[1] == "b")
+    let h = alloc(grid)!
+    h.cells = i32[] { 5, 6 }
+    let src = i32[] { 7, 8 }
+    g.cells = src
+    src[0] = 0
+    assert(h.cells[1] == 6 && g.cells[0] == 7)
+    for i in 0..2 do fill(h, i)
+    assert(h.cells[0] == 1 && h.cells[1] == 2)
+    free(h)
+    0

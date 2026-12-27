@@ -1,0 +1,1 @@
+cannot keep i32* past the loop iteration that made it

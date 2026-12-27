@@ -4536,7 +4536,7 @@ The object must be an lvalue (a named binding, not a temporary). Accessing a fix
 
 ### Assignment
 
-Assigning a slice to a fixed-array field copies data via `memcpy`. Because the source is only read, it may be read-only: a string literal or a `const u8[]` fills a `u8[N]` field. What must fit is the element type, which must convert to the field's without changing representation (the same type, one that only adds `const`, or a typed pointer to `any*`). So a `const str[]` fills a `str[N]` field and a `(const str)[N]` one, a `const (const str)[]` fills only the second, and an `i32[]` never fills an `i64[N]` field.
+Assigning a slice to a fixed-array field copies data via `memcpy`. Because the source is only read, it may be read-only: a string literal or a `const u8[]` fills a `u8[N]` field. What must fit is the element type, which must convert to the field's without changing representation (the same type, one that only adds `const`, or a typed pointer to `any*`). So a `const str[]` fills a `str[N]` field and a `(const str)[N]` one, a `const (const str)[]` fills only the second, and an `i32[]` never fills an `i64[N]` field. The field keeps nothing of the source's storage, so the source may be stack memory, or storage a loop reuses, wherever the field lies; only elements that are themselves pointers are held to the escape rules (§Escape analysis).
 
 - If `src.len > N`: runtime abort (prevents data loss).
 - If `src.len <= N`: copy `src.len` elements, zero-fill the remaining `N - src.len` elements.

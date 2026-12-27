@@ -1,0 +1,10 @@
+// Nor addresses of storage the loop reuses, kept past the iteration.
+struct holder =
+    ps: i32*[2]
+
+let main = (args: str[]) ->
+    let mut h = default(holder)
+    for i in 0..2 do
+        let mut x = i
+        h.ps = i32*[] { &x, &x }
+    0
