@@ -4559,21 +4559,15 @@ static void gen_inst_diag(const InstFrame *frame, SrcLoc err_loc, const char *fm
 
     SrcLoc primary = inst_frame_root(frame)->site;
 
-    if (!frame->parent) {
-        /* Single-level: the head line alone. */
-        diag_error(primary, "in %s at %d:%d: %s",
-                   frame_desc(frame), err_loc.line, err_loc.col, msg);
-        free(msg);
-        return;
-    }
-
-    /* Multi-level: head line + one continuation per frame (innermost first).
-     * Grown to fit: chains can be deep, and truncating would drop the
-     * outermost frames, which are the actionable ones. */
-    char *buf = str_sprintf("in %s at %d:%d: %s",
-                            frame_desc(frame), err_loc.line, err_loc.col, msg);
+    char *buf = str_sprintf("in %s", frame_desc(frame));
+    if (err_loc.line)               /* the body of `hash` or `compare` has no lines */
+        buf = str_appendf(buf, " at %d:%d", err_loc.line, err_loc.col);
+    buf = str_appendf(buf, ": %s", msg);
     free(msg);
-    for (const InstFrame *f = frame; f; f = f->parent) {
+    /* When it was reached transitively, one continuation per frame, innermost
+     * first. Grown to fit: chains can be deep, and truncating would drop the
+     * outermost frames, which are the actionable ones. */
+    for (const InstFrame *f = frame->parent ? frame : NULL; f; f = f->parent) {
         const char *fn = f->site.filename ? f->site.filename : diag_filename();
         buf = str_appendf(buf, "\n    %s instantiated at %s:%d:%d",
                           frame_desc(f), fn, f->site.line, f->site.col);
@@ -5394,8 +5388,8 @@ static bool is_computed_property(const Expr *f) {
 }
 
 /* Is the checked expression e an lvalue: does it name storage that outlives
- * the expression? Only an lvalue has an address, and a fixed-array field is
- * viewed as a slice only in one. */
+ * the expression? Only an lvalue has an address or can be assigned to, and a
+ * fixed-array field is viewed as a slice only in one. */
 static bool is_lvalue_expr(const Expr *e) {
     switch (e->kind) {
     case EXPR_IDENT:                      /* a binding; an extern constant is a C macro */
@@ -9248,6 +9242,23 @@ static bool names_ident(Expr *e, void *name) {
 
 static void infer_local(CheckCtx *ctx, Expr *fn, const char *name, Type *cell);
 
+/* The body of a function is checked, and its type is `t` (or poison): write its
+ * return type into `cell`, which its recursive calls refer to. A cell that is
+ * poison stays so: inference has reported it, and the type found now may be
+ * built around the cell (`h` returns `h`, or `some(h)`), so that writing it
+ * would make a type that contains itself. */
+static void settle_recursive_ret(Type *t, Type *cell) {
+    Type *ret = t->kind == TYPE_FUNC ? t->func.return_type : t;
+    if (type_is_error(ret) && cell->kind == TYPE_UNRESOLVED) *cell = *ret;
+    if (type_is_error(ret) || type_is_error(cell)) {
+        /* After an error in the body, its uses still have the type inferred. */
+        if (t->kind == TYPE_FUNC) t->func.return_type = cell;
+        return;
+    }
+    if (type_is_unknown(ret)) return;   /* the enclosing inference goes on */
+    *cell = *ret;
+}
+
 /* A local `let`: its initializer (with the binding visible inside a lambda
  * initializer, for recursion) and the new binding. */
 static Type *check_let(CheckCtx *ctx, Expr *e) {
@@ -9297,10 +9308,7 @@ static Type *check_let(CheckCtx *ctx, Expr *e) {
 
     /* Patch the placeholder return type in place so all recursive call sites (which
        captured the placeholder cell) observe the final inferred return type. */
-    if (self_placeholder) {
-        Type *actual_ret = t->kind == TYPE_FUNC ? t->func.return_type : t;
-        *self_placeholder = *actual_ret;
-    }
+    if (self_placeholder) settle_recursive_ret(t, self_placeholder);
 
     e->let_expr.let_type = t;
     Expr *init = e->let_expr.let_init;
@@ -9636,6 +9644,18 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
         e->type = type_void();
         return e->type;
     }
+    /* A slice's, option's or result's built-in members are read-only. */
+    if (e->assign.target->kind == EXPR_FIELD) {
+        Type *ot = e->assign.target->field.object->type;
+        const char *name = e->assign.target->field.name;
+        if (ot && type_builtin_member_type(ctx->arena, ot, name)) {
+            diag_error(e->loc, "cannot assign to %s .%s field",
+                       ot->kind == TYPE_SLICE ? "slice"
+                       : ot->kind == TYPE_OPTION ? "option" : "result", name);
+            e->type = type_void();
+            return e->type;
+        }
+    }
     /* A write into a read-only binding's own bytes: a reassignment of the
      * name, or a write to a field or element stored in it. A constant has its
      * own wording, whichever way it is named. A `let` bound to a function, and
@@ -9660,6 +9680,12 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
     else if (target0->kind == EXPR_IDENT && !target0->ident.is_mut)
         diag_error(e->loc, "cannot change '%s': it is declared with 'let', so its "
             "value is read-only; declare it with 'let mut'", target0->ident.name);
+    else if (!is_lvalue_expr(target0)) {
+        diag_error(e->loc, "cannot assign to a value that is not stored anywhere; "
+            "the left side is a variable, or a field, element or dereference");
+        e->type = type_void();
+        return e->type;
+    }
     /* Reject self-assignment (x = x); it is always a no-op */
     if (e->assign.target->kind == EXPR_IDENT && e->assign.value->kind == EXPR_IDENT &&
         e->assign.target->ident.name == e->assign.value->ident.name) {
@@ -9690,15 +9716,6 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
      * above, with the binding's own wording). */
     if (!ro_root && is_write_through_const_type(e->assign.target)) {
         diag_error(e->loc, "cannot assign through const pointer/slice");
-    }
-    /* A slice's, option's or result's built-in members are read-only. */
-    if (e->assign.target->kind == EXPR_FIELD) {
-        Type *ot = e->assign.target->field.object->type;
-        const char *name = e->assign.target->field.name;
-        if (ot && type_builtin_member_type(ctx->arena, ot, name))
-            diag_error(e->loc, "cannot assign to %s .%s field",
-                       ot->kind == TYPE_SLICE ? "slice"
-                       : ot->kind == TYPE_OPTION ? "option" : "result", name);
     }
     /* Escape check: storing stack-allocated values where they outlive the stack frame. */
     if (prov_is_stack(e->assign.value->prov) && type_has_provenance(vt)) {
@@ -13854,12 +13871,12 @@ static void report_unknown_results(CheckCtx *ctx) {
         if (u->explained && any) continue;
         if (u->one)
             diag_error(u->loc, "cannot tell what '%s' returns: the type of every result depends "
-                "on what '%s' itself returns, so no path returns without calling it again",
+                "on what '%s' itself returns, so there is none to start from",
                 u->names, u->names);
         else
             diag_error(u->loc, "cannot tell what %s return: they call each other, and the type "
-                "of every result depends on what one of them returns, so no path returns "
-                "without calling another", u->names);
+                "of every result depends on what one of them returns, so there is none to "
+                "start from", u->names);
     }
 }
 
@@ -14049,14 +14066,7 @@ static void check_decl_let(CheckCtx *ctx, Decl *d) {
         t = type_error();
 
     /* If we pre-registered a recursive function type, patch the return type */
-    if (recursive_ret) {
-        Type *actual_ret = t->kind == TYPE_FUNC ? t->func.return_type : t;
-        if (!type_is_error(actual_ret) || type_is_unknown(recursive_ret))
-            *recursive_ret = *actual_ret;
-        else if (t->kind == TYPE_FUNC)
-            /* An error in the body: its uses still have the type inferred. */
-            t->func.return_type = recursive_ret;
-    }
+    if (recursive_ret) settle_recursive_ret(t, recursive_ret);
 
     d->let.resolved_type = t;
     if (sym) sym->type = t;

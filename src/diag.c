@@ -166,31 +166,16 @@ void diag_forget_muted(int keep) {
     g_muted_count = keep;
 }
 
-/* Depth is measured with __builtin_frame_address, not the address of a local:
- * under AddressSanitizer's stack-use-after-return detection an address-taken
- * local lives in a heap-allocated fake frame, whose address says nothing about
- * how deep the stack is. */
-static uintptr_t g_stack_base;
-static size_t g_stack_budget;
-static SrcLoc g_stack_loc;      /* where the stack was last checked */
+uintptr_t g_stack_floor;
+SrcLoc g_stack_loc;
 
 void diag_stack_init(void) {
     size_t limit = platform_stack_limit(), margin = (size_t)1 << 20;
-    g_stack_base = (uintptr_t)__builtin_frame_address(0);
-    g_stack_budget = limit > 2 * margin ? limit - margin : limit / 2;
+    g_stack_floor = (uintptr_t)__builtin_frame_address(0)
+                  - (limit > 2 * margin ? limit - margin : limit / 2);
 }
 
-bool diag_stack_low(void) {
-    return g_stack_base - (uintptr_t)__builtin_frame_address(0) >= g_stack_budget;
-}
-
-void diag_stack_check(SrcLoc loc) {
-    g_stack_loc = loc;
-    diag_stack_check_here();
-}
-
-void diag_stack_check_here(void) {
-    if (diag_stack_low())
-        diag_fatal(g_stack_loc, "nested too deeply to compile; split it into smaller parts, "
-                                "for example with let bindings");
+void diag_stack_exhausted(void) {
+    diag_fatal(g_stack_loc, "nested too deeply to compile; split it into smaller parts, "
+                            "for example with let bindings");
 }

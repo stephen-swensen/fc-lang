@@ -6575,10 +6575,10 @@ struct TypeSet {
  * wrong constness and the emitted C fails under -Wall -Werror. The comparison
  * is structural rather than rendered, so it needs no memstream. */
 static bool type_ident_eq(Type *a, Type *b) {
-    diag_stack_check_here();
     a = subst_resolve(a); b = subst_resolve(b);
     if (!a || !b) return a == b;
     if (a->kind != b->kind) return type_eq_ignore_const(a, b);   /* stub vs. resolved struct */
+    diag_stack_check_here();
     switch (a->kind) {
     case TYPE_POINTER:
         return a->is_const == b->is_const &&

@@ -1,0 +1,13 @@
+// A function whose result is itself, bare or inside another type, has a type
+// that would contain itself.
+let bare = (x: i32) -> bare
+let wrapped = (x: i32) -> some(wrapped)
+let paired = (x: i32) -> { paired, x }
+let kept = (x: i32) -> &kept
+let there = (x: i32) -> back
+let back = (x: i32) -> there
+
+let main = (args: str[]) ->
+    let local = (x: i32) -> local
+    let boxed = (x: i32) -> some(boxed)
+    0

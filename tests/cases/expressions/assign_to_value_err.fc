@@ -1,0 +1,17 @@
+// The target of an assignment must be storage, as the operand of & must.
+struct point =
+    x: i32
+
+let one = () -> 1
+let nothing = () -> void()
+let origin = () -> point { x = 0 }
+
+let main = (args: str[]) ->
+    let mut o = some(1)
+    one() = 2
+    nothing() = nothing()
+    origin().x = 2
+    3 = 4
+    o! = 5
+    (if o.is_some then origin() else origin()).x = 6
+    0

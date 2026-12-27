@@ -1,0 +1,43 @@
+// A type argument may start with a parenthesis: a type grouped under a suffix,
+// in an annotation, a call and a function value. A parenthesized constant is
+// still one.
+struct box =
+    v: 'a
+
+struct bits =
+    d: u32['n]
+
+let same = (x: 'a) -> x
+let none_of = <'a>() -> none('a)
+let count = <'n>() -> (i64) 'n
+let k = 5
+
+let words = (b: box<(const str)[]>) -> b.v.len
+let first = (b: box<((i32) -> i32)[]>) -> b.v[0](1)
+let slots = (b: bits<(k + 1)>*) -> b.d.len
+
+let main = (args: str[]) ->
+    assert(words(box { v = (const str)[] { "a", "b" } }) == 2)
+    assert(first(box { v = ((i32) -> i32)[] { (x: i32) -> x + 6 } }) == 7)
+    let mut b = default(bits<6>)
+    assert(slots(&b) == 6)
+
+    assert(none_of<(const str)[]>() == none((const str)[]))
+    assert(none_of<(i32[])[]>() == none((i32[])[]))
+    assert(none_of<(const str)*>() == none((const str)*))
+    assert(none_of<box<(const str)?>>() == none(box<(const str)?>))
+    let f = none_of<((i32) -> i32)>()
+    let g = none_of<(extern (i32) -> i32)?>()
+    match {f, g} with
+    | {none, none} -> void()
+    | _ -> assert(false)
+
+    let h = same<(const str)[]>
+    assert(h((const str)[] { "x" })[0] == "x")
+
+    assert(count<(2 + 3)>() == 5)
+    assert(count<(2) * 3>() == 6)
+    assert(count<(2) * (k)>() == 10)
+    assert(count<(k)>() == 5)
+    assert(count<(k >> 1)>() == 2)
+    0

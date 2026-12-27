@@ -398,7 +398,6 @@ static const char *type_udt_name(Type *t) {
 /* Type equality, with or without the const qualifiers on pointers, slices and
  * any*. Every other part of the comparison is the same for both. */
 static bool types_equal(Type *a, Type *b, bool with_const) {
-    diag_stack_check_here();
     if (a == b) return true;
     if (a->kind == TYPE_ERROR || b->kind == TYPE_ERROR) return true;
     if (a->kind != b->kind) {
@@ -408,6 +407,7 @@ static bool types_equal(Type *a, Type *b, bool with_const) {
         if (na && nb) return na == nb;  /* interned string comparison */
         return false;
     }
+    diag_stack_check_here();
     bool const_ok = !with_const || a->is_const == b->is_const;
     switch (a->kind) {
     case TYPE_POINTER: return const_ok && types_equal(a->pointer.pointee, b->pointer.pointee, with_const);

@@ -1,0 +1,4 @@
+// The body of a built-in function has no place in a file, so none is given.
+let main = (args: str[]) ->
+    let f = compare<void>
+    0

@@ -531,9 +531,10 @@ static Decl *alloc_decl_error(Parser *p, SrcLoc loc) {
 
 /* The source text from token `from` up to token `to`, trailing whitespace
  * trimmed, for the runtime messages of `assert` and `!`. Empty when a parse
- * error was reported since `errs_before`: recovery can synthesize layout tokens
- * whose text is not in the source buffer. Errors stop codegen, the only
- * consumer, so the empty text is never seen. */
+ * error was reported since `errs_before`, or is about to be because `to` is a
+ * layout token (what was open ends unclosed): the text of those is not in the
+ * source buffer. Errors stop codegen, the only consumer, so the empty text is
+ * never seen. */
 static const char *source_text(Parser *p, const Token *from, const Token *to,
                                int errs_before, int *len) {
     const char *s = from->start;
@@ -542,7 +543,7 @@ static const char *source_text(Parser *p, const Token *from, const Token *to,
     if (from->kind == TOK_INTERP_START) s -= 1;
     else if (from->kind == TOK_CINTERP_START) s -= 2;
     int n = 0;
-    if (diag_error_count() == errs_before) {
+    if (diag_error_count() == errs_before && to->length > 0) {
         n = (int)(to->start - s);
         while (n > 0 && (s[n-1] == ' ' || s[n-1] == '\n' || s[n-1] == '\r' || s[n-1] == '\t'))
             n--;
@@ -1331,6 +1332,30 @@ static bool ident_arg_is_const_expr(Parser *p) {
     return false;
 }
 
+/* The same question for an argument that starts with `(`. It is a type when the
+ * parentheses hold what only a type can: a leading `const` or `extern`, or a
+ * `->`. It is one too when the token after them can only follow a type: the
+ * `->` of a function type, or a suffix. A `*` is a suffix unless a const atom
+ * follows it. */
+static bool paren_arg_is_type(Parser *p) {
+    int depth = 0, off = 0;
+    for (;; off++) {
+        TokenKind k = peek_at(p, off)->kind;
+        if (k == TOK_EOF) return false;
+        if (k == TOK_ARROW || k == TOK_CONST || k == TOK_EXTERN) return true;
+        if (k == TOK_LPAREN) depth++;
+        else if (k == TOK_RPAREN && --depth == 0) break;
+    }
+    switch (peek_at(p, off + 1)->kind) {
+    case TOK_ARROW: case TOK_LBRACKET: case TOK_QUESTION: case TOK_BANG:
+        return true;
+    case TOK_STAR:
+        return !starts_const_atom(peek_at(p, off + 2)->kind);
+    default:
+        return false;
+    }
+}
+
 /* Parse one generic argument inside <...>: a const (value) expression or a
  * type. Concrete const expressions fold in pass2; expressions over const
  * params stay symbolic (TYPE_CONST_EXPR) until instantiation. */
@@ -1350,19 +1375,9 @@ static Type *parse_type_arg(Parser *p) {
     case TOK_IDENT:
         is_const_expr = ident_arg_is_const_expr(p);
         break;
-    case TOK_LPAREN: {
-        /* `(...)` followed by `->` is a function type; otherwise a
-         * parenthesized const expression (possibly continued by arithmetic). */
-        int depth = 0, off = 0;
-        while (peek_at(p, off)->kind != TOK_EOF) {
-            TokenKind k = peek_at(p, off)->kind;
-            if (k == TOK_LPAREN) depth++;
-            else if (k == TOK_RPAREN && --depth == 0) break;
-            off++;
-        }
-        is_const_expr = peek_at(p, off + 1)->kind != TOK_ARROW;
+    case TOK_LPAREN:
+        is_const_expr = !paren_arg_is_type(p);
         break;
-    }
     default:
         break;
     }

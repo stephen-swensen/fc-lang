@@ -3,6 +3,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <setjmp.h>
 
 typedef struct SrcLoc {
@@ -62,15 +63,35 @@ void diag_speculate_end(int mark, bool keep);
 /* Measure the stack from here. main calls it first. */
 void diag_stack_init(void);
 
-/* Whether all but a margin of the stack is used. */
-bool diag_stack_low(void);
+/* The address below which the stack is low, and where it was last checked.
+ * Use the functions below. */
+extern uintptr_t g_stack_floor;
+extern SrcLoc g_stack_loc;
+
+/* The fatal error for a low stack, at g_stack_loc. */
+_Noreturn void diag_stack_exhausted(void);
+
+/* Whether all but a margin of the stack is used. Every level of every walk
+ * asks, so it is one inline comparison. The depth is the frame's address, not
+ * the address of a local: under AddressSanitizer's stack-use-after-return
+ * detection an address-taken local lives in a heap-allocated fake frame, whose
+ * address says nothing about how deep the stack is. */
+static inline bool diag_stack_low(void) {
+    return (uintptr_t)__builtin_frame_address(0) <= g_stack_floor;
+}
+
+/* The check for a walk over something that carries no location, such as a
+ * type: fatal when the stack is low, reported where diag_stack_check last
+ * looked. */
+static inline void diag_stack_check_here(void) {
+    if (__builtin_expect(diag_stack_low(), 0)) diag_stack_exhausted();
+}
 
 /* Fatal, at loc, when the stack is low. */
-void diag_stack_check(SrcLoc loc);
-
-/* The same for a walk over something that carries no location, such as a type:
- * the error is reported where diag_stack_check last looked. */
-void diag_stack_check_here(void);
+static inline void diag_stack_check(SrcLoc loc) {
+    g_stack_loc = loc;
+    diag_stack_check_here();
+}
 
 /* ---- Server mode (fcc --lsp) ----
  *
