@@ -1,0 +1,1 @@
+a function's parameters go in parentheses, with their types, as in (x: i32) -> x * 2

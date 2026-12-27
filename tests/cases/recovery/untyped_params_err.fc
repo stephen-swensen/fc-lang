@@ -1,0 +1,15 @@
+// A parameter without a type is reported as that, once per list, and the body
+// after it still parses. A `when` guard's `->` is the arm's, not a function's.
+let add = (a, b) -> a + b
+let half = (a: i32, n) -> a / n
+let id = <'a>(v) -> v
+let app = (f: (i32) -> i32) -> f(1)
+
+let main = (args: str[]) ->
+    let n = app((x) ->
+        let y = x + 1
+        y * 2)
+    app(z -> z + 1)
+    match n == 1 with
+    | k when (k) -> 1
+    | _ -> 0

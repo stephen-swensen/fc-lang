@@ -209,12 +209,11 @@ needs no value of it.
   is an `i32`.
 - There is no string literal over several lines. The usage text is an array.
 
-## Errors that mislead
+## Errors that misled (fixed)
 
-| Written | Said | Meant |
-|---|---|---|
-| `map(xs, (x) -> x + 1)` | '->' is not pointer field access in FC | a lambda's parameters need types |
-| `union u = \| a \| b` on one line | must declare at least one variant | the variants go on their own lines |
+`map(xs, (x) -> x + 1)` was answered with pointer field access, and
+`union u = | a | b` with "must declare at least one variant". They now say
+that the parameter needs a type, and that each variant goes on its own line.
 
 ## What went well
 

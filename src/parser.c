@@ -1531,13 +1531,25 @@ static Expr *parse_func_literal(Parser *p) {
 
     Param *params = NULL;
     int pcount = 0, pcap = 0;
+    bool untyped = false;
 
     if (!check(p, TOK_RPAREN)) {
         do {
             SrcLoc ploc = tok_loc(p, current(p));
             const char *name = tok_intern(p, expect_name(p));
-            expect(p, TOK_COLON);
-            Type *type = parse_type(p);
+            Type *type;
+            if (check(p, TOK_COMMA) || check(p, TOK_RPAREN)) {
+                /* One report covers the list: a second bare name is the same
+                 * misunderstanding. */
+                if (!untyped)
+                    diag_error(ploc, "parameter '%s' needs a type, as in (%s: i32) -> ...",
+                               name, name);
+                untyped = true;
+                type = type_error();
+            } else {
+                expect(p, TOK_COLON);
+                type = parse_type(p);
+            }
             Param param = { .name = name, .type = type, .loc = ploc };
             if (check(p, TOK_EQ)) {
                 advance_p(p);
@@ -2294,6 +2306,14 @@ static Expr *parse_paren_prefix(Parser *p, SrcLoc loc) {
     if ((peek_at(p, 1)->kind == TOK_IDENT || is_keyword_token(peek_at(p, 1))) &&
         peek_at(p, 2)->kind == TOK_COLON) {
         return parse_func_literal(p);
+    }
+    /* (ident) -> ... or (ident, ...) -> ... : a function whose parameters lack
+     * types, reported by the parameter parse. In a `when` guard the arrow is
+     * the arm's. */
+    if (!p->block_arm_arrow && peek_at(p, 1)->kind == TOK_IDENT &&
+        (peek_at(p, 2)->kind == TOK_COMMA || peek_at(p, 2)->kind == TOK_RPAREN)) {
+        TokenKind after = peek_at(p, skip_group(p, 0, TOK_LPAREN, TOK_RPAREN))->kind;
+        if (after == TOK_ARROW || after == TOK_COLON) return parse_func_literal(p);
     }
     /* (Type)expr: cast. Tried when the next token is a built-in type name, a
      * type var, `error` or `const`, and for (IDENT* ...) and (IDENT< ...),
@@ -3439,7 +3459,13 @@ static Expr *parse_infix(Parser *p, Expr *left, Token *op_tok) {
            (`p.field`). Report that and consume the field name so the rest of
            the expression still parses. A match arm's or a lambda's `->` never
            reaches here: block_arm_arrow and the lambda parser stop before it. */
-        diag_error(loc, "'->' is not pointer field access in FC; use '.' (e.g. p.field)");
+        const Token *arrow = &p->tokens[p->pos - 1];
+        if (left->kind == EXPR_IDENT && (arrow->start[-1] == ' ' || arrow->start[2] == ' '))
+            /* `x -> x + 1`; C's member access is written without spaces */
+            diag_error(loc, "a function's parameters go in parentheses, with their types, "
+                       "as in (x: i32) -> x * 2");
+        else
+            diag_error(loc, "'->' is not pointer field access in FC; use '.' (e.g. p.field)");
         if (check(p, TOK_IDENT)) advance_p(p);
         (void)left;
         return alloc_expr_error(p, loc);
@@ -4104,15 +4130,27 @@ static bool parse_static_assert_line(Parser *p, Expr **out_cond, const char **ou
 }
 
 /* A struct/union/enum/error body must open with its own indented block. When
-   the header is followed straight by a newline (an empty body), the member
-   loop would run on into the next declaration and produce a cascade of
+   it does not (an empty body, or members beside or level with the header), the
+   member loop would run on into the next declaration and produce a cascade of
    errors. Report one diagnostic (suppressed if the header already failed) and
    return false so the caller returns a DECL_ERROR. Returns true when a body is
    present. */
 static bool decl_body_present(Parser *p, const char *kind, const char *name,
                               const char *item, SrcLoc loc, int errs0) {
     if (check(p, TOK_INDENT)) return true;
-    if (diag_error_count() == errs0)
+    if (diag_error_count() != errs0) return false;
+    bool same_line = !check(p, TOK_NEWLINE) && !check(p, TOK_DEDENT) && !at_end_p(p);
+    int next = 0;
+    while (peek_at(p, next)->kind == TOK_NEWLINE) next++;
+    /* No declaration starts with a `|` or a `name:`, so either is a member. */
+    bool unindented = peek_at(p, next)->kind == TOK_PIPE ||
+                      (peek_at(p, next)->kind == TOK_IDENT &&
+                       peek_at(p, next + 1)->kind == TOK_COLON);
+    if (same_line || unindented)
+        diag_error(loc_from_token(peek_at(p, next)),
+                   "each %s of %s '%s' goes on its own line under the declaration, indented",
+                   item, kind, name);
+    else
         diag_error(loc, "%s '%s' must declare at least one %s", kind, name, item);
     return false;
 }

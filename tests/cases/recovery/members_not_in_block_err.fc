@@ -1,0 +1,12 @@
+// Members written beside or level with the header get one error that says where
+// they go, and the declarations after them still parse.
+union u = | a | b(i32)
+struct s = { x: i32, y: i32 }
+error g = | p | q
+enum e =
+| r
+| t
+struct v =
+z: i32
+
+let main = (args: str[]) -> 0
