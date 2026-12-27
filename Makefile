@@ -352,10 +352,10 @@ test-repl: $(BIN)
 	@bash tests/repl/run_repl_tests.sh
 
 # The VS Code extension against a real server, with the VS Code API mocked
-# (needs node).
+# (needs node). It uses this tree's stdlib, not an installed one.
 test-vscode: $(BIN)
 	@echo "=== Testing VS Code extension ==="
-	@NODE_PATH=tests/vscode/mock node tests/vscode/smoke.js "$$(pwd)/$(BIN)"
+	@FCC_STDLIB_DIR="$$(pwd)/stdlib" NODE_PATH=tests/vscode/mock node tests/vscode/smoke.js "$$(pwd)/$(BIN)"
 
 # fcc built with AddressSanitizer and UBSan in its own build directory, and the
 # compiler, language-server and interactive-session suites run against it. Slower than test-all; run

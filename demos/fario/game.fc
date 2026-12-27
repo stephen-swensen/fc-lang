@@ -1548,19 +1548,23 @@ module game =
 
     private let write_save = (w: world*, r: const pcg_random*, slot: i32,
                               fp: any*) ->
-        io.write("// Fario saved game, slot %d{slot}.\n", fp)
-        io.write("// Blank lines and // lines are ignored. The 15 `row` lines\n", fp)
-        io.write("// are the level top to bottom, one character per tile, and\n", fp)
-        io.write("// the `ent` lines are the creatures mid-stride.\n", fp)
+        io.write("""
+            // Fario saved game, slot %d{slot}.
+            // Blank lines and // lines are ignored. The 15 `row` lines
+            // are the level top to bottom, one character per tile, and
+            // the `ent` lines are the creatures mid-stride.
+            """, fp)
         io.write(save_magic, fp)
         io.write(" %d{save_version}\n", fp)
-        io.write("level %d{w.game.level}\n", fp)
-        io.write("score %d{w.game.score}\n", fp)
-        io.write("coins %d{w.game.coins}\n", fp)
-        io.write("lives %d{w.game.lives}\n", fp)
-        io.write("timer %d{w.game.timer_units} %d{w.game.timer_acc}\n", fp)
-        io.write("checkpoint %.17f{w.game.checkpoint_x}\n", fp)
-        io.write("power %d{w.p.power} %d{w.p.invuln} %d{w.p.star}\n", fp)
+        io.write("""
+            level %d{w.game.level}
+            score %d{w.game.score}
+            coins %d{w.game.coins}
+            lives %d{w.game.lives}
+            timer %d{w.game.timer_units} %d{w.game.timer_acc}
+            checkpoint %.17f{w.game.checkpoint_x}
+            power %d{w.p.power} %d{w.p.invuln} %d{w.p.star}
+            """, fp)
         let dg = if w.p.on_ground then 1 else 0
         // Seventeen digits: what it takes for a double to survive the round
         // trip through decimal. See fuzzel-fobble's save note.

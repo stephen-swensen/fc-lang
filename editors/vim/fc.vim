@@ -58,6 +58,11 @@ syn region fcString start=+"+ skip=+\\\\\|\\"+ end=+"+ contains=fcEscape,fcInter
 " C-string literals
 syn region fcCString start=+c"+ skip=+\\\\\|\\"+ end=+"+ contains=fcEscape,fcInterp
 
+" Multi-line strings: """ at the end of a line, to """ first on its own
+syn region fcString start=+"""\s*$+ end=+^\s*"""+ contains=fcEscape,fcInterp,fcJoin
+syn region fcCString start=+c"""\s*$+ end=+^\s*"""+ contains=fcEscape,fcInterp,fcJoin
+syn match fcJoin contained "\\$"
+
 " Escape sequences within strings
 syn match fcEscape contained "\\[ntr\\'\"0%]"
 syn match fcEscape contained "\\x[0-9a-fA-F]\{2}"
@@ -94,7 +99,7 @@ syn keyword fcTodo contained TODO FIXME XXX NOTE HACK BUG
 
 " Synchronization: bound how far back Vim scans to recompute syntax state when
 " scrolling/editing instead of re-parsing toward the start of the file. Block
-" comments and (rare) multi-line strings can span a few lines, so look back far
+" comments and multi-line strings can span a few lines, so look back far
 " enough to re-establish region state cheaply.
 syn sync minlines=50 maxlines=200
 
@@ -112,6 +117,7 @@ hi def link fcCharLit       Character
 hi def link fcString        String
 hi def link fcCString       String
 hi def link fcEscape        SpecialChar
+hi def link fcJoin          SpecialChar
 hi def link fcInterp        SpecialChar
 hi def link fcComment       Comment
 hi def link fcBlockComment  Comment

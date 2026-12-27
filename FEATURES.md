@@ -21,6 +21,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 - **Options** — `T?` replaces null; `some`/`none`, `.is_some`, checked unwrap `x!`
 - **Results** — `T!` for fallible operations, `ok`/`err`, propagation with `x?`, `void!` for the payload-less case, and named `error` groups with stable codes. Results cannot be silently discarded
 - **Slices & strings** — `T[]` fat pointers with `.len`/`.ptr`; `str` = `u8[]`, `cstr` = `u8*` for C interop
+- **Multi-line strings** — `"""` on its own around the lines; the closing quotes' column is the left edge, and escapes and interpolation work as in any string
 - **Fixed-size inline arrays** — `T[N]` for struct layout and C interop
 - **Pointers** — `T*`, `const T*`, address-of, pointer arithmetic, `any*` (opaque `void*`)
 - **Function types** — `(i32) -> i32`; functions and closures are first-class values, and one stored in a variable, field or element has an address like any value

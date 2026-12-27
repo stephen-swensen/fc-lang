@@ -2441,6 +2441,13 @@ static Expr *parse_paren_prefix(Parser *p, SrcLoc loc) {
     return block_or_single(p, stmts, len, loc);
 }
 
+/* The literal text of an interpolated string's token, up to a segment or the
+ * closing quote. */
+static InterpSegment interp_text(const Token *t) {
+    return (InterpSegment){ .is_literal = true, .text = t->lit ? t->lit : t->start,
+                            .text_length = t->lit ? t->lit_len : t->length };
+}
+
 /* An interpolated string literal: its literal text and each format segment
  * with its expression. */
 static Expr *parse_interp_string(Parser *p, Token *t, SrcLoc loc) {
@@ -2449,10 +2456,7 @@ static Expr *parse_interp_string(Parser *p, Token *t, SrcLoc loc) {
     int seg_count = 0, seg_cap = 0;
 
     /* Add leading literal text segment */
-    InterpSegment lit_seg = {0};
-    lit_seg.is_literal = true;
-    lit_seg.text = t->start;
-    lit_seg.text_length = t->length;
+    InterpSegment lit_seg = interp_text(t);
     DA_APPEND(segs, seg_count, seg_cap, lit_seg);
 
     for (;;) {
@@ -2472,20 +2476,14 @@ static Expr *parse_interp_string(Parser *p, Token *t, SrcLoc loc) {
 
         if (check(p, TOK_INTERP_MID)) {
             Token *mid = advance_p(p);
-            InterpSegment mid_seg = {0};
-            mid_seg.is_literal = true;
-            mid_seg.text = mid->start;
-            mid_seg.text_length = mid->length;
+            InterpSegment mid_seg = interp_text(mid);
             DA_APPEND(segs, seg_count, seg_cap, mid_seg);
             continue;
         }
 
         if (check(p, TOK_INTERP_END)) {
             Token *end = advance_p(p);
-            InterpSegment end_seg = {0};
-            end_seg.is_literal = true;
-            end_seg.text = end->start;
-            end_seg.text_length = end->length;
+            InterpSegment end_seg = interp_text(end);
             DA_APPEND(segs, seg_count, seg_cap, end_seg);
             break;
         }
@@ -2681,12 +2679,13 @@ static Expr *parse_ident_prefix(Parser *p, Token *t, SrcLoc loc) {
     return e;
 }
 
-/* The body of a string literal token, without its quotes: the source text,
- * or the text the lexer made for a `#flag` or `#embed` (Token.lit). */
+/* The body of a string or cstring literal token, without its quotes: the
+ * source text, or the text the lexer made for it (Token.lit). */
 static const char *str_tok_body(const Token *t, int *len) {
     if (t->lit) { *len = t->lit_len; return t->lit; }
-    *len = t->length - 2;
-    return t->start + 1;
+    int open = t->kind == TOK_CSTRING_LIT ? 2 : 1;
+    *len = t->length - open - 1;
+    return t->start + open;
 }
 
 /* Whether the current token is the contextual word `w`. */
@@ -2811,9 +2810,7 @@ static Expr *parse_prefix(Parser *p) {
     case TOK_CSTRING_LIT: {
         advance_p(p);
         Expr *e = alloc_expr(p, EXPR_CSTRING_LIT, loc);
-        /* Skip c" and closing " */
-        e->cstring_lit.value = t->start + 2;
-        e->cstring_lit.length = t->length - 3;
+        e->cstring_lit.value = str_tok_body(t, &e->cstring_lit.length);
         return e;
     }
 

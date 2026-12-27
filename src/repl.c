@@ -1345,6 +1345,7 @@ typedef struct {
     const char *last_line;      /* the start of its line */
     int depth;                  /* the brackets left open */
     bool open_literal;          /* a literal not closed on its line */
+    bool open_block;            /* a multi-line string not closed yet */
 } Scan;
 
 static Scan scan_text(const char *text) {
@@ -1354,6 +1355,20 @@ static Scan scan_text(const char *text) {
         if (*p == '\n') { line_start = p + 1; continue; }
         if (p[0] == '/' && p[1] == '/') {
             while (p[1] && p[1] != '\n') p++;
+            continue;
+        }
+        if (p[0] == '"' && p[1] == '"' && p[2] == '"') {
+            /* A multi-line string runs to a line that starts with the quotes. */
+            const char *nl = strchr(p, '\n'), *at = NULL;
+            while (nl) {
+                line_start = nl + 1;
+                at = line_start + strspn(line_start, " ");
+                if (strncmp(at, "\"\"\"", 3) == 0) break;
+                nl = strchr(line_start, '\n');
+            }
+            if (!nl) { s.open_block = true; return s; }
+            p = at + 2;
+            s.last = p; s.last_line = line_start;
             continue;
         }
         if (*p == '"' || *p == '\'') {
@@ -1375,7 +1390,7 @@ static Scan scan_text(const char *text) {
  * outside a literal it is not FC. */
 static bool continues(char *line) {
     Scan s = scan_text(line);
-    if (s.open_literal || !s.last) return false;
+    if (s.open_literal || s.open_block || !s.last) return false;
     if (*s.last == '\\') {
         char *at = line + (s.last - line);
         memmove(at, at + 1, strlen(at + 1) + 1);
@@ -1391,6 +1406,7 @@ static bool continues(char *line) {
 static bool wants_more(const char *text) {
     Scan sc = scan_text(text);
     if (sc.open_literal) return false;
+    if (sc.open_block) return true;
     if (sc.depth > 0) return true;
     if (!sc.last) return false;
     size_t n = (size_t)(sc.last - sc.last_line) + 1;
@@ -1428,14 +1444,16 @@ static char *read_input(void) {
             free(line);
             return text;
         }
-        /* A blank line ends the input, unless Alt+Enter asked for more. */
-        if (r == LE_LINE && blank(line)) {
+        /* A blank line ends the input, unless Alt+Enter asked for more or it is
+         * part of a multi-line string. */
+        bool in_string = text && scan_text(text).open_block;
+        if (r == LE_LINE && blank(line) && !in_string) {
             free(line);
             if (text) return text;
             continue;
         }
         lineedit_history_add(line);
-        bool more = continues(line) || r == LE_MORE;
+        bool more = (!in_string && continues(line)) || r == LE_MORE;
         if (text) {
             text = str_appendf(text, "\n%s", line);
             free(line);

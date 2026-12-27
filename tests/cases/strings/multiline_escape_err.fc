@@ -1,0 +1,6 @@
+let main = (args: str[]) ->
+    let s = """
+        a
+        b \q
+        """
+    0

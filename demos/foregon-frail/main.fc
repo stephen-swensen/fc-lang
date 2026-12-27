@@ -30,11 +30,15 @@ let silent_song = () ->
                     division = 480, length = 0 }
 
 let main = (args: str[]) ->
-    io.write("=== FOREGON FRAIL ===\n", stdout)
-    io.write("The Oregon journey of 1847, at a teletype (raylib + OPL2)\n\n", stdout)
-    io.write("  Type your answers and press RETURN.\n", stdout)
-    io.write("  Any key hurries the printer along.\n", stdout)
-    io.write("  F11 toggles full screen; close the window to quit.\n\n", stdout)
+    io.write("""
+        === FOREGON FRAIL ===
+        The Oregon journey of 1847, at a teletype (raylib + OPL2)
+
+          Type your answers and press RETURN.
+          Any key hurries the printer along.
+          F11 toggles full screen; close the window to quit.
+
+        """, stdout)
 
     gfx.open(art.logical_w, art.logical_h, c"Foregon Frail")
 

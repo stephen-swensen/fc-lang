@@ -1,0 +1,10 @@
+// The value is the same whatever ends the lines of the source file.
+let main = (args: str[]) ->
+    let s = """
+        a \
+        b
+
+        %d{1}
+        """
+    assert(s == "a b\n\n1\n")
+    0

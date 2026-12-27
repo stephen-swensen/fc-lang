@@ -361,25 +361,27 @@ module config =
     // this function being touched; only its line of prose has to be added
     // below, and a tuning with no line of prose still gets listed.
     private let write_default = (fp: any*, d: settings) ->
-        io.write("// Fuzzel Fobble settings.\n", fp)
-        io.write("//\n", fp)
-        io.write("// One setting per line, `name value`. Blank lines and lines\n", fp)
-        io.write("// beginning with // are ignored, and a setting this build does\n", fp)
-        io.write("// not know is reported and skipped rather than refused — a\n", fp)
-        io.write("// file written by a newer build still works here.\n", fp)
-        io.write("//\n", fp)
-        io.write("// The command line wins: --tuning and --pitch override what is\n", fp)
-        io.write("// here, for the run they are given on.\n", fp)
-        io.write("//\n", fp)
-        io.write("// The game wrote this file because it was not there, and will\n", fp)
-        io.write("// not write it again. Edits stay put; delete it to get this\n", fp)
-        io.write("// back.\n", fp)
-        io.write("\n", fp)
-        io.write("// tuning <name> — the temperament the music is played in: how\n", fp)
-        io.write("// big each of the twelve semitones is. In every tuning but the\n", fp)
-        io.write("// first they differ, which is the point — it is what gives a\n", fp)
-        io.write("// key its colour, and what this music was written for.\n", fp)
-        io.write("//\n", fp)
+        io.write("""
+            // Fuzzel Fobble settings.
+            //
+            // One setting per line, `name value`. Blank lines and lines
+            // beginning with // are ignored, and a setting this build does
+            // not know is reported and skipped rather than refused — a
+            // file written by a newer build still works here.
+            //
+            // The command line wins: --tuning and --pitch override what is
+            // here, for the run they are given on.
+            //
+            // The game wrote this file because it was not there, and will
+            // not write it again. Edits stay put; delete it to get this
+            // back.
+
+            // tuning <name> — the temperament the music is played in: how
+            // big each of the twelve semitones is. In every tuning but the
+            // first they differ, which is the point — it is what gives a
+            // key its colour, and what this music was written for.
+            //
+            """, fp)
         // Padded to the longest name so the descriptions line up: a config
         // file is read down its left edge.
         let width = name_width()
@@ -396,16 +398,18 @@ module config =
             io.write("\n", fp)
         io.write("\n", fp)
         io.write(alloca("tuning %s{d.tuning.name}\n"), fp)
-        io.write("\n", fp)
-        io.write("// pitch <hz> — the frequency of the A above middle C, which is\n", fp)
-        io.write("// what every other note is measured from. Independent of the\n", fp)
-        io.write("// tuning above: any of the tunings can be sounded at any pitch.\n", fp)
-        io.write("//\n", fp)
-        io.write("//   440    modern concert pitch\n", fp)
-        io.write("//   415.3  baroque chamber pitch, a semitone below modern —\n", fp)
-        io.write("//          roughly where Bach's Leipzig played this music\n", fp)
-        io.write("//   465    Chorton, the pitch his church organs sat at\n", fp)
-        io.write("//\n", fp)
+        io.write("""
+
+            // pitch <hz> — the frequency of the A above middle C, which is
+            // what every other note is measured from. Independent of the
+            // tuning above: any of the tunings can be sounded at any pitch.
+            //
+            //   440    modern concert pitch
+            //   415.3  baroque chamber pitch, a semitone below modern —
+            //          roughly where Bach's Leipzig played this music
+            //   465    Chorton, the pitch his church organs sat at
+            //
+            """, fp)
         io.write(alloca("// Anything from %.0f{min_pitch} to %.0f{max_pitch} works.\n"), fp)
         // A tenth of a hertz is about four tenths of a cent at this pitch,
         // and the chip tunes on a grid between 1.7 and 3.4 cents wide — so
@@ -620,22 +624,26 @@ let main = (args: str[]) ->
 #else
     io.write("A Puzzle Bobble clone in FC (raylib)\n\n", stdout)
 #end
-    io.write("Controls:\n", stdout)
-    io.write("  Left/Right  Aim (tap to nudge, hold to sweep)\n", stdout)
-    io.write("  Up / W      Swing the launcher back to straight up\n", stdout)
-    io.write("  SPACE       Fire\n", stdout)
-    io.write("  ENTER       Start / restart\n", stdout)
-    io.write("  TAB         Swap current and next bubble\n", stdout)
-    io.write("  P           Pause\n", stdout)
-    io.write("  K           Toggle colour marks\n", stdout)
-    io.write("  M           Mute / unmute the music\n", stdout)
-    io.write("  S then 1-9  Save the game to that slot\n", stdout)
-    io.write("  L then 1-9  Load the game in that slot\n", stdout)
-    io.write("  F11         Toggle fullscreen\n", stdout)
-    io.write("  ESC         Quit\n", stdout)
-    io.write("  C (splash)  Clear best score\n\n", stdout)
-    io.write("Saved games live in ~/.fuzzel-fobble/save<N>.txt\n", stdout)
-    io.write("Settings live in ~/.fuzzel-fobble/config\n\n", stdout)
+    io.write("""
+        Controls:
+          Left/Right  Aim (tap to nudge, hold to sweep)
+          Up / W      Swing the launcher back to straight up
+          SPACE       Fire
+          ENTER       Start / restart
+          TAB         Swap current and next bubble
+          P           Pause
+          K           Toggle colour marks
+          M           Mute / unmute the music
+          S then 1-9  Save the game to that slot
+          L then 1-9  Load the game in that slot
+          F11         Toggle fullscreen
+          ESC         Quit
+          C (splash)  Clear best score
+
+        Saved games live in ~/.fuzzel-fobble/save<N>.txt
+        Settings live in ~/.fuzzel-fobble/config
+
+        """, stdout)
 
     // Read before the window opens, because what is in it is not only the
     // audio's business — it is the file every future setting goes in, and

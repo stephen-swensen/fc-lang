@@ -116,6 +116,16 @@
     "strings": {
       "patterns": [
         {
+          "name": "string.quoted.triple.fc",
+          "begin": "c?\"\"\"(?=\\s*$)",
+          "end": "^\\s*\"\"\"",
+          "patterns": [
+            { "include": "#escape" },
+            { "name": "constant.character.escape.fc", "match": "\\\\$" },
+            { "include": "#interpolation" }
+          ]
+        },
+        {
           "name": "string.quoted.double.fc",
           "begin": "c?\"",
           "end": "\"",

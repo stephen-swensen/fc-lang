@@ -92,20 +92,25 @@ let arg_level = (args: str[]) ->
     0
 
 let main = (args: str[]) ->
-    io.write("=== FARIO ===\n", stdout)
-    io.write("A platformer in FC (raylib + OPL2)\n\n", stdout)
-    io.write("Controls (the NES pad, on a keyboard):\n", stdout)
-    io.write("  Left/Right   Move\n", stdout)
-    io.write("  CTRL or X    A - jump / swim\n", stdout)
-    io.write("  ALT or Z     B - run, and throw fire when armed\n", stdout)
-    io.write("  SPACE        Select - pick a starting world on the title\n", stdout)
-    io.write("  ENTER        Start - and pause, in play\n", stdout)
-    io.write("  M            Mute / unmute the music\n", stdout)
-    io.write("  S then 1-9   Save the game to that slot\n", stdout)
-    io.write("  L then 1-9   Load the game in that slot\n", stdout)
-    io.write("  F11          Fullscreen\n", stdout)
-    io.write("  ESC          Quit\n\n", stdout)
-    io.write("Saves, best score and progress live in ~/.fario/\n\n", stdout)
+    io.write("""
+        === FARIO ===
+        A platformer in FC (raylib + OPL2)
+
+        Controls (the NES pad, on a keyboard):
+          Left/Right   Move
+          CTRL or X    A - jump / swim
+          ALT or Z     B - run, and throw fire when armed
+          SPACE        Select - pick a starting world on the title
+          ENTER        Start - and pause, in play
+          M            Mute / unmute the music
+          S then 1-9   Save the game to that slot
+          L then 1-9   Load the game in that slot
+          F11          Fullscreen
+          ESC          Quit
+
+        Saves, best score and progress live in ~/.fario/
+
+        """, stdout)
 
     gfx.open(game.logical_w, game.logical_h, c"Fario")
 

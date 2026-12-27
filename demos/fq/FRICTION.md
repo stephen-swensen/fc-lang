@@ -206,8 +206,11 @@ needs no value of it.
   was two arms. **Fixed.**
 - A whole-number literal does not take the other side's type:
   `if at < 0 then 0 else at` is an error for an `i64`, and `c - 'a' + 10`
-  is an `i32`.
-- There is no string literal over several lines. The usage text is an array.
+  is an `i32`. **As intended:** branches match exactly and a type never flows
+  into a literal from beside it, so the literal says its type, `0i64`. fq
+  needed that in one branch.
+- There was no string literal over several lines, so the usage text was an
+  array. **Fixed.**
 
 ## Errors that misled (fixed)
 

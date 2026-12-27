@@ -1026,17 +1026,21 @@ let render = (w: world*, r: any*, frame_count: i32) ->
 // ============================================================
 
 let main = (args: str[]) ->
-    io.write("=== FASTEROIDS ===\n", stdout)
-    io.write("A modern Asteroids clone in FC (SDL2, DPI-aware)\n\n", stdout)
-    io.write("Controls:\n", stdout)
-    io.write("  LEFT / A    Rotate left\n", stdout)
-    io.write("  RIGHT / D   Rotate right\n", stdout)
-    io.write("  UP / W      Thrust\n", stdout)
-    io.write("  SPACE       Fire (uses ammo)\n", stdout)
-    io.write("  DOWN / X    Boost (uses energy)\n", stdout)
-    io.write("  P           Pause\n", stdout)
-    io.write("  F11         Toggle fullscreen\n", stdout)
-    io.write("  ESC         Quit\n\n", stdout)
+    io.write("""
+        === FASTEROIDS ===
+        A modern Asteroids clone in FC (SDL2, DPI-aware)
+
+        Controls:
+          LEFT / A    Rotate left
+          RIGHT / D   Rotate right
+          UP / W      Thrust
+          SPACE       Fire (uses ammo)
+          DOWN / X    Boost (uses energy)
+          P           Pause
+          F11         Toggle fullscreen
+          ESC         Quit
+
+        """, stdout)
 
     sdl2.set_hint(c"SDL_RENDER_SCALE_QUALITY", c"linear")
     sdl2.init(sdl2.init_video | sdl2.init_audio)

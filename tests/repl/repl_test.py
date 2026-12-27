@@ -1016,6 +1016,22 @@ t.expect("a paste is one input, blank lines and all", [
 ])
 
 t = Term()
+t.send('let s = """\n')
+t.send("    a\n")
+t.send("\n")
+t.send("    b (\\\n")
+t.send("    c;\n")
+t.send('    """\n')
+t.send("\n")
+t.send("s.len\n")
+t.send("\x04")
+t.finish()
+t.expect("a multi-line string is read to its closing quotes, blank lines and all", [
+    'val s: const str = "a\\n\\nb (c;\\n"',
+    "val it: i64 = 9",
+])
+
+t = Term()
 t.send("let a = 1 \\\n")
 t.send("let b = a + 1\n")
 t.send("let c = 5 \\\n")

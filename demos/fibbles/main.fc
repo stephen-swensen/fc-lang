@@ -323,19 +323,24 @@ let render_splash = (r: any*) ->
 
 let main = (args: str[]) ->
     // Print rules to terminal
-    io.write("=== FIBBLES ===\n", stdout)
-    io.write("A Snake clone written in FC\n\n", stdout)
-    io.write("Controls:\n", stdout)
-    io.write("  Arrow keys  Steer the snake\n", stdout)
-    io.write("  SPACE       Start / Restart\n", stdout)
-    io.write("  ESC         Quit\n\n", stdout)
-    io.write("Rules:\n", stdout)
-    io.write("  Eat red food: +10 pts, +1 length\n", stdout)
-    io.write("  Eat yellow bonus: +20 pts, +4 length\n", stdout)
-    io.write("  Level up every 100 points\n", stdout)
-    io.write("  Speed increases by 3ms per food (max speed 50ms)\n", stdout)
-    io.write("  Game over if you hit a wall or yourself\n\n", stdout)
-    io.write("Press SPACE to start...\n", stdout)
+    io.write("""
+        === FIBBLES ===
+        A Snake clone written in FC
+
+        Controls:
+          Arrow keys  Steer the snake
+          SPACE       Start / Restart
+          ESC         Quit
+
+        Rules:
+          Eat red food: +10 pts, +1 length
+          Eat yellow bonus: +20 pts, +4 length
+          Level up every 100 points
+          Speed increases by 3ms per food (max speed 50ms)
+          Game over if you hit a wall or yourself
+
+        Press SPACE to start...
+        """, stdout)
 
     // Init SDL
     sdl2.init(sdl2.init_video | sdl2.init_audio)

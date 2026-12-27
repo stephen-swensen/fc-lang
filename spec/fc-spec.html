@@ -873,7 +873,46 @@ The following escape sequences are valid in `str`, `cstr`, and `char` literals:
 
 All three literal forms share the same escape set. An unrecognized escape sequence is a compile error.
 
-A literal never spans lines: a raw newline inside a `str`, `cstr`, or `char` literal ends it as unterminated. Write `\n` for a newline byte. This keeps a missing closing quote a one-line error rather than one that swallows the rest of the file.
+A literal in `"` or `'` never spans lines: a raw newline inside it ends it as unterminated. Write `\n` for a newline byte, or use a multi-line string. This keeps a missing closing quote a one-line error rather than one that swallows the rest of the file.
+
+### Multi-line Strings
+
+A string of several lines is written between `"""` and `"""`:
+
+```fc
+let usage = """
+    usage: furl [options] <url>
+      -H HEADER   add a header (e.g. -H "Accept: text/html")
+    """
+// "usage: furl [options] <url>\n  -H HEADER   add a header (e.g. -H \"Accept: text/html\")\n"
+```
+
+**Layout.** The text starts on the line after the opening `"""`, which ends its line. The closing `"""` stands first on a line of its own, and code may go on after it. Its column is the left edge of the text: the spaces before that column are not part of the string, and spaces after it are. Text left of the edge is an error. A blank line may be shorter than the edge.
+
+```fc
+io.write("""
+    one
+      two
+    """, stdout)              // "one\n  two\n"
+
+let bad = """
+    one
+  two                         // ERROR: text left of the closing """
+    """
+```
+
+**Every line ends in a newline**, the last included, and it is always the byte `\n`, whatever ends the lines of the source file. A `\` as the last character of a line leaves its newline out:
+
+```fc
+let prompt = """
+    Type your answers and press RETURN.
+    Ready? \
+    """                       // ends in "Ready? ", with no newline
+```
+
+**The rest is as in any string.** The escapes are the same, interpolation segments work the same, and `c"""` gives a `cstr`. The type, the storage and the places a literal may stand are the same too. A `"` needs no escape; three in a row are written `\"""`. Nothing else in the text is code: a `//`, a `#if` or a bracket is itself, and its lines have no part in the layout of the program. An interpolation segment stays on one line.
+
+**An unclosed string** is reported at its opening `"""`. The text and the closing `"""` cannot stand left of the line that opens the string, so the first line that does ends the search.
 
 ### String Interpolation
 
@@ -5390,7 +5429,7 @@ val it: i32 = 10
 
 **Error codes** are numbered in the order their groups are entered, after the codes given before. The sorted numbering of §Named error codes would renumber codes already in use.
 
-**Entering an input.** At a terminal, a line is an input of its own unless it asks for more. A line ending with `;` or `\`, or ended with Alt+Enter, goes on to the next line, and the `\` is dropped: outside a literal, `\` is not FC, and only the prompt reads it. A line that opens a block or leaves a bracket open goes on to the next blank line; a line opens a block when it ends with `=`, `->`, `do`, `then`, `else`, `with`, `in`, an operator or a comma. A blank line ends an input that has begun, except a line of `\` alone or an empty line ended with Alt+Enter, which puts a blank line in it. A paste is one input, blank lines and all. Ctrl+C discards the input being entered. The usual line-editing keys and history work. Diagnostics name a typed input `stdin`, with lines counted from the input's start. An input whose every line is indented is read as if that common indentation were not there, so lines copied from inside a function can be entered as they stand; its diagnostics give the columns as typed.
+**Entering an input.** At a terminal, a line is an input of its own unless it asks for more. A line ending with `;` or `\`, or ended with Alt+Enter, goes on to the next line, and the `\` is dropped: outside a literal, `\` is not FC, and only the prompt reads it. In a multi-line string it is the string's. A line that opens a block, or leaves a bracket or a multi-line string open, goes on to the next blank line, a blank line inside the string being part of it; a line opens a block when it ends with `=`, `->`, `do`, `then`, `else`, `with`, `in`, an operator or a comma. A blank line ends an input that has begun, except a line of `\` alone or an empty line ended with Alt+Enter, which puts a blank line in it. A paste is one input, blank lines and all. Ctrl+C discards the input being entered. The usual line-editing keys and history work. Diagnostics name a typed input `stdin`, with lines counted from the input's start. An input whose every line is indented is read as if that common indentation were not there, so lines copied from inside a function can be entered as they stand; its diagnostics give the columns as typed.
 
 **An input from a file.** An input whose first line is `#line N "file"` holds lines of that file, from line N on, as an editor sends a selection. Its diagnostics, and the location an abort reports, name the file and its lines. When it uses a name the session does not have yet but the file declares at its top level, the error says so and gives the line that declares it, since that declaration has yet to be entered:
 

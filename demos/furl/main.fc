@@ -110,14 +110,16 @@ let main = (args: str[]) ->
         i = i + 1
 
     if url_arg.len == 0 then
-        io.write("Usage: furl [options] <url>\n", stderr)
-        io.write("Options:\n", stderr)
-        io.write("  -v          Verbose (show request/response headers)\n", stderr)
-        io.write("  -I          HEAD request (headers only)\n", stderr)
-        io.write("  -X METHOD   HTTP method (GET, POST, PUT, DELETE, ...)\n", stderr)
-        io.write("  -H HEADER   Add custom header (e.g. -H \"Accept: text/html\")\n", stderr)
-        io.write("  -d DATA     Request body (auto-selects POST if method is GET)\n", stderr)
-        io.write("  -o FILE     Write response body to file\n", stderr)
+        io.write("""
+            Usage: furl [options] <url>
+            Options:
+              -v          Verbose (show request/response headers)
+              -I          HEAD request (headers only)
+              -X METHOD   HTTP method (GET, POST, PUT, DELETE, ...)
+              -H HEADER   Add custom header (e.g. -H "Accept: text/html")
+              -d DATA     Request body (auto-selects POST if method is GET)
+              -o FILE     Write response body to file
+            """, stderr)
         sys.exit(1)
 
     // Auto-switch to POST when body is provided

@@ -1,0 +1,103 @@
+// A """ string holds the lines between its quotes. The column of the closing
+// ones is the left edge, and every line, the last included, ends in \n.
+let top = """
+one
+  two
+"""
+
+let table = const (const str)[] { """
+    a
+    """, "b" }
+
+#if not_set
+let never = """
+    #end
+    """
+#end
+
+let greet = (name: const str, n: i32) ->
+    alloc("""
+        Dear %s{name},
+
+          you owe %d{n}% of %04d{n * 2}.
+        \%d{n} is text, and so are % d and 100%
+        %s{name}
+        """)!
+
+let id = (s: const str, n: i32) -> s
+
+let kind = (s: const str) ->
+    match s with
+    | """
+      a
+      b
+      """ -> 1
+    | _ -> 0
+
+let main = (args: str[]) ->
+    assert(top == "one\n  two\n")
+    assert(table[0] == "a\n" && table[1] == "b")
+    // quotes need no escape, escapes work, and a // is text
+    let s = """
+        say "hi", or "" // not a comment
+        tab\there \x41 \\n \""" 'c' /*
+        """
+    assert(s == "say \"hi\", or \"\" // not a comment\ntab\there A \\n \"\"\" 'c' /*\n")
+    // the edge is the closing quotes', so text may stand right of it
+    let s = """
+          deep
+        less
+      """
+    assert(s == "    deep\n  less\n")
+    // blank lines, with or without spaces
+    let s = """
+
+        a
+   
+        b
+
+        """
+    assert(s == "\na\n\nb\n\n")
+    // a backslash at the end of a line leaves its newline out
+    let s = """
+        one \
+        two\
+          three
+        Ready? \
+        """
+    assert(s == "one two  three\nReady? ")
+    let s = """
+        """
+    assert(s.len == 0)
+    let s = """
+        \
+        """
+    assert(s.len == 0)
+    // as an argument, with the call going on after it
+    assert(id("""
+        x
+        """, 2) == "x\n")
+    let text = greet("Ann", 7)
+    defer free(text)
+    assert(text == "Dear Ann,\n\n  you owe 7% of 0014.\n\%d{n} is text, and so are % d and 100%\nAnn\n")
+    // a cstr, plain and interpolated
+    let c = c"""
+        c "text"
+        """
+    assert((str) c == "c \"text\"\n")
+    let n = 3
+    let c = c"""
+        %d{n}
+        %.2s{"in"}\
+        """
+    assert((str) c == "3\nin")
+    assert(kind("a\nb\n") == 1 && kind("a\nb") == 0)
+    // the line after the string is laid out as usual
+    let mut k = 0i64
+    if text.len > 0 then
+        let t = """
+            q
+            """
+        k = t.len
+    assert(k == 2)
+    0

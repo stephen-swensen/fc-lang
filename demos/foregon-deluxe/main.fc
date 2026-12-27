@@ -32,13 +32,17 @@ let silent_song = () ->
                     division = 480, length = 0 }
 
 let main = (args: str[]) ->
-    io.write("=== FOREGON DELUXE ===\n", stdout)
-    io.write("The Oregon journey, 1848 (raylib + OPL2)\n\n", stdout)
-    io.write("  Menus: press a number.  Typing: RETURN to finish.\n", stdout)
-    io.write("  Hunting: arrow keys to walk and aim, SPACE to fire.\n", stdout)
-    io.write("  The river: LEFT and RIGHT to steer.\n", stdout)
-    io.write("  F11 toggles full screen; close the window to quit.\n", stdout)
-    io.write("  The Top Ten and the graves live in ~/.foregon-deluxe/\n\n", stdout)
+    io.write("""
+        === FOREGON DELUXE ===
+        The Oregon journey, 1848 (raylib + OPL2)
+
+          Menus: press a number.  Typing: RETURN to finish.
+          Hunting: arrow keys to walk and aim, SPACE to fire.
+          The river: LEFT and RIGHT to steer.
+          F11 toggles full screen; close the window to quit.
+          The Top Ten and the graves live in ~/.foregon-deluxe/
+
+        """, stdout)
 
     gfx.open(game.screen_w, game.screen_h, c"Foregon Deluxe")
 

@@ -20,6 +20,8 @@ typedef struct Lexer {
     /* String interpolation state */
     int interp_depth;                       /* 0 = not in interpolation */
     int interp_brace[MAX_INTERP_DEPTH];     /* brace depth at each nesting level */
+    int interp_edge[MAX_INTERP_DEPTH];      /* the string around each segment: 0, or the
+                                               left edge of a multi-line one's text */
     bool interp_scan_fmt;                   /* next scan_token should emit FMT_SPEC */
     const char *interp_fmt_start;           /* start of format spec text */
     int interp_fmt_len;                     /* length of format spec text */

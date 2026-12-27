@@ -12,22 +12,22 @@ import io from std::
 error fq_error =
     | cannot_write
 
-let usage = const (const str)[] {
-    "usage: fq [options] <filter> [file...]",
-    "",
-    "  -r, --raw-output     print strings without quotes",
-    "  -c, --compact        print each result on one line",
-    "  -n, --null-input     run the filter once, on null, and read nothing",
-    "  -s, --slurp          read all the input into one array",
-    "  -S, --sort-keys      print objects with their keys in order",
-    "      --tab            indent with tabs",
-    "      --indent <n>     indent with n spaces (0 to 8, default 2)",
-    "  -e, --exit-status    exit 1 if the last result is false or null, 4 if none",
-    "  -f, --from-file      <filter> is the name of a file that holds it",
-    "      --arg <n> <v>    set $n to the string v",
-    "      --argjson <n> <v>  set $n to the JSON value v",
-    "  -h, --help           print this"
-}
+let usage = """
+    usage: fq [options] <filter> [file...]
+
+      -r, --raw-output     print strings without quotes
+      -c, --compact        print each result on one line
+      -n, --null-input     run the filter once, on null, and read nothing
+      -s, --slurp          read all the input into one array
+      -S, --sort-keys      print objects with their keys in order
+          --tab            indent with tabs
+          --indent <n>     indent with n spaces (0 to 8, default 2)
+      -e, --exit-status    exit 1 if the last result is false or null, 4 if none
+      -f, --from-file      <filter> is the name of a file that holds it
+          --arg <n> <v>    set $n to the string v
+          --argjson <n> <v>  set $n to the JSON value v
+      -h, --help           print this
+    """
 
 struct options =
     raw: bool
@@ -257,7 +257,7 @@ let main = (args: str[]) ->
         if only_words || arg.len < 2 || arg[0] != '-' then array_list.add(words, arg)
         else if arg == "--" then only_words = true
         else if arg == "-h" || arg == "--help" then
-            for line in usage do io.write(alloca("%s{line}\n"), stdout)
+            io.write(usage, stdout)
             return 0
         else if arg == "--tab" then o.style.tabs = true
         else if arg == "--indent" then

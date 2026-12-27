@@ -53,10 +53,11 @@ static Token *lex_one(AnalysisResult *r, const char *text, const char *filename,
  * their token arrays are cached per path and reused. Re-parsing cached tokens
  * gives the same result as re-lexing: the parser only reads tokens, and
  * tokenization records `start`/`length` slices of the source, so the cache has
- * no interner dependency. The exception is a `#flag` or `#embed`, whose
- * literal text the lexer interns in the analysis (Token.lit) and whose value
- * can change while the source does not (an embedded file is edited), so a
- * file that uses one is lexed afresh every time and never cached. */
+ * no interner dependency. The exception is a literal whose text the lexer
+ * makes and interns in the analysis (Token.lit): a multi-line string, or a
+ * `#flag` or `#embed`, whose value can also change while the source does not
+ * (an embedded file is edited). A file that uses one is lexed afresh every time
+ * and never cached. */
 
 static uint64_t fnv64(const void *data, size_t n) {
     const unsigned char *p = data;
@@ -79,7 +80,7 @@ static uint64_t flags_signature(const Flag *flags, int flag_count) {
     return h;
 }
 
-/* Whether the lexer made a literal from a `#flag` or `#embed` (see above). */
+/* Whether the lexer made a literal's text (see above). */
 static bool has_made_literal(const Token *tokens, int count) {
     for (int i = 0; i < count; i++)
         if (tokens[i].lit) return true;

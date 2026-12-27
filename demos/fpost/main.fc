@@ -176,8 +176,10 @@ let main = (args: str[]) ->
     if checksum != want then fail("the checksum does not match")
 
     let rate = received * 1000i64 / (if ms > 0i64 then ms else 1i64)
-    io.write("received %d{received} messages in %d{ms} ms (%d{rate} per second), in order, checksums match\n", stdout)
-    io.write("batches taken: %d{batches}, averaging %d{received / batches}, largest %d{largest}\n", stdout)
-    io.write("compare-exchange retries: %d{total_retries} by producers, %d{mine.retries} by the consumer\n", stdout)
-    io.write("waits on an empty pool: %d{total_dry}\n", stdout)
+    io.write("""
+        received %d{received} messages in %d{ms} ms (%d{rate} per second), in order, checksums match
+        batches taken: %d{batches}, averaging %d{received / batches}, largest %d{largest}
+        compare-exchange retries: %d{total_retries} by producers, %d{mine.retries} by the consumer
+        waits on an empty pool: %d{total_dry}
+        """, stdout)
     0

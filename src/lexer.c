@@ -22,6 +22,7 @@ void lexer_init(Lexer *l, const char *source, InternTable *intern,
     l->interp_fmt_line = 0;
     l->interp_fmt_col = 0;
     memset(l->interp_brace, 0, sizeof(l->interp_brace));
+    memset(l->interp_edge, 0, sizeof(l->interp_edge));
     l->flags = flags;
     l->flag_count = flag_count;
     l->prev_kind = TOK_EOF;
@@ -425,28 +426,188 @@ static const char *scan_escape(Lexer *l) {
     return "unrecognized escape sequence";
 }
 
+/* ---- Multi-line strings ----
+ *
+ *     let usage = """
+ *         usage: fq [options]
+ *           -r   raw output
+ *         """
+ *
+ * The text is the lines between the quotes. The closing ones stand first on
+ * their line, and their column is the text's left edge, where every line
+ * starts. The parts of such a string carry their text in Token.lit, with the
+ * indentation gone and the line ends written as `\n`. */
+
+/* An error at a place in the text, not at the literal's start. */
+static Token error_at(Lexer *l, int line, int col, const char *msg) {
+    l->start_line = line;
+    l->start_col = col;
+    return error_token(l, msg);
+}
+
+/* Whether this is code in a segment of a multi-line string, at any depth. */
+static bool in_block_segment(Lexer *l) {
+    for (int i = 0; i < l->interp_depth; i++)
+        if (l->interp_edge[i]) return true;
+    return false;
+}
+
+static bool is_block_quote(const char *p) {
+    return p[0] == '"' && p[1] == '"' && p[2] == '"';
+}
+
+/* The end of the line p is on: its '\n', the '\r' before that, or the NUL. */
+static const char *line_end(const char *p) {
+    while (*p && *p != '\n' && !(p[0] == '\r' && p[1] == '\n')) p++;
+    return p;
+}
+
+static const char *next_line(const char *end) {
+    if (*end == '\r') end++;
+    return *end == '\n' ? end + 1 : end;
+}
+
+/* With the lexer just past an opening `"""`: find the closing one, check the
+ * layout of the lines between, and move to the first of them. Returns the
+ * column of the left edge, or 0 with the error in *err. A line left of the one
+ * the literal opens on cannot be its text, so a missing `"""` is found there
+ * and not at the end of the file. */
+static int open_block_string(Lexer *l, Token *err) {
+    int open_line = l->start_line;
+    const char *p = l->current;
+    const char *end = line_end(p);
+    for (; p < end; p++) {
+        if (*p == ' ') continue;
+        *err = error_token(l, "the text of a multi-line string starts on the line after its "
+                              "opening '\"\"\"'; a string on one line takes '\"'");
+        return 0;
+    }
+    const char *home = l->start;
+    while (home > l->source && home[-1] != '\n') home--;
+    int home_indent = 0;
+    while (home[home_indent] == ' ') home_indent++;
+
+    static const char UNTERMINATED[] = "unterminated multi-line string: its closing '\"\"\"' "
+        "goes first on a line of its own, not left of the line that opens it";
+    const char *first = next_line(end);
+    int edge = 0;
+    for (p = first; !edge; p = next_line(end)) {
+        end = line_end(p);
+        int indent = 0;
+        while (p[indent] == ' ') indent++;
+        bool blank = p + indent == end;
+        if (!blank && indent < home_indent && p[indent] == '\t') break;     /* reported below */
+        if (!*p || (!blank && indent < home_indent)) {
+            *err = error_token(l, UNTERMINATED);
+            return 0;
+        }
+        if (is_block_quote(p + indent)) edge = indent + 1;
+    }
+    int line = open_line + 1;
+    for (p = first;; p = next_line(end), line++) {
+        end = line_end(p);
+        int indent = 0;
+        while (p[indent] == ' ') indent++;
+        if (edge && is_block_quote(p + indent)) break;
+        if (p + indent == end) continue;
+        if (edge ? indent >= edge - 1 : p[indent] != '\t') continue;
+        *err = error_at(l, line, indent + 1, p[indent] == '\t'
+            ? "tabs are not allowed; use spaces for indentation"
+            : "text left of the closing '\"\"\"', whose column is the left edge of a "
+              "multi-line string");
+        return 0;
+    }
+    while (l->current < first) advance(l);
+    return edge;
+}
+
+/* At the start of a line of multi-line text: step over the indentation. */
+static void skip_to_edge(Lexer *l, int edge) {
+    while (l->col < edge && peek(l) == ' ') advance(l);
+}
+
+/* Literal text under construction. */
+typedef struct { char *buf; int len, cap; } LitText;
+
+static void lit_add(LitText *t, const char *s, int n) {
+    for (int i = 0; i < n; i++) DA_APPEND(t->buf, t->len, t->cap, s[i]);
+}
+
+/* Give `t` the text built for it, when it is part of a multi-line string. */
+static Token take_text(Lexer *l, Token t, LitText *text, int edge) {
+    if (edge) {
+        t.lit = intern(l->intern, text->len ? text->buf : "", text->len);
+        t.lit_len = text->len;
+    }
+    free(text->buf);
+    return t;
+}
+
 /* Scan string literal text (after opening " or after closing } of interp expr).
  * If interpolation %spec{ is found, emits tok_kind and sets up FMT_SPEC state.
- * If closing " is found, emits STRING_LIT/CSTRING_LIT (plain) or INTERP_END.
- * tok_kind is TOK_INTERP_START (TOK_CINTERP_START for a cstring) for the first
- * segment, TOK_INTERP_MID for later ones. */
-static Token scan_string_body(Lexer *l, TokenKind tok_kind) {
+ * If the closing quote is found, emits STRING_LIT/CSTRING_LIT (plain) or
+ * INTERP_END. tok_kind is TOK_INTERP_START (TOK_CINTERP_START for a cstring)
+ * for the first segment, TOK_INTERP_MID for later ones. `edge` is 0, or the
+ * left edge of a multi-line string (open_block_string). */
+static Token scan_string_body(Lexer *l, TokenKind tok_kind, int edge) {
     const char *text_start = l->current;  /* start of literal text content */
+    LitText text = {0};                   /* built only for a multi-line string */
+    bool line_start = edge && tok_kind != TOK_INTERP_MID;
+    int close = edge ? 3 : 1;
 
-    /* A string literal never spans a line: an unescaped newline ends the scan
+    /* A `"` string never spans a line: an unescaped newline ends the scan
      * and is reported as an unterminated string, so a missing closing quote is
      * caught on its own line instead of swallowing the rest of the file (and
      * never reaches codegen, which would emit a C literal spanning two lines).
      * Use \n for a newline byte. */
-    while (!at_end(l) && peek(l) != '"' && peek(l) != '\n') {
-        if (peek(l) == '\\') {
-            advance(l); /* skip backslash */
-            if (at_end(l)) break;
-            const char *err = scan_escape(l);
-            if (err) return error_token(l, err);
+    for (;;) {
+        if (line_start) {
+            skip_to_edge(l, edge);
+            line_start = false;
+            if (is_block_quote(l->current)) break;
+        }
+        if (at_end(l)) break;       /* not reached in a multi-line string */
+        char c = peek(l);
+        if (!edge && (c == '"' || c == '\n')) break;
+        if (edge && line_end(l->current) == l->current) {
+            lit_add(&text, "\\n", 2);
+            while (advance(l) != '\n') {}
+            line_start = true;
             continue;
         }
-        if (peek(l) == '%') {
+        if (edge && c == '"') {
+            if (is_block_quote(l->current)) {
+                free(text.buf);
+                return error_at(l, l->line, l->col, "the '\"\"\"' that closes a multi-line "
+                    "string goes first on a line of its own; write \\\"\"\" for the text");
+            }
+            lit_add(&text, "\\\"", 2);
+            advance(l);
+            continue;
+        }
+        if (c == '\\') {
+            const char *from = l->current;
+            advance(l); /* skip backslash */
+            if (at_end(l)) break;
+            if (edge && line_end(l->current) == l->current) {
+                while (advance(l) != '\n') {}       /* `\` leaves the line's end out */
+                line_start = true;
+                continue;
+            }
+            const char *err = scan_escape(l);
+            if (err) {
+                free(text.buf);
+                const char *rest = l->current;
+                while (*rest == ' ') rest++;
+                if (edge && peek(l) == ' ' && line_end(rest) == rest)
+                    return error_at(l, l->line, l->col, "spaces after the '\\' that ends this "
+                        "line; it joins the next line only as the last character");
+                return edge ? error_at(l, l->line, l->col - 1, err) : error_token(l, err);
+            }
+            if (edge) lit_add(&text, from, (int)(l->current - from));
+            continue;
+        }
+        if (c == '%') {
             /* A `%` starts an interpolation only as %spec{; any other `%` is
              * literal text (and `\%`, consumed above, never starts one),
              * except one that reads as a segment with a spec FC lacks, which
@@ -459,8 +620,14 @@ static Token scan_string_body(Lexer *l, TokenKind tok_kind) {
                 t.kind = tok_kind;
                 t.start = text_start;
                 t.length = (int)(l->current - text_start);
-                t.line = l->line;
+                t.line = l->start_line;
                 t.col = l->start_col;
+                if (edge && tok_kind != TOK_INTERP_MID) {
+                    /* The literal's text begins lines below its quotes; the
+                     * token begins past the first of them, as other strings'. */
+                    t.start = l->start + (tok_kind == TOK_CINTERP_START ? 2 : 1);
+                    t.length = (int)(l->current - t.start);
+                }
 
                 /* Advance past % */
                 advance(l);
@@ -477,20 +644,26 @@ static Token scan_string_body(Lexer *l, TokenKind tok_kind) {
 
                 /* Enter interpolation mode */
                 if (l->interp_depth >= MAX_INTERP_DEPTH) {
+                    free(text.buf);
                     return error_token(l, "string interpolation nested too deeply");
                 }
                 l->interp_depth++;
                 l->interp_brace[l->interp_depth - 1] = 1;
+                l->interp_edge[l->interp_depth - 1] = edge;
                 l->interp_scan_fmt = true;
 
-                return t;
+                return take_text(l, t, &text, edge);
             }
         }
+        if (edge) lit_add(&text, l->current, 1);
         advance(l);
     }
 
-    /* Reached closing " (or end of input / end of line) */
-    if (at_end(l) || peek(l) == '\n') return error_token(l, "unterminated string");
+    /* Reached the closing quote (or end of input / end of line) */
+    if (at_end(l) || peek(l) == '\n') {
+        free(text.buf);
+        return error_token(l, "unterminated string");
+    }
 
     if (tok_kind == TOK_INTERP_MID) {
         /* End of an interpolated string (after at least one interp segment) */
@@ -498,25 +671,33 @@ static Token scan_string_body(Lexer *l, TokenKind tok_kind) {
         t.kind = TOK_INTERP_END;
         t.start = text_start;
         t.length = (int)(l->current - text_start);
-        t.line = l->line;
+        t.line = l->start_line;
         t.col = l->start_col;
-        advance(l); /* consume closing " */
-        return t;
+        for (int i = 0; i < close; i++) advance(l);
+        return take_text(l, t, &text, edge);
     }
 
     /* Plain string or cstring that found no interpolation */
-    advance(l); /* consume closing " */
-    return make_token(l, tok_kind == TOK_CINTERP_START ? TOK_CSTRING_LIT : TOK_STRING_LIT);
+    for (int i = 0; i < close; i++) advance(l);
+    Token t = make_token(l, tok_kind == TOK_CINTERP_START ? TOK_CSTRING_LIT : TOK_STRING_LIT);
+    return take_text(l, t, &text, edge);
 }
 
-static Token scan_string(Lexer *l) {
-    advance(l); /* opening " */
-    return scan_string_body(l, TOK_INTERP_START);
-}
-
-static Token scan_cstring(Lexer *l) {
-    advance(l); /* opening " */
-    return scan_string_body(l, TOK_CINTERP_START);
+/* A string literal from its opening quote on; kind is TOK_INTERP_START or
+ * TOK_CINTERP_START. */
+static Token scan_string(Lexer *l, TokenKind kind) {
+    int edge = 0;
+    if (is_block_quote(l->current)) {
+        if (in_block_segment(l))
+            return error_token(l, "a segment of a multi-line string stays on one line");
+        for (int i = 0; i < 3; i++) advance(l);
+        Token err;
+        edge = open_block_string(l, &err);
+        if (!edge) return err;
+    } else {
+        advance(l); /* opening " */
+    }
+    return scan_string_body(l, kind, edge);
 }
 
 static Token scan_char_lit(Lexer *l) {
@@ -567,7 +748,7 @@ static Token scan_token(Lexer *l) {
                  * Resume scanning the string continuation. */
                 advance(l); /* consume } */
                 l->interp_depth--;
-                return scan_string_body(l, TOK_INTERP_MID);
+                return scan_string_body(l, TOK_INTERP_MID, l->interp_edge[idx]);
             }
         }
     }
@@ -575,7 +756,7 @@ static Token scan_token(Lexer *l) {
     char c = advance(l);
 
     if (isalpha((unsigned char)c) || c == '_') {
-        if (c == 'c' && peek(l) == '"') return scan_cstring(l);
+        if (c == 'c' && peek(l) == '"') return scan_string(l, TOK_CINTERP_START);
         return scan_identifier(l);
     }
 
@@ -613,10 +794,15 @@ static Token scan_token(Lexer *l) {
 
     if (c == '"') {
         l->current = l->start; l->col = l->start_col;
-        return scan_string(l);
+        return scan_string(l, TOK_INTERP_START);
     }
 
-    if (c == '\n') return make_token(l, TOK_NEWLINE);
+    if (c == '\n') {
+        /* A multi-line string's layout is judged a line at a time. */
+        if (in_block_segment(l))
+            return error_token(l, "a segment of a multi-line string stays on one line");
+        return make_token(l, TOK_NEWLINE);
+    }
 
     switch (c) {
     case '+': return make_token(l, TOK_PLUS);

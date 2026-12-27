@@ -1240,15 +1240,19 @@ let render = (w: world*, r: any*, frame_count: i32) ->
 // ============================================================
 
 let main = (args: str[]) ->
-    io.write("=== FACE INVADERS ===\n", stdout)
-    io.write("A Space Invaders clone in FC (fullscreen, DPI-aware SDL2)\n\n", stdout)
-    io.write("Controls:\n", stdout)
-    io.write("  Arrow keys  Move\n", stdout)
-    io.write("  SPACE       Fire / Start / Restart\n", stdout)
-    io.write("  P           Pause\n", stdout)
-    io.write("  F11         Toggle fullscreen\n", stdout)
-    io.write("  ESC         Quit\n", stdout)
-    io.write("  C (splash)  Clear high score\n\n", stdout)
+    io.write("""
+        === FACE INVADERS ===
+        A Space Invaders clone in FC (fullscreen, DPI-aware SDL2)
+
+        Controls:
+          Arrow keys  Move
+          SPACE       Fire / Start / Restart
+          P           Pause
+          F11         Toggle fullscreen
+          ESC         Quit
+          C (splash)  Clear high score
+
+        """, stdout)
 
     // Request smooth linear scaling when SDL blits logical → physical.
     sdl2.set_hint(c"SDL_RENDER_SCALE_QUALITY", c"linear")

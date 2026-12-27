@@ -150,10 +150,10 @@ typedef struct Token {
     int length;
     int line;
     int col;
-    /* A string literal the lexer made from `#flag name` or `#embed "path"`:
-     * its body as literal text (escaped, no quotes), interned. NULL for a
-     * literal written in the source, whose body is start/length less the
-     * quotes. start/length still cover the source text of the form. */
+    /* A string the lexer made from `#flag name` or `#embed "path"`, or from a
+     * multi-line literal (or a part of one, between segments): its body as
+     * literal text (escaped, no quotes), interned. NULL for any other
+     * literal, whose body is start/length less the quotes. start/length still cover the source text of the form. */
     const char *lit;
     int lit_len;
 } Token;

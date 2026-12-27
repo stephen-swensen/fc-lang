@@ -1412,34 +1412,40 @@ module game =
     // nothing but opacity — where a text file can be read, diffed, mailed to
     // somebody with a bug report, and repaired by hand.
     private let write_save = (w: world*, r: const pcg_random*, slot: i32, fp: any*) ->
-        io.write("// Fuzzel Fobble saved game, slot %d{slot}.\n", fp)
-        io.write("// Blank lines and // lines are ignored. The 14 `row` lines\n", fp)
-        io.write("// are the raft from the ceiling down, 12 cells each:\n", fp)
-        io.write("// -1 empty, 0-5 colour, 6 star, 7 stone.\n", fp)
+        io.write("""
+            // Fuzzel Fobble saved game, slot %d{slot}.
+            // Blank lines and // lines are ignored. The 14 `row` lines
+            // are the raft from the ceiling down, 12 cells each:
+            // -1 empty, 0-5 colour, 6 star, 7 stone.
+            """, fp)
         // Two calls rather than one interpolation: `%s` of a string whose
         // length is not a compile-time fact needs a buffer sized for it, and
         // there is nothing to size here that writing it out directly doesn't
         // already do.
         io.write(save_magic, fp)
         io.write(" %d{save_version}\n", fp)
-        io.write("level %d{w.game.level}\n", fp)
-        io.write("score %d{w.game.score}\n", fp)
-        io.write("shots_fired %d{w.game.shots_fired}\n", fp)
-        io.write("shots_left %d{w.game.shots_left}\n", fp)
-        io.write("drop_interval %d{w.game.drop_interval}\n", fp)
-        io.write("row_parity %d{w.game.row_parity}\n", fp)
+        io.write("""
+            level %d{w.game.level}
+            score %d{w.game.score}
+            shots_fired %d{w.game.shots_fired}
+            shots_left %d{w.game.shots_left}
+            drop_interval %d{w.game.drop_interval}
+            row_parity %d{w.game.row_parity}
+            """, fp)
         // Seventeen digits, which is what it takes for a double to survive
         // the round trip through decimal. The angle and the shot are the only
         // floats in the file, and a save that came back a millionth of a
         // degree out would be a save that quietly resumed a *different* game
         // — the one place this format could lose information and the cheapest
         // possible place to not lose it.
-        io.write("angle %.17f{w.game.angle}\n", fp)
-        io.write("cur %d{w.game.cur_color}\n", fp)
-        io.write("next %d{w.game.next_color}\n", fp)
-        io.write("idle %d{w.game.idle_timer}\n", fp)
-        io.write("level_frames %d{w.game.level_frames}\n", fp)
-        io.write("bonus_paid %d{w.game.bonus_paid}\n", fp)
+        io.write("""
+            angle %.17f{w.game.angle}
+            cur %d{w.game.cur_color}
+            next %d{w.game.next_color}
+            idle %d{w.game.idle_timer}
+            level_frames %d{w.game.level_frames}
+            bonus_paid %d{w.game.bonus_paid}
+            """, fp)
         match w.game.phase with
         | paused -> io.write("phase paused\n", fp)
         | _ -> io.write("phase playing\n", fp)

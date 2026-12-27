@@ -1,0 +1,10 @@
+let main = (args: str[]) ->
+    let s = """
+        a
+    0
+
+let f = () ->
+    let t = """
+        b
+        """
+    0
