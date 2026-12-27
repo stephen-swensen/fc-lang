@@ -192,30 +192,29 @@ To settle:
 - Errors: a mismatch is found at the call and should name the missing function and the
   signature it needs.
 
-## To consider: `void` as an ordinary type
+## Not doing: `void` as an ordinary type
 
-Not decided. `void` has no value, and each place where that shows has its own rule. No one
-of them is wrong, but together they are exceptions to rules that hold for every other type:
+`void` stays the absence of a value, not a type with one value as in ML, Rust and Swift
+(`()`) and Zig (`void`). That type would remove the rules `void` has of its own (a bare `ok`,
+no `let` of a void call, no void field or parameter), and generic code that unwraps a value
+and passes it on would work for `void`. Today `ok(f())`, `| ok(v) -> ok(v)` and
+`let v = f()?` followed by `ok(v)` are errors in an instance where the value is void. Against
+it:
 
-- `ok` of a `void!` is written and matched bare. `ok(_)` on it is an error, except in a
-  generic body, where it matches every `'a!`, and where a bare `ok` is an error.
-- `ignore x` is an error when `x` is void, except in a generic body.
-- `let x = f()` is an error when `f` returns void.
-- There is no `void?`, `void[]`, `void*`, void field or void parameter, so
-  `slice.map(xs, f)` with a void `f` is an error, and a type argument may be `void` only
-  where no value of it is needed (spec §Void as a type argument).
-- `void()` is the expression that does nothing, but not a value that can be passed.
+- C has no type of size 0, so a void field, parameter or element would either be left out,
+  with rules for `&x`, `size_of` and slices of it, or take a byte nobody asked for.
+- `('a) -> 'b` with a void `'a` would take one argument, and differ from `() -> 'b`.
+- `let x = f()` where `f` returns nothing is usually a mistake, and would be accepted.
+- Little asks for it: a result can be returned whole, and `defer` runs code after a call
+  whose value is passed on.
 
-The uniform alternative is a type with one value, as in ML, Rust and Swift (`()`) and Zig
-(`void`). The rules above would go, and `ok(_)` would mean the same everywhere. To settle:
-- What it is in C, which has no type of size 0: whether a field, parameter or element of it
-  is left out of the emitted code, and what `&x`, `size_of` and a slice of it then mean.
-- Whether `ok` stays as a short way to write `ok(void())`.
-- What becomes of the mistakes the errors catch now, such as binding the result of a function
-  that returns nothing.
+Accepting `ok(_)` on a `void!` outside generic code is not planned either. It is an error for
+the reason `ignore x` on a void `x` is: a mark that does nothing is an error where the
+compiler can see that it does nothing, and a generic body cannot.
 
-A smaller step would be to accept `ok(_)` on a `void!` everywhere, which removes the
-difference between generic and other code but leaves two spellings.
+Reopen this for a library function that has to unwrap and rewrap an `'a` and is wanted with
+`void`. Thread results through `join` (§Concurrency) may be one, if the thread stores
+`ok(f(arg))`; a function that returns `'a!` itself needs no rewrapping, so try that first.
 
 ## To consider: storing a local's address through a parameter
 

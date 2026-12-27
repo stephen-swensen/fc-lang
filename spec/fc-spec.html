@@ -2239,11 +2239,11 @@ The same holds wherever a value is needed: a function argument, the payload of `
 | `break expr` | none (diverges) | enclosing `loop` expression |
 | `continue` | none (diverges) | — |
 | `defer expr` | `void` | — (schedules `expr` to run at block scope exit) |
-| `void()` | `void` | — (explicit void value) |
+| `void()` | `void` | — (does nothing) |
 
-### `void()` — the explicit void value
+### `void()` — the expression that does nothing
 
-`void()` is a built-in primary expression that produces a `void` value. It is the canonical way to produce a void-typed expression where one is required — most commonly as a do-nothing arm in a statement-level `match` where some arms do real work and others should do nothing:
+`void()` is a built-in primary expression that does nothing and has no value: its type is `void`. It is the canonical way to produce a void-typed expression where one is required — most commonly as a do-nothing arm in a statement-level `match` where some arms do real work and others should do nothing:
 
 ```fc
 match phase with
@@ -2254,7 +2254,7 @@ match phase with
 
 (An empty arm body after `->` was considered and rejected — `void()` is the one no-op spelling; an absent body reads as an editing accident, and two spellings for one meaning is not FC.)
 
-Unlike `return`, `void()` does not transfer control — it is an inert value. This matters inside a `match` that gets lowered to a GCC statement expression: a bare `return` there would exit the *enclosing function*, not the match. `void()` produces a genuine void value and lets the match complete normally.
+Unlike `return`, `void()` does not transfer control. This matters inside a `match` that gets lowered to a GCC statement expression: a bare `return` there would exit the *enclosing function*, not the match. `void()` does nothing, and the match completes normally.
 
 `void` alone (without the trailing parentheses) is still only valid in type position. `void()` compiles to the C expression `((void)0)` and optimizes to nothing at `-O1` and above.
 
@@ -5235,6 +5235,8 @@ let logged = (r: 'a!) ->                // for every result, void! included
     | err(e) -> log_error(e)
     r
 ```
+
+`void` is the absence of a value, not a type with a single value. A one-value type would let every instance above compile, but C has no type of size 0 for its fields and parameters to become, `('a) -> 'b` with a void `'a` would take one argument where `() -> 'b` takes none, and binding the result of a function that returns nothing, usually a mistake, would be accepted.
 
 > Precedent: Zig, Rust and Swift let a type parameter be the type with no information (`void`, `()`), which there is an ordinary type with one value. C++ accepts `void` as a template argument and rejects the instance only where it is ill-formed, the rule here. In C#, `void` cannot be a type argument, so its libraries hold each such type twice: `Action` and `Func`, `Task` and `Task<T>`.
 
