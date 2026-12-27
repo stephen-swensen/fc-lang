@@ -10982,11 +10982,82 @@ static const Expr *resolve_pattern_const_path(CheckCtx *ctx, Pattern *pat) {
     return lit;
 }
 
+static void check_match_pattern(CheckCtx *ctx, Pattern *pat, Type *type);
+
+static LocalBinding *scope_own(Scope *s, const char *name) {
+    for (int i = 0; i < s->local_count; i++)
+        if (s->locals[i].name == name) return &s->locals[i];
+    return NULL;
+}
+
+/* Give the pattern's bindings of a name the C name `scope` has for it. */
+static void share_binding_names(Pattern *p, void *scope) {
+    if (p->kind == PAT_BINDING) {
+        LocalBinding *b = scope_own(scope, p->binding.name);
+        if (b) p->binding.codegen_name = b->codegen_name;
+    }
+    pattern_for_each_child(p, share_binding_names, scope);
+}
+
+static void report_partial_binding(const LocalBinding *b) {
+    Type *t = b->type;
+    bool variants = t && (t->kind == TYPE_UNION || t->kind == TYPE_ENUM);
+    diag_error(b->def_loc, "'%s' is not bound in every alternative of this pattern%s%s%s%s",
+               b->name, variants ? ", nor is it a variant of " : "",
+               variants ? (t->kind == TYPE_UNION ? "union '" : "enum '") : "",
+               variants ? type_name(t) : "", variants ? "'" : "");
+}
+
+/* Check an or-pattern's alternatives, each in a scope of its own, and bind the
+ * names they share. Every alternative binds the same names, each at one type,
+ * so the arm's body means the same whichever of them matched. */
+static void check_or_pattern(CheckCtx *ctx, Pattern *pat, Type *type) {
+    Scope *outer = ctx->scope, *first = NULL;
+    for (int i = 0; i < pat->or_pat.alt_count; i++) {
+        Pattern *alt = pat->or_pat.alts[i];
+        Scope *own = scope_new(ctx->arena, outer);
+        int errs = diag_error_count();
+        ctx->scope = own;
+        check_match_pattern(ctx, alt, type);
+        ctx->scope = outer;
+        check_dup_bindings(own, 0, "pattern");
+        if (!first) {
+            first = own;
+            continue;
+        }
+        share_binding_names(alt, first);
+        /* A malformed alternative may have stopped before binding its names. */
+        if (diag_error_count() > errs) continue;
+        for (int k = 0; k < own->local_count; k++) {
+            LocalBinding *b = &own->locals[k], *f = scope_own(first, b->name);
+            if (!f) {
+                report_partial_binding(b);
+            } else if (!type_is_error(f->type) && !type_is_error(b->type) &&
+                       !type_eq(f->type, b->type)) {
+                diag_error(b->def_loc, "'%s' is %s here and %s in an alternative before it; "
+                           "every alternative binds a name at the same type",
+                           b->name, type_name(b->type), type_name(f->type));
+                f->type = type_error();
+            }
+        }
+        for (int k = 0; k < first->local_count; k++) {
+            LocalBinding *f = &first->locals[k];
+            if (type_is_error(f->type) || scope_own(own, f->name)) continue;
+            report_partial_binding(f);
+            f->type = type_error();     /* reported once, and not at its uses */
+        }
+    }
+    for (int k = 0; k < first->local_count; k++) {
+        LocalBinding *f = &first->locals[k];
+        LocalBinding *b = scope_add(outer, f->name, f->codegen_name, f->type, false, f->def_loc);
+        b->prov = f->prov;
+        b->elem_prov = f->elem_prov;
+    }
+}
+
 /* Recursively check any pattern in a match arm, resolving types and adding bindings.
-   When reject_bindings is true, any surviving PAT_BINDING (one not converted to
-   PAT_VARIANT for a no-payload variant) is an error; or-pattern alternatives
-   use this, since they must be binding-free. */
-static void check_match_pattern(CheckCtx *ctx, Pattern *pat, Type *type, bool reject_bindings) {
+   A bare name that is one of the subject's variants becomes PAT_VARIANT. */
+static void check_match_pattern(CheckCtx *ctx, Pattern *pat, Type *type) {
     if (type_is_error(type)) {
         bind_pattern_poison(pat, ctx);
         return;
@@ -11030,13 +11101,9 @@ static void check_match_pattern(CheckCtx *ctx, Pattern *pat, Type *type, bool re
                 }
             }
         }
-        if (reject_bindings) {
-            diag_error(pat->loc, "or-pattern alternatives cannot bind variables: '%s'",
-                pat->binding.name);
-            return;
-        }
         if (!pat->binding.codegen_name)
             pat->binding.codegen_name = local_c_name(ctx->arena, pat->binding.name);
+        pat->binding.type = type;
         add_pattern_binding(ctx, pat->binding.name, pat->binding.codegen_name,
                             type, false, pat->loc);
         break;
@@ -11097,7 +11164,7 @@ static void check_match_pattern(CheckCtx *ctx, Pattern *pat, Type *type, bool re
             return;
         }
         if (pat->some_pat.inner)
-            check_match_pattern(ctx, pat->some_pat.inner, type->option.inner, reject_bindings);
+            check_match_pattern(ctx, pat->some_pat.inner, type->option.inner);
         break;
     case PAT_NONE:
         if (type->kind != TYPE_OPTION) {
@@ -11128,7 +11195,7 @@ static void check_match_pattern(CheckCtx *ctx, Pattern *pat, Type *type, bool re
         }
         pat->some_pat.ok_type = type->result.inner;
         if (pat->some_pat.inner)
-            check_match_pattern(ctx, pat->some_pat.inner, type->result.inner, reject_bindings);
+            check_match_pattern(ctx, pat->some_pat.inner, type->result.inner);
         break;
     }
     case PAT_ERR:
@@ -11139,7 +11206,7 @@ static void check_match_pattern(CheckCtx *ctx, Pattern *pat, Type *type, bool re
         /* The err payload is the i32 code; bindings display as `error`, an
          * i32 alias that affects display only. */
         if (pat->some_pat.inner)
-            check_match_pattern(ctx, pat->some_pat.inner, type_error_code(), reject_bindings);
+            check_match_pattern(ctx, pat->some_pat.inner, type_error_code());
         break;
     case PAT_VARIANT: {
         if (type->kind == TYPE_ENUM) {
@@ -11179,8 +11246,7 @@ static void check_match_pattern(CheckCtx *ctx, Pattern *pat, Type *type, bool re
                 return;
             }
             if (payload)
-                check_match_pattern(ctx, pat->variant.payload, resolve_type(ctx, payload),
-                                    reject_bindings);
+                check_match_pattern(ctx, pat->variant.payload, resolve_type(ctx, payload));
             break;
         }
         if (!found) {
@@ -11205,7 +11271,7 @@ static void check_match_pattern(CheckCtx *ctx, Pattern *pat, Type *type, bool re
         for (int i = 0; i < pat->tuple_pat.pattern_count; i++) {
             Type *elem_type = resolve_type(ctx, type->struc.fields[i].type);
             pat->tuple_pat.resolved_types[i] = elem_type;
-            check_match_pattern(ctx, pat->tuple_pat.patterns[i], elem_type, reject_bindings);
+            check_match_pattern(ctx, pat->tuple_pat.patterns[i], elem_type);
         }
         return;
     }
@@ -11238,13 +11304,12 @@ static void check_match_pattern(CheckCtx *ctx, Pattern *pat, Type *type, bool re
                 continue;
             }
             pat->struc.fields[fi].resolved_type = field_type;
-            check_match_pattern(ctx, pat->struc.fields[fi].pattern, field_type, reject_bindings);
+            check_match_pattern(ctx, pat->struc.fields[fi].pattern, field_type);
         }
         break;
     }
     case PAT_OR:
-        for (int i = 0; i < pat->or_pat.alt_count; i++)
-            check_match_pattern(ctx, pat->or_pat.alts[i], type, /*reject_bindings=*/true);
+        check_or_pattern(ctx, pat, type);
         break;
     }
 }
@@ -12101,14 +12166,16 @@ typedef struct {
     bool *reached;          /* per row id */
     const int *arm_of;      /* per row id */
     const bool *guarded;    /* per arm */
+    const bool *or_binds;   /* per arm: alternatives in its pattern bind names */
 } ReachState;
 
 /* Mark the rows some value selects. Specializing by every constructor of the
  * column (and, when the column's constructors are not all present, taking
  * the default matrix for the rest) partitions the values; once the rows
  * left are all wildcards, each matches every value of its part, so the first
- * is selected there. A guarded row can fall through to the rows after it, but
- * not to its own arm's other rows, which share the guard. The dual of
+ * is selected there. A guarded row can fall through to the rows after it.
+ * Those of its own arm give the guard the same values, and so take nothing it
+ * refused, unless the arm's alternatives bind. The dual of
  * find_witness, which stops at the first part no row matches. */
 static void mark_reached_rows(CheckCtx *ctx, ReachState *rs, PatMatrix *mat, TypeRow *types) {
     Arena *a = ctx->arena;
@@ -12133,7 +12200,7 @@ static void mark_reached_rows(CheckCtx *ctx, ReachState *rs, PatMatrix *mat, Typ
         int fell_from = -1;   /* the guarded arm that fell through */
         for (int r = 0; r < mat->row_count; r++) {
             int id = mat->rows[r].id, arm = rs->arm_of[id];
-            if (arm == fell_from) continue;
+            if (arm == fell_from && !rs->or_binds[arm]) continue;
             rs->reached[id] = true;
             if (!rs->guarded[arm]) return;
             fell_from = arm;
@@ -12198,6 +12265,29 @@ static bool pattern_has_placeholder(Pattern *p) {
     }
 }
 
+/* Set *found when an or-pattern in p has alternatives that bind names. */
+static void find_binding_or(Pattern *p, void *found) {
+    if (p->kind == PAT_OR && pattern_binds(p)) *(bool *)found = true;
+    else pattern_for_each_child(p, find_binding_or, found);
+}
+
+/* Whether some value matches both patterns. */
+static bool matpats_overlap(MatPat *x, MatPat *y) {
+    if (x->is_wildcard || y->is_wildcard) return true;
+    if (!ctor_eq(&x->ctor, &y->ctor)) return false;
+    for (int i = 0; i < x->ctor.arity; i++)
+        if (!matpats_overlap(&x->sub[i], &y->sub[i])) return false;
+    return true;
+}
+
+/* Whether some value matches two of the n one-column rows. */
+static bool rows_overlap(PatRow *rows, int n) {
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < i; j++)
+            if (matpats_overlap(&rows[i].elems[0], &rows[j].elems[0])) return true;
+    return false;
+}
+
 /* Check a match's arms as a whole: every arm, and every or-pattern
    alternative at any depth, must be reachable, and the unguarded arms must be
    exhaustive. `judge_reachability` is false when an arm's pattern reported an
@@ -12211,7 +12301,8 @@ static bool pattern_has_placeholder(Pattern *p) {
 
    An arm with a `when` guard does not cover its shape, since the guard may be
    false at runtime: values fall through it (mark_reached_rows), and the
-   exhaustiveness matrix holds only the unguarded arms' rows. */
+   exhaustiveness matrix holds only the unguarded arms' rows. When a value may
+   match several of its rows, the arm keeps them as `tries`. */
 static void check_match_patterns(CheckCtx *ctx, Expr *e, Type *subj_type,
                                  bool judge_reachability) {
     Arena *a = ctx->arena;
@@ -12228,9 +12319,11 @@ static void check_match_patterns(CheckCtx *ctx, Expr *e, Type *subj_type,
     OrAlt **arm_alts = arena_alloc(a, sizeof(OrAlt *) * (size_t)arm_count);
     int *arm_alt_count = arena_alloc(a, sizeof(int) * (size_t)arm_count);
     bool *guarded = arena_alloc(a, sizeof(bool) * (size_t)arm_count);
+    bool *or_binds = arena_alloc(a, sizeof(bool) * (size_t)arm_count);
     for (int i = 0; i < arm_count; i++) {
         MatchArm *arm = &e->match_expr.arms[i];
         guarded[i] = arm->guard != NULL;
+        find_binding_or(arm->pattern, &or_binds[i]);
         first_row[i] = row_count;
         Flattener f = { .ctx = ctx, .match_loc = e->loc, .track = judge_reachability,
                         .parent = -1 };
@@ -12252,6 +12345,11 @@ static void check_match_patterns(CheckCtx *ctx, Expr *e, Type *subj_type,
             DA_APPEND(rows, row_count, row_cap, row);
             DA_APPEND(arm_of, arm_of_count, arm_of_cap, i);
         }
+        arm->tries = NULL;
+        if (guarded[i] && rows_overlap(rows + first_row[i], fc)) {
+            arm->tries = flats;
+            arm->try_count = fc;
+        }
     }
     first_row[arm_count] = row_count;
 
@@ -12260,7 +12358,8 @@ static void check_match_patterns(CheckCtx *ctx, Expr *e, Type *subj_type,
 
     if (judge_reachability) {
         ReachState rs = { .reached = arena_alloc(a, sizeof(bool) * (size_t)(row_count + 1)),
-                          .arm_of = arm_of, .guarded = guarded };
+                          .arm_of = arm_of, .guarded = guarded,
+                          .or_binds = or_binds };
         PatMatrix all = { .rows = rows, .row_count = row_count, .col_count = 1 };
         mark_reached_rows(ctx, &rs, &all, &types);
         for (int i = 0; i < arm_count; i++) {
@@ -12587,7 +12686,7 @@ static Type *check_match(CheckCtx *ctx, Expr *e) {
         ProvPair saved_bind = ctx->bind_prov;
         ctx->bind_prov = prov_of(e->match_expr.subject);
         int errs = diag_error_count();
-        check_match_pattern(ctx, pat, subj_type, /*reject_bindings=*/false);
+        check_match_pattern(ctx, pat, subj_type);
         bind_unbound_after_error(ctx, pat, errs);
         if (ctx->inferring && type_is_error(subj_type)) bind_pattern_poison(pat, ctx);
         if (diag_error_count() > errs) patterns_clean = false;

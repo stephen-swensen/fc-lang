@@ -1,0 +1,6 @@
+union num =
+    | small(i32)
+    | big(i64)
+let main = (args: str[]) ->
+    match num.small(1) with
+    | small(n) | big(n) -> (i32) n

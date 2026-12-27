@@ -1,0 +1,114 @@
+// Alternatives may bind: each binds the same names at the same types, and an
+// arm with alternatives means the same as the arm written once for each.
+union shape =
+    | circle(i32)
+    | square(i32)
+    | rect({ i32, i32 })
+    | empty
+
+struct node =
+    left: i32?
+    right: i32?
+    tag: const str
+
+union tree =
+    | leaf(f64)
+    | twig(f64)
+    | pair(shape)
+
+union either =
+    | first('a)
+    | second('a)
+
+let size = (s: shape) ->
+    match s with
+    | circle(n) | square(n) -> n
+    | rect({ n, 0 } | { 0, n }) -> n * 10
+    | rect({ w, h }) -> w * h
+    | empty -> 0
+
+// The first alternative that matches does the binding.
+let either_of = (a: i32?, b: i32?) ->
+    match { a, b } with
+    | { some(x), _ } | { _, some(x) } -> x
+    | { none, none } -> 0 - 1
+
+// Two names, in different orders and at different depths.
+let two = (p: { shape, shape }) ->
+    match p with
+    | { circle(a), square(b) } | { square(b), circle(a) } -> a * 100 + b
+    | { circle(a) | square(a), rect({ b, _ }) } -> a * 1000 + b
+    | _ -> 0
+
+// An alternative with nothing to test ends the choice.
+let last = (n: { i32, i32 }) ->
+    match n with
+    | { 0, k } | { k, _ } -> k
+
+let named = (n: node) ->
+    match n with
+    | { left = some(v), tag = "l" } | { right = some(v), tag = "r" } -> v
+    | { left = some(v), right = none, tag = _ }
+    | { left = none, right = some(v), tag = _ } -> v * 2
+    | _ -> 0
+
+let real = (t: tree) ->
+    match t with
+    | leaf(x) | twig(x) -> x
+    | pair(circle(_)) -> 1.0
+    | pair(_) -> 2.0
+
+let get = (e: either<'a>) ->
+    match e with
+    | first(v) | second(v) -> v
+
+let whole = (r: i32!) ->
+    match r with
+    | ok(n) | err(n) -> n
+
+// A binding of the arm can be captured, and its address taken.
+let through = (s: shape) ->
+    match s with
+    | circle(n) | square(n) ->
+        let add = (k: i32) -> n + k
+        let p = &n
+        add(1) + *p
+    | _ -> 0
+
+let statement = (s: shape, out: i32*) ->
+    match s with
+    | square(n) | circle(n) -> *out = n
+    | _ -> *out = 0
+
+let main = (args: str[]) ->
+    assert(size(shape.circle(3)) == 3)
+    assert(size(shape.square(4)) == 4)
+    assert(size(shape.rect({ 5, 0 })) == 50)
+    assert(size(shape.rect({ 0, 6 })) == 60)
+    assert(size(shape.rect({ 2, 6 })) == 12)
+    assert(size(shape.empty) == 0)
+    assert(either_of(some(1), some(2)) == 1)
+    assert(either_of(none(i32), some(2)) == 2)
+    assert(either_of(none(i32), none(i32)) == 0 - 1)
+    assert(two({ shape.circle(1), shape.square(2) }) == 102)
+    assert(two({ shape.square(2), shape.circle(1) }) == 102)
+    assert(two({ shape.circle(7), shape.rect({ 8, 9 }) }) == 7008)
+    assert(two({ shape.square(7), shape.rect({ 8, 9 }) }) == 7008)
+    assert(two({ shape.empty, shape.empty }) == 0)
+    assert(last({ 0, 5 }) == 5)
+    assert(last({ 4, 5 }) == 4)
+    assert(named(node { left = some(1), right = some(2), tag = "l" }) == 1)
+    assert(named(node { left = some(1), right = some(2), tag = "r" }) == 2)
+    assert(named(node { left = some(1), right = none(i32), tag = "x" }) == 2)
+    assert(named(node { left = none(i32), right = some(4), tag = "x" }) == 8)
+    assert(named(node { left = some(1), right = some(2), tag = "x" }) == 0)
+    assert(real(tree.leaf(1.5)) + real(tree.twig(2.5)) == 4.0)
+    assert(real(tree.pair(shape.empty)) == 2.0)
+    assert(get(either<i32>.first(3)) == 3)
+    assert(get(either<const str>.second("ab")) == "ab")
+    assert(whole(ok(3)) == 3 && whole(err(i32, 9)) == 9)
+    assert(through(shape.square(4)) == 9)
+    let mut n = 0
+    statement(shape.circle(8), &n)
+    assert(n == 8)
+    0

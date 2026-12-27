@@ -1,0 +1,6 @@
+union shape =
+    | circle(i32)
+    | square(i32)
+let main = (args: str[]) ->
+    match shape.circle(1) with
+    | circle(r) | square(s) -> r + s

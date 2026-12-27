@@ -420,6 +420,14 @@ let main = (args: str[]) ->
     pp.x = -1
     assert(grade(pp) == -1)
 
+    // Alternatives may bind, when each binds the same names at the same types.
+    // The guard is tried for each alternative that matches.
+    let over_five = (a: i32?, b: i32?) ->
+        match { a, b } with
+        | { some(n), _ } | { _, some(n) } when n > 5 -> n
+        | _ -> 0
+    assert(over_five(some(1), some(9)) == 9)
+
     // --------------------------------------------------------
     // Loops
     // --------------------------------------------------------

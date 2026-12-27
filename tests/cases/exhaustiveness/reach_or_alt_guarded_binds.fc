@@ -1,0 +1,8 @@
+// A guard may refuse one alternative's binding and accept the next one's, so
+// an alternative that binds is reachable after one that matches everything.
+let main = (args: str[]) ->
+    let r = match { 1, 8 } with
+        | { n, _ } | { _, n } when n > 5 -> n
+        | _ -> 0
+    assert(r == 8)
+    0

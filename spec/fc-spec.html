@@ -2352,7 +2352,27 @@ match point with
 
 Exhaustiveness honors or-patterns fully: `| true | false -> ...` is a complete match over a `bool` scrutinee with no wildcard needed, and a nested or-pattern contributes to the coverage analysis like any other set of constructors.
 
-**Alternatives must be binding-free.** An or-pattern's alternatives may contain literals, `_`, `none`, no-payload variants, and payload patterns whose inner patterns are themselves binding-free (e.g. `some(1 | 2)`, `circle(_)`), but not a binding identifier like `some(x)`. Attempting to bind inside an alternative is a compile error.
+**Alternatives may bind.** An arm with alternatives means the same as the arm written once for each alternative, in order. The first alternative that matches does the binding, and the body is the same whichever it was:
+
+```fc
+match {a, b} with
+| {null, x} | {x, null} -> x
+| ...
+
+match shape with
+| circle(n) | square(n) -> n
+| rect(_)               -> 0
+```
+
+So every alternative binds the same names, and each name has exactly the same type in all of them. Nothing is widened to make them agree, as between `if` branches. This holds for an or-pattern at any depth:
+
+```fc
+| circle(r) | square(s) -> r   // ERROR: 'r' is not bound in every alternative
+| small(n) | big(n)     -> n   // ERROR if n is an i32 in one and an i64 in the other
+| some(1 | x)           -> x   // ERROR: 'x' is not bound in every alternative
+```
+
+A misspelled variant is caught by the same rule: in `| red | bleu`, `bleu` is a name that the first alternative does not bind.
 
 Or-patterns may span multiple lines in two equivalent forms. The **fall-through form** aligns alternatives at the arm column — any arm without a `->` becomes an or-alternative of the next arm that has one:
 
@@ -2407,6 +2427,16 @@ match n with
 | 0 | 1 | 2 when n != 1 -> "small, not one"
 | _                     -> "other"
 ```
+
+The guard is tried for each alternative that matches, in order, until one passes. A value may match several alternatives that bind differently, so the guard can fail for one and pass for the next:
+
+```fc
+match {some(1), some(9)} with
+| {some(x), _} | {_, some(x)} when x > 5 -> x    // 9: x is 1 first, and the guard fails
+| _ -> 0
+```
+
+A guard may therefore run more than once for an arm, though never more than once for an alternative. With several or-patterns in one pattern, the alternatives are their combinations, the last or-pattern's varying fastest.
 
 **Exhaustiveness ignores guarded arms.** Because a guard can evaluate false at runtime, a guarded arm is not treated as covering its pattern shape. The unguarded arms (or a final wildcard) must on their own be exhaustive over the subject type:
 
@@ -2466,11 +2496,11 @@ match some_node with
 | `variant(pattern)` | matches variant, applies inner pattern to payload |
 | `{ field = pattern }` | struct destructuring, omitted fields match anything |
 | `{}` | matches any struct, binds nothing |
-| `pattern \| pattern \| ...` | or-pattern — matches if any alternative matches; alternatives must be binding-free |
+| `pattern \| pattern \| ...` | or-pattern — matches if any alternative matches; every alternative binds the same names at the same types |
 
-A name may be bound only once per pattern. `{ a, a }` and `both({ x = n, y = n })` are compile errors, not a last-wins rebinding — the same rule holds for a `let` or `for` destructuring pattern. Distinct arms may of course reuse a name, and a pattern binding may shadow an outer binding of the same name; only two bindings *within one pattern* collide. (A repeated no-payload variant name is not a binding at all, so `{ a = red, b = red }` is unaffected.)
+A name may be bound only once per pattern, or once per alternative of an or-pattern. `{ a, a }` and `both({ x = n, y = n })` are compile errors, not a last-wins rebinding — the same rule holds for a `let` or `for` destructuring pattern. Distinct arms may of course reuse a name, and a pattern binding may shadow an outer binding of the same name; only two bindings *within one pattern* collide. (A repeated no-payload variant name is not a binding at all, so `{ a = red, b = red }` is unaffected.)
 
-When matching on a union type, a bare identifier in pattern position is first checked against the union's variant names. If it names a no-payload variant, it is a variant pattern (not a binding). If it names a payload variant, it is a compile error: a payload variant is matched with a payload pattern (`| full(x)`, or `| full(_)` to ignore the payload), and a bare `| full` read as a binding would match every value, silently turning the arm into a catch-all. If it does not match any variant, it is a binding pattern. This means variant names take precedence over bindings — you cannot bind a union value to a variable that shares a name with one of its variants. Inside an or-pattern alternative this rule is further constrained: because alternatives must be binding-free, a lone identifier must resolve to a no-payload variant (or be `_`); an unresolved bare name is a compile error rather than a binding.
+When matching on a union type, a bare identifier in pattern position is first checked against the union's variant names. If it names a no-payload variant, it is a variant pattern (not a binding). If it names a payload variant, it is a compile error: a payload variant is matched with a payload pattern (`| full(x)`, or `| full(_)` to ignore the payload), and a bare `| full` read as a binding would match every value, silently turning the arm into a catch-all. If it does not match any variant, it is a binding pattern. This means variant names take precedence over bindings — you cannot bind a union value to a variable that shares a name with one of its variants.
 
 A variant pattern's shape must match the variant: a no-payload variant is matched bare (`| empty`), and giving it a payload pattern (`| empty(y)`) is a compile error, as `ok(v)` is on a `void!`; a payload variant always carries a payload pattern.
 
@@ -2513,6 +2543,8 @@ match opt with
 | some(_)         -> "large"
 | none            -> "nothing"
 ```
+
+A guard does not change this for alternatives that bind nothing, which give it the same values: `| 1 | 1 when g` is an error. When alternatives bind, the guard may refuse one and accept the next, so a guarded alternative is not covered by the ones before it in its own pattern.
 
 Coverage is judged over the earlier arms together, not one at a time. Below, neither `{_, true}` nor `{_, false}` covers `{2, _}` alone, but between them they match every value it does:
 

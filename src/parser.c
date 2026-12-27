@@ -3861,7 +3861,7 @@ static Expr *parse_match_expr(Parser *p) {
 
         int guard = p->pos;
         expect(p, TOK_PIPE);
-        MatchArm arm;
+        MatchArm arm = {0};
         arm.loc = tok_loc(p, current(p));
         arm.pattern = parse_pattern(p);
         arm.guard = NULL;

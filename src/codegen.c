@@ -2263,10 +2263,48 @@ static void emit_pat_conditions(Pattern *pat, const char *expr, Type *type, bool
     emit_pat_predicate(pat, expr, type, &first, out);
 }
 
+/* Declare the names a match arm's pattern binds, ahead of the branches that
+ * assign them; an or-pattern's alternatives all bind the same ones. `zeroed`
+ * gives them a value for the C compiler, which may not see that a branch
+ * always does. */
+static void emit_pat_decls(Pattern *pat, bool zeroed, FILE *out) {
+    if (pat->kind == PAT_BINDING && !is_hoisted(pat_binding_c_name(pat))) {
+        const char *name = pat_binding_c_name(pat);
+        emit_indent(out);
+        emit_type(resolve_struct_stub(pat->binding.type), out);
+        fprintf(out, zeroed ? " %s = {0};\n" : " %s;\n", name);
+        emit_indent(out);
+        fprintf(out, "(void)%s;\n", name);
+    }
+    switch (pat->kind) {
+    case PAT_OR:
+        emit_pat_decls(pat->or_pat.alts[0], zeroed, out);
+        break;
+    case PAT_SOME: case PAT_OK: case PAT_ERR:
+        if (pat->some_pat.inner) emit_pat_decls(pat->some_pat.inner, zeroed, out);
+        break;
+    case PAT_VARIANT:
+        if (pat->variant.payload) emit_pat_decls(pat->variant.payload, zeroed, out);
+        break;
+    case PAT_STRUCT:
+        for (int i = 0; i < pat->struc.field_count; i++)
+            emit_pat_decls(pat->struc.fields[i].pattern, zeroed, out);
+        break;
+    case PAT_TUPLE:
+        for (int i = 0; i < pat->tuple_pat.pattern_count; i++)
+            emit_pat_decls(pat->tuple_pat.patterns[i], zeroed, out);
+        break;
+    default:
+        break;
+    }
+}
+
 /* Recursively emit variable declarations for all bindings in a pattern.
    expr is the C expression for the value being matched.
-   type is the FC type of the value. */
-static void emit_pat_bindings(Pattern *pat, const char *expr, Type *type, FILE *out) {
+   type is the FC type of the value.
+   With `declared`, emit_pat_decls has declared them, and this assigns them. */
+static void emit_pat_bindings(Pattern *pat, const char *expr, Type *type, bool declared,
+                              FILE *out) {
     /* Same stub resolution as emit_pat_predicate: without it a nested union's
      * variant table is never found and its bindings are silently not declared. */
     if (type) type = resolve_struct_stub(type);
@@ -2275,8 +2313,9 @@ static void emit_pat_bindings(Pattern *pat, const char *expr, Type *type, FILE *
     case PAT_CONST_PATH: /* unreachable: rewritten to PAT_INT_LIT in pass2 */
         break;
     case PAT_BINDING:
+        declared = declared || is_hoisted(pat_binding_c_name(pat));
         emit_indent(out);
-        if (!is_hoisted(pat_binding_c_name(pat))) {
+        if (!declared) {
             emit_type(type, out);
             fprintf(out, " ");
         }
@@ -2288,7 +2327,7 @@ static void emit_pat_bindings(Pattern *pat, const char *expr, Type *type, FILE *
             fprintf(out, ")");
         }
         fprintf(out, "%s;\n", expr);
-        if (!is_hoisted(pat_binding_c_name(pat))) {
+        if (!declared) {
             emit_indent(out);
             fprintf(out, "(void)%s;\n", pat_binding_c_name(pat));
         }
@@ -2305,21 +2344,21 @@ static void emit_pat_bindings(Pattern *pat, const char *expr, Type *type, FILE *
             Type *inner_type = type->option.inner;
             const char *inner_expr = is_null_sentinel(type)
                 ? expr : path_cat(expr, ".value", "");
-            emit_pat_bindings(pat->some_pat.inner, inner_expr, inner_type, out);
+            emit_pat_bindings(pat->some_pat.inner, inner_expr, inner_type, declared, out);
         }
         break;
     }
     case PAT_OK: {
         if (pat->some_pat.inner) {
             const char *inner_expr = path_cat(expr, ".value", "");
-            emit_pat_bindings(pat->some_pat.inner, inner_expr, type->result.inner, out);
+            emit_pat_bindings(pat->some_pat.inner, inner_expr, type->result.inner, declared, out);
         }
         break;
     }
     case PAT_ERR: {
         if (pat->some_pat.inner) {
             const char *inner_expr = path_cat(expr, ".err", "");
-            emit_pat_bindings(pat->some_pat.inner, inner_expr, type_int32(), out);
+            emit_pat_bindings(pat->some_pat.inner, inner_expr, type_int32(), declared, out);
         }
         break;
     }
@@ -2329,7 +2368,7 @@ static void emit_pat_bindings(Pattern *pat, const char *expr, Type *type, FILE *
             if (payload_type) {
                 const char *payload_expr = path_cat(expr, "." FC_PAYLOAD_MEMBER ".",
                     c_safe_ident(g_intern, pat->variant.variant));
-                emit_pat_bindings(pat->variant.payload, payload_expr, payload_type, out);
+                emit_pat_bindings(pat->variant.payload, payload_expr, payload_type, declared, out);
             }
         }
         break;
@@ -2337,7 +2376,7 @@ static void emit_pat_bindings(Pattern *pat, const char *expr, Type *type, FILE *
     case PAT_STRUCT:
         for (int fi = 0; fi < pat->struc.field_count; fi++) {
             const char *path = struct_field_path(expr, type, pat->struc.fields[fi].name);
-            emit_pat_bindings(pat->struc.fields[fi].pattern, path, pat->struc.fields[fi].resolved_type, out);
+            emit_pat_bindings(pat->struc.fields[fi].pattern, path, pat->struc.fields[fi].resolved_type, declared, out);
         }
         break;
     case PAT_TUPLE:
@@ -2345,11 +2384,27 @@ static void emit_pat_bindings(Pattern *pat, const char *expr, Type *type, FILE *
             char elem[16];
             snprintf(elem, sizeof(elem), "e%d", i);
             const char *path = path_cat(expr, ".", elem);
-            emit_pat_bindings(pat->tuple_pat.patterns[i], path, pat->tuple_pat.resolved_types[i], out);
+            emit_pat_bindings(pat->tuple_pat.patterns[i], path, pat->tuple_pat.resolved_types[i], declared, out);
         }
         break;
     case PAT_OR:
-        /* Or-pattern alternatives cannot bind (pass2 rejects it). */
+        /* The value matches the pattern, so the last alternative needs no test. */
+        if (!pattern_binds(pat)) break;
+        if (!declared) emit_pat_decls(pat, false, out);
+        for (int i = 0; i < pat->or_pat.alt_count; i++) {
+            Pattern *alt = pat->or_pat.alts[i];
+            bool tested = false;
+            emit_indent(out);
+            if (i > 0) fprintf(out, "else ");
+            if (i < pat->or_pat.alt_count - 1) emit_pat_conditions(alt, expr, type, &tested, out);
+            fprintf(out, tested ? ") {\n" : "{\n");
+            g_indent_level++;
+            emit_pat_bindings(alt, expr, type, true, out);
+            g_indent_level--;
+            emit_indent(out);
+            fprintf(out, "}\n");
+            if (!tested) break;
+        }
         break;
     }
 }
@@ -2375,7 +2430,7 @@ static void emit_let_destruct_stmt(Expr *s, FILE *out) {
     emit_expr(s->let_destruct.init, out);
     fprintf(out, ";\n");
     emit_pat_bindings(s->let_destruct.pattern, s->let_destruct.tmp_name,
-                      s->let_destruct.init_type, out);
+                      s->let_destruct.init_type, false, out);
     emit_indent(out);
     fprintf(out, "(void)%s;\n", s->let_destruct.tmp_name);
 }
@@ -3849,6 +3904,46 @@ static void emit_alloc_from(Expr *e, int al, FILE *out) {
     }
 }
 
+/* The head of a guarded arm whose alternatives may match one value
+ * (MatchArm.tries), two blocks deep as a plain guarded arm's is: the guard is
+ * tried for each alternative that matches, until one passes.
+ *     { bindings; int _hitN = 0;
+ *       if (!_hitN) { if (cond) { assign; if (guard) { _hitN = 1; } } }   per alternative
+ *       if (_hitN) { */
+static void emit_arm_tries(MatchArm *arm, const char *subj, Type *type, FILE *out) {
+    int hit = g_temp_counter++;
+    emit_indent(out);
+    fprintf(out, "{\n");
+    g_indent_level++;
+    emit_pat_decls(arm->tries[0], true, out);
+    emit_indent(out);
+    fprintf(out, "int _hit%d = 0;\n", hit);
+    for (int k = 0; k < arm->try_count; k++) {
+        bool tested = false;
+        emit_indent(out);
+        fprintf(out, "if (!_hit%d) {\n", hit);
+        g_indent_level++;
+        emit_indent(out);
+        emit_pat_conditions(arm->tries[k], subj, type, &tested, out);
+        fprintf(out, tested ? ") {\n" : "{\n");
+        g_indent_level++;
+        emit_pat_bindings(arm->tries[k], subj, type, true, out);
+        emit_indent(out);
+        emit_if_open(arm->guard, out);
+        g_indent_level++;
+        emit_indent(out);
+        fprintf(out, "_hit%d = 1;\n", hit);
+        for (int c = 0; c < 3; c++) {
+            g_indent_level--;
+            emit_indent(out);
+            fprintf(out, "}\n");
+        }
+    }
+    emit_indent(out);
+    fprintf(out, "if (_hit%d) {\n", hit);
+    g_indent_level++;
+}
+
 /* A match as a statement expression: the subject evaluated once into a
  * temp, then an if-chain over the arm predicates and guards. */
 static void emit_match(Expr *e, FILE *out) {
@@ -3911,20 +4006,24 @@ static void emit_match(Expr *e, FILE *out) {
             fprintf(out, "if (!_matchdone%d) {\n", done_id);
             g_indent_level++;
 
-            emit_indent(out);
-            bool has_cond = false;
-            emit_pat_conditions(pat, subj_expr, e->match_expr.subject->type, &has_cond, out);
-            if (has_cond) fprintf(out, ") {\n");
-            else fprintf(out, "{\n");
-            g_indent_level++;
-
-            emit_pat_bindings(pat, subj_expr, e->match_expr.subject->type, out);
-
             bool has_guard = (arm->guard != NULL);
-            if (has_guard) {
+            if (arm->tries) {
+                emit_arm_tries(arm, subj_expr, e->match_expr.subject->type, out);
+            } else {
                 emit_indent(out);
-                emit_if_open(arm->guard, out);
+                bool has_cond = false;
+                emit_pat_conditions(pat, subj_expr, e->match_expr.subject->type, &has_cond, out);
+                if (has_cond) fprintf(out, ") {\n");
+                else fprintf(out, "{\n");
                 g_indent_level++;
+
+                emit_pat_bindings(pat, subj_expr, e->match_expr.subject->type, false, out);
+
+                if (has_guard) {
+                    emit_indent(out);
+                    emit_if_open(arm->guard, out);
+                    g_indent_level++;
+                }
             }
         } else {
             emit_indent(out);
@@ -3936,7 +4035,7 @@ static void emit_match(Expr *e, FILE *out) {
             if (has_cond) fprintf(out, ") {\n");
             else fprintf(out, "{\n");
             g_indent_level++;
-            emit_pat_bindings(pat, subj_expr, e->match_expr.subject->type, out);
+            emit_pat_bindings(pat, subj_expr, e->match_expr.subject->type, false, out);
             /* An unguarded catch-all (`_`, a binding, an all-wildcard
              * struct/tuple) tests nothing, so it emits a bare block and
              * every later arm is unreachable under first-match-wins. pass2
@@ -4743,7 +4842,7 @@ static void emit_for(Expr *e, FILE *out) {
         emit_indent(out);
         fprintf(out, "(void)%s;\n", elem_name);
         if (e->for_expr.var_pattern) {
-            emit_pat_bindings(e->for_expr.var_pattern, elem_name, elem_type, out);
+            emit_pat_bindings(e->for_expr.var_pattern, elem_name, elem_type, false, out);
         }
 
         /* Index binding if present (same %T{}-only-use guard) */

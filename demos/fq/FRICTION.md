@@ -202,8 +202,8 @@ needs no value of it.
 
 - `match` on an `if` whose branches have different types got a second error,
   that every path through it diverges. **Fixed.**
-- Alternatives in a pattern cannot bind, so `{ null, x } | { x, null } -> x`
-  is two arms.
+- Alternatives in a pattern could not bind, so `{ null, x } | { x, null } -> x`
+  was two arms. **Fixed.**
 - A whole-number literal does not take the other side's type:
   `if at < 0 then 0 else at` is an error for an `i64`, and `c - 'a' + 10`
   is an `i32`.

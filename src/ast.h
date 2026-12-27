@@ -653,7 +653,7 @@ typedef enum {
     PAT_VARIANT,
     PAT_STRUCT,
     PAT_TUPLE, /* { a, b, ... }: positional tuple destructuring */
-    PAT_OR,    /* p1 | p2 | ...: disjunction; alternatives must be binding-free */
+    PAT_OR,    /* p1 | p2 | ...: disjunction; every alternative binds the same names */
     PAT_ERROR, /* parse-error placeholder; treated like PAT_WILDCARD (matches anything, binds
                   nothing) so a malformed arm produces no spurious exhaustiveness cascade. */
 } PatternKind;
@@ -666,7 +666,9 @@ struct Pattern {
          * variant/enum rewrite); `codegen_name` is the unique C name pass2
          * mints so a binding can never collide with a codegen temporary, a
          * libc symbol, or a C keyword. */
-        struct { const char *name; const char *codegen_name; } binding;
+        /* `type` is set by pass2 for a match arm's binding. In an or-pattern
+         * the alternatives' bindings of one name share a codegen_name. */
+        struct { const char *name; const char *codegen_name; Type *type; } binding;
         struct { uint64_t value; Type *lit_type; bool out_of_range; bool negative; } int_lit;
         struct { uint8_t value; } char_lit;
         struct { bool value; } bool_lit;
@@ -697,6 +699,11 @@ struct Pattern {
 struct MatchArm {
     Pattern *pattern;
     Expr *guard;        /* optional `when` boolean guard; NULL if absent */
+    /* The pattern as or-free patterns in order, set by pass2 when the arm has
+     * a guard and one value may match several of them: the guard is then tried
+     * for each that matches. Otherwise NULL. */
+    Pattern **tries;
+    int try_count;
     Expr **body;
     int body_count;
     SrcLoc loc;
@@ -737,6 +744,7 @@ bool expr_any_child(Expr *e, ExprPredFn pred, void *ctx);
 
 /* The same for the direct subpatterns of p. */
 typedef void (*PatternVisitFn)(Pattern *child, void *ctx);
+bool pattern_binds(Pattern *p);   /* whether p binds a name, at any depth */
 void pattern_for_each_child(Pattern *p, PatternVisitFn fn, void *ctx);
 
 /* ---- Declaration nodes ---- */

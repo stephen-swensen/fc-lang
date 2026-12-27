@@ -5423,6 +5423,22 @@ static void gen_pat_test(Pattern *pat, int32_t off, Type *t, int fail) {
     }
 }
 
+/* Nonzero while emitting one of the branches that bind a pattern's names: the
+ * debug scope of the names then opens where the branches meet. */
+static int g_pat_branch;
+
+/* dbg_bind for the names of a match arm's pattern, all of them just stored. */
+static void dbg_pat(Pattern *pat, void *unused) {
+    if (pat->kind == PAT_BINDING) {
+        const char *nm = pat->binding.codegen_name ? pat->binding.codegen_name : pat->binding.name;
+        dbg_bind(pat->binding.name, nm, conc(pat->binding.type), pat->loc);
+    } else if (pat->kind == PAT_OR) {
+        dbg_pat(pat->or_pat.alts[0], unused);   /* the alternatives bind the same names */
+    } else {
+        pattern_for_each_child(pat, dbg_pat, unused);
+    }
+}
+
 static void gen_pat_bind(Pattern *pat, int32_t off, Type *t) {
     t = conc(t);
     switch (pat->kind) {
@@ -5431,7 +5447,29 @@ static void gen_pat_bind(Pattern *pat, int32_t off, Type *t) {
         Opnd home = local_home(nm, t);
         if (val_kind(t) == VK_AGG) copy_mem(RBP, home.disp, RBP, off, ty_size(t));
         else { load_val(t, fp(off)); store_at(t, home); }
-        dbg_bind(pat->binding.name, nm, t, pat->loc);
+        if (!g_pat_branch) dbg_bind(pat->binding.name, nm, t, pat->loc);
+        return;
+    }
+    case PAT_OR: {
+        /* The value matches the pattern, so the last alternative needs no test. */
+        if (!pattern_binds(pat)) return;
+        int done = new_label();
+        g_pat_branch++;
+        for (int i = 0; i < pat->or_pat.alt_count; i++) {
+            Pattern *alt = pat->or_pat.alts[i];
+            if (i == pat->or_pat.alt_count - 1 || !pattern_has_predicate(alt)) {
+                gen_pat_bind(alt, off, t);
+                break;
+            }
+            int nf = new_label();
+            gen_pat_test(alt, off, t, nf);
+            gen_pat_bind(alt, off, t);
+            jmp(done);
+            label(nf);
+        }
+        g_pat_branch--;
+        label(done);
+        if (!g_pat_branch) dbg_pat(pat->or_pat.alts[0], NULL);
         return;
     }
     case PAT_SOME:
@@ -5632,10 +5670,29 @@ static void gen_match(Expr *e, bool tail) {
         bool last = i == e->match_expr.arm_count - 1;
         int next = new_label();
         bool test = any_guard || !last;
-        if (test && pattern_has_predicate(arm->pattern)) gen_pat_test(arm->pattern, sub, st, next);
         int mark = dbg_mark();
-        gen_pat_bind(arm->pattern, sub, st);
-        if (arm->guard) cond_jump(arm->guard, false, next);
+        if (arm->tries) {
+            /* The guard is tried for each alternative that matches. */
+            int hit = new_label();
+            g_pat_branch++;
+            for (int k = 0; k < arm->try_count; k++) {
+                int miss = new_label();
+                gen_pat_test(arm->tries[k], sub, st, miss);
+                gen_pat_bind(arm->tries[k], sub, st);
+                cond_jump(arm->guard, false, miss);
+                jmp(hit);
+                label(miss);
+            }
+            g_pat_branch--;
+            jmp(next);
+            label(hit);
+            dbg_pat(arm->tries[0], NULL);
+        } else {
+            if (test && pattern_has_predicate(arm->pattern))
+                gen_pat_test(arm->pattern, sub, st, next);
+            gen_pat_bind(arm->pattern, sub, st);
+            if (arm->guard) cond_jump(arm->guard, false, next);
+        }
         defer_push(false);
         int mode = tail ? TAIL_RETURN : (valued ? TAIL_VALUE : TAIL_DISCARD);
         bool done = gen_stmts(arm->body, arm->body_count, mode);
@@ -6582,6 +6639,9 @@ static void ra_pat(RegCands *rc, Pattern *pat, Type *t, int depth) {
     case PAT_BINDING:
         ra_bind(rc, pat->binding.codegen_name ? pat->binding.codegen_name : pat->binding.name, t, depth);
         return;
+    case PAT_OR:
+        for (int i = 0; i < pat->or_pat.alt_count; i++) ra_pat(rc, pat->or_pat.alts[i], t, depth);
+        return;
     case PAT_SOME:
         if (pat->some_pat.inner) ra_pat(rc, pat->some_pat.inner, t->option.inner, depth);
         return;
@@ -6831,9 +6891,13 @@ static void ra_node(RegCands *rc, Expr *e, int depth) {
         ra_expr(rc, e->match_expr.subject, depth);
         for (int i = 0; i < e->match_expr.arm_count; i++) {
             MatchArm *arm = &e->match_expr.arms[i];
-            rc->pos++;
+            int start = ++rc->pos;
             ra_pat(rc, arm->pattern, e->match_expr.subject->type, depth);
             ra_expr(rc, arm->guard, depth);
+            if (arm->tries) {   /* the guard's code repeats, as a loop's would */
+                rc->pos++;
+                ra_loop_end(rc, start);
+            }
             ra_body(rc, arm->body, arm->body_count, depth);
         }
         return;

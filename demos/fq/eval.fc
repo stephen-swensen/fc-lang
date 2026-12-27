@@ -324,8 +324,7 @@ module machine =
 
     private let add = (m: machine*, a: json, b: json) ->
         match { a, b } with
-        | { null, x } -> ok(x)
-        | { x, null } -> ok(x)
+        | { null, x } | { x, null } -> ok(x)
         | { number(x), number(y) } -> ok(json.of_f64(x.value + y.value))
         | { string(x), string(y) } -> ok(json.string(concat(m, x, y)))
         | { array(x), array(y) } ->
@@ -350,8 +349,7 @@ module machine =
     private let multiply = (m: machine*, a: json, b: json) ->
         match { a, b } with
         | { number(x), number(y) } -> ok(json.of_f64(x.value * y.value))
-        | { string(s), number(n) } -> repeat(m, s, n.value)
-        | { number(n), string(s) } -> repeat(m, s, n.value)
+        | { string(s), number(n) } | { number(n), string(s) } -> repeat(m, s, n.value)
         | { object(x), object(y) } -> ok(json.object(merge(m, x, y)))
         | _ -> mismatch<json>(m, a, b, "be multiplied")
 

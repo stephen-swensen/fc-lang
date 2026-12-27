@@ -269,6 +269,17 @@ void pattern_for_each_child(Pattern *p, PatternVisitFn fn, void *ctx) {
     }
 }
 
+static void find_binding(Pattern *p, void *found) {
+    if (p->kind == PAT_BINDING) *(bool *)found = true;
+    else pattern_for_each_child(p, find_binding, found);
+}
+
+bool pattern_binds(Pattern *p) {
+    bool found = false;
+    find_binding(p, &found);
+    return found;
+}
+
 /* ---- Cloning ---- */
 
 static Expr **clone_exprs(Arena *a, Expr **items, int n) {
@@ -387,6 +398,11 @@ Expr *expr_clone(Arena *a, const Expr *e) {
             MatchArm *arm = &n->match_expr.arms[i];
             arm->pattern = clone_pattern(a, arm->pattern);
             arm->guard = expr_clone(a, arm->guard);
+            if (arm->tries) {
+                arm->tries = arena_dup(a, arm->tries, arm->try_count, sizeof *arm->tries);
+                for (int k = 0; k < arm->try_count; k++)
+                    arm->tries[k] = clone_pattern(a, arm->tries[k]);
+            }
             arm->body = clone_exprs(a, arm->body, arm->body_count);
         }
         break;

@@ -1,0 +1,4 @@
+let main = (args: str[]) ->
+    match { 1, 2 } with
+    | { a, 1 } | { a, a } -> a
+    | _ -> 0

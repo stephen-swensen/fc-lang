@@ -222,7 +222,9 @@ Besides typing, pass2 does:
   any value selects, rejecting an arm, or an or-pattern alternative at any
   depth, that none does. Flattening an arm's or-patterns records which
   alternatives each row was built from, so an alternative is unreachable
-  when no reached row used it.
+  when no reached row used it. An arm keeps its rows as `MatchArm.tries` when
+  it has a guard and one value may match several of them; the backends then
+  emit the guard once per row.
 - **Provenance.** Pointer and slice expressions carry where they point
   (stack, heap, static, unknown), which rejects returning a pointer to the
   stack, freeing non-heap memory, and storing stack pointers in heap objects.
