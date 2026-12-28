@@ -1208,8 +1208,8 @@ BUILTINS = "\n".join(BUILTIN_LINES) + "\n"
 biuri = "file://" + os.path.join(bid, "doc.fc")
 # (request id, 0-based line, keyword on that line, a phrase only its doc contains)
 probes = [
-    (20, 4,  "alloc",                "Allocates `T` on the **heap**"),
-    (21, 5,  "free",                 "Releases heap memory"),
+    (20, 4,  "alloc",                "from the allocator `mem`"),
+    (21, 5,  "free",                 "back to the allocator `mem`"),
     (22, 6,  "some",                 "Wraps a present value"),
     (23, 7,  "none",                 "The **empty** option"),
     (24, 8,  "default",              "the **zero value**"),
@@ -1228,7 +1228,7 @@ probes = [
     (37, 22, "atomic_fetch_sub",     "subtracts `v` from `*p`"),
     (38, 23, "atomic_exchange",      "snapshot-and-reset"),
     (39, 24, "atomic_compare_exchange", "exchange happened exactly when"),
-    (40, 25, "alloc_copy",           "**already exists**"),
+    (40, 25, "alloc_copy",           "into memory from the allocator `mem`"),
     (41, 26, "heap",                 "The heap as an allocator"),
     (42, 27, "hash",                 "It agrees with `==`"),
     (43, 28, "compare",              "Which of two values comes first"),
