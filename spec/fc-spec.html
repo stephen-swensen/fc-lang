@@ -438,7 +438,7 @@ FC's C backend makes it compatible with existing C code and toolchains, while cl
 
 Every feature in FC must transpile to readable C with predictable, C-like cost and no hidden runtime machinery (targeting the GNU C dialect — see §Why C as a target). This is a core design constraint. When a feature cannot be expressed without a runtime support layer or opaque codegen state, that is a signal to reconsider the feature.
 
-This constraint is central to the design: a line of FC corresponds to C with predictable cost — every allocation visible, every copy explicit, the generated code something a C programmer could have written by hand. A clean-looking line does not hide a surprising allocation or a non-obvious copy. The restrictions throughout this document — no global inference, no overloading, no implicit numeric coercion, explicit `alloca` — all exist to keep that correspondence intact.
+This constraint is central to the design: a line of FC corresponds to C with predictable cost — every allocation visible, every copy explicit, the generated code something a C programmer could have written by hand. A clean-looking line does not hide a surprising allocation or a non-obvious copy. The restrictions throughout this document — no global inference, no overloading, no implicit numeric conversion that could lose information, explicit `alloca` — all exist to keep that correspondence intact.
 
 The guiding principles are:
 
@@ -508,7 +508,9 @@ The generated C uses the following extensions beyond the C11 standard:
 - **`__builtin_expect`** — emitted in slice/option bounds checks to hint the failure branch as cold.
 - **`__builtin_add_overflow`, `__builtin_sub_overflow`, `__builtin_mul_overflow`** — emitted for arithmetic inside a `checked` region, which must detect overflow (a checked negation is `0 - x`); see §Checked arithmetic.
 - **`__atomic_load_n`, `__atomic_store_n`, `__atomic_fetch_add`, `__atomic_fetch_sub`, `__atomic_exchange_n`, `__atomic_compare_exchange_n`, `__atomic_always_lock_free`** — the lowering of the atomic builtins, and the `_Static_assert` that rejects a target where they would not be lock-free (see §Atomics & Memory Model).
-- **`__asm__ __volatile__`** — GCC extended asm, the lowering of `asm` (see §Inline Assembly).
+- **`__asm__ __volatile__`** — GCC extended asm, the lowering of `asm` (see §Inline Assembly), and an empty one on each allocation's result, which keeps the C compiler from deleting the call (see §Heap Allocation).
+- **`__typeof__`** — names the type of a function value's code pointer when a function is cast.
+- **`__builtin_inf`, `__builtin_nan`** and their `f32` forms — the `inf`, `neg_inf` and `nan` type properties (see §Static Type Properties).
 - **`__attribute__((packed))`** — the layout of a `packed struct` (see §Packed structs).
 - **`#pragma GCC optimize("no-reorder-blocks-and-partition")`** — emitted only under `--backtraces`, and read only by GCC, so a function's cold path is not moved out of its body where the backtrace could not attribute it (see §Backtraces).
 
@@ -570,7 +572,7 @@ These rules make explicit sequencing and scoping syntax *optional* rather than r
 
 ### New Blocks
 
-After a block-forming construct (`->`, `=` in let/module/struct/union bodies, `with`, `loop`, `do`, `then`, `else`), if the next token is on a new line, a new block is established at that token's column. All tokens at that column are peers — statements or expressions in the same scope. The final expression in the block is the block's value.
+After a block-forming construct (`->`, `=` in let/module/struct/union/enum/error bodies, `with`, `loop`, `do`, `then`, `else`), if the next token is on a new line, a new block is established at that token's column. All tokens at that column are peers — statements or expressions in the same scope. The final expression in the block is the block's value.
 
 ```fc
 let f = (x: i32) ->
@@ -682,6 +684,8 @@ The offside rule applies uniformly across all block-forming constructs:
 | `module` body (after `=`) | Declarations in the module |
 | `struct` body (after `=`) | Field declarations |
 | `union` body (after `=`) | Variant declarations |
+| `enum` body (after `=`) | Variant declarations |
+| `error` body (after `=`) | Error names |
 | `match` arms (after `with`) | Pattern arms |
 | `loop` body | Loop body expressions |
 | `for` body | Loop body expressions |
@@ -797,8 +801,8 @@ Implicit widening conversions are allowed in binary expressions and comparisons 
 | 0x1.fffffep+127f32 | f32 (hex float, suffixed) |
 | true, false | bool |
 | 'a', '\\n', '\\x41' | char (alias for u8) |
-| "hello" | str |
-| c"hello" | cstr — null-terminated C string pointer |
+| "hello" | const str |
+| c"hello" | const cstr — null-terminated C string pointer |
 
 A radix prefix — `0x`, `0b` or `0o`, in either case — must be followed by a digit of its base, either directly or after one separator: `0x`, `0xu8`, `0b2` and `0x_` are errors. (A hex float may instead start its mantissa at the point, as in `0x.8p1`.)
 
@@ -1031,7 +1035,7 @@ let heap_msg = alloc(c"hello %s{name}")!   // heap-allocated cstr, caller must f
 
 Explicit casts use C-style prefix cast syntax: `(T) expr`. All conversions not covered by the implicit widening rules require an explicit cast.
 
-No cast targets an option or result type, so parentheses holding a name or dotted path under `!` or `?` always hold an expression — an unwrap or a propagation — and never a cast: `(y!) - 1` subtracts 1 from the unwrapped `y`, and `(o?) * 2` doubles the propagated payload. Such a suffix under another type still makes a cast target (`(rec!*) p` casts to a pointer), and a built-in type name reads as a cast and is rejected (`(i32!) x`).
+A name or dotted path under `!` or `?` in parentheses is always an expression — an unwrap or a propagation — and never a cast: `(y!) - 1` subtracts 1 from the unwrapped `y`, and `(o?) * 2` doubles the propagated payload. Such a suffix under another type still makes a cast target (`(rec!*) p` casts to a pointer), and a built-in type name or a leading `const` reads as one too: `(const str!) r`. An option or a result casts only to its own type or to one it widens to (§The const qualifier), so `(i32!) x` is an error for an `i32` or an `i64!`.
 
 **Numeric casts** — any numeric type to any other numeric type:
 
@@ -1114,7 +1118,7 @@ let p = (i32*) (usize) raw_u64        // a u64 address reaches a pointer via usi
 
 **C function pointer casts** — a C function pointer (§C function pointers) casts to and from `any*`, `usize`/`isize`, and any other C function pointer type. It points at code, so it casts to no `T*`; and it is not an FC function value, so neither casts to the other, except that a static function casts to the C function pointer type of its own signature.
 
-**Identity casts** — casting a scalar value to its own type (e.g. `(i32) x` where `x` is already `i32`, or `(bool) b`) is a permitted no-op for any numeric, `bool`, `char`, or pointer type. A slice may likewise be cast to its own type, or to the type that adds or strips `const` (§Pointer-to-pointer casts). Structs, unions, tuples, options and results cannot be cast at all, so they have no identity-cast form.
+**Identity casts** — casting a scalar value to its own type (e.g. `(i32) x` where `x` is already `i32`, or `(bool) b`) is a permitted no-op for any numeric, `bool`, `char`, or pointer type. A slice may likewise be cast to its own type, or to the type that adds or strips `const` (§Pointer-to-pointer casts). An option or a result may be cast to its own type, or to one it widens to. Structs, unions and tuples cannot be cast at all, so they have no identity-cast form.
 
 **Bit reinterpretation** — inspecting the raw bits of a value (e.g. reading a `f32` as a `u32` to hash or serialize it) is a *different operation* from the value casts above, and has its own form: the built-in `bit_cast(T, x)`. A cast like `(u32) f` converts the *value* (`1.0f32` → `1`); `bit_cast(u32, f)` leaves the bytes untouched and reinterprets them (`1.0f32` → `0x3f800000`). See §bit_cast.
 
@@ -1457,7 +1461,7 @@ Taking an *address* through a const pointer is not itself an error — it is a r
 
 `free` is in the list because a `const` parameter usually borrows what it is given, and freeing that is a mistake. The owner of a heap object it holds as read-only strips the `const` to release it: `free((i32*) cp)`.
 
-These are `diag_error` (non-fatal) — the compiler reports all const violations in a single pass.
+The compiler reports all const violations in a single pass.
 
 #### Generics
 
@@ -1479,11 +1483,11 @@ let w = first(words)                 // const str: the literal stays read-only
 let n = count_where(words, (s: const str) -> s.len > 1)   // callbacks take const str
 ```
 
-`alloc_copy` returns writable storage, even when its source is read-only — the copy is fresh heap memory:
+`alloc_copy` returns writable storage, even when its source is read-only — the copy is newly allocated memory:
 
 ```fc
 let s = "hello"              // const str
-let copy = alloc_copy(s)!    // str (non-const — new heap memory)
+let copy = alloc_copy(s)!    // str (non-const — newly allocated)
 ```
 
 The copy is one level deep, so its elements have the source's element type: `alloc_copy` of a `const str[]` is a `str[]`, and of a `const (const str)[]` a `(const str)[]`, whose slots are writable while the strings they hold are the source's read-only ones.
@@ -1928,7 +1932,7 @@ Its name is a value as any generic function's is (§Implicit and explicit type a
 `hash(x)` is an `i64` made from the contents of `x`, a value of any type but `void`. It agrees with `==`: **if `a == b`, then `hash(a) == hash(b)`**. It reads exactly what `==` compares (§Structural Equality): a struct by its fields and never the padding between them, a union by its tag and active payload, a slice by its length and elements, and a pointer or function by its identity. Two values that differ usually have different hashes, but need not.
 
 ```fc
-hash("abc") == hash(alloc_copy("abc")!)     // true: the same contents
+hash("abc") == hash(alloc("abc")!)     // true: the same contents
 hash(point { x = 0.0 }) == hash(point { x = -0.0 })     // true, since 0.0 == -0.0
 ```
 
@@ -1948,7 +1952,7 @@ The cost is that of `==`: O(n) in the elements of the slices `x` holds. The cont
 | Negation | `-x` | signed integer types, float types | same type |
 | Boolean not | `!x` | `bool` only | `bool` |
 | Bitwise not | `~x` | integer types | same type |
-| Address-of | `&x` | any binding | `T*` on `let mut`, `const T*` on `let` |
+| Address-of | `&x` | a binding, field, element or dereference (§Address-of) | `T*` where `x` may be written, else `const T*` |
 | Dereference | `*x` | `T*` | `T` |
 | Cast | `(T)x` | numeric, `bool`→numeric, pointer, slice — see §Casting | `T` |
 | Unwrap | `x!` | `T?`, `T!` | `T` — crashes at runtime if `none`/`err` (a result's abort includes the error code) |
@@ -2633,7 +2637,7 @@ let result = loop
 
 A loop produces a value only via `break value`. Everything else in the loop body — including expressions with non-void return values — is evaluated for side effects, and any value is discarded. Fall-through at the bottom of the loop body simply begins the next iteration; it never produces a value.
 
-`break value` is void-typed within the loop body (see §Control Flow Expressions) — the carried value determines the type of the `loop` expression at the call site, not the type of the `break` expression itself. All `break value` paths in a loop must agree on a type, and that type becomes the type of the loop expression.
+`break value` diverges within the loop body, as `return` does (see §Control Flow Expressions) — the carried value determines the type of the `loop` expression, not the type of the `break` expression itself. All `break value` paths in a loop must agree on a type, and that type becomes the type of the loop expression.
 
 A valueless `break` is not an abstention: it makes the loop void, exactly as `break value` makes it the value's type. A loop must therefore be uniform — either every break carries a value of one type, or none does. Mixing the two is a break type mismatch:
 
@@ -3286,7 +3290,8 @@ Semantics of the promoted closure:
 - **`free(f)` frees only the context.** Heap data the captures point at is a separate allocation with its own owner. Freeing a function value whose context is null (a non-capturing function) is a runtime no-op; freeing a *stack* closure is a compile error.
 - **The extern boundary is unchanged.** A heap closure still cannot cross to a C function pointer parameter — that limit is the C ABI's missing context channel, not lifetime.
 - **Cost:** one `malloc` of exactly the context struct's size at creation, one `free` at death, zero change to call sites. The generated C is the `void* user_data` pattern a C programmer writes by hand — a malloc'd context struct passed alongside the function pointer.
->
+
+> **Transpilation**
 > **C function pointers** — `extern (A) -> R` is a plain C function pointer, `typedef R (*fc_cfn_A_R)(A);`, one word and called with no context argument (§C function pointers).
 >
 > The compiler may elide the fat-pointer wrapping when it can prove a function value is never used in a first-class manner — never stored, never passed as a `() -> T` parameter. This is an implementation quality optimization, not a language guarantee. Correct code is always generated without it.
@@ -3918,7 +3923,7 @@ file.fc:3: unwrap failed: r (error code 65537: file_io.not_found)
 
 ### Propagation: `x?`
 
-`x?` is unwrap's forgiving twin. The two postfix operators complete a 2×2 grid with the two type suffixes — types and expressions are disjoint grammatical contexts, so each spelling is unambiguous (inside a cast's parentheses too, since no cast targets an option or result type; §Casting):
+`x?` is unwrap's forgiving twin. The two postfix operators complete a 2×2 grid with the two type suffixes — types and expressions are disjoint grammatical contexts, so each spelling is unambiguous (inside parentheses too; §Casting):
 
 |      | type suffix            | expression postfix              |
 |------|------------------------|---------------------------------|
@@ -5748,7 +5753,7 @@ import * from module_a                                // all public members
 import func_c from module_a.inner                     // member of a nested module
 import * from module_a.inner.deeper                   // any depth
 
-// Cross-namespace top-level imports (module, struct, or union)
+// Cross-namespace top-level imports (module, type or value)
 import module_a from acme::graphics::                 // brings module into scope
 import point    from acme::graphics::                 // brings a top-level struct
 import shape    from acme::graphics::                 // brings a top-level union
@@ -5761,7 +5766,7 @@ import shape    from acme::graphics::                 // brings a top-level unio
 - `::` terminates the namespace path and `.` routes into modules from there — `import f from acme::a.b.c`. Every segment must be visible: a private module cannot be routed through
 - `.` navigates modules in expression position too, where it requires no import at all — `outer.inner.bump(n)` reaches any depth from a visible root. An import shortens a name; it is never the only way in
 - `import *` works on modules only — not bare namespaces
-- `import T from M` (member import) brings both the type `T` (struct or union) and its type-associated module `T` (if any) into scope
+- `import T from M` (member import) brings both the type `T` (struct, union or enum) and its type-associated module `T` (if any) into scope
 - `import T from ns::` (namespace import) works the same way: it brings a top-level `module`, `struct`, `union`, `enum` or value named `T` from the namespace, pulling in a same-named companion module automatically
 - Bare `import MODULE` (without `from`) is not supported — same-namespace declarations are already visible by name; cross-namespace use requires `import MODULE from ns::`
 - `import ... from global::` is not allowed — the global namespace is implicit and not importable
@@ -5896,7 +5901,7 @@ Dot notation works for all modules visible in the current scope — same-namespa
 
 ### Type-associated modules
 
-A module may share a name with a struct or union in the same scope — the idiomatic way to define constructors and static operations:
+A module may share a name with a struct, union or enum in the same scope — the idiomatic way to define constructors and static operations:
 
 ```fc
 module geometry =
@@ -6051,7 +6056,7 @@ Any axis whose value cannot be determined is left unset rather than guessed — 
 fcc --flag os=windows --flag env=gnu src.fc    # target MinGW Windows from any host
 ```
 
-**Disabling auto-detection:** pass `--no-auto-detect` to suppress the compiler probe entirely. With this flag, only explicitly-passed `--flag` arguments are visible to `#if`.
+**Disabling auto-detection:** pass `--no-auto-detect` to leave the built-in flags unset. With this option, only explicitly-passed `--flag` arguments are visible to `#if`.
 
 ### Expressions
 
@@ -6251,7 +6256,7 @@ The compiler emits a small set of C headers in the generated output. These are o
 
 **Extern-driven headers** — emitted from `module ... from "header.h"` declarations in user code or the standard library. See §C Interop.
 
-A program that uses none of these features gets a 7-header preamble (the seven core headers above). Stack-dynamic allocation uses `__builtin_alloca` (see §GNU extensions required), avoiding any `<alloca.h>` dependency.
+A program that uses none of these features gets only the five core headers above. Stack-dynamic allocation uses `__builtin_alloca` (see §GNU extensions required), avoiding any `<alloca.h>` dependency.
 
 # PART 7 — Memory Management
 
@@ -7263,7 +7268,7 @@ match ts with                                        // pattern matching
 - All fields must be declared with FC types that are assignment-compatible with the actual C field types. A function pointer field is a C function pointer, `extern (A) -> R`, or an option of one where C allows `NULL`.
 - The compiler always emits `struct C_name` in the generated C. This works for both `struct timespec` (no typedef) and `typedef struct SDL_Rect { ... } SDL_Rect;` (where the struct tag matches the typedef name).
 - Fields may reference other extern struct or extern union types, those of other modules included.
-- Anonymous inner structs are not supported — use `any*` for those types. Bit fields are supported; see §Bit fields above.
+- Anonymous inner structs are not supported — use `any*` for those types. Bit fields are supported; see §Bit fields below.
 
 #### Packed extern structs
 
@@ -7409,7 +7414,7 @@ module libc from "stdlib.h" =
     extern free as c_free: (any*) -> void   // C's free, available as libc.c_free
 ```
 
-The string after `as` becomes the FC-visible name. The original C symbol name is used in the generated C output. This follows the same `as` aliasing convention already used in import statements. The alias is **required** in this case: an `extern` declaration whose FC-facing name would be a reserved identifier — e.g. a bare `extern free: ...` with no `as` clause — is a compile error, because the name would be unreferenceable.
+The name after `as` becomes the FC-visible name. The original C symbol name is used in the generated C output. This follows the same `as` aliasing convention already used in import statements. The alias is **required** in this case: an `extern` declaration whose FC-facing name would be a reserved identifier — e.g. a bare `extern free: ...` with no `as` clause — is a compile error, because the name would be unreferenceable.
 
 The C-name position is also the one place an identifier may contain `__` (double underscore, otherwise reserved for compiler name mangling): C's implementation-reserved namespace is exactly where symbols like glibc's `__errno_location` live, and the C name is emitted verbatim, never mangled. As with reserved identifiers, an `as` alias is then **required** so the FC-visible name stays free of the mangling separator:
 
