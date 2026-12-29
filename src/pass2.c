@@ -9466,6 +9466,12 @@ static Type *check_for(CheckCtx *ctx, Expr *e) {
     } else if (e->for_expr.range_end) {
         /* Range iteration: for i in lo..hi */
         Type *end_type = check_operand(ctx, e->for_expr.range_end);
+        if (e->for_expr.index_var) {
+            diag_error(e->for_expr.index_var_loc,
+                       "a range has no index; 'at' is for iterating a slice");
+            scope_add(ctx->scope, e->for_expr.index_var, e->for_expr.index_var, type_error(), false,
+                      e->for_expr.index_var_loc);
+        }
         if (e->for_expr.var_pattern) {
             /* A range produces integers; there is nothing to destructure. */
             diag_error(e->loc, "cannot destructure a range element; ranges produce integers");
@@ -9537,7 +9543,7 @@ static Type *check_for(CheckCtx *ctx, Expr *e) {
     /* The loop scope is fresh and holds nothing but the header's bindings,
      * so a repeated name in it is a collision: between two names inside a
      * destructuring pattern, or between the element and index vars
-     * (`for a, a in s`), which no pattern walk would see. */
+     * (`for a at a in s`), which no pattern walk would see. */
     check_dup_bindings(ctx->scope, 0, "for-loop header");
     for (int bi = 0; bi < ctx->scope->local_count; bi++)
         ctx->scope->locals[bi].kind = BIND_FOR;

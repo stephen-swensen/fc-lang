@@ -16,7 +16,7 @@ let main = (args: str[]) ->
 
     let sums = slice.scan(xs, 0, (a: i32, x: i32) -> a + x, mem)
     let twice = slice.map(xs, (x: i32) -> x * 2, mem)
-    let plus = slice.mapi(xs, (i: i64, x: i32) -> i + (i64) x, mem)
+    let plus = slice.mapi(xs, (x: i32, i: i64) -> i + (i64) x, mem)
     let even = slice.filter(xs, (x: i32) -> x % 2 == 0, mem)
     expect(&t, 4)
     assert(sums == i32[] { 0, 3, 4, 6, 10 } && twice == i32[] { 6, 2, 4, 8 })
@@ -40,7 +40,7 @@ let main = (args: str[]) ->
     let st = hash_set.to_slice(s, mem)
     expect(&t, 4)
     // A hash container's order is its own; keys and values share it.
-    for i, k in ks do assert(vs[i] == k * 10)
+    for k at i in ks do assert(vs[i] == k * 10)
     let ascending = (a: i32, b: i32) -> a - b
     slice.sort(ks, ascending)
     slice.sort(st, ascending)

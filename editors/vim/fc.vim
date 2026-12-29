@@ -21,6 +21,8 @@ syn keyword fcBuiltin atomic_exchange atomic_compare_exchange
 syn keyword fcBuiltin volatile_load volatile_store asm
 " packed is a keyword only before struct.
 syn match fcKeyword "\<packed\ze\s\+struct\>"
+" at is a keyword only in a for header, before the index: for x at i in xs.
+syn match fcKeyword "\<at\ze\s\+\w\+\s\+in\>"
 
 " Boolean and none literals
 syn keyword fcBoolean true false

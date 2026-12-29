@@ -35,7 +35,7 @@ let main = (args: str[]) ->
     assert(view[2][0] == 7)
 
     let mut sum = 0
-    for i, p in h.nums do
+    for p at i in h.nums do
         sum = sum + (i32) i + p[0]
     assert(sum == 3 + 44)
 

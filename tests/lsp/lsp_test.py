@@ -1706,7 +1706,7 @@ check("completion: a module-internal local does not leak to a top-level scope",
 BINDING_FORMS = (
     "let main = (args: str[]) ->\n"                                        # 0
     "    let t = { (x: i32) -> let doubled = x * 2 in doubled, 0 }\n"       # 1
-    "    for i, item in args do\n"                                         # 2
+    "    for item at i in args do\n"                                       # 2
     "        let { first, second } = { 1, 2 }\n"                           # 3
     "        match some(3) with\n"                                         # 4
     "        | some(inner) -> assert(true)\n"                              # 5

@@ -367,7 +367,7 @@ struct Expr {
             const char *var_codegen_name;   /* unique C name minted by pass2 */
             struct Pattern *var_pattern; /* non-NULL: destructure the element (PAT_TUPLE/PAT_STRUCT) */
             const char *elem_tmp;   /* codegen temp holding the element when destructuring */
-            const char *index_var;  /* NULL if not i,x form */
+            const char *index_var;  /* NULL without `at i` */
             const char *index_codegen_name; /* unique C name minted by pass2 */
             SrcLoc var_loc;         /* source loc of `var` (editor go-to-def); {0} if pattern/absent */
             SrcLoc index_var_loc;   /* source loc of `index_var` (editor go-to-def); {0} if absent */

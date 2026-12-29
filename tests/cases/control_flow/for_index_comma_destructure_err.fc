@@ -1,0 +1,6 @@
+// Also after a destructuring pattern.
+let main = (args: str[]) ->
+    let ps = {i32, i32}[] { { 1, 2 } }
+    let mut n = 0i64
+    for { a, b }, i in ps do n = n + a + b + i
+    (i32) n

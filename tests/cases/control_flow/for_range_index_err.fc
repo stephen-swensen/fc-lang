@@ -1,0 +1,6 @@
+// A range has no index apart from its values. The name used to be accepted and
+// left unbound.
+let main = (args: str[]) ->
+    let mut n = 0
+    for x at i in 5..8 do n = n + x
+    n

@@ -22,7 +22,7 @@ let main = (args: str[]) ->
 
     // element + index iteration
     let mut total = 0i64
-    for k, c in hello do
+    for c at k in hello do
         total = total + k + (i64) c
     assert(total > 0)
 

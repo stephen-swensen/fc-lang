@@ -665,7 +665,7 @@ The block ends at whichever comes first:
 
 After it, line breaks mean nothing again until the pair closes or another block opens. What follows such a block must go on with what the brackets hold, so a line that is out of the block's column by mistake is a syntax error.
 
-Commas that belong to something smaller do not end the block: those inside brackets of their own, those between the names of a `for` header (`for i, x in xs do`), and those in a list of type arguments (`pair<i32, str>(a, b)`), whose `<` must directly follow the name here.
+Commas that belong to something smaller do not end the block: those inside brackets of their own, and those in a list of type arguments (`pair<i32, str>(a, b)`), whose `<` must directly follow the name here.
 
 A `match` or a multi-line `if` in brackets opens blocks in the same way. A `match` whose arms are in the column of the enclosing block may also stand there, by the same rule as elsewhere.
 
@@ -2047,7 +2047,7 @@ push(l, 2.5)                                                  // compile error: 
 ```fc
 let push_all = (l: array_list<'a>*, xs: const 'a[]) -> array_list.add_all(l, xs)
 let index_of = (xs: const 'a[], x: 'a) ->
-    for i, y in xs do if x == y then return i
+    for y at i in xs do if x == y then return i
     -1i64
 
 let words = array_list.make<const str>()
@@ -2675,14 +2675,16 @@ If the start exceeds or equals the end, the body executes zero times. This handl
 
 The `..` syntax is only valid in `for` position and slice indexing position — it is not a general-purpose range expression and does not produce a value of any type.
 
-**Index-element iteration** — iterates over a slice, binding both the index and the element:
+**Index-element iteration** — iterates over a slice, binding both the element and, after `at`, its index:
 
 ```fc
-for i, p in points do
+for p at i in points do
     if p.x == 0.0 then io.write("zero at index %d{i}\n", stdout)
 ```
 
 The index type is inferred from the implicit range `0..slice.len`, following the same widening rules as explicit ranges — in practice this is always `i64`. The element is a copy, same as plain element iteration. As with a range bound, the slice iterable is evaluated exactly once before the loop — `for x in next_batch()` calls `next_batch()` once, not once per element.
+
+The element comes first, as in `for p in points`, and the index is what `at` adds. Two names with a comma between them (`for i, p in points`) are a compile error: which is the index would be a matter of order alone, and with integer elements a swapped pair would compile. `at` is a keyword only there, after the element of a `for` header; elsewhere it is an ordinary name. A range has no index apart from its values, so `for x at i in 0..n` is a compile error.
 
 #### Destructuring the element
 
@@ -2701,7 +2703,7 @@ for { x = px } in points do
 Destructuring composes with index-element iteration — the index stays a plain identifier, the element is destructured — and patterns may nest and use wildcards:
 
 ```fc
-for i, { a, _ } in pairs do
+for { a, _ } at i in pairs do
     io.write("pairs[%d{i}].0 = %d{a}\n", stdout)
 ```
 
@@ -2829,7 +2831,7 @@ loop
 >     // body
 > }
 >
-> // for i, p in points do (index-element iteration)
+> // for p at i in points do (index-element iteration)
 > fc_slice_point _s = points;
 > for (int64_t i = 0; i < _s.len; i++) {
 >     point p = _s.ptr[i];
@@ -7962,7 +7964,7 @@ let kept = array_list.copy(hits)                    // on the heap; hits.mem wou
 arena.reset(a)                                      // hits is gone, kept is not
 ```
 
-All sequential collections (array_list, linked_list, slice) share a consistent functional API: `fold_left`, `fold_right`, `reduce`, `scan`, `map`, `mapi`, `filter`, `iter`, `iteri`, `any`, `all`, `find`, `count`. In-place mutating variants: `sort`, `sort_desc`, `reverse`, `retain`, `apply`, `applyi`. `sort` puts elements in ascending order by `<`, or by the comparison function it is given (`slice.sort(xs)`, `slice.sort(people, by_age)`), which a type without an order needs (§Ordering). `sort_desc` sorts the other way: by `>`, or by the reverse of the function it is given. Each is stable (equal elements keep their order), and on a slice allocates nothing. By `<` a NaN is neither before nor after any number, so floats that include one end up in no particular order. The callback of `iter` and `iteri` is `void`, so one with a value to drop says so with `ignore`.
+All sequential collections (array_list, linked_list, slice) share a consistent functional API: `fold_left`, `fold_right`, `reduce`, `scan`, `map`, `mapi`, `filter`, `iter`, `iteri`, `any`, `all`, `find`, `count`. In-place mutating variants: `sort`, `sort_desc`, `reverse`, `retain`, `apply`, `applyi`. `sort` puts elements in ascending order by `<`, or by the comparison function it is given (`slice.sort(xs)`, `slice.sort(people, by_age)`), which a type without an order needs (§Ordering). `sort_desc` sorts the other way: by `>`, or by the reverse of the function it is given. Each is stable (equal elements keep their order), and on a slice allocates nothing. By `<` a NaN is neither before nor after any number, so floats that include one end up in no particular order. The callbacks of `mapi`, `iteri` and `applyi` take the element and then its index, an `i64` (`slice.mapi(xs, (x: i32, i: i64) -> ...)`), in the order a `for` header names them. The callback of `iter` and `iteri` is `void`, so one with a value to drop says so with `ignore`.
 
 **Keys.** By default a hash container hashes its keys with `hash` and tells them apart with `==`, so a key of any type works, a string by its contents. A `hash_ops` gives it another rule: `hash_ops.of(hash, equals)` makes one of two functions, which must agree as `hash` and `==` do. Its zero value is the default. A container of a program's own can take one the same way and call `hash_ops.hash(ops, key)` and `hash_ops.equals(ops, a, b)`, as it calls an allocator's functions.
 

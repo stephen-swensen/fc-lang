@@ -11,7 +11,7 @@ union shape =
 
 let dup = (xs: 'a[], mem: allocator) ->
     let out = alloc('a[] { len = xs.len }, mem)!
-    for i, x in xs do out[i] = x
+    for x at i in xs do out[i] = x
     out
 
 let every = (mem: allocator, n: i32) ->

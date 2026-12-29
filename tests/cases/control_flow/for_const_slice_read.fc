@@ -14,7 +14,7 @@ let main = (args: str[]) ->
     assert(sum == 6)
     let words = (const str[]) (const str)[] { "ab", "c" }
     let mut chars = 0
-    for i, w in words do
+    for w at i in words do
         chars = chars + total(w) + (i32) i
     assert(chars == 97 + 98 + 99 + 1)
     0

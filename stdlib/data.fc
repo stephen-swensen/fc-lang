@@ -82,7 +82,7 @@ module data =
         // they are, so heap data they point to is shared. Caller must destroy.
         let copy = (l: const array_list<'a>*, mem: allocator = heap) ->
             let new_data = alloc('a[] { len = l.data.len }, mem)!
-            for i, e in l.data[0..l.len] do
+            for e at i in l.data[0..l.len] do
                 new_data[i] = e
             alloc(array_list { data = new_data, len = l.len, mem = mem }, mem)!
 
@@ -145,7 +145,7 @@ module data =
                 if is_own then
                     let at = (i64) (offset / size)
                     source = l.data[at..at + items.len]
-            for i, e in source do
+            for e at i in source do
                 l.data[l.len + i] = e
             l.len = l.len + source.len
 
@@ -248,10 +248,10 @@ module data =
             result
 
         // Transforms each element with index. Caller must destroy.
-        let mapi = (l: const array_list<'a>*, f: (i64, 'a) -> 'b, mem: allocator = heap) ->
+        let mapi = (l: const array_list<'a>*, f: ('a, i64) -> 'b, mem: allocator = heap) ->
             let result = array_list.make<'b>(l.len, mem)
-            for i, e in l.data[0..l.len] do
-                array_list.add(result, f(i, e))
+            for e at i in l.data[0..l.len] do
+                array_list.add(result, f(e, i))
             result
 
         // Returns new array_list with matching elements. Caller must destroy.
@@ -266,10 +266,10 @@ module data =
             for e in l.data[0..l.len] do
                 f(e)
 
-        // Applies f to each (index, element) for side effects.
-        let iteri = (l: const array_list<'a>*, f: (i64, 'a) -> void) ->
-            for i, e in l.data[0..l.len] do
-                f(i, e)
+        // Applies f to each (element, index) for side effects.
+        let iteri = (l: const array_list<'a>*, f: ('a, i64) -> void) ->
+            for e at i in l.data[0..l.len] do
+                f(e, i)
 
         // True if any element matches predicate.
         let any = (l: const array_list<'a>*, pred: ('a) -> bool) ->
@@ -330,9 +330,9 @@ module data =
                 l.data[i] = f(l.data[i])
 
         // Transforms each element in place with index.
-        let applyi = (l: array_list<'a>*, f: (i64, 'a) -> 'a) ->
+        let applyi = (l: array_list<'a>*, f: ('a, i64) -> 'a) ->
             for i in 0..l.len do
-                l.data[i] = f(i, l.data[i])
+                l.data[i] = f(l.data[i], i)
 
     // =========================================================================
     //   slice
@@ -389,15 +389,15 @@ module data =
         // Transforms each element. Caller must free.
         let map = (s: const 'a[], f: ('a) -> 'b, mem: allocator = heap) ->
             let result = alloc('b[] { len = s.len }, mem)!
-            for i, e in s do
+            for e at i in s do
                 result[i] = f(e)
             result
 
         // Transforms each element with index. Caller must free.
-        let mapi = (s: const 'a[], f: (i64, 'a) -> 'b, mem: allocator = heap) ->
+        let mapi = (s: const 'a[], f: ('a, i64) -> 'b, mem: allocator = heap) ->
             let result = alloc('b[] { len = s.len }, mem)!
-            for i, e in s do
-                result[i] = f(i, e)
+            for e at i in s do
+                result[i] = f(e, i)
             result
 
         // Returns elements matching predicate. Caller must free.
@@ -418,10 +418,10 @@ module data =
             for e in s do
                 f(e)
 
-        // Applies f to each (index, element) for side effects.
-        let iteri = (s: const 'a[], f: (i64, 'a) -> void) ->
-            for i, e in s do
-                f(i, e)
+        // Applies f to each (element, index) for side effects.
+        let iteri = (s: const 'a[], f: ('a, i64) -> void) ->
+            for e at i in s do
+                f(e, i)
 
         // True if any element matches predicate.
         let any = (s: const 'a[], pred: ('a) -> bool) ->
@@ -499,9 +499,9 @@ module data =
                 s[i] = f(s[i])
 
         // Transforms each element in place with index.
-        let applyi = (s: 'a[], f: (i64, 'a) -> 'a) ->
+        let applyi = (s: 'a[], f: ('a, i64) -> 'a) ->
             for i in 0..s.len do
-                s[i] = f(i, s[i])
+                s[i] = f(s[i], i)
 
         private let insertion_sort = (s: 'a[], cmp: ('a, 'a) -> i32) ->
             for i in 1..s.len do
@@ -912,7 +912,7 @@ module data =
                     cur = ptr.next
 
         // Transforms each element with index. Returns new linked_list. Caller must destroy.
-        let mapi = (l: const linked_list<'a>*, f: (i64, 'a) -> 'b, mem: allocator = heap) ->
+        let mapi = (l: const linked_list<'a>*, f: ('a, i64) -> 'b, mem: allocator = heap) ->
             let result = linked_list.make<'b>(mem)
             let mut cur = l.head
             let mut idx = 0i64
@@ -920,7 +920,7 @@ module data =
                 match cur with
                 | none -> break result
                 | some(ptr) ->
-                    linked_list.append(result, f(idx, ptr.value))
+                    linked_list.append(result, f(ptr.value, idx))
                     idx = idx + 1
                     cur = ptr.next
 
@@ -945,15 +945,15 @@ module data =
                     f(ptr.value)
                     cur = ptr.next
 
-        // Applies f to each (index, element) for side effects.
-        let iteri = (l: const linked_list<'a>*, f: (i64, 'a) -> void) ->
+        // Applies f to each (element, index) for side effects.
+        let iteri = (l: const linked_list<'a>*, f: ('a, i64) -> void) ->
             let mut cur = l.head
             let mut idx = 0i64
             loop
                 match cur with
                 | none -> break
                 | some(ptr) ->
-                    f(idx, ptr.value)
+                    f(ptr.value, idx)
                     idx = idx + 1
                     cur = ptr.next
 
@@ -1082,14 +1082,14 @@ module data =
                     cur = ptr.next
 
         // Transforms each element in place with index.
-        let applyi = (l: linked_list<'a>*, f: (i64, 'a) -> 'a) ->
+        let applyi = (l: linked_list<'a>*, f: ('a, i64) -> 'a) ->
             let mut cur = l.head
             let mut idx = 0i64
             loop
                 match cur with
                 | none -> break
                 | some(ptr) ->
-                    ptr.value = f(idx, ptr.value)
+                    ptr.value = f(ptr.value, idx)
                     idx = idx + 1
                     cur = ptr.next
 

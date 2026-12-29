@@ -2,7 +2,7 @@
 let main = (args: str[]) ->
     let xs = {i32, const str}[] { { 1, "a" }, { 2, "bb" } }
     let mut total = 0
-    for i, x in xs do
+    for x at i in xs do
         total = total + (i32) i + x[0] + (i32) x[1].len
     // (0+1+1) + (1+2+2) = 7
     assert(total == 7)

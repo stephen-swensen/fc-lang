@@ -1,0 +1,7 @@
+// The index-first form of other languages is an error, not a swapped pair of
+// names: with integer elements the swap would compile.
+let main = (args: str[]) ->
+    let xs = i64[] { 10, 20 }
+    let mut n = 0i64
+    for i, x in xs do n = n + x * i
+    (i32) n

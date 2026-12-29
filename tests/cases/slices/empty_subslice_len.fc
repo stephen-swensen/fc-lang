@@ -14,7 +14,7 @@ let main = (args: str[]) ->
     assert(touched == 0)
 
     let mut entered = false
-    for i, x in e2 do
+    for x at i in e2 do
         entered = true
         touched = touched + x + (i32) i
     assert(!entered)

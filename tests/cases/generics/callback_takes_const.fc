@@ -4,7 +4,7 @@ struct person =
     age: i32
 
 let map_to = (out: 'b[], xs: const 'a[], f: ('a) -> 'b) ->
-    for i, x in xs do out[i] = f(x)
+    for x at i in xs do out[i] = f(x)
 let count = (pred: ('a) -> bool, xs: const 'a[]) ->      // the function comes first
     let mut n = 0
     for x in xs do if pred(x) then n = n + 1

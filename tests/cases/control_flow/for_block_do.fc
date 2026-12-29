@@ -3,7 +3,7 @@
 let main = (args: str[]) ->
     let xs = i32[] { 1, 2, 3, 4 }
     let mut sum = 0
-    for i, x in xs do
+    for x at i in xs do
         if i > 0 then sum = sum + x
     assert(sum == 9)
     0

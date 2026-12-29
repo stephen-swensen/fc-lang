@@ -51,7 +51,7 @@ module object =
         match o.index with
         | some(index) -> hash_dict.try_get(index, key)
         | none ->
-            for i, m in members(o) do
+            for m at i in members(o) do
                 if m.key == key then return some(i)
             none(i64)
 
@@ -73,7 +73,7 @@ module object =
 
     private let build_index = (o: object*) ->
         let index = hash_dict.make<const str, i64>(cap = 32, mem = o.members.mem)
-        for i, m in members(o) do hash_dict.put(index, m.key, i)
+        for m at i in members(o) do hash_dict.put(index, m.key, i)
         o.index = some(index)
 
     let copy = (o: const object*, mem: allocator) ->
@@ -128,7 +128,7 @@ module json =
         | { number(x), number(y) } -> if x.value < y.value then -1 else if x.value == y.value then 0 else 1
         | { string(x), string(y) } -> compare(x, y)
         | { array(x), array(y) } ->
-            for i, v in x do
+            for v at i in x do
                 if i == y.len then return 1
                 let c = order(v, y[i], mem)
                 if c != 0 then return c
@@ -136,12 +136,12 @@ module json =
         | { object(x), object(y) } ->
             let xs = object.sorted(x, mem)
             let ys = object.sorted(y, mem)
-            for i, m in xs do
+            for m at i in xs do
                 if i == ys.len then return 1
                 let c = compare(m.key, ys[i].key)
                 if c != 0 then return c
             if xs.len < ys.len then return -1
-            for i, m in xs do
+            for m at i in xs do
                 let c = order(m.value, ys[i].value, mem)
                 if c != 0 then return c
             0
@@ -419,7 +419,7 @@ module json =
         | string(s) -> write_string(out, s)
         | array(xs) ->
             array_list.add(out, '[')
-            for i, x in xs do
+            for x at i in xs do
                 if i > 0 then array_list.add(out, ',')
                 new_line(out, how, depth + 1)
                 write_at(out, x, how, depth + 1, mem)
@@ -428,7 +428,7 @@ module json =
         | object(o) ->
             let members = if how.sort_keys then object.sorted(o, mem) else object.members(o)
             array_list.add(out, '{')
-            for i, m in members do
+            for m at i in members do
                 if i > 0 then array_list.add(out, ',')
                 new_line(out, how, depth + 1)
                 write_string(out, m.key)

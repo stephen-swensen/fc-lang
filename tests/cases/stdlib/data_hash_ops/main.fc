@@ -51,7 +51,7 @@ let main = (args: str[]) ->
 
     let names = hash_dict.make<const str, i32>(any_case, cap = 4)
     defer hash_dict.destroy(names)
-    for i, w in (const str)[] { "One", "two", "ONE", "Two", "three", "four", "five" } do
+    for w at i in (const str)[] { "One", "two", "ONE", "Two", "three", "four", "five" } do
         hash_dict.put(names, w, (i32) i)
     assert(hash_dict.len(names) == 5 && hash_dict.get(names, "oNe") == 2 && hash_dict.get(names, "TWO") == 3)
     let again = hash_dict.copy(names, heap)

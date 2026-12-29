@@ -1391,7 +1391,6 @@ static bool is_always_block_former(TokenKind k) {
 typedef struct {
     int base;               /* the blocks open where it stands */
     bool saw_decl_keyword;  /* the enclosing line's state, resumed at its close */
-    bool in_for_header;
 } Bracket;
 
 /* The layout pass's state. Inside brackets a line break means nothing, until a
@@ -1407,7 +1406,6 @@ typedef struct {
     Bracket *brackets;
     int bracket_count, bracket_cap;
     bool saw_decl_keyword;  /* let/struct/union/enum/error/module on current line */
-    bool in_for_header;     /* between `for` and its `in`, where a comma separates names */
     TokenKind last_kind;    /* last non-NEWLINE token emitted */
 } Layout;
 
@@ -1535,9 +1533,9 @@ Token *lexer_tokenize(Lexer *l, int *out_count) {
 
         switch (t.kind) {
         case TOK_LPAREN: case TOK_LBRACKET: case TOK_LBRACE: {
-            Bracket b = { y.indent_depth, y.saw_decl_keyword, y.in_for_header };
+            Bracket b = { y.indent_depth, y.saw_decl_keyword };
             DA_APPEND(y.brackets, y.bracket_count, y.bracket_cap, b);
-            y.saw_decl_keyword = y.in_for_header = false;
+            y.saw_decl_keyword = false;
             break;
         }
         case TOK_RPAREN: case TOK_RBRACKET: case TOK_RBRACE:
@@ -1545,11 +1543,10 @@ Token *lexer_tokenize(Lexer *l, int *out_count) {
                 close_bracket_blocks(&y, t);
                 Bracket b = y.brackets[--y.bracket_count];
                 y.saw_decl_keyword = b.saw_decl_keyword;
-                y.in_for_header = b.in_for_header;
             }
             break;
         case TOK_COMMA:
-            if (y.bracket_count > 0 && !y.in_for_header && i >= type_args_end)
+            if (y.bracket_count > 0 && i >= type_args_end)
                 close_bracket_blocks(&y, t);
             break;
         case TOK_LT:
@@ -1563,8 +1560,6 @@ Token *lexer_tokenize(Lexer *l, int *out_count) {
                     type_args_end = end;
             }
             break;
-        case TOK_FOR: y.in_for_header = true; break;
-        case TOK_IN:  y.in_for_header = false; break;
         case TOK_LET: case TOK_STRUCT: case TOK_UNION: case TOK_ENUM: case TOK_ERROR_KW:
         case TOK_MODULE:
             y.saw_decl_keyword = true;

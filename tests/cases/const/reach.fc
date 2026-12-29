@@ -70,7 +70,7 @@ let main = (args: str[]) ->
 
     let strs = (const str[]) str[] { buf }
     for w in strs do w[1] = 12u8
-    for i, w in strs do w[i] = 13u8
+    for w at i in strs do w[i] = 13u8
     first(strs)[1] = 14u8
     assert(buf[0] == 13u8 && buf[1] == 14u8)
     let copy = alloc_copy(strs)!

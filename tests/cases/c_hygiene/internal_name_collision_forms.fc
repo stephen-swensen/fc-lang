@@ -45,7 +45,7 @@ let main = (args: str[]) ->
 
     let items = i32[] { 10, 20, 30 }
     let mut total = 0
-    for _fi0, _fs0 in items do
+    for _fs0 at _fi0 in items do
         total = total + _fs0 + (i32) _fi0
     assert(total == 63)
 

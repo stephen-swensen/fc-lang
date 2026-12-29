@@ -15,7 +15,7 @@ let main = (args: str[]) ->
 
     // Index form reads the same hoisted temp.
     let mut isum = 0i32
-    for i, x in tap(data) do
+    for x at i in tap(data) do
         isum = isum + (i32) i + x
     assert(isum == 63)
     assert(calls == 2)

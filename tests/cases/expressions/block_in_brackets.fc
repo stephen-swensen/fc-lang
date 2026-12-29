@@ -43,10 +43,10 @@ let main = (args: str[]) ->
             a + t
         , 10)
     assert(r == 24)
-    // more than one block, and commas of a for header and of type arguments
+    // more than one block, and commas of a for header's pattern and of type arguments
     let r = both((a: i32) ->
         let mut n = a
-        for i, x in xs do n = n + x * (i32) i
+        for x at i in xs do n = n + x * (i32) i
         n, (b: i32) ->
         let s = twice<i32, i64>(b)
         (i32) s)

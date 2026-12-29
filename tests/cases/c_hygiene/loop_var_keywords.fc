@@ -12,7 +12,7 @@ let main = (args: str[]) ->
     // Element + index iteration with keyword/libc names.
     let mut arr = alloc(i32[] { 10, 20, 30 })!
     let mut total = 0
-    for index, static in arr do
+    for static at index in arr do
         total = total + static + (i32) index
     free(arr.ptr)
     assert(total == 63)

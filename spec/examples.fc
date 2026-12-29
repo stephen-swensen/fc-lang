@@ -463,7 +463,7 @@ let main = (args: str[]) ->
 
     // for — index + element iteration
     let mut index_sum = 0
-    for i, v in nums do
+    for v at i in nums do
         index_sum = index_sum + (i32) i + v * 0
     assert(index_sum == 3)     // 0 + 1 + 2
 

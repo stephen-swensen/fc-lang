@@ -1,0 +1,9 @@
+// In brackets a comma ends the block it stands in, and the error is the same.
+let apply = (f: (i64) -> i64, k: i64) -> f(k)
+let main = (args: str[]) ->
+    let xs = i64[] { 10, 20 }
+    let r = apply((k: i64) ->
+        let mut n = k
+        for i, x in xs do n = n + x * i
+        n, 1)
+    (i32) r

@@ -17,7 +17,7 @@ let push_first = (l: list<'a>*, p: const 'a*, o: 'a?) ->
     | none -> void()
 
 let index_of = (xs: const 'a[], x: 'a) ->
-    for i, y in xs do if x == y then return i
+    for y at i in xs do if x == y then return i
     -1i64
 let index_of_flipped = (x: 'a, xs: const 'a[]) -> index_of(xs, x)
 let or_else = (o: 'a?, d: 'a) ->

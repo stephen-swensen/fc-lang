@@ -305,7 +305,7 @@ module wideint =
     // Copy of s from mem.
     private let copy_from = (s: const str, mem: allocator) ->
         let out = alloc(u8[] { len = s.len }, mem)!
-        for i, c in s do
+        for c at i in s do
             out[i] = c
         out
 
@@ -313,7 +313,7 @@ module wideint =
     private let copy_neg_from = (digits: const str, mem: allocator) ->
         let out = alloc(u8[] { len = digits.len + 1i64 }, mem)!
         out[0] = '-'
-        for i, c in digits do
+        for c at i in digits do
             out[i + 1] = c
         out
 

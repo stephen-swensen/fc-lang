@@ -2589,8 +2589,15 @@ static Expr *parse_float_lit(Parser *p, Token *t, SrcLoc loc) {
     return e;
 }
 
-/* A for loop over a range or a slice, with an index, element or
- * destructuring binding. */
+/* Whether the current token is the contextual word `w`. */
+static bool at_word(Parser *p, const char *w) {
+    size_t n = strlen(w);
+    return check(p, TOK_IDENT) && (size_t)current(p)->length == n &&
+           memcmp(current(p)->start, w, n) == 0;
+}
+
+/* A for loop over a range or a slice: `for x in xs`, with the element's index
+ * as `for x at i in xs`. `at` is contextual, an ordinary name elsewhere. */
 static Expr *parse_for_expr(Parser *p, SrcLoc loc) {
     advance_p(p);
     const char *var = NULL;
@@ -2605,21 +2612,32 @@ static Expr *parse_for_expr(Parser *p, SrcLoc loc) {
         Token *vt = expect(p, TOK_IDENT);
         var = tok_intern(p, vt);
         var_loc = tok_loc(p, vt);
-        if (check(p, TOK_COMMA)) {
-            advance_p(p);
-            /* first was index, second is element (ident or destructure) */
+    }
+    /* In brackets, layout has taken the comma for one that ends the block. */
+    bool ended_block = check(p, TOK_DEDENT) && peek_at(p, 1)->kind == TOK_COMMA;
+    if (ended_block || check(p, TOK_COMMA)) {
+        /* Other languages' `for i, x in xs`: report it, and bind both names
+         * so the body is still checked. */
+        if (ended_block) advance_p(p);
+        diag_error(loc_from_token(current(p)), "a for loop names its index with 'at', after the "
+                   "element: 'for <element> at <index> in ...'");
+        advance_p(p);
+        if (check(p, TOK_LBRACE) && var) {
             index_var = var;
             index_var_loc = var_loc;
             var = NULL;
             var_loc = (SrcLoc){0};
-            if (check(p, TOK_LBRACE)) {
-                var_pattern = parse_pattern(p);
-            } else {
-                Token *vt2 = expect(p, TOK_IDENT);
-                var = tok_intern(p, vt2);
-                var_loc = tok_loc(p, vt2);
-            }
+            var_pattern = parse_pattern(p);
+        } else {
+            Token *it = expect(p, TOK_IDENT);
+            index_var = tok_intern(p, it);
+            index_var_loc = tok_loc(p, it);
         }
+    } else if (at_word(p, "at")) {
+        advance_p(p);
+        Token *it = expect(p, TOK_IDENT);
+        index_var = tok_intern(p, it);
+        index_var_loc = tok_loc(p, it);
     }
     expect(p, TOK_IN);
     Expr *iter = parse_expr(p, PREC_NONE + 1);
@@ -2712,13 +2730,6 @@ static const char *str_tok_body(const Token *t, int *len) {
     int open = t->kind == TOK_CSTRING_LIT ? 2 : 1;
     *len = t->length - open - 1;
     return t->start + open;
-}
-
-/* Whether the current token is the contextual word `w`. */
-static bool at_word(Parser *p, const char *w) {
-    size_t n = strlen(w);
-    return check(p, TOK_IDENT) && (size_t)current(p)->length == n &&
-           memcmp(current(p)->start, w, n) == 0;
 }
 
 /* A string literal an asm template or constraint is made of: its source

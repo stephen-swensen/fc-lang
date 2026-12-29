@@ -1,0 +1,14 @@
+// `at` is a word of the for header only; elsewhere, there too, it is a name.
+let main = (args: str[]) ->
+    let xs = i64[] { 10, 20 }
+    let at = 1i64
+    let mut n = 0i64
+    for at at i in xs do n = n + at * 10 + i
+    assert(n == 301)
+    for x at at in xs do n = n + x * at
+    assert(n == 321)
+    for at in xs do n = n + at
+    assert(n == 351)
+    for at in 0..3 do n = n + (i64) at
+    assert(n == 354 && at == 1)
+    0

@@ -2,7 +2,7 @@ let main = (args: str[]) ->
     let _result =
         let data = i32[] { 10, 20, 30 }
         let mut sum = 0i64
-        for i, x in data do
+        for x at i in data do
             sum = sum + i + (i64) x
         (i32) sum
     assert(_result == 63)

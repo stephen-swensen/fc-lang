@@ -14,7 +14,7 @@ let main = (args: str[]) ->
     assert(n == 3)
 
     // Index + element bindings, both used only in %T
-    for i, y in xs[0..3] do
+    for y at i in xs[0..3] do
         assert("%T{i}" == "i64")
         assert("%T{y}" == "i32")
 

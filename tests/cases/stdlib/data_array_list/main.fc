@@ -106,7 +106,7 @@ let main = (args: str[]) ->
     array_list.destroy(doubled)
 
     // mapi
-    let indexed = array_list.mapi(l, (i: i64, x: i32) -> (i32) i + x)
+    let indexed = array_list.mapi(l, (x: i32, i: i64) -> (i32) i + x)
     assert(array_list.get(indexed, 0i64) == 10)
     assert(array_list.get(indexed, 1i64) == 26)
     assert(array_list.get(indexed, 2i64) == 7)
@@ -116,7 +116,7 @@ let main = (args: str[]) ->
     let halves = array_list.map(l, (x: i32) -> (f64) x + 0.5)
     assert(array_list.get(halves, 0i64) == 10.5)
     array_list.destroy(halves)
-    let wide = array_list.mapi(l, (i: i64, x: i32) -> i + 5000000000i64)
+    let wide = array_list.mapi(l, (x: i32, i: i64) -> i + 5000000000i64)
     assert(array_list.get(wide, 2i64) == 5000000002i64)
     array_list.destroy(wide)
 
@@ -188,7 +188,7 @@ let main = (args: str[]) ->
     assert(array_list.get(rv, 1i64) == 20)
 
     // applyi
-    array_list.applyi(rv, (i: i64, x: i32) -> x + (i32) i)
+    array_list.applyi(rv, (x: i32, i: i64) -> x + (i32) i)
     assert(array_list.get(rv, 0i64) == 30) // 30 + 0
     assert(array_list.get(rv, 1i64) == 21) // 20 + 1
     array_list.destroy(rv)

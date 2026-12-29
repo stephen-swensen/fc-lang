@@ -8,11 +8,12 @@ import slice from std::data
 let main = (args: str[]) ->
     let mut n = 0i64
     let add = (x: i64) -> n = n + x
-    let add_at = (i: i64, x: i64) -> n = n + i * x
+    // not symmetric, so swapped arguments give another sum
+    let add_at = (x: i64, i: i64) -> n = n + x * 10 + i
 
     slice.iter(i64[] { 1, 2 }, add)
     slice.iteri(i64[] { 5, 6 }, add_at)
-    assert(n == 9)
+    assert(n == 114)
 
     let l = array_list.make<i64>()
     defer array_list.destroy(l)
@@ -20,7 +21,7 @@ let main = (args: str[]) ->
     array_list.add(l, 20)
     array_list.iter(l, add)
     array_list.iteri(l, add_at)
-    assert(n == 59)
+    assert(n == 445)
 
     let k = linked_list.make<i64>()
     defer linked_list.destroy(k)
@@ -28,24 +29,24 @@ let main = (args: str[]) ->
     linked_list.append(k, 200)
     linked_list.iter(k, add)
     linked_list.iteri(k, add_at)
-    assert(n == 559)
+    assert(n == 3746)
 
     let d = hash_dict.make<i64, i64>()
     defer hash_dict.destroy(d)
     hash_dict.put(d, 1, 1000)
     hash_dict.iter(d, (key: i64, value: i64) -> n = n + key + value)
-    assert(n == 1560)
+    assert(n == 4747)
 
     let s = hash_set.make<i64>()
     defer hash_set.destroy(s)
     hash_set.add(s, 40)
     hash_set.iter(s, add)
-    assert(n == 1600)
+    assert(n == 4787)
 
     // A callback with a value to drop says so.
     let bump = (x: i64) ->
         n = n + x
         n
     slice.iter(i64[] { 1, 2 }, (x: i64) -> ignore bump(x))
-    assert(n == 1603)
+    assert(n == 4790)
     0

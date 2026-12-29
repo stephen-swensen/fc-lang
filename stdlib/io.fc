@@ -249,7 +249,7 @@ module io =
                    | ok(size) when size >= n -> size
                    | _ -> chunk.len * 2
         let mut buf = alloc(u8[] { len = size }, mem)!
-        for i, b in chunk do buf[i] = b
+        for b at i in chunk do buf[i] = b
         let mut len = n
         loop
             len = len + fill(buf[len..buf.len], f)?
@@ -258,7 +258,7 @@ module io =
             let more = fill(chunk, f)?
             if more == 0 then break
             buf = doubled(buf, mem)
-            for i, b in chunk[0..more] do buf[len + i] = b
+            for b at i in chunk[0..more] do buf[len + i] = b
             len = len + more
         ok(buf[0..len])
 

@@ -16,7 +16,7 @@ let main = (args: str[]) ->
         let mem = tracking.as_allocator(&t)
         let got = io.read_all(path, mem)!
         assert(got.len == n)
-        for i, b in got do assert(b == (u8) (i % 251))
+        for b at i in got do assert(b == (u8) (i % 251))
         assert(t.live == 1)
         free(got, mem)
         assert(t.live == 0)
