@@ -515,7 +515,8 @@ aggregate is in memory and `%rax` holds its address. Every binding and
 temporary has a fixed `%rbp`-relative slot, and nothing is pushed, so `%rsp`
 stays 16-byte aligned throughout a body. Layouts follow the C rules, so FC
 types and C types agree at the boundary; FC functions use the System V
-calling convention, with the context pointer as a trailing argument.
+calling convention, with the context pointer as a trailing argument. A
+`T!` stays one argument here, unlike in emitted C.
 
 What only a C header knows comes from a probe: a small C program, compiled
 and run once, prints each extern constant the program uses and the layout of
@@ -715,6 +716,11 @@ codegen.c, `conc` in x86gen.c), not the node's.
 - Slice indexing is bounds-checked, and unwrapping an option or result checks
   its tag first; a failed check aborts.
 - Struct and union equality compiles to generated comparison functions.
+- An FC function takes a `T!` as two C arguments, the code and the payload.
+  Passed as one struct it is written in pieces and copied in wider ones, which
+  stalls, and gcc and clang don't undo that across an indirect call. The body
+  reads a parameter that is only matched on, tested or handed on from the two
+  (`begin_result_params`), and puts any other together first.
 - A function value is `{ fn_ptr, ctx }`, and every FC function's code takes a
   trailing `void* _ctx`; a C function pointer (`extern (A) -> R`) is a bare
   pointer whose code takes none. Two kinds of wrapper bridge the difference,

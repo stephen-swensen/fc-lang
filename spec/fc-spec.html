@@ -4831,27 +4831,42 @@ The two sides take turns on one stack: a sequence function is suspended only whi
 
 ### Failures in a sequence
 
-A sequence whose values can fail yields results, or options. In a sequence function `x?` gives the payload of `x`, and on failure yields the failure and ends the sequence:
+A sequence whose values can fail yields results, or options. The plain way is to yield the result as it is, and let the loop decide what a failure means:
 
 ```fc
 let numbers = (words: const (const str)[]) ->
-    for w in words do yield ok(parse_number(w)?)
+    for w in words do yield parse_number(w)     // yields an i32!
 
 let total = (words: const (const str)[]) ->
     let mut t = 0
-    for n in numbers(words) do t = t + n?      // leaves total with the failure
+    for n in numbers(words) do t = t + n?       // leaves total, and ends the sequence, at a failure
     ok(t)
 ```
 
-The `ok` is needed because the two do different jobs: `parse_number(w)?` is the number, an `i32`, and `ok` makes the element, an `i32!`. Three spellings are close, and mean different things:
+Another loop over the same sequence can `match` on `n` and go on past a failure to the next word.
 
-| | Element | On a failure |
-|---|---|---|
-| `yield ok(parse_number(w)?)` | `i32!` | hands it over and ends |
-| `yield parse_number(w)` | `i32!` | hands it over and goes on to the next word |
-| `yield parse_number(w)?` | `i32` | compile error: an `i32` sequence has no element for it |
+A sequence function that needs the payload itself uses `x?`. It gives the payload of `x`, and on failure yields the failure and ends the sequence:
 
-The sequence must yield the same carrier `x` is, a result or an option.
+```fc
+let doubled = (words: const (const str)[]) ->
+    for w in words do yield ok(parse_number(w)? * 2)
+```
+
+The `ok` makes the element, as it makes the result of a function that returns `ok(parse_number(w)? * 2)`. The sequence must yield the same carrier `x` is, a result or an option: `yield parse_number(w)?` is a compile error, since a sequence of `i32` has no element for the failure.
+
+`x?` is short for a `match` that yields the failure and returns:
+
+```fc
+let doubled = (words: const (const str)[]) ->
+    for w in words do
+        match parse_number(w) with
+        | ok(n) -> yield ok(n * 2)
+        | err(e) ->
+            yield err(i32, e)
+            return
+```
+
+A failure is an element like any other, so what counts or collects elements includes it: `seq.len(numbers(words))` is the number of words, those that are not numbers included.
 
 ### Sequences as values
 

@@ -72,6 +72,41 @@ static const char *path_cat(const char *base, const char *sep, const char *tail)
     return arena_sprintf(g_arena, "%s%s%s", base, sep, tail);
 }
 
+/* ---- Results as arguments ----
+ * An FC function takes a `T!` as two C arguments, the code and the payload, so
+ * a success is handed on without being built in memory and read back: the C
+ * compilers copy a struct in wider pieces than it was written in, which stalls.
+ * In the body, a parameter that is only matched on, tested or handed on is read
+ * from the two (g_parts); any other is put together at the start. */
+
+static Type *subst_resolve(Type *t);
+static bool type_is_void(Type *t);
+
+/* The payload type of a parameter type passed as two, else NULL. */
+static Type *split_payload(Type *t) {
+    t = t ? subst_resolve(t) : NULL;
+    return t && t->kind == TYPE_RESULT && !type_is_void(t->result.inner) ? t->result.inner : NULL;
+}
+
+static const char **g_parts;    /* the current function's parameters that are only parts */
+static int g_parts_count, g_parts_cap;
+
+static bool is_parts(const char *c_name) {
+    for (int i = 0; c_name && i < g_parts_count; i++)
+        if (strcmp(g_parts[i], c_name) == 0) return true;
+    return false;
+}
+
+/* The C expression for member `part`, "err" or "value", of the result `expr`. */
+static const char *result_part(const char *expr, const char *part) {
+    return path_cat(expr, is_parts(expr) ? "_" : ".", part);
+}
+
+/* The name of the parameter `e` reads, if it is only parts, else NULL. */
+static const char *parts_name(const Expr *e) {
+    return e->kind == EXPR_IDENT && is_parts(e->ident.codegen_name) ? e->ident.codegen_name : NULL;
+}
+
 /* A field of a bit-layout struct, as codegen reads and writes it (see
  * "Bit-layout structs" below). */
 typedef struct {
@@ -1861,6 +1896,8 @@ static bool binary_needs_seq(Expr *e) {
 }
 
 static bool emit_self_parens(Expr *e) {
+    if (e->kind == EXPR_FIELD && e->field.object->type &&
+        e->field.object->type->kind == TYPE_RESULT) return true;    /* .is_ok, .is_err */
     if (e->kind != EXPR_BINARY) return false;
     if (e->binary.op == TOK_SLASH || e->binary.op == TOK_PERCENT) return false;
     return !binary_needs_seq(e);
@@ -2173,9 +2210,9 @@ static void emit_pat_predicate(Pattern *pat, const char *expr, Type *type, bool 
     case PAT_OK: {
         if (!*first) fprintf(out, " && ");
         *first = false;
-        fprintf(out, "%s.err == 0", expr);
+        fprintf(out, "%s == 0", result_part(expr, "err"));
         if (pat->some_pat.inner) {
-            const char *inner_expr = path_cat(expr, ".value", "");
+            const char *inner_expr = result_part(expr, "value");
             emit_pat_predicate(pat->some_pat.inner, inner_expr, type->result.inner, first, out);
         }
         break;
@@ -2183,9 +2220,9 @@ static void emit_pat_predicate(Pattern *pat, const char *expr, Type *type, bool 
     case PAT_ERR: {
         if (!*first) fprintf(out, " && ");
         *first = false;
-        fprintf(out, "%s.err != 0", expr);
+        fprintf(out, "%s != 0", result_part(expr, "err"));
         if (pat->some_pat.inner) {
-            const char *inner_expr = path_cat(expr, ".err", "");
+            const char *inner_expr = result_part(expr, "err");
             emit_pat_predicate(pat->some_pat.inner, inner_expr, type_int32(), first, out);
         }
         break;
@@ -2360,14 +2397,14 @@ static void emit_pat_bindings(Pattern *pat, const char *expr, Type *type, bool d
     }
     case PAT_OK: {
         if (pat->some_pat.inner) {
-            const char *inner_expr = path_cat(expr, ".value", "");
+            const char *inner_expr = result_part(expr, "value");
             emit_pat_bindings(pat->some_pat.inner, inner_expr, type->result.inner, declared, out);
         }
         break;
     }
     case PAT_ERR: {
         if (pat->some_pat.inner) {
-            const char *inner_expr = path_cat(expr, ".err", "");
+            const char *inner_expr = result_part(expr, "err");
             emit_pat_bindings(pat->some_pat.inner, inner_expr, type_int32(), declared, out);
         }
         break;
@@ -3987,15 +4024,18 @@ static void emit_match(Expr *e, FILE *out) {
     fprintf(out, "({\n");
     g_indent_level++;
 
-    /* Emit subject into a temp variable */
-    int subj_id = g_temp_counter++;
-    emit_indent(out);
-    emit_type(e->match_expr.subject->type, out);
-    fprintf(out, " _subj%d = ", subj_id);
-    emit_expr(e->match_expr.subject, out);
-    fprintf(out, ";\n");
-    emit_indent(out);
-    fprintf(out, "(void)_subj%d;\n", subj_id);
+    /* Emit subject into a temp variable, unless it is a parameter's parts */
+    const char *subj_expr = parts_name(e->match_expr.subject);
+    if (!subj_expr) {
+        subj_expr = arena_sprintf(g_arena, "_subj%d", g_temp_counter++);
+        emit_indent(out);
+        emit_type(e->match_expr.subject->type, out);
+        fprintf(out, " %s = ", subj_expr);
+        emit_expr(e->match_expr.subject, out);
+        fprintf(out, ";\n");
+        emit_indent(out);
+        fprintf(out, "(void)%s;\n", subj_expr);
+    }
 
     /* Emit result variable (skip for void matches) */
     int res_id = -1;
@@ -4019,8 +4059,6 @@ static void emit_match(Expr *e, FILE *out) {
     for (int i = 0; i < e->match_expr.arm_count; i++) {
         MatchArm *arm = &e->match_expr.arms[i];
         Pattern *pat = arm->pattern;
-        char subj_expr[64];
-        snprintf(subj_expr, sizeof(subj_expr), "_subj%d", subj_id);
 
         bool is_last_arm = (i == e->match_expr.arm_count - 1);
 
@@ -4307,6 +4345,61 @@ static void emit_struct_lit(Expr *e, FILE *out) {
     if (slseq.active) { fprintf(out, "; })"); seq_restore(slseq.slots, slseq.n, slseq.saved); }
 }
 
+/* The arguments of a call to an FC function, each result as its two parts
+ * ("Results as arguments"). One that is neither written ok(...) or err(...)
+ * here nor in a variable needs a temporary: split_args_open declares those, in
+ * the statement expression around the call. Every argument but the last is
+ * evaluated by then if the order matters (seq_hoist). */
+static bool split_arg_in_temp(Expr *a) {
+    return split_payload(a->type) && a->kind != EXPR_OK && a->kind != EXPR_ERR &&
+           !(a->kind == EXPR_IDENT && a->ident.is_local);
+}
+
+static bool split_args_need_temps(Expr *call) {
+    for (int i = 0; i < call->call.arg_count; i++)
+        if (split_arg_in_temp(call->call.args[i])) return true;
+    return false;
+}
+
+static int *split_args_open(Expr *call, FILE *out) {
+    int n = call->call.arg_count;
+    int *temps = arena_alloc(g_arena, sizeof(int) * (size_t)(n > 0 ? n : 1));
+    for (int i = 0; i < n; i++) {
+        Expr *a = call->call.args[i];
+        if (!split_arg_in_temp(a)) continue;
+        temps[i] = g_temp_counter++;
+        emit_type(a->type, out);
+        fprintf(out, " _ra%d = ", temps[i]);
+        emit_expr(a, out);
+        fprintf(out, "; ");
+    }
+    return temps;
+}
+
+static void emit_err_code(Expr *e, FILE *out);
+
+static void emit_fc_args(Expr *call, const int *temps, FILE *out) {
+    for (int i = 0; i < call->call.arg_count; i++) {
+        Expr *a = call->call.args[i];
+        Type *payload = split_payload(a->type);
+        if (i > 0) fprintf(out, ", ");
+        if (!payload) emit_expr(a, out);
+        else if (a->kind == EXPR_OK) {
+            fprintf(out, "0, ");
+            emit_expr(a->ok_expr.value, out);
+        } else if (a->kind == EXPR_ERR) {
+            emit_err_code(a, out);
+            fprintf(out, ", (");
+            emit_type(payload, out);
+            fprintf(out, "){0}");
+        } else {
+            const char *name = split_arg_in_temp(a) ? arena_sprintf(g_arena, "_ra%d", temps[i])
+                               : a->ident.codegen_name ? a->ident.codegen_name : a->ident.name;
+            fprintf(out, "%s, %s", result_part(name, "err"), result_part(name, "value"));
+        }
+    }
+}
+
 /* A call: a variant constructor, a direct call with its context argument,
  * an indirect call through a function value, or an extern call. */
 static void emit_call(Expr *e, FILE *out) {
@@ -4355,11 +4448,13 @@ static void emit_call(Expr *e, FILE *out) {
         fprintf(out, "; ");
         if (aseq.active) seq_hoist(aseq.slots, aseq.n, aseq.scratch, aseq.saved, out);
         bool c_fn = call_ft->kind == TYPE_C_FUNC;   /* takes no context */
+        int *temps = c_fn ? NULL : split_args_open(e, out);
         fprintf(out, c_fn ? "_cf%d(" : "_cf%d.fn_ptr(", tid);
-        for (int i = 0; i < e->call.arg_count; i++) {
+        for (int i = 0; c_fn && i < e->call.arg_count; i++) {
             if (i > 0) fprintf(out, ", ");
             emit_expr(e->call.args[i], out);
         }
+        if (!c_fn) emit_fc_args(e, temps, out);
         if (c_fn) fprintf(out, "); })");
         else fprintf(out, "%s_cf%d.ctx); })", e->call.arg_count > 0 ? ", " : "", tid);
         if (aseq.active) seq_restore(aseq.slots, aseq.n, aseq.saved);
@@ -4392,13 +4487,13 @@ static void emit_call(Expr *e, FILE *out) {
         }
 
         if (fn_name && !e->call.is_extern_call) {
+            bool open = split_args_need_temps(e);
+            if (open) fprintf(out, "({ ");
+            int *temps = split_args_open(e, out);
             fprintf(out, "%s(", fn_name);
-            for (int i = 0; i < e->call.arg_count; i++) {
-                if (i > 0) fprintf(out, ", ");
-                emit_expr(e->call.args[i], out);
-            }
+            emit_fc_args(e, temps, out);
             if (e->call.arg_count > 0) fprintf(out, ", ");
-            fprintf(out, "NULL)");
+            fprintf(out, open ? "NULL); })" : "NULL)");
         } else if (fn_name) {
             /* Extern call: cast cstr-aliased params to const char* for C
              * headers, and cast cstr/cstr? return values from char* back
@@ -4546,16 +4641,25 @@ static void emit_field(Expr *e, FILE *out) {
     }
     /* Result .is_ok / .is_err synthetic fields (ok is err == 0) */
     if (e->field.object->type && e->field.object->type->kind == TYPE_RESULT) {
+        const char *parts = parts_name(e->field.object);
         if (strcmp(e->field.name, "is_ok") == 0) {
             fprintf(out, "(");
-            emit_expr(e->field.object, out);
-            fprintf(out, ".err == 0)");
+            if (parts) fprintf(out, "%s", result_part(parts, "err"));
+            else {
+                emit_expr(e->field.object, out);
+                fprintf(out, ".err");
+            }
+            fprintf(out, " == 0)");
             return;
         }
         if (strcmp(e->field.name, "is_err") == 0) {
             fprintf(out, "(");
-            emit_expr(e->field.object, out);
-            fprintf(out, ".err != 0)");
+            if (parts) fprintf(out, "%s", result_part(parts, "err"));
+            else {
+                emit_expr(e->field.object, out);
+                fprintf(out, ".err");
+            }
+            fprintf(out, " != 0)");
             return;
         }
     }
@@ -5334,6 +5438,24 @@ static void emit_unary_prefix(Expr *e, FILE *out) {
     if (cast) fprintf(out, "))");
 }
 
+/* Opens a statement expression that puts the code of err(T, code) in a temp and
+ * aborts if it is 0, the ok tag. Returns the temp's number. */
+static int emit_checked_code(Expr *e, FILE *out) {
+    int tid = g_temp_counter++;
+    fprintf(out, "({ int32_t _ec%d = ", tid);
+    emit_expr(e->err_expr.code, out);
+    fprintf(out, "; if (__builtin_expect(_ec%d == 0, 0)) fc_zero_err(", tid);
+    emit_loc_args(e->loc, out);
+    fprintf(out, "); ");
+    return tid;
+}
+
+/* The code of err(T, code) alone, checked. */
+static void emit_err_code(Expr *e, FILE *out) {
+    if (int_value_provably_nonzero(e->err_expr.code)) emit_expr(e->err_expr.code, out);
+    else fprintf(out, "_ec%d; })", emit_checked_code(e, out));
+}
+
 static void emit_expr(Expr *e, FILE *out) {
     diag_stack_check(e->loc);
     switch (e->kind) {
@@ -5416,6 +5538,12 @@ static void emit_expr(Expr *e, FILE *out) {
             /* A top-level function, extern or alias used as a value, or a
              * static function of an enclosing function */
             emit_static_fn_value(e, out);
+        } else if (is_parts(e->ident.codegen_name)) {
+            const char *name = e->ident.codegen_name;
+            fprintf(out, "((");
+            emit_type(e->type, out);
+            fprintf(out, "){ .err = %s, .value = %s })", result_part(name, "err"),
+                    result_part(name, "value"));
         } else {
             fprintf(out, "%s", e->ident.codegen_name ? e->ident.codegen_name : e->ident.name);
         }
@@ -5734,12 +5862,8 @@ static void emit_expr(Expr *e, FILE *out) {
             emit_expr(code, out);
             fprintf(out, " }");
         } else {
-            int tid = g_temp_counter++;
-            fprintf(out, "({ int32_t _ec%d = ", tid);
-            emit_expr(code, out);
-            fprintf(out, "; if (__builtin_expect(_ec%d == 0, 0)) fc_zero_err(", tid);
-            emit_loc_args(e->loc, out);
-            fprintf(out, "); (");
+            int tid = emit_checked_code(e, out);
+            fprintf(out, "(");
             emit_type(e->type, out);
             fprintf(out, "){ .err = _ec%d }; })", tid);
         }
@@ -6451,10 +6575,79 @@ static void emit_fn_signature(const char *c_name, Type *ret, Param *params, int 
     emit_type(ret, out);
     fprintf(out, " %s(", c_name);
     for (int i = 0; i < n; i++) {
-        emit_type(params[i].type, out);
-        fprintf(out, " %s, ", param_c_name(&params[i]));
+        const char *name = param_c_name(&params[i]);
+        Type *payload = split_payload(params[i].type);
+        if (payload) {
+            fprintf(out, "int32_t %s_err, ", name);
+            emit_type(payload, out);
+            fprintf(out, " %s_value, ", name);
+        } else {
+            emit_type(params[i].type, out);
+            fprintf(out, " %s, ", name);
+        }
     }
     fprintf(out, "void* _ctx)");
+}
+
+/* Whether every alternative of `p` looks into a result, or ignores it. */
+static bool pattern_takes_parts(const Pattern *p) {
+    if (p->kind == PAT_OR) {
+        for (int i = 0; i < p->or_pat.alt_count; i++)
+            if (!pattern_takes_parts(p->or_pat.alts[i])) return false;
+        return true;
+    }
+    return p->kind == PAT_OK || p->kind == PAT_ERR || p->kind == PAT_WILDCARD;
+}
+
+/* Whether `e` uses the local `name` other than through its parts. */
+static bool uses_whole(Expr *e, void *name) {
+    Expr *part = NULL;
+    if (e->kind == EXPR_IDENT)
+        return e->ident.codegen_name && strcmp(e->ident.codegen_name, name) == 0;
+    if (e->kind == EXPR_FUNC)
+        for (int i = 0; i < e->func.capture_count; i++)
+            if (strcmp(e->func.captures[i].codegen_name, name) == 0) return true;
+    if (e->kind == EXPR_MATCH) {
+        part = e->match_expr.subject;
+        for (int i = 0; i < e->match_expr.arm_count; i++)
+            if (!pattern_takes_parts(e->match_expr.arms[i].pattern)) part = NULL;
+    } else if (e->kind == EXPR_FIELD && !e->field.codegen_name) {
+        part = e->field.object;         /* .is_ok, .is_err */
+    }
+    if (!part || part->kind != EXPR_IDENT || !uses_whole(part, name)) {
+        if (e->kind != EXPR_CALL || e->call.is_extern_call || !e->call.args)
+            return expr_any_child(e, uses_whole, name);
+        if (uses_whole(e->call.func, name)) return true;
+        for (int i = 0; i < e->call.arg_count; i++)
+            if (e->call.args[i]->kind != EXPR_IDENT && uses_whole(e->call.args[i], name)) return true;
+        return false;
+    }
+    for (int i = 0; e->kind == EXPR_MATCH && i < e->match_expr.arm_count; i++) {
+        MatchArm *arm = &e->match_expr.arms[i];
+        if (arm->guard && uses_whole(arm->guard, name)) return true;
+        for (int j = 0; j < arm->body_count; j++)
+            if (uses_whole(arm->body[j], name)) return true;
+    }
+    return false;
+}
+
+/* At the start of a body: settle which result parameters stay parts, and put
+ * the others together. */
+static void begin_result_params(Param *params, int n, Expr **body, int count, FILE *out) {
+    g_parts_count = 0;
+    for (int i = 0; i < n; i++) {
+        if (!split_payload(params[i].type)) continue;
+        const char *name = param_c_name(&params[i]);
+        bool whole = false;
+        for (int j = 0; j < count && !whole; j++) whole = uses_whole(body[j], (void *)name);
+        if (!whole) {
+            DA_APPEND(g_parts, g_parts_count, g_parts_cap, name);
+            continue;
+        }
+        fprintf(out, "    ");
+        emit_type(params[i].type, out);
+        fprintf(out, " %s = { .err = %s_err, .value = %s_value };\n", name, name, name);
+    }
 }
 
 static void emit_func_decl(Decl *d, FILE *out) {
@@ -6473,6 +6666,8 @@ static void emit_func_decl(Decl *d, FILE *out) {
         emit_fn_signature(cname, ft->func.return_type, fn->func.params,
                           fn->func.param_count, out);
         fprintf(out, " {\n    (void)_ctx;\n");
+        begin_result_params(fn->func.params, fn->func.param_count, fn->func.body,
+                            fn->func.body_count, out);
     }
 
     emit_fn_body(fn->func.body, fn->func.body_count, out);
@@ -8387,6 +8582,8 @@ static void emit_lambda_defs(LambdaSet *ls, FILE *out) {
                 lam->func.capture_count > 0 ? "_ctx" : "NULL");
         }
 
+        begin_result_params(lam->func.params, lam->func.param_count, lam->func.body,
+                            lam->func.body_count, out);
         emit_fn_body(lam->func.body, lam->func.body_count, out);
         fprintf(out, "}\n\n");
     }
@@ -8767,8 +8964,10 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
         emit_type(f->func.return_type, out);
         fprintf(out, " (*fn_ptr)(");
         for (int j = 0; j < f->func.param_count; j++) {
+            Type *payload = split_payload(f->func.param_types[j]);
             if (j > 0) fprintf(out, ", ");
-            emit_type(f->func.param_types[j], out);
+            if (payload) fprintf(out, "int32_t, ");
+            emit_type(payload ? payload : f->func.param_types[j], out);
         }
         if (f->func.param_count > 0) fprintf(out, ", ");
         fprintf(out, "void*); void* ctx; } ");
@@ -9318,6 +9517,8 @@ static void emit_functions(FILE *out, Decl **all_decls, int all_count,
         emit_fn_signature(inst->mangled_name, fn->type->func.return_type,
                           fn->func.params, fn->func.param_count, out);
         fprintf(out, " {\n    (void)_ctx;\n");
+        begin_result_params(fn->func.params, fn->func.param_count, fn->func.body,
+                            fn->func.body_count, out);
         emit_fn_body(fn->func.body, fn->func.body_count, out);
         fprintf(out, "}\n\n");
         leave_instance();

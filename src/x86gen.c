@@ -3464,7 +3464,8 @@ typedef struct {
     int32_t slot;   /* frame offset: an 8-byte scalar, or the aggregate's bytes */
     bool zero;      /* the constant 0 (a null context) */
     Expr *leaf;     /* a scalar read when the call is made (arg_at_call) */
-    bool in_acc;    /* a scalar left in %rax or %xmm0: the last one evaluated */
+    bool in_acc;    /* the last one evaluated, left in %rax or %xmm0: a scalar, or the
+                     * address of an aggregate that travels in memory */
 } CallArg;
 
 typedef struct {
@@ -3514,7 +3515,7 @@ static bool arg_at_call(Expr *call, int turn) {
 
 /* Evaluate an argument into a fresh slot, or not at all when it is read at
  * the call (at_call), or into %rax or %xmm0 when it is the last argument
- * evaluated (last). Returns true when it took a spill slot (the caller pops
+ * evaluated (last): then nothing can change an aggregate before it is passed. Returns true when it took a spill slot (the caller pops
  * it after the call). */
 static bool eval_arg(Expr *a, CallArg *ca, bool at_call, bool last) {
     Type *t = conc(a->type);
@@ -3525,7 +3526,11 @@ static bool eval_arg(Expr *a, CallArg *ca, bool at_call, bool last) {
     ca->in_acc = false;
     if (at_call) { ca->leaf = a; return false; }
     gen_expr(a);
-    if (last && (val_kind(t) == VK_INT || val_kind(t) == VK_FLOAT)) { ca->in_acc = true; return false; }
+    if (last && (val_kind(t) == VK_INT || val_kind(t) == VK_FLOAT ||
+                 (val_kind(t) == VK_AGG && abi_classify(t).n == -1))) {
+        ca->in_acc = true;
+        return false;
+    }
     switch (val_kind(t)) {
     case VK_INT: ca->slot = spill_push(); movq(R(RAX), fp(ca->slot)); return true;
     case VK_FLOAT: ca->slot = spill_push(); movq(X(0), fp(ca->slot)); return true;
@@ -3577,6 +3582,10 @@ static bool emit_call(CallSpec *cs, CallArg *args, int n) {
         Opnd at = M(RSP, soff[i]);
         if (args[i].zero) { movq(IMM(0), at); continue; }
         ValKind k = val_kind(args[i].type);
+        if (args[i].in_acc && k == VK_AGG) {
+            copy_mem(RSP, soff[i], RAX, 0, ty_size(args[i].type));
+            continue;
+        }
         if (args[i].in_acc) { (k == VK_FLOAT ? movq(X(0), at) : movq(R(RAX), at)); continue; }
         if (args[i].leaf && k == VK_INT) { leaf_to(args[i].leaf, R11); movq(R(R11), at); continue; }
         if (args[i].leaf) {
@@ -5656,9 +5665,19 @@ static void gen_if(Expr *e) {
 }
 
 static void gen_match(Expr *e, bool tail) {
-    Type *st = conc(e->match_expr.subject->type);
-    gen_expr(e->match_expr.subject);
-    int32_t sub = value_to_slot(st);
+    Expr *subject = e->match_expr.subject;
+    Type *st = conc(subject->type);
+    Opnd home;
+    int32_t sub;
+    if (subject->kind == EXPR_IDENT && subject->ident.is_local && !subject->ident.is_mut &&
+        val_kind(st) == VK_AGG &&
+        local_find(subject->ident.codegen_name ? subject->ident.codegen_name
+                                               : subject->ident.name, &home)) {
+        sub = (int32_t)home.disp;       /* a `let` keeps its value: read it where it is */
+    } else {
+        gen_expr(subject);
+        sub = value_to_slot(st);
+    }
     bool valued = !type_valueless(e->type);
     bool any_guard = false;
     for (int i = 0; i < e->match_expr.arm_count; i++)
