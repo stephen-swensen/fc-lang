@@ -26,7 +26,7 @@ end in-process on every edit, and the interactive session (`fcc
 ## Pipeline
 
 ```
-args -> lexer -> parser -> pass1 -> pass2 -> mono discovery -> mono finalize -> codegen
+args -> lexer -> parser -> pass1 -> pass2 -> mono discovery -> mono finalize -> expand -> codegen
 ```
 
 The command-line driver is `main()` in `src/main.c`:
@@ -58,10 +58,13 @@ The command-line driver is `main()` in `src/main.c`:
    resolves every instance's type names to their C names.
    Instance-level errors (a failed `static_assert`, a const-eval error, an
    infinite instance family) stop the driver.
-9. **codegen** (`codegen_emit`) writes the C file. With `--native`,
+9. **Expansion** (`expand_sequences`) puts the bodies of sequence functions into the
+   loops that run them. It is an optimization only: `--backtraces` and
+   `--native -g`, which show the program's own functions, go without it.
+10. **codegen** (`codegen_emit`) writes the C file. With `--native`,
    `x86gen_emit` builds an object in memory instead, and `elf_link` links it
    into an executable (with `-c`, the object is written as it is).
-10. If the program declares `error` groups, the driver writes the error-code
+11. If the program declares `error` groups, the driver writes the error-code
     map beside the C file (or the executable): the output path with
     `.errcodes` in place of its extension.
 
@@ -85,6 +88,7 @@ step 8 only when pass2 reported nothing, as here; see
 | `pass2.c/h` | The type checker: inference, name resolution, widening, casts, match exhaustiveness and reachability, provenance (escape) analysis, constant folding, generic validation, and registration of generic instances. `front_end_free` tears down what the front end built, for both fcc and the language server. |
 | `facts.c/h` | Facts about expressions that pass2 judges by and codegen emits by, so the two agree: which operations `checked` and `unguarded` govern, which functions are static (`fn_static_target`: constants, and the only functions that cross to C), whether a pointer or integer is provably null/non-zero, whether an expression has a side effect, error-constant values, and how interpolated-string segments are sized. |
 | `monomorph.c/h` | The instance table (`mono_register`), transitive discovery, and the finalize step that resolves instance type names. |
+| `expand.c/h` | The expansion of sequences into loops: a loop over a call of a sequence function gets a copy of the function's body, with the loop's body where the function yields. |
 | `codegen.c/h` | The C emitter. |
 | `x86gen.c/h` | The native x86-64 emitter (`--native`): machine code for Linux, linked against the C library. See [Native backend](#native-backend). |
 | `x86asm.c/h` | The native backend's assembler without text: the instruction encoder, code buffers with labels and relaxed branches, the layout of `.text`, and the object's `.eh_frame` and DWARF: the line table, and under `-g` the variables, scopes and types the emitter records. |
@@ -227,6 +231,18 @@ loop and a `return false`. What follows from that:
   `LambdaCtx.exit_type`, which `settle_seq_exits` fills in at its end.
 - A `for` or `yield_all` directly over a call passes the consumer to it; only
   a sequence used as a value makes a `seq` struct (`make_seq`).
+
+`expand.c` then undoes the calls it can. A call whose consumer is a known lambda
+becomes a block that binds the arguments and holds a copy of the function's body,
+and a call of the consumer there becomes a copy of the loop's body. It works on
+the checked tree, after monomorphization, so a copy of a generic's body has its
+types substituted and every copy gets its own names. A `return` in what was
+copied becomes a break with a label, out of an `EXPR_LOOP` with that label, which
+runs once: a `goto` in C. What a `let` or parameter is bound to is known when it
+is a lambda or a `seq` literal, so `seq.take(seq.map(...))` expands all the way
+down. Recursive functions, bodies that use `alloca`, and larger bodies given to
+several yields stay calls. gcc does not see through a sequence over a sequence by
+itself, and the native backend inlines nothing.
 
 Besides typing, pass2 does:
 

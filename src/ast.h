@@ -370,7 +370,10 @@ struct Expr {
         struct { Expr *cond; Expr *then_body; Expr *else_body; } if_expr;
 
         /* EXPR_LOOP */
-        struct { Expr **body; int body_count; } loop_expr;
+        struct { Expr **body; int body_count;
+                 int label;     /* non-zero (expand.c): a block, run once, that breaks with
+                                   this label leave */
+        } loop_expr;
 
         /* EXPR_FOR */
         struct {
@@ -389,7 +392,7 @@ struct Expr {
         } for_expr;
 
         /* EXPR_BREAK */
-        struct { Expr *value; } break_expr;
+        struct { Expr *value; int label; /* the EXPR_LOOP it leaves; 0 for the innermost */ } break_expr;
 
         /* EXPR_RETURN */
         struct { Expr *value;
@@ -421,6 +424,8 @@ struct Expr {
             Type *seq_type;                /* a sequence function's type as calls see it, which
                                               returns seq<T>; `type` is the function emitted */
             bool for_body;                 /* made by pass2: the body of a for over a sequence */
+            bool has_seq_loop;             /* set by pass2 on an outermost function: there is a
+                                              for over a sequence in it, for expand.c */
             struct Symbol *default_fn;     /* set by pass2 on a lambda in a parameter's default
                                               that uses type variables: the generic function
                                               it stands for (make_default_fn) */

@@ -78,6 +78,9 @@ struct LambdaCtx {
     /* Sequences (see there). `elem` is what a sequence function yields. The body
        of a loop over a sequence is a function of its own to the backends, but
        its returns and propagations are its owner's. */
+    Expr *fn;
+    bool is_top;                 /* a declaration's function; one checked where another
+                                    needs its type has that one as its parent */
     bool is_seq;
     bool for_body;
     bool in_loop;                /* made in a loop's body, for the message on its break */
@@ -8500,6 +8503,9 @@ static Type *check_seq_for(CheckCtx *ctx, Expr *e, Type *elem) {
     int count = e->for_expr.body_count;
     LambdaCtx *lc = ctx->lambda_ctx, *owner = owner_fn(lc);
     bool nested = lc && lc->for_body, leaves = false;
+    LambdaCtx *outermost = lc;
+    while (outermost && !outermost->is_top && outermost->parent) outermost = outermost->parent;
+    if (outermost) outermost->fn->func.has_seq_loop = true;
     for (int i = 0; i < count; i++) leaves = leaves || leaves_function(user[i], NULL);
     leaves = leaves && owner;
 
@@ -9059,7 +9065,7 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
                   handoff.self_loc)->named_fn = e;
 
     /* Push lambda context for capture tracking */
-    LambdaCtx lctx = { .parent = ctx->lambda_ctx, .is_seq = e->func.is_seq,
+    LambdaCtx lctx = { .parent = ctx->lambda_ctx, .fn = e, .is_top = is_top, .is_seq = e->func.is_seq,
                        .for_body = e->func.for_body, .elem = elem };
     if (self_name) {
         lctx.self_name = self_name;

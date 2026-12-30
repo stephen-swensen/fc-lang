@@ -1,0 +1,140 @@
+// Loops over sequences whose code the compiler may put in the loop: what they do
+// and in what order, with defers, returns, propagation, markers, closures and
+// one sequence over another. What they say was the same before it did.
+
+import seq from std::data
+
+let mut said = u8[] { len = 512 }
+let mut said_len = 0i64
+let say = (s: const str) ->
+    for c in s do
+        said[said_len] = c
+        said_len = said_len + 1
+
+error e =
+    | bad
+let naturals = () ->
+    let mut i = 0
+    loop
+        yield i
+        i = i + 1
+let upto = (n: i32) -> for i in 0..n do yield i
+let noisy = (n: i32) ->
+    say("<")
+    defer say(">")
+    for i in 0..n do
+        defer say(".")
+        yield i
+    say("end")
+let find = (n: i32, want: i32) ->
+    defer say("F")
+    for x in noisy(n) do
+        defer say("d")
+        for y in noisy(2) do
+            if x * 2 + y == want then return x * 100 + y
+    -1
+let pairs = (n: i32) ->
+    for x in upto(n) do
+        for y in upto(n) do
+            if x == y then yield { x, y } else if x < y then yield { y, x }
+let even = (n: i32) -> if n == 0 then return else yield n; yield_all odd(n - 1)
+let odd = (n: i32) -> if n == 0 then return else yield -n; yield_all even(n - 1)
+let parse = (n: i32) -> if n == 3 then err(i32, e.bad) else ok(n)
+let results = (n: i32) -> for x in upto(n) do yield ok(parse(x)? * 2)
+let total = (n: i32) ->
+    let mut t = 0
+    for r in results(n) do t = t + r?
+    ok(t)
+let gen = (xs: const 'a[], f: ('a) -> 'b) ->
+    for x at i in seq.of_slice(xs) do
+        if i % 2 == 0 then yield { f(x), i }
+let wrap8 = () ->
+    let mut n = 250u8
+    loop
+        n = n + 1u8
+        if n < 250u8 then return
+        yield n
+let walk = (n: i32) ->
+    if n > 0 then
+        yield n
+        yield_all walk(n - 1)
+        yield -n
+// A local sequence function, in a loop that stays a call and in a closure.
+let mut one = 1
+let captured = () ->
+    let mut hits = 0
+    let k = one
+    let local = (n: i32) ->
+        for i in 0..n do
+            hits = hits + 1
+            yield i + k
+    let plain = (n: i32) -> for i in 0..n do yield i
+    let mut t = 0
+    for w in walk(3) do
+        for v in local(2) do t = t + v * w * w
+        for v in plain(2) do t = t + v
+        let inner = (n: i32) -> for i in 0..n do yield i + w + hits
+        for v in inner(2) do t = t + v
+    let f = () ->
+        let mut u = 0
+        for v in local(3) do u = u + v
+        u
+    assert(f() == 6 && hits == 15)
+    assert(t == 84 + 6 + 90)
+
+let want = "<<..end>d.<..>d.>F101\n<<..end>d.<..end>d.end>F-1\npairs 13260\n5 -4 3 -2 1 total 6\nerr 0\n2.5@0 3.5@2 1@0 3@2 wrap 1273\nacc 36\n0 9 36 81 36 81 t0t1t2t3 36 37 1 1 4 7\n0 21 32 43 54 n0n0 n0n1 n1n0 n1n1 \n"
+
+let main = (args: str[]) ->
+    say("%d{find(3, 3)}\n")
+    say("%d{find(2, 99)}\n")
+    let mut s = 0
+    for { a, b } in pairs(4) do s = s * 3 + a - b
+    say("pairs %d{s}\n")
+    for v in even(5) do say("%d{v} ")
+    match total(3) with
+    | ok(t) -> say("total %d{t}\n")
+    | err(_) -> say("err\n")
+    match total(9) with
+    | ok(t) -> say("total %d{t}\n")
+    | err(c) -> say("err %d{c - e.bad}\n")
+    for { v, i } in gen(const i32[] { 5, 6, 7 }, (x: i32) -> (f64) x / 2.0) do say("%.1f{v}@%d{i} ")
+    for { v, i } in gen(const (const str)[] { "a", "bb", "ccc" }, (x: const str) -> x.len) do say("%d{v}@%d{i} ")
+    // the sequence's own arithmetic wraps, whatever is around the loop
+    let mut k = 0
+    checked
+        for v in wrap8() do k = k + (i32) v
+    unguarded
+        for v in wrap8() do k = k + (i32[] { 1, 2 })[v % 2u8]
+    say("wrap %d{k}\n")
+    // the same function in its own loop, and a closure over the loop's variables
+    let mut acc = 0
+    let bump = (n: i32) -> acc = acc + n
+    for x in upto(3) do
+        let mut c = x
+        let g = () -> c = c + 1
+        for y in upto(3) do
+            g()
+            bump(x * y + c)
+    say("acc %d{acc}\n")
+    let sq = seq.map(seq.filter(naturals(), (n: i32) -> n % 3 == 0), (n: i32) -> n * n)
+    for v in seq.take(sq, 4) do say("%d{v} ")
+    for v in seq.take(seq.skip(sq, 2), 2) do say("%d{v} ")
+    let mut lim = 2
+    let lt = (n: i32) -> n < lim
+    for v in seq.take_while(upto(9), lt) do
+        if v == 1 then lim = 4
+        say("t%d{v}")
+    for v in seq.concat(seq.map(upto(2), (x: i32) -> x + acc), seq.scan(upto(4), 1, (a: i32, b: i32) -> a + b)) do
+        if v == 2 then continue
+        say(" %d{v}")
+    say("\n")
+    let xs = seq.to_slice(seq.mapi(seq.filter(upto(6), (x: i32) -> x != acc % 5), (x: i32, i: i64) -> x * 10 + (i32) i))
+    defer free(xs)
+    for x in xs do say("%d{x} ")
+    // yields a string of its own frame
+    let names = (n: i32) -> for i in 0..n do yield "n%d{i}"
+    for a in names(2) do for b in names(2) do say("%.4s{a}%.4s{b} ")
+    say("\n")
+    assert(said[0..said_len] == want)
+    captured()
+    0

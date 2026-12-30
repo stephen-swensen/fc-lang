@@ -7,6 +7,7 @@
 #include "x86gen.h"
 #include "elflink.h"
 #include "monomorph.h"
+#include "expand.h"
 #include "diag.h"
 #include "platform.h"
 #include "version.h"
@@ -216,6 +217,9 @@ int main(int argc, char **argv) {
         fprintf(stderr, "%d error(s)\n", diag_error_count());
         return 1;
     }
+
+    if (!backtraces && !(ca.native && ca.debug_info))
+        expand_sequences(prog, &mono, &arena, &intern_table);
 
     /* Code generation */
     if (!output_path) {

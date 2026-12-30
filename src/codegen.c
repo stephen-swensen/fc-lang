@@ -254,6 +254,7 @@ struct DeferScope {
     int count;
     int cap;
     bool is_loop;       /* true for loop/for body scopes */
+    int label;          /* of a block run once (EXPR_LOOP with a label) */
     DeferScope *parent;
 };
 static DeferScope *g_defer_scope = NULL;
@@ -607,6 +608,13 @@ static void emit_defers_to_loop(FILE *out) {
     for (DeferScope *ds = g_defer_scope; ds; ds = ds->parent) {
         emit_scope_defers(ds, out);
         if (ds->is_loop) break;
+    }
+}
+
+static void emit_defers_to_label(int label, FILE *out) {
+    for (DeferScope *ds = g_defer_scope; ds; ds = ds->parent) {
+        emit_scope_defers(ds, out);
+        if (ds->label == label) break;
     }
 }
 
@@ -2517,6 +2525,20 @@ static void emit_block_stmts(Expr **stmts, int count, FILE *out, TailMode tail,
         } else if (s->kind == EXPR_ASSIGN) {
             emit_expr(s, out);
             fprintf(out, ";\n");
+        } else if (s->kind == EXPR_BREAK && s->break_expr.label) {
+            int label = s->break_expr.label;
+            Expr *v = s->break_expr.value;
+            if (v && type_is_void(v->type)) {
+                emit_branch_stmts(v, out);
+            } else if (v) {
+                emit_indent(out);
+                fprintf(out, "_out%d = ", label);
+                emit_expr(v, out);
+                fprintf(out, ";\n");
+            }
+            if (has_pending_defers()) emit_defers_to_label(label, out);
+            emit_indent(out);
+            fprintf(out, "goto _fc_out%d;\n", label);
         } else if (s->kind == EXPR_BREAK) {
             /* Emit defers before break */
             if (s->break_expr.value && type_is_void(s->break_expr.value->type)) {
@@ -5466,7 +5488,8 @@ static void emit_expr(Expr *e, FILE *out) {
         fprintf(out, "({\n");
         g_indent_level++;
         defer_scope_push(false);
-        emit_block_stmts(e->block.stmts, e->block.count, out, TAIL_VALUE, NULL);
+        emit_block_stmts(e->block.stmts, e->block.count, out,
+                         e->type && type_is_void(e->type) ? TAIL_DISCARD : TAIL_VALUE, NULL);
         defer_scope_pop();
         g_indent_level--;
         emit_indent(out);
@@ -5864,6 +5887,37 @@ static void emit_expr(Expr *e, FILE *out) {
     }
 
     case EXPR_LOOP: {
+        if (e->loop_expr.label) {
+            int label = e->loop_expr.label;
+            bool valued = !type_valueless(e->type);
+            fprintf(out, valued ? "({\n" : "{\n");
+            g_indent_level++;
+            if (valued) {
+                emit_indent(out);
+                emit_type(e->type, out);
+                fprintf(out, " _out%d;\n", label);
+            }
+            emit_indent(out);
+            fprintf(out, "{\n");
+            g_indent_level++;
+            defer_scope_push(false);
+            g_defer_scope->label = label;
+            emit_block_stmts(e->loop_expr.body, e->loop_expr.body_count, out, TAIL_DISCARD, NULL);
+            defer_scope_pop();
+            g_indent_level--;
+            emit_indent(out);
+            fprintf(out, "}\n");
+            emit_indent(out);
+            fprintf(out, "_fc_out%d:;\n", label);
+            if (valued) {
+                emit_indent(out);
+                fprintf(out, "_out%d;\n", label);
+            }
+            g_indent_level--;
+            emit_indent(out);
+            fprintf(out, valued ? "})" : "}");
+            break;
+        }
         if (e->type && !type_is_void(e->type)) {
             /* Loop as expression: produces value via break */
             fprintf(out, "({\n");

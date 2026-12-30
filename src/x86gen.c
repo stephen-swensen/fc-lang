@@ -1799,6 +1799,7 @@ typedef struct DeferScope {
     Expr **defers;
     int count, cap;
     bool is_loop;
+    int label;              /* LoopCtx.label */
     struct DeferScope *parent;
 } DeferScope;
 static DeferScope *g_defer = NULL;
@@ -1824,12 +1825,20 @@ static bool has_pending_defers(void) {
 }
 
 typedef struct LoopCtx {
+    int label;              /* of a block run once, which only breaks with it leave */
     int brk, cont;
     int32_t res;            /* the loop's value slot, or 0 */
     Type *res_type;
     struct LoopCtx *parent;
 } LoopCtx;
 static LoopCtx *g_loop = NULL;
+
+/* The loop that a break or continue with `label` (0: with none) is about. */
+static LoopCtx *loop_of(int label) {
+    LoopCtx *l = g_loop;
+    while (l && l->label != label) l = l->parent;
+    return l;
+}
 
 /* ================================================================
  * Expressions
@@ -1867,17 +1876,26 @@ static void emit_defers_to_loop(void) {
     }
 }
 
+static void emit_defers_to_label(int label) {
+    for (DeferScope *ds = g_defer; ds; ds = ds->parent) {
+        emit_scope_defers(ds);
+        if (label ? ds->label == label : ds->is_loop) break;
+    }
+}
+
 static void emit_defers_to_func(void) {
     for (DeferScope *ds = g_defer; ds; ds = ds->parent) emit_scope_defers(ds);
 }
 
-static bool defers_to_loop_pending(void) {
+static bool defers_to_label_pending(int label) {
     for (DeferScope *ds = g_defer; ds; ds = ds->parent) {
         if (ds->count > 0) return true;
-        if (ds->is_loop) break;
+        if (label ? ds->label == label : ds->is_loop) break;
     }
     return false;
 }
+
+static bool defers_to_loop_pending(void) { return defers_to_label_pending(0); }
 
 /* The canonical 64-bit pattern of an integer constant of type t. */
 static int64_t canon_const(uint64_t v, Type *t) {
@@ -5613,9 +5631,9 @@ static void gen_if(Expr *e) {
      * one branch to the loop's label. */
     Expr *then = e->if_expr.then_body;
     if (then->kind == EXPR_BLOCK && then->block.count == 1) then = then->block.stmts[0];
-    if (!e->if_expr.else_body && g_loop && !defers_to_loop_pending() &&
-        ((then->kind == EXPR_BREAK && !then->break_expr.value) || then->kind == EXPR_CONTINUE)) {
-        cond_jump(e->if_expr.cond, true, then->kind == EXPR_BREAK ? g_loop->brk : g_loop->cont);
+    if (!e->if_expr.else_body && loop_of(0) && !defers_to_loop_pending() &&
+        ((then->kind == EXPR_BREAK && !then->break_expr.value && !then->break_expr.label) || then->kind == EXPR_CONTINUE)) {
+        cond_jump(e->if_expr.cond, true, then->kind == EXPR_BREAK ? loop_of(0)->brk : loop_of(0)->cont);
         return;
     }
     bool valued = !type_valueless(e->type);
@@ -5694,19 +5712,21 @@ static void gen_match(Expr *e, bool tail) {
 }
 
 static void gen_loop(Expr *e) {
-    LoopCtx lc = { new_label(), new_label(), 0, NULL, g_loop };
+    LoopCtx lc = { 0, new_label(), new_label(), 0, NULL, g_loop };
     bool valued = e->type && conc(e->type)->kind != TYPE_VOID && !type_valueless(e->type);
     if (valued) {
         lc.res_type = conc(e->type);
         lc.res = val_kind(lc.res_type) == VK_AGG ? temp_alloc(lc.res_type) : slot_alloc(8, 8);
     }
+    lc.label = e->loop_expr.label;
     g_loop = &lc;
-    label(lc.cont);
-    defer_push(true);
+    if (!lc.label) label(lc.cont);
+    defer_push(!lc.label);
+    g_defer->label = lc.label;
     bool done = gen_stmts(e->loop_expr.body, e->loop_expr.body_count, TAIL_DISCARD);
     if (!done) emit_scope_defers(g_defer);
     defer_pop();
-    jmp(lc.cont);
+    if (!lc.label) jmp(lc.cont);
     label(lc.brk);
     g_loop = lc.parent;
     if (valued) {
@@ -5716,35 +5736,37 @@ static void gen_loop(Expr *e) {
     }
 }
 
-static void gen_break(Expr *value) {
-    if (!g_loop) { internal_error(value ? value->loc : (SrcLoc){0}, "break outside a loop"); return; }
+static void gen_break(Expr *value, int out) {
+    LoopCtx *l = loop_of(out);
+    if (!l) { internal_error(value ? value->loc : (SrcLoc){0}, "break outside a loop"); return; }
     if (value) {
         gen_expr(value);
-        if (defers_to_loop_pending()) {
+        if (defers_to_label_pending(out)) {
             Snap sn = snap_save(value->type);
-            emit_defers_to_loop();
+            emit_defers_to_label(out);
             snap_restore(sn);
         }
-        if (g_loop->res) {
-            if (val_kind(g_loop->res_type) == VK_AGG)
-                copy_mem(RBP, g_loop->res, RAX, 0, ty_size(g_loop->res_type));
-            else if (val_kind(g_loop->res_type) == VK_FLOAT) movq(X(0), fp(g_loop->res));
-            else movq(R(RAX), fp(g_loop->res));
+        if (l->res) {
+            if (val_kind(l->res_type) == VK_AGG)
+                copy_mem(RBP, l->res, RAX, 0, ty_size(l->res_type));
+            else if (val_kind(l->res_type) == VK_FLOAT) movq(X(0), fp(l->res));
+            else movq(R(RAX), fp(l->res));
         }
     } else {
-        emit_defers_to_loop();
+        emit_defers_to_label(out);
     }
-    jmp(g_loop->brk);
+    jmp(l->brk);
 }
 
 static void gen_continue(void) {
-    if (!g_loop) return;
+    LoopCtx *l = loop_of(0);
+    if (!l) return;
     emit_defers_to_loop();
-    jmp(g_loop->cont);
+    jmp(l->cont);
 }
 
 static void gen_for(Expr *e) {
-    LoopCtx lc = { new_label(), new_label(), 0, NULL, g_loop };
+    LoopCtx lc = { 0, new_label(), new_label(), 0, NULL, g_loop };
     int ltop = new_label();
     if (e->for_expr.range_end) {
         /* The start, into the loop variable (which the end cannot name),
@@ -5906,7 +5928,7 @@ static bool gen_block_stmts(Expr **stmts, int count, int tail) {
             if (last) return true;
             continue;
         case EXPR_BREAK:
-            gen_break(s->break_expr.value);
+            gen_break(s->break_expr.value, s->break_expr.label);
             if (last) return true;
             continue;
         case EXPR_CONTINUE:
@@ -6399,7 +6421,7 @@ static void gen_expr(Expr *e) {
     case EXPR_LOOP: gen_loop(e); return;
     case EXPR_FOR: gen_for(e); return;
     case EXPR_MATCH: gen_match(e, false); return;
-    case EXPR_BREAK: gen_break(e->break_expr.value); return;
+    case EXPR_BREAK: gen_break(e->break_expr.value, e->break_expr.label); return;
     case EXPR_CONTINUE: gen_continue(); return;
     case EXPR_RETURN: gen_return(e->return_expr.value); return;
     case EXPR_IGNORE: gen_expr(e->ignore_expr.value); return;
@@ -6893,6 +6915,11 @@ static void ra_node(RegCands *rc, Expr *e, int depth) {
         rc->in_defer--;
         return;
     case EXPR_LOOP: {
+        if (e->loop_expr.label) {
+            ra_body(rc, e->loop_expr.body, e->loop_expr.body_count, depth);
+            rc->pos++;
+            return;
+        }
         int start = ++rc->pos;
         ra_body(rc, e->loop_expr.body, e->loop_expr.body_count, depth + 1);
         rc->pos++;

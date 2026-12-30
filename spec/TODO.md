@@ -173,7 +173,11 @@ in the spec. Left out, each to be added when a program needs it:
 - **Failures cost a copy.** A sequence that can fail yields `T!`, which is wrapped and
   unwrapped at each level it passes through. In `demos/fq`, whose elements are 40 bytes and
   levels many, evaluating is up to 1.5 times as slow as with a callback that returns its
-  failure on the side.
+  failure on the side. Passing elements by address was measured there: 1-4% faster with gcc,
+  12-21% with clang, and it needs a rule for arguments that alias, so it was left out.
+- **What is not expanded.** The compiler puts a sequence's code in the loop when the loop names
+  the call. A sequence bound to a `let` first, one that recurses, and a larger body given to
+  several yields go through a call for each element.
 - **Yielded pointers into the sequence's frame** are not tracked past the loop's body, as a
   parameter's are not.
 
