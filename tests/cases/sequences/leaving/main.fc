@@ -1,0 +1,151 @@
+// Leaving a loop over a sequence with break, return and ?, through nested loops
+// and mutually recursive sequences, running the defers on the way.
+
+import io from std::
+import array_list, hash_dict from std::data
+
+// a failing sequence, and returns from inside nested loops
+error bad =
+    | odd
+    | big
+
+let parse = (n: i32) -> if n == 13 then err(i32, bad.odd) else ok(n * 2)
+
+let doubled = (xs: const i32[]) ->
+    for x in xs do
+        let y = parse(x)?
+        yield ok(y)
+
+let total = (xs: const i32[]) ->
+    let mut t = 0
+    for r in doubled(xs) do
+        t = t + r?
+    ok(t)
+
+let entries = (d: const hash_dict<'a, 'b>*) ->
+    for e in d.buckets do
+        if e.state == 1 then yield { e.key, e.value }
+
+let find = (d: const hash_dict<'a, 'b>*, want: 'b) ->
+    for { k, v } in entries(d) do
+        if v == want then return some(k)
+    none('a)
+
+let pairs = (n: i32) ->
+    for i in 0..n do
+        for j in 0..n do
+            if i == j then continue
+            yield { i, j }
+
+let mut log = 0
+let note = (n: i32) -> log = log * 10 + n
+
+let guarded_seq = () ->
+    defer note(9)
+    yield 1
+    yield 2
+    yield 3
+
+let search = (a: i32, b: i32) ->
+    for x in guarded_seq() do
+        defer note(x)
+        for y in guarded_seq() do
+            if x == a && y == b then return x * 10 + y
+    -1
+
+let void_fn = (n: i32) ->
+    for x in guarded_seq() do
+        if x == n then return
+        note(x)
+    note(7)
+
+let opt = (xs: const i32?[]) ->
+    for x in xs do yield some(x? + 1)
+
+let grid = () ->
+    for i in 0..3 do
+        for { a, b } at k in pairs(3) do
+            if k == 1 then break
+            yield i * 100 + a * 10 + b
+
+let depth = (n: i32) ->
+    if n > 0 then
+        yield n
+        yield_all depth(n - 1)
+
+let even = (n: i32) ->
+    if n > 0 then
+        yield n
+        yield_all odd(n - 1)
+let odd = (n: i32) ->
+    if n > 0 then yield_all even(n - 1)
+
+let with_default = (n: i32, step: i32 = 5) ->
+    for i in 0..n do yield i * step
+
+let strs = () ->
+    yield "a"
+    yield "bc"
+
+let main = (args: str[]) ->
+    assert(total(i32[] { 1, 2, 3 }) == ok(12))
+    assert(total(i32[] { 1, 13, 3 }) == err(i32, bad.odd))
+    let d = hash_dict.make<const str, i32>()
+    hash_dict.put(d, "one", 1)
+    hash_dict.put(d, "two", 2)
+    assert(find(d, 2) == some((const str) "two"))
+    assert(find(d, 3).is_none)
+    let mut n = 0
+    for { i, j } in pairs(3) do n = n + i * 10 + j
+    assert(n == 66)
+    assert(search(1, 2) == 12)
+    assert(log == 919)
+    log = 0
+    void_fn(2)
+    assert(log == 19)
+    log = 0
+    void_fn(5)
+    assert(log == 12397)
+    let mut c = 0
+    for r in opt(i32?[] { some(1), some(2), none(i32), some(3) }) do
+        match r with
+        | some(v) -> c = c + v
+        | none -> c = c + 100
+    assert(c == 105)
+    let mut g = 0
+    for v in grid() do g = g + v
+    assert(g == 303)
+    let mut s = 0
+    for v in depth(4) do s = s * 10 + v
+    assert(s == 4321)
+    s = 0
+    for v in even(6) do s = s * 10 + v
+    assert(s == 642)
+    s = 0
+    for v in with_default(3) do s = s + v
+    for v in with_default(3, step = 2) do s = s + v
+    let held = with_default(3, step = 100)
+    for v in held do s = s + v
+    for v in held do s = s + v
+    assert(s == 15 + 6 + 600)
+    for t in strs() do io.write(t, stdout)
+    // checked reaches the body
+    let mut acc = 0
+    checked for v in with_default(4) do acc = acc + v
+    assert(acc == 30)
+    // in a loop
+    let mut k = 0
+    loop
+        for v in with_default(9) do
+            if v == 10 then break
+            k = k + v
+        if k > 20 then break
+    assert(k == 25)
+    // a lambda in the body
+    let mut z = 0
+    for v in with_default(3) do
+        let add = (q: i32) -> z = z + q + v
+        add(1)
+    assert(z == 18)
+    io.write("\nok\n", stdout)
+    0

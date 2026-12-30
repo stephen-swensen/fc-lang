@@ -481,7 +481,9 @@ static const Expr *sym_fn(const Symbol *sym) {
  * parameter's name and default: `(cap: i64 = 8, mem: allocator = heap) -> ...`.
  * Any other value (`fn` NULL) shows its type alone, which has neither. */
 static const char *decl_type_name(Arena *a, Type *t, const Expr *fn) {
-    if (!fn || !t || t->kind != TYPE_FUNC || t->func.param_count != fn->func.param_count)
+    t = fn_front_type(t, fn);
+    if (!fn || !t || t->kind != TYPE_FUNC ||
+        t->func.param_count != fn->func.param_count - (t == fn->func.seq_type))
         return dup_type_name(a, t);
     char *buf = str_sprintf("");
     for (int i = 0; i < fn->func.explicit_type_var_count; i++)
@@ -622,6 +624,7 @@ static bool consider(FindCtx *c, int line, int col, int span, Type *type,
                      const char *name, Symbol *sym, SrcLoc def_loc,
                      SrcLoc doc_loc, bool doc_is_field) {
     if (line != c->target_line) return false;
+    if (name && name[0] == ' ') return false;      /* one pass2 made up (SEQ_CONSUMER) */
     if (c->target_col < col || c->target_col >= col + span) return false;
     if (c->found && span > c->best_span) return false;
     c->found = true;
@@ -1003,8 +1006,11 @@ static void find_in_expr(Expr *e, void *find_ctx) {
             consider_builtin(c, e);   /* the keyword */
             break;
         case EXPR_LET: {
-            int col = let_name_col(c->idx, c->src, e->loc.line, e->loc.col);
-            if (consider(c, e->loc.line, col, (int)strlen(e->let_expr.let_name),
+            /* A loop's index over a sequence is a `let` only to the compiler. */
+            SrcLoc at = e->let_expr.made_up ? e->let_expr.let_name_loc : e->loc;
+            int col = e->let_expr.made_up ? at.col
+                    : let_name_col(c->idx, c->src, at.line, at.col);
+            if (consider(c, at.line, col, (int)strlen(e->let_expr.let_name),
                          e->let_expr.let_type, e->let_expr.let_name, NULL,
                          NO_LOC, e->let_expr.let_name_loc, false)) {
                 c->local_init = e->let_expr.let_init;
@@ -1025,7 +1031,8 @@ static void find_in_expr(Expr *e, void *find_ctx) {
         case EXPR_LOOP: case EXPR_FOR: case EXPR_BREAK: case EXPR_CONTINUE:
         case EXPR_RETURN: case EXPR_BLOCK: case EXPR_TUPLE_LIT: case EXPR_INTERP_STRING:
         case EXPR_ASSIGN: case EXPR_LET_DESTRUCT: case EXPR_TYPE_VAR_REF: case EXPR_DEFER:
-        case EXPR_IGNORE: case EXPR_GUARD: case EXPR_FN_INST: case EXPR_ERROR:
+        case EXPR_IGNORE: case EXPR_YIELD: case EXPR_YIELD_ALL:
+        case EXPR_GUARD: case EXPR_FN_INST: case EXPR_ERROR:
             break;
     }
     expr_for_each_written_child(e, find_in_expr, c);
@@ -2441,7 +2448,9 @@ static int name_end_col(const LineIndex *idx, const char *src, int line, int nam
 }
 
 static void lens_emit(LensCtx *lc, int let_line, int let_col,
-                      Type *type, bool init_is_lambda) {
+                      Type *type, const Expr *init) {
+    bool init_is_lambda = init && init->kind == EXPR_FUNC;
+    type = fn_front_type(type, init);
     if (!type) return;
     const char *title;
     /* For a lambda binding the parameter types are written at the definition
@@ -2489,9 +2498,8 @@ static void lens_emit(LensCtx *lc, int let_line, int let_col,
 
 static void lens_expr(Expr *e, void *lens_ctx) {
     if (!e) return;
-    if (e->kind == EXPR_LET)
-        lens_emit(lens_ctx, e->loc.line, e->loc.col, e->let_expr.let_type,
-                  e->let_expr.let_init && e->let_expr.let_init->kind == EXPR_FUNC);
+    if (e->kind == EXPR_LET && !e->let_expr.made_up)
+        lens_emit(lens_ctx, e->loc.line, e->loc.col, e->let_expr.let_type, e->let_expr.let_init);
     expr_for_each_written_child(e, lens_expr, lens_ctx);
 }
 
@@ -2502,8 +2510,7 @@ static void lens_decls(Decl **decls, int n, LensCtx *lc) {
         /* skip decls merged in from stdlib / other files */
         if (!decl_in_file(d, lc->file)) continue;
         if (d->kind == DECL_LET) {
-            lens_emit(lc, d->loc.line, d->loc.col, d->let.resolved_type,
-                      d->let.init && d->let.init->kind == EXPR_FUNC);
+            lens_emit(lc, d->loc.line, d->loc.col, d->let.resolved_type, d->let.init);
             lens_expr(d->let.init, lc);
         } else if (d->kind == DECL_MODULE) {
             lens_decls(d->module.decls, d->module.decl_count, lc);
@@ -2644,7 +2651,7 @@ typedef struct {
 } NameList;
 
 static void harvest_add(NameList *l, const char *name) {
-    if (!name) return;
+    if (!name || name[0] == ' ') return;
     for (int i = 0; i < l->count; i++) if (l->names[i] == name) return;
     DA_APPEND(l->names, l->count, l->cap, name);
 }

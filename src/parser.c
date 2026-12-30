@@ -32,6 +32,7 @@ typedef struct Parser {
                                error recovery ran, so token pointers may span buffers and text
                                capture is skipped (the text only feeds codegen, which never runs
                                with errors) */
+    bool fn_yields;         /* the body being parsed has a yield of its own */
     bool half_gt;           /* the first '>' of a '>>' (TOK_GTGT) has been consumed as a
                                type-argument closer; the parser is parked on the token
                                awaiting the second */
@@ -83,6 +84,7 @@ void parser_collect_generic_names(Token *toks, int count, InternTable *it,
                                   const char ***names, int *n, int *cap) {
     gn_add(names, n, cap, intern_cstr(it, "hash"));     /* the built-in ones */
     gn_add(names, n, cap, intern_cstr(it, "compare"));
+    gn_add(names, n, cap, intern_cstr(it, "seq"));
     for (int i = 0; i < count; i++) {
         switch (toks[i].kind) {
         case TOK_STRUCT: case TOK_UNION: {
@@ -1593,9 +1595,14 @@ static Expr *parse_func_literal(Parser *p) {
     if (!reject_return_annotation(p)) expect(p, TOK_ARROW);
 
     int body_count;
+    bool saved_yields = p->fn_yields;
+    p->fn_yields = false;
     Expr **body = parse_body(p, &body_count);
+    bool is_seq = p->fn_yields;
+    p->fn_yields = saved_yields;
 
     Expr *e = alloc_expr(p, EXPR_FUNC, loc);
+    e->func.is_seq = is_seq;
     e->func.params = arena_dup(p->arena, params, pcount, sizeof(Param));
     free(params);
     e->func.param_count = pcount;
@@ -1829,6 +1836,22 @@ static Expr *parse_block_item(Parser *p) {
         Expr *value = parse_expr(p, PREC_NONE + 1);
         Expr *e = alloc_expr(p, EXPR_DEFER, loc);
         e->defer_expr.value = value;
+        return e;
+    }
+
+    if (check(p, TOK_YIELD) || check(p, TOK_YIELD_ALL)) {
+        SrcLoc loc = loc_from_token(current(p));
+        bool all = check(p, TOK_YIELD_ALL);
+        advance_p(p);
+        Expr *value = parse_expr(p, PREC_NONE + 1), *range_end = NULL;
+        if (all && check(p, TOK_DOTDOT)) {
+            advance_p(p);
+            range_end = parse_expr(p, PREC_NONE + 1);
+        }
+        p->fn_yields = true;
+        Expr *e = alloc_expr(p, all ? EXPR_YIELD_ALL : EXPR_YIELD, loc);
+        e->yield_expr.value = value;
+        e->yield_expr.range_end = range_end;
         return e;
     }
 
@@ -3334,8 +3357,11 @@ static Expr *parse_prefix(Parser *p) {
 
     default:
     unexpected:
-        diag_error(loc, "unexpected token %s in expression",
-            token_kind_name(t->kind));
+        if (t->kind == TOK_YIELD || t->kind == TOK_YIELD_ALL)
+            diag_error(loc, "%s is a statement of its own: it has no value, and cannot be deferred",
+                token_kind_name(t->kind));
+        else
+            diag_error(loc, "unexpected token %s in expression", token_kind_name(t->kind));
         /* Leaf-bump: consume the offending token (unless it's a hard stop the
            enclosing loop must keep) so the parser always makes progress. */
         if (!is_hard_stop(t->kind)) advance_p(p);

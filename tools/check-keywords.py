@@ -68,7 +68,7 @@ for w in sorted(spec_words - keywords):
 NOT_KEYWORDS = {"stdin", "stdout", "stderr", "heap", "hash", "compare", "define", "of"}
 TYPE_NAMES = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize",
               "usize", "f32", "f64", "bool", "char", "str", "cstr", "any",
-              "allocator", "allocator_ops"}
+              "allocator", "allocator_ops", "seq"}
 
 
 def check_editor(path, words):

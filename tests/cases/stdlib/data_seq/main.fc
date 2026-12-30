@@ -1,0 +1,52 @@
+// std::data seq: each operation, on finite and endless sequences, and the items
+// of the containers.
+
+import seq, hash_dict, hash_set, linked_list, array_list, slice from std::data
+
+let naturals = () ->
+    let mut n = 0i64
+    loop
+        yield n
+        n = n + 1
+
+let upto = (n: i64) -> yield_all seq.take(naturals(), n)
+
+let main = (args: str[]) ->
+    let square = (n: i64) -> n * n
+    let even = (n: i64) -> n % 2 == 0
+    let squares = seq.map(seq.filter(naturals(), even), square)
+    let xs = seq.to_slice(seq.take(squares, 4))
+    defer free(xs)
+    assert(xs == i64[] { 0, 4, 16, 36 })
+    assert(seq.first(squares) == 0 && seq.try_first(upto(0)).is_none)
+    assert(seq.last(upto(5)) == 4 && seq.try_last(upto(0)).is_none)
+    assert(seq.find(squares, (n: i64) -> n > 50) == 64)
+    assert(seq.try_find(upto(3), (n: i64) -> n > 50).is_none)
+    assert(seq.len(upto(7)) == 7 && !seq.is_empty(naturals()) && seq.is_empty(upto(0)))
+    assert(seq.fold_left(upto(5), 0i64, (a: i64, b: i64) -> a + b) == 10)
+    assert(seq.reduce(seq.skip(upto(5), 1), (a: i64, b: i64) -> a * b) == 24)
+    assert(seq.any(naturals(), even) && !seq.all(naturals(), even) && seq.count(upto(5), even) == 3)
+    assert(seq.last(seq.scan(upto(5), 0i64, (a: i64, b: i64) -> a + b)) == 10)
+    assert(seq.len(seq.concat(upto(2), seq.of_slice(xs))) == 6)
+    assert(seq.len(seq.take_while(naturals(), (n: i64) -> n < 9)) == 9)
+    assert(seq.last(seq.mapi(seq.of_slice(xs), (x: i64, i: i64) -> x * i)) == 108)
+    let d = hash_dict.make<i32, i32>()
+    defer hash_dict.destroy(d)
+    for i in 0..10 do hash_dict.put(d, i, i * i)
+    let mut t = 0
+    for { k, v } in hash_dict.items(d) do t = t + v - k
+    assert(t == 285 - 45)
+    let s = hash_set.make<i32>()
+    defer hash_set.destroy(s)
+    hash_set.add(s, 3); hash_set.add(s, 3); hash_set.add(s, 4)
+    assert(seq.fold_left(hash_set.items(s), 0, (a: i32, b: i32) -> a + b) == 7)
+    let l = linked_list.make<i32>()
+    defer linked_list.destroy(l)
+    linked_list.append(l, 1); linked_list.append(l, 2)
+    let mut o = 0
+    seq.iteri(linked_list.items(l), (x: i32, i: i64) -> o = o * 10 + x + (i32) i)
+    assert(o == 13)
+    let got = seq.to_list(linked_list.items(l))
+    defer array_list.destroy(got)
+    assert(array_list.last(got) == 2)
+    0

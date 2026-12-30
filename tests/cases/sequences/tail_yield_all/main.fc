@@ -1,0 +1,13 @@
+// A yield_all that ends the function is a tail call: this would overflow the
+// stack if each level kept a frame.
+
+let count = (n: i64, lo: i64) ->
+    if lo < n then
+        yield lo
+        yield_all count(n, lo + 1)
+
+let main = (args: str[]) ->
+    let mut last = 0i64
+    for v in count(3000000, 0) do last = v
+    assert(last == 2999999)
+    0

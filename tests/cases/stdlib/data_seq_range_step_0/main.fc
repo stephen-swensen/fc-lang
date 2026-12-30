@@ -1,0 +1,8 @@
+// seq.range with a step of 0 aborts when it is read, not when it is made.
+
+import seq from std::data
+
+let main = (args: str[]) ->
+    let s = seq.range(0, 3, 0)
+    for i in s do return 1      // not reached
+    2

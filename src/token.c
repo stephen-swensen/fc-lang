@@ -39,6 +39,8 @@ const char *token_kind_name(TokenKind kind) {
     case TOK_RETURN:        return "'return'";
     case TOK_DEFER:         return "'defer'";
     case TOK_IGNORE:        return "'ignore'";
+    case TOK_YIELD:         return "'yield'";
+    case TOK_YIELD_ALL:     return "'yield_all'";
     case TOK_SOME:          return "'some'";
     case TOK_TRUE:          return "'true'";
     case TOK_FALSE:         return "'false'";

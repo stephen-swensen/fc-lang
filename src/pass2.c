@@ -40,6 +40,8 @@ struct Scope {
     int local_count;
     int local_cap;
     bool is_lambda_boundary;
+    bool is_loop_body;       /* with is_lambda_boundary: the body of a loop over a
+                                sequence, a function only to the backends */
     bool is_global;          /* root scope; bindings here are not captures */
     int loop_level;          /* loop bodies enclosing this scope within its
                                 function: a loop body's scope is one deeper than
@@ -73,6 +75,18 @@ struct LambdaCtx {
     const char *self_name;
     const char *self_codegen_name;
     bool self_referenced;
+    /* Sequences (see there). `elem` is what a sequence function yields. The body
+       of a loop over a sequence is a function of its own to the backends, but
+       its returns and propagations are its owner's. */
+    bool is_seq;
+    bool for_body;
+    bool in_loop;                /* made in a loop's body, for the message on its break */
+    Type *elem;
+    Type *exit_type;             /* the return type, for the loops over sequences that
+                                    leave the function; one cell, settled at the end */
+    struct SeqPatch { struct SeqPatch *next; struct Expr *node, *ret; }
+        *seq_exits,              /* the `result` let and the return of each such loop */
+        *seq_fails;              /* the failure each x? in one returns */
 };
 
 static Scope *scope_new(Arena *a, Scope *parent) {
@@ -102,8 +116,10 @@ static int local_id_counter = 0;
  * every binding is rewritten, a source name that spells a codegen temporary
  * (`_subj0`, `_sg0_0`, `_fe0`, `_match1`, `_l_x_0`) becomes `_l__subj0_7` and
  * cannot collide with it. It also makes a C-keyword escape unnecessary:
- * `_l_int_3` is not a keyword. */
+ * `_l_int_3` is not a keyword. The space that begins a name pass2 made up
+ * itself (SEQ_CONSUMER and the rest) is left out. */
 static const char *local_c_name(Arena *a, const char *name) {
+    if (name[0] == ' ') name++;
     return arena_sprintf(a, "_l_%s_%d", name, local_id_counter++);
 }
 
@@ -179,6 +195,25 @@ static Type *scope_lookup_capture(Scope *s, const char *name,
     if (out_def_loc) *out_def_loc = (SrcLoc){0};
     if (out_is_param) *out_is_param = false;
     return NULL;
+}
+
+/* Whether the binding scope_lookup_capture found for `name` is one of the
+ * function being checked, reached through nothing but loops over sequences. */
+static bool captured_by_loops_only(Scope *s, const char *name) {
+    for (Scope *sc = s; sc; sc = sc->parent) {
+        for (int i = sc->local_count - 1; i >= 0; i--)
+            if (sc->locals[i].name == name) return true;
+        if (sc->is_global || (sc->is_lambda_boundary && !sc->is_loop_body)) return false;
+    }
+    return false;
+}
+
+/* The loop level of what lasts as long as the innermost function's call: its
+ * own copies of what it captured, and alloca. In the body of a loop over a
+ * sequence that is one iteration. */
+static int captured_copy_level(Scope *s) {
+    while (s && !s->is_lambda_boundary) s = s->parent;
+    return s && s->is_loop_body ? s->loop_level : 0;
 }
 
 /* The lambda literal an immutable local binding was initialized with, NULL if
@@ -374,11 +409,16 @@ static Type *struct_field_type(Type *st, const char *name) {
     return NULL;
 }
 
+static Type *seq_elem(const Type *t);
+
 /* A returned value must not point into the returning function's frame. */
 static void check_returned_value(Expr *value, SrcLoc loc) {
     if (!prov_is_stack(value->prov) || !type_has_provenance(value->type)) return;
     if (value->type->kind == TYPE_FUNC)
         diag_error(loc, "cannot return a capturing closure");
+    else if (seq_elem(value->type))
+        diag_error(loc, "cannot return a sequence, which holds its arguments in the frame of the "
+            "function that made it; 'yield_all' it instead, which makes this a sequence function");
     else
         diag_error(loc, "cannot return stack-allocated %s from function",
                    type_name(value->type));
@@ -721,6 +761,8 @@ static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
     case EXPR_STATIC_ASSERT:
     case EXPR_DEFER:
     case EXPR_IGNORE:
+    case EXPR_YIELD:
+    case EXPR_YIELD_ALL:
     case EXPR_ATOMIC_STORE:
     case EXPR_ERROR:
         return false;
@@ -947,6 +989,9 @@ typedef struct CheckCtx {
        type until instantiated). check_expr clears it on entry, so it applies
        only to the callee node itself. */
     bool in_callee_position;
+    /* One-shot: the call being checked is what a loop or yield_all goes over
+       (check_seq_source). */
+    bool seq_direct;
     /* One-shot flag: set true while checking a `%T` interpolation segment. `%T`
        is compile-time type reflection: it prints the expression's type and
        never emits it as a runtime value, so a generic function is permitted here
@@ -1000,6 +1045,11 @@ typedef struct CheckCtx {
 
 static Type *check_expr(CheckCtx *ctx, Expr *e);
 static Type *check_expr_inner(CheckCtx *ctx, Expr *e);
+static bool names_seq_fn(Expr *e);
+static Expr *named_fn(Expr *callee, const Symbol *sym);
+static Type *seq_elem(const Type *t);
+static Type *check_seq_run(CheckCtx *ctx, Expr *e);
+static Type *make_seq(CheckCtx *ctx, Expr *e);
 static void check_decl_let(CheckCtx *ctx, Decl *d);
 static Expr *const_fold_expr(CheckCtx *ctx, Expr *e);
 static bool is_const_expr(Expr *e);
@@ -1250,7 +1300,7 @@ static int sr_flow(Expr *e, const SelfFn *self) {
     case EXPR_ERROR:
         return SR_COMPLETE;
     /* The rest evaluate their operands, then complete. */
-    case EXPR_GUARD: case EXPR_IGNORE: case EXPR_LET:
+    case EXPR_GUARD: case EXPR_IGNORE: case EXPR_LET: case EXPR_YIELD: case EXPR_YIELD_ALL:
     case EXPR_INT_LIT: case EXPR_FLOAT_LIT: case EXPR_BOOL_LIT:
     case EXPR_CHAR_LIT: case EXPR_STRING_LIT: case EXPR_CSTRING_LIT:
     case EXPR_VOID_LIT: case EXPR_IDENT:
@@ -3528,7 +3578,7 @@ static void atomic_operand_fit(CheckCtx *ctx, Expr **slot, Type *vt, Type *cell,
  * slice or pointer is among the binding's contents. Memory reached through a
  * pointer's field or `*p` is no binding's. */
 static void taint_stored_binding(CheckCtx *ctx, Expr *lv, ProvPair v) {
-    bool contents = false;
+    bool contents = false, whole = lv->kind == EXPR_IDENT;
     Expr *root = lv;
     while (root->kind != EXPR_IDENT) {
         if (root->kind == EXPR_GUARD)
@@ -3541,6 +3591,12 @@ static void taint_stored_binding(CheckCtx *ctx, Expr *lv, ProvPair v) {
                 ((root->kind == EXPR_FIELD || root->kind == EXPR_DEREF_FIELD) &&
                  root->field.fixed_array_type);
             if (!inside) contents = true;
+        } else if (root->kind == EXPR_UNARY_PREFIX && root->unary_prefix.op == TOK_STAR &&
+                   root->unary_prefix.operand->kind == EXPR_IDENT &&
+                   root->unary_prefix.operand->ident.is_by_ref_capture &&
+                   !root->unary_prefix.operand->ident.is_capture) {
+            whole = root == lv;         /* a variable, in a loop over a sequence */
+            root = root->unary_prefix.operand;
         } else
             return;
     }
@@ -3549,9 +3605,9 @@ static void taint_stored_binding(CheckCtx *ctx, Expr *lv, ProvPair v) {
         scope_taint_elem_prov(ctx->scope, root->ident.name, v.prov);
         return;
     }
-    if (root == lv || prov_is_stack(v.prov))
+    if (whole || prov_is_stack(v.prov))
         scope_taint_prov(ctx->scope, root->ident.codegen_name, v.prov);
-    if (root == lv || prov_is_stack(v.elem_prov))
+    if (whole || prov_is_stack(v.elem_prov))
         scope_taint_elem_prov(ctx->scope, root->ident.name, v.elem_prov);
 }
 
@@ -5596,9 +5652,10 @@ static bool governed_effect_walk(Expr *e, void *overflow_axis) {
     bool overflow = *(bool *)overflow_axis;
     switch (e->kind) {
     case EXPR_FUNC:
-        return false;
+        if (!e->func.for_body) return false;    /* a loop's body, which it does reach */
+        break;
     case EXPR_GUARD:
-        if (e->guard.is_overflow_axis == overflow) return false;
+        if (e->guard.is_overflow_axis == overflow && !e->guard.inherited) return false;
         break;
     case EXPR_ARRAY_LIT:
         /* The size is folded at compile time; only the elements run. */
@@ -5900,8 +5957,20 @@ static char *fn_inst_example(const Symbol *sym, const char *name) {
  * position or a `%T` reflection slot). */
 static Type *type_despite_unknown(CheckCtx *ctx, Expr *e);
 
+/* Whether `e` names a sequence function. */
+static bool names_seq_fn(Expr *e) {
+    const Symbol *sym = e->kind == EXPR_FN_INST ? e->fn_inst.sym : expr_symbol(e);
+    const Expr *fn = e->kind == EXPR_IDENT || e->kind == EXPR_FIELD || e->kind == EXPR_FN_INST
+                   ? named_fn(e, sym) : NULL;
+    return fn && fn->func.is_seq;
+}
+
 static Type *check_expr(CheckCtx *ctx, Expr *e) {
     diag_stack_check(e->loc);
+    if (e->checked) {
+        ctx->in_callee_position = ctx->in_reflection_position = ctx->seq_direct = false;
+        return e->type;
+    }
     /* Callee and reflection positions are not value positions, so the two
      * function-value checks below are skipped there. */
     bool in_value_position = !(ctx->in_callee_position || ctx->in_reflection_position);
@@ -5949,6 +6018,12 @@ static Type *check_expr(CheckCtx *ctx, Expr *e) {
         diag_error(e->loc, "generic function '%s' as a value needs its types written, e.g. %s",
             value_ref_display(ctx->arena, e), eg);
         free(eg);
+        return poison(e);
+    }
+    if (in_value_position && t->kind == TYPE_FUNC && !ctx->inferring &&
+        seq_elem(t->func.return_type) && names_seq_fn(e)) {
+        diag_error(e->loc, "a sequence function is not a value: call it, which makes a sequence "
+            "and runs nothing yet");
         return poison(e);
     }
     /* An extern function is a value like any function: codegen reaches it
@@ -6134,9 +6209,14 @@ static Expr *named_fn(Expr *callee, const Symbol *sym) {
     return sym && sym->decl && decl_is_function(sym->decl) ? sym->decl->let.init : NULL;
 }
 
+/* How many parameters the source gives `fn`. */
+static int written_params(const Expr *fn) {
+    return fn->func.param_count - (fn->func.is_seq && fn->func.seq_type);
+}
+
 /* How many arguments a call that names `fn` must write. */
 static int required_params(const Expr *fn) {
-    int n = fn->func.param_count;
+    int n = written_params(fn);
     while (n > 0 && fn->func.params[n - 1].default_value) n--;
     return n;
 }
@@ -6147,7 +6227,7 @@ static Expr *defaults_dropped_by(CheckCtx *ctx, Expr *e) {
     const Expr *t = static_fn_of(ctx, e);
     if (!t) return NULL;
     Expr *fn = t->kind == EXPR_FUNC ? (Expr *)t : named_fn((Expr *)t, expr_symbol((Expr *)t));
-    return fn && required_params(fn) < fn->func.param_count ? fn : NULL;
+    return fn && required_params(fn) < written_params(fn) ? fn : NULL;
 }
 
 /* Whether the call `e`, of the function `fn` (named_fn; NULL when it names
@@ -6179,8 +6259,8 @@ static bool check_arg_names(Expr *e, Expr *fn) {
             continue;
         }
         int at = 0;
-        while (at < fn->func.param_count && fn->func.params[at].name != an->name) at++;
-        if (at == fn->func.param_count) {
+        while (at < written_params(fn) && fn->func.params[at].name != an->name) at++;
+        if (at == written_params(fn)) {
             diag_error(an->loc, "the function has no parameter '%s' to name ('=' in an "
                 "argument names a parameter)", an->name);
             ok = false;
@@ -6308,7 +6388,7 @@ static bool check_default_instance(CheckCtx *ctx, Expr *e, Expr *def, Symbol *sy
  * caller has checked the names and the count. */
 static bool complete_args(CheckCtx *ctx, Expr *e, Expr *fn, Symbol *sym, Type **bindings) {
     int written = e->call.arg_count;
-    if (!fn || (written == fn->func.param_count && !e->call.arg_names)) return true;
+    if (!fn || (written == written_params(fn) && !e->call.arg_names)) return true;
     if (ctx->inferring) return true;    /* the defaults say nothing of the result */
     ArgCopy as = { .loc = e->loc, .loop_level = ctx->scope->loop_level };
     if (sym) {
@@ -6316,7 +6396,7 @@ static bool complete_args(CheckCtx *ctx, Expr *e, Expr *fn, Symbol *sym, Type **
         as.bindings = bindings;
         as.count = sym->type_param_count;
     }
-    int count = fn->func.param_count;
+    int count = written_params(fn);
     Expr **args = arena_alloc(ctx->arena, sizeof(Expr *) * (size_t)count);
     memset(args, 0, sizeof(Expr *) * (size_t)count);
     ArgName *names = NULL;
@@ -6834,7 +6914,7 @@ static Type *check_builtin_fn_call(CheckCtx *ctx, Expr *e) {
     return e->type;
 }
 
-static Type *check_call(CheckCtx *ctx, Expr *e) {
+static Type *check_plain_call(CheckCtx *ctx, Expr *e) {
     /* If this call was already type-checked (e.g. during on-demand checking
      * of a forward-referenced function), return the cached result. A second
      * check would misread the type_args inferred by the first as explicit
@@ -6958,6 +7038,20 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
 
     e->type = ft->func.return_type;
     return e->type;
+}
+
+static Type *check_call(CheckCtx *ctx, Expr *e) {
+    if (e->type) return e->type;
+    bool direct = ctx->seq_direct;
+    ctx->seq_direct = false;
+    if (e->call.is_seq_run) return check_seq_run(ctx, e);
+    Type *t = check_plain_call(ctx, e);
+    if (ctx->inferring || e->kind != EXPR_CALL || !seq_elem(t)) return t;
+    const Expr *fn = named_fn(e->call.func, e->call.resolved_callee);
+    if (!fn || !fn->func.is_seq) return t;
+    if (!direct) return make_seq(ctx, e);
+    e->call.is_seq_run = true;      /* once seq_run gives it the consumer */
+    return t;
 }
 
 /* A member of a module reached through `mod_sym` (`mod.member`,
@@ -7372,7 +7466,7 @@ static Type *check_alloca(CheckCtx *ctx, Expr *e) {
                 "alloca(T[] { len = n }) for a runtime-sized buffer", type_name(ty));
             return poison(e);
         }
-        e->prov = PROV_STACK;
+        e->prov = prov_stack_at(captured_copy_level(ctx->scope));
         return e->type;
     }
     /* alloca(expr): only an interpolated string or a slice literal makes
@@ -7393,7 +7487,7 @@ static Type *check_alloca(CheckCtx *ctx, Expr *e) {
      * writable str pointing into .rodata). */
     if (ie->kind == EXPR_INTERP_STRING || ie->kind == EXPR_ARRAY_LIT) {
         e->type = fresh_copy_type(ctx->arena, t);
-        e->prov = PROV_STACK;
+        e->prov = prov_stack_at(captured_copy_level(ctx->scope));
         return e->type;
     }
     diag_error(e->loc,
@@ -7870,6 +7964,693 @@ static void check_returns(LambdaCtx *lc, Type *ret) {
     }
 }
 
+/* ---- Sequences ----
+ *
+ * A function whose body has a `yield` is a sequence function: calling it runs
+ * nothing and makes a seq<T> (declared in allocator.fc), and `for` over that
+ * runs the body, which hands each element to the loop's body. All of it is
+ * rewritten here as functions and calls, so no backend knows of it:
+ *
+ *   let f = (p: P) ->     let f = (p: P, k: (T) -> bool) ->
+ *       yield v               if !k(v) then return false
+ *       yield_all f(q)        if !f(q, k) then return false
+ *       return                return true
+ *                             true
+ *
+ *   f(a)                  { let a0 = a; seq { run = (k: (T) -> bool) -> f(a0, k) } }
+ *
+ *   for x in f(a) do      let mut left = false
+ *       if p(x) then break        let mut result = default(R)
+ *       if q(x) then return y     f(a, (x: T) ->
+ *       body                          if p(x) then return false
+ *                                     if q(x) then { result = y; left = true; return false }
+ *                                     body; true)
+ *                                 if left then return result
+ *
+ * So a seq holds its arguments in the frame that made the call, and has the
+ * lifetime of a closure made there. A loop or yield_all directly over a call of
+ * a sequence function makes no seq: it calls the function (CheckCtx.seq_direct).
+ *
+ * T is found first, by checking a copy of the body as recursive return types
+ * are, since the consumer's type needs it. R is the enclosing function's return
+ * type, which is known only once its body is checked: until then it is a cell
+ * the rewritten code refers to (LambdaCtx.exit_type, settle_seq_exits). */
+
+/* The names the rewritten code binds. No source name has a space. */
+#define SEQ_CONSUMER " consumer"
+#define SEQ_LEFT     " left"
+#define SEQ_RESULT   " result"
+#define SEQ_COUNT    " count"
+#define SEQ_ELEM     " elem"
+#define SEQ_VALUE    " value"
+
+static Type *check_func(CheckCtx *ctx, Expr *e);
+static Type *check_ident(CheckCtx *ctx, Expr *e);
+static Type *check_for(CheckCtx *ctx, Expr *e);
+
+/* The element type of a seq<T>, or NULL for any other type. */
+static Type *seq_elem(const Type *t) {
+    if (!t || t->kind != TYPE_STRUCT || t->struc.type_arg_count != 1) return NULL;
+    const Symbol *s = t->struc.resolved_sym;
+    return s && s->decl && is_builtin_file(s->decl->loc.filename) ? t->struc.type_args[0] : NULL;
+}
+
+static Type *seq_of(CheckCtx *ctx, Type *elem) {
+    Type *t = arena_alloc(ctx->arena, sizeof(Type));
+    t->kind = TYPE_STUB;
+    t->stub.name = intern_cstr(ctx->intern, "seq");
+    t->stub.type_args = arena_dup(ctx->arena, &elem, 1, sizeof(Type *));
+    t->stub.type_arg_count = 1;
+    return resolve_type(ctx, t);
+}
+
+/* What a sequence function hands its elements to: (elem) -> bool. */
+static Type *seq_consumer_type(CheckCtx *ctx, Type *elem) {
+    Type *t = arena_alloc(ctx->arena, sizeof(Type));
+    t->kind = TYPE_FUNC;
+    t->func.param_types = arena_dup(ctx->arena, &elem, 1, sizeof(Type *));
+    t->func.param_count = 1;
+    t->func.return_type = type_bool();
+    return t;
+}
+
+/* The type of the function emitted for a sequence function of type `ft`. */
+static Type *seq_run_type(CheckCtx *ctx, const Type *ft) {
+    Type *elem = seq_elem(ft->func.return_type);
+    Type *t = arena_dup(ctx->arena, ft, 1, sizeof *ft);
+    int n = ft->func.param_count;
+    t->func.param_types = arena_alloc(ctx->arena, sizeof(Type *) * (size_t)(n + 1));
+    if (n) memcpy(t->func.param_types, ft->func.param_types, sizeof(Type *) * (size_t)n);
+    t->func.param_types[n] = seq_consumer_type(ctx, elem ? elem : type_error());
+    t->func.param_count = n + 1;
+    t->func.return_type = type_bool();
+    return t;
+}
+
+/* The function whose code a loop body over a sequence belongs to. */
+static LambdaCtx *owner_fn(LambdaCtx *lc) {
+    while (lc && lc->for_body) lc = lc->parent;
+    return lc;
+}
+
+static Expr *seq_node(CheckCtx *ctx, ExprKind kind, SrcLoc loc) {
+    Expr *e = arena_alloc(ctx->arena, sizeof(Expr));
+    e->kind = kind;
+    e->loc = loc;
+    return e;
+}
+
+/* A node made with its type, which no check goes over again. */
+static Expr *seq_typed(CheckCtx *ctx, ExprKind kind, SrcLoc loc, Type *type) {
+    Expr *e = seq_node(ctx, kind, loc);
+    e->type = type;
+    e->checked = true;
+    return e;
+}
+
+static Expr *seq_name(CheckCtx *ctx, const char *name, SrcLoc loc) {
+    Expr *e = seq_node(ctx, EXPR_IDENT, loc);
+    e->ident.name = intern_cstr(ctx->intern, name);
+    return e;
+}
+
+/* A use of a name in scope, checked, so that a closure captures it. */
+static Expr *seq_use(CheckCtx *ctx, const char *name, SrcLoc loc) {
+    Expr *e = seq_name(ctx, name, loc);
+    check_ident(ctx, e);
+    e->checked = true;
+    return e;
+}
+
+static Expr *seq_bool(CheckCtx *ctx, bool v, SrcLoc loc) {
+    Expr *e = seq_typed(ctx, EXPR_BOOL_LIT, loc, type_bool());
+    e->bool_lit.value = v;
+    return e;
+}
+
+/* `let [mut] name = init`, with init checked, and the name in scope. */
+static Expr *seq_let(CheckCtx *ctx, const char *name, Expr *init, bool is_mut) {
+    Expr *e = seq_typed(ctx, EXPR_LET, init->loc, type_void());
+    name = intern_cstr(ctx->intern, name);
+    e->let_expr.let_name = name;
+    e->let_expr.codegen_name = local_c_name(ctx->arena, name);
+    e->let_expr.let_is_mut = is_mut;
+    e->let_expr.made_up = true;
+    e->let_expr.let_init = init;
+    e->let_expr.let_type = init->type;
+    LocalBinding *b = scope_add(ctx->scope, name, e->let_expr.codegen_name, init->type,
+                                is_mut, (SrcLoc){0});
+    b->prov = init->prov;
+    b->elem_prov = init->elem_prov;
+    return e;
+}
+
+static Expr *seq_assign(CheckCtx *ctx, Expr *target, Expr *value) {
+    Expr *e = seq_typed(ctx, EXPR_ASSIGN, value->loc, type_void());
+    e->assign.target = target;
+    e->assign.value = value;
+    return e;
+}
+
+/* Make `e` a block of `stmts`, of the type `type`. */
+static Type *become_block(CheckCtx *ctx, Expr *e, Expr **stmts, int count, Type *type) {
+    memset(&e->block, 0, sizeof e->block);
+    e->kind = EXPR_BLOCK;
+    e->block.stmts = arena_dup(ctx->arena, stmts, count, sizeof(Expr *));
+    e->block.count = count;
+    e->type = type;
+    e->checked = true;
+    return type;
+}
+
+/* Make `e` leave the C function it is in with the bool `v`. */
+static Type *become_return(CheckCtx *ctx, Expr *e, bool v) {
+    Expr *value = seq_bool(ctx, v, e->loc);
+    memset(&e->return_expr, 0, sizeof e->return_expr);
+    e->kind = EXPR_RETURN;
+    e->return_expr.value = value;
+    e->type = type_never();
+    e->checked = true;
+    return e->type;
+}
+
+/* Make `e` leave the function the source is in, with the checked value `v`, or
+ * none. In a loop body over a sequence, that is to leave the value where the
+ * function finds it and stop the sequence. */
+static Type *become_leave(CheckCtx *ctx, Expr *e, Expr *v) {
+    SrcLoc loc = e->loc;
+    if (!ctx->lambda_ctx->for_body) {
+        memset(&e->return_expr, 0, sizeof e->return_expr);
+        e->kind = EXPR_RETURN;
+        e->return_expr.value = v;
+        e->type = type_never();
+        e->checked = true;
+        return e->type;
+    }
+    Expr *stmts[3];
+    int n = 0;
+    if (v && v->type->kind == TYPE_VOID) stmts[n++] = v;
+    else if (v) stmts[n++] = seq_assign(ctx, seq_use(ctx, SEQ_RESULT, loc), v);
+    stmts[n++] = seq_assign(ctx, seq_use(ctx, SEQ_LEFT, loc), seq_bool(ctx, true, loc));
+    stmts[n] = seq_node(ctx, EXPR_RETURN, loc);
+    become_return(ctx, stmts[n++], false);
+    return become_block(ctx, e, stmts, n, type_never());
+}
+
+/* `return` in a sequence function, or in a loop body over a sequence. */
+static Type *check_seq_return(CheckCtx *ctx, Expr *e) {
+    LambdaCtx *owner = owner_fn(ctx->lambda_ctx);
+    Expr *v = e->return_expr.value;
+    if (e->return_expr.fails) {
+        /* The failure of x?, whose type is the function's (settle_seq_exits). */
+        if (v->kind == EXPR_ERR) check_expr(ctx, v->err_expr.code);
+        v->type = owner->exit_type;
+        v->checked = true;
+        struct SeqPatch *f = arena_alloc(ctx->arena, sizeof *f);
+        *f = (struct SeqPatch){ owner->seq_fails, v, NULL };
+        owner->seq_fails = f;
+        return become_leave(ctx, e, v);
+    }
+    if (owner->is_seq) {
+        if (v) {
+            check_expr(ctx, v);
+            diag_error(e->loc, "a sequence function returns no value of its own: hand "
+                "elements over with 'yield', and end the sequence with a bare 'return'");
+        }
+        return become_leave(ctx, e, seq_bool(ctx, true, e->loc));
+    }
+    if (v) {
+        check_expr(ctx, v);
+        check_returned_value(v, e->loc);
+        v->checked = true;
+    }
+    Expr *copy = seq_typed(ctx, EXPR_RETURN, e->loc, type_never());
+    copy->return_expr.value = v;
+    DA_APPEND(owner->returns, owner->return_count, owner->return_cap, copy);
+    if (v && (type_is_never(v->type) || type_is_error(v->type)))
+        return become_block(ctx, e, &v, 1, type_never());
+    return become_leave(ctx, e, v);
+}
+
+/* Make `e` run `run`, which yields false when the consumer has had enough, and
+ * then leave the sequence function. */
+static Type *become_step(CheckCtx *ctx, Expr *e, Expr *run) {
+    SrcLoc loc = e->loc;
+    Expr *stop = seq_node(ctx, EXPR_RETURN, loc);
+    become_leave(ctx, stop, seq_bool(ctx, false, loc));
+    Expr *no = seq_typed(ctx, EXPR_UNARY_PREFIX, loc, type_bool());
+    no->unary_prefix.op = TOK_BANG;
+    no->unary_prefix.operand = run;
+    memset(&e->if_expr, 0, sizeof e->if_expr);
+    e->kind = EXPR_IF;
+    e->if_expr.cond = no;
+    e->if_expr.then_body = stop;
+    e->type = type_void();
+    e->checked = true;
+    return e->type;
+}
+
+static void check_yielded_type(LambdaCtx *owner, SrcLoc loc, Type *t) {
+    if (!type_is_error(t) && !type_is_error(owner->elem) && !type_eq(t, owner->elem))
+        diag_error(loc, "yield type mismatch: the sequence yields %s, got %s",
+                   type_name(owner->elem), type_name(t));
+}
+
+/* Note, while inferring, that the sequence yields a `t`. */
+static void note_yielded(LambdaCtx *owner, Type *t) {
+    if (!owner->elem && t && !type_is_unknown(t)) owner->elem = t;
+}
+
+static Type *check_yield(CheckCtx *ctx, Expr *e) {
+    LambdaCtx *owner = owner_fn(ctx->lambda_ctx);
+    if (!owner || !owner->is_seq) {
+        diag_error(e->loc, "yield requires an enclosing function");
+        return poison(e);
+    }
+    Expr *v = e->yield_expr.value;
+    Type *t = check_operand(ctx, v);
+    if (!type_is_error(t) && (t->kind == TYPE_VOID || t->kind == TYPE_NEVER)) {
+        diag_error(v->loc, "nothing to yield: this expression has no value");
+        t = type_error();
+    }
+    if (ctx->inferring) {
+        note_yielded(owner, t);
+        return e->type = type_void();
+    }
+    if (type_is_error(t) || type_is_error(owner->elem)) return e->type = type_void();
+    check_yielded_type(owner, v->loc, t);
+    v->checked = true;
+    Expr *call = seq_typed(ctx, EXPR_CALL, e->loc, type_bool());
+    call->call.func = seq_use(ctx, SEQ_CONSUMER, e->loc);
+    call->call.args = arena_dup(ctx->arena, &v, 1, sizeof(Expr *));
+    call->call.arg_count = 1;
+    call->call.is_indirect = true;
+    return become_step(ctx, e, call);
+}
+
+/* Check what a loop or a yield_all goes over. A call of a sequence function is
+ * left as it is, for seq_run to complete. */
+static Type *check_seq_source(CheckCtx *ctx, Expr *src) {
+    ctx->seq_direct = src->kind == EXPR_CALL && !src->checked && !ctx->inferring;
+    Type *t = check_operand(ctx, src);
+    ctx->seq_direct = false;
+    return t;
+}
+
+/* The call, not yet checked, that runs the sequence `src` (check_seq_source)
+ * with `consumer`, and yields false if the consumer stopped it. */
+static Expr *seq_run(CheckCtx *ctx, Expr *src, Expr *consumer) {
+    Expr *run;
+    int n = 0;
+    if (src->kind == EXPR_CALL && src->call.is_seq_run) {
+        run = arena_dup(ctx->arena, src, 1, sizeof *src);
+        run->type = NULL;
+        run->checked = false;
+        n = src->call.arg_count;
+        for (int i = 0; i < n; i++) src->call.args[i]->checked = true;
+        if (src->call.eval_order) {
+            run->call.eval_order = arena_alloc(ctx->arena, sizeof(int) * (size_t)(n + 1));
+            memcpy(run->call.eval_order, src->call.eval_order, sizeof(int) * (size_t)n);
+            run->call.eval_order[n] = n;
+        }
+        run->call.arg_names = NULL;
+    } else {
+        src->checked = true;
+        run = seq_node(ctx, EXPR_CALL, src->loc);
+        run->call.func = seq_node(ctx, EXPR_FIELD, src->loc);
+        run->call.func->field.object = src;
+        run->call.func->field.name = intern_cstr(ctx->intern, "run");
+    }
+    Expr **args = arena_alloc(ctx->arena, sizeof(Expr *) * (size_t)(n + 1));
+    if (n) memcpy(args, src->call.args, sizeof(Expr *) * (size_t)n);
+    args[n] = consumer;
+    run->call.args = args;
+    run->call.arg_count = n + 1;
+    return run;
+}
+
+/* A call seq_run made of a sequence function. */
+static Type *check_seq_run(CheckCtx *ctx, Expr *e) {
+    Expr *f = e->call.func = arena_dup(ctx->arena, e->call.func, 1, sizeof(Expr));
+    f->checked = false;
+    if (f->kind == EXPR_IDENT) check_ident(ctx, f);     /* a local one may be captured */
+    f->type = seq_run_type(ctx, f->type);
+    for (int i = 0; i < e->call.arg_count; i++) check_expr(ctx, e->call.args[i]);
+    return e->type = type_bool();
+}
+
+/* The checked call `e` of a sequence function, as a value: a seq holding the
+ * arguments. */
+static Type *make_seq(CheckCtx *ctx, Expr *e) {
+    SrcLoc loc = e->loc;
+    Expr *call = arena_dup(ctx->arena, e, 1, sizeof *e);
+    int n = call->call.arg_count;
+    call->call.args = arena_dup(ctx->arena, e->call.args, n, sizeof(Expr *));
+    Expr **stmts = arena_alloc(ctx->arena, sizeof(Expr *) * (size_t)(n + 1));
+    Scope *saved = ctx->scope;
+    ctx->scope = scope_new(ctx->arena, saved);
+    for (int k = 0; k < n; k++) {
+        int i = call_eval_arg(e, k);
+        const char *name = arena_sprintf(ctx->arena, " arg%d", i);
+        stmts[k] = seq_let(ctx, name, e->call.args[i], false);
+        call->call.args[i] = seq_name(ctx, name, loc);
+    }
+    call->call.eval_order = NULL;
+    call->call.is_seq_run = true;
+
+    Param *p = arena_alloc(ctx->arena, sizeof *p);
+    p->name = intern_cstr(ctx->intern, SEQ_CONSUMER);
+    p->type = seq_consumer_type(ctx, seq_elem(e->type));
+    p->loc = loc;
+    Expr *body = seq_run(ctx, call, seq_name(ctx, SEQ_CONSUMER, loc));
+    for (int i = 0; i < n; i++) call->call.args[i]->checked = false;    /* captured there */
+    Expr *lam = seq_node(ctx, EXPR_FUNC, loc);
+    lam->func.params = p;
+    lam->func.param_count = 1;
+    lam->func.body = arena_dup(ctx->arena, &body, 1, sizeof(Expr *));
+    lam->func.body_count = 1;
+
+    Expr *lit = seq_node(ctx, EXPR_STRUCT_LIT, loc);
+    lit->struct_lit.type_name = intern_cstr(ctx->intern, "seq");
+    lit->struct_lit.fields = arena_alloc(ctx->arena, sizeof(FieldInit));
+    lit->struct_lit.fields[0] = (FieldInit){ intern_cstr(ctx->intern, "run"), lam };
+    lit->struct_lit.field_count = 1;
+    Type *t = check_expr(ctx, lit);
+    ctx->scope = saved;
+    stmts[n] = lit;
+    become_block(ctx, e, stmts, n + 1, t);
+    inherit_prov(e, lit);
+    return t;
+}
+
+static Type *check_yield_all(CheckCtx *ctx, Expr *e) {
+    LambdaCtx *owner = owner_fn(ctx->lambda_ctx);
+    if (!owner || !owner->is_seq) {
+        diag_error(e->loc, "yield_all requires an enclosing function");
+        return poison(e);
+    }
+    Expr *src = e->yield_expr.value, *end = e->yield_expr.range_end;
+    Type *t = end ? check_operand(ctx, src) : check_seq_source(ctx, src);
+    Type *elem = seq_elem(t);
+    if (ctx->inferring) {
+        if (end) {
+            Type *et = check_operand(ctx, end);
+            if (type_is_integer(t) && type_is_integer(et))
+                note_yielded(owner, type_common_numeric(t, et));
+        } else {
+            note_yielded(owner, t->kind == TYPE_SLICE ? t->slice.elem : elem);
+        }
+        return e->type = type_void();
+    }
+    if (type_is_error(t)) return e->type = type_void();
+    if (!elem && src->kind == EXPR_CALL && names_seq_fn(src->call.func))
+        return e->type = type_void();       /* its elements have no type, which it reported */
+    if (end || t->kind == TYPE_SLICE) {
+        /* for x in xs do yield x */
+        SrcLoc loc = e->loc;
+        src->checked = true;
+        Expr *y = seq_node(ctx, EXPR_YIELD, loc);
+        y->yield_expr.value = seq_name(ctx, SEQ_ELEM, src->loc);
+        memset(&e->for_expr, 0, sizeof e->for_expr);
+        e->kind = EXPR_FOR;
+        e->for_expr.var = intern_cstr(ctx->intern, SEQ_ELEM);
+        e->for_expr.var_codegen_name = local_c_name(ctx->arena, "elem");
+        e->for_expr.iter = src;
+        e->for_expr.range_end = end;
+        e->for_expr.body = arena_dup(ctx->arena, &y, 1, sizeof(Expr *));
+        e->for_expr.body_count = 1;
+        return check_for(ctx, e);
+    }
+    if (!elem) {
+        diag_error(src->loc, "yield_all requires a sequence, slice or range, got %s", type_name(t));
+        return poison(e);
+    }
+    if (type_is_error(owner->elem)) return e->type = type_void();
+    check_yielded_type(owner, src->loc, elem);
+    Expr *run = seq_run(ctx, src, seq_name(ctx, SEQ_CONSUMER, e->loc));
+    check_expr(ctx, run);
+    if (e->yield_expr.is_tail) return become_leave(ctx, e, run);    /* a tail call */
+    return become_step(ctx, e, run);
+}
+
+/* Mark a yield_all that is the last thing the statements do. */
+static void mark_tail_yield(Expr **stmts, int count) {
+    if (count == 0) return;
+    Expr *e = stmts[count - 1];
+    for (int i = 0; i < count; i++)
+        if (stmts[i]->kind == EXPR_DEFER) return;
+    switch (e->kind) {
+    case EXPR_YIELD_ALL: e->yield_expr.is_tail = true; break;
+    case EXPR_BLOCK:     mark_tail_yield(e->block.stmts, e->block.count); break;
+    case EXPR_IF:
+        mark_tail_yield(&e->if_expr.then_body, 1);
+        if (e->if_expr.else_body) mark_tail_yield(&e->if_expr.else_body, 1);
+        break;
+    case EXPR_MATCH:
+        for (int i = 0; i < e->match_expr.arm_count; i++)
+            mark_tail_yield(e->match_expr.arms[i].body, e->match_expr.arms[i].body_count);
+        break;
+    default: break;
+    }
+}
+
+/* Whether something in a loop body, not yet checked, leaves the function. */
+static bool leaves_function(Expr *e, void *unused) {
+    if (e->kind == EXPR_FUNC) return false;
+    if (e->kind == EXPR_RETURN || e->kind == EXPR_YIELD || e->kind == EXPR_YIELD_ALL ||
+        (e->kind == EXPR_UNARY_POSTFIX && e->unary_postfix.op == TOK_QUESTION))
+        return true;
+    return expr_any_child(e, leaves_function, unused);
+}
+
+/* x? where a plain early return will not do: in a loop body over a sequence it
+ * leaves the function around the loop, and in a sequence function it hands the
+ * failure over as the last element. */
+static Type *check_seq_propagation(CheckCtx *ctx, Expr *e) {
+    LambdaCtx *owner = owner_fn(ctx->lambda_ctx);
+    Expr *x = e->unary_postfix.operand;
+    Type *xt = x->type;
+    SrcLoc loc = e->loc;
+    bool result = xt->kind == TYPE_RESULT;
+    if (owner->is_seq && type_is_error(owner->elem)) return e->type;
+    if (owner->is_seq && owner->elem->kind != xt->kind) {
+        diag_error(loc, "propagation (?) in a sequence function hands the failure over as its "
+            "last element, so the sequence must yield %s, but it yields %s",
+            result ? "results" : "options", type_name(owner->elem));
+        return poison(e);
+    }
+    if (!owner->is_seq) {       /* judged against the function's type at its end */
+        Expr *copy = arena_dup(ctx->arena, e, 1, sizeof *e);
+        DA_APPEND(owner->props, owner->prop_count, owner->prop_cap, copy);
+    }
+    x->checked = true;
+
+    Expr *failure = seq_node(ctx, result ? EXPR_ERR : EXPR_DEFAULT, loc);
+    if (result) failure->err_expr.code = seq_name(ctx, SEQ_VALUE, loc);
+    Expr *fail[2] = { seq_node(ctx, EXPR_RETURN, loc), NULL };
+    int fails = 1;
+    if (owner->is_seq) {
+        if (result) failure->err_expr.target = owner->elem->result.inner;
+        else failure->default_expr.target = owner->elem;
+        fail[1] = fail[0];
+        fail[0] = seq_node(ctx, EXPR_YIELD, loc);
+        fail[0]->yield_expr.value = failure;
+        fails = 2;
+    } else {
+        fail[0]->return_expr.value = failure;
+        fail[0]->return_expr.fails = true;
+    }
+
+    Type *inner = result ? xt->result.inner : xt->option.inner;
+    bool empty = inner->kind == TYPE_VOID;
+    MatchArm *arms = arena_alloc(ctx->arena, sizeof(MatchArm) * 2);
+    memset(arms, 0, sizeof(MatchArm) * 2);
+    Pattern *bind = arena_alloc(ctx->arena, sizeof(Pattern));
+    bind->kind = PAT_BINDING;
+    bind->loc = loc;
+    bind->binding.name = intern_cstr(ctx->intern, SEQ_VALUE);
+    Expr *value = empty ? seq_node(ctx, EXPR_VOID_LIT, loc) : seq_name(ctx, SEQ_VALUE, loc);
+    for (int i = 0; i < 2; i++) {
+        Pattern *p = arena_alloc(ctx->arena, sizeof(Pattern));
+        p->loc = loc;
+        p->kind = i == 0 ? (result ? PAT_OK : PAT_SOME) : (result ? PAT_ERR : PAT_NONE);
+        if (i == 0 ? !empty : result)
+            p->some_pat.inner = i == 0 ? bind : arena_dup(ctx->arena, bind, 1, sizeof *bind);
+        arms[i].pattern = p;
+        arms[i].loc = loc;
+        arms[i].body_count = i == 0 ? 1 : fails;
+        arms[i].body = arena_dup(ctx->arena, i == 0 ? &value : fail, arms[i].body_count,
+                                 sizeof(Expr *));
+    }
+    memset(&e->match_expr, 0, sizeof e->match_expr);
+    e->kind = EXPR_MATCH;
+    e->match_expr.subject = x;
+    e->match_expr.arms = arms;
+    e->match_expr.arm_count = 2;
+    e->type = NULL;
+    Type *t = check_expr(ctx, e);
+    e->checked = true;
+    return t;
+}
+
+/* A for loop over the sequence `e->for_expr.iter`, checked, of `elem`s. */
+static Type *check_seq_for(CheckCtx *ctx, Expr *e, Type *elem) {
+    SrcLoc loc = e->loc;
+    Expr **user = e->for_expr.body;
+    int count = e->for_expr.body_count;
+    LambdaCtx *lc = ctx->lambda_ctx, *owner = owner_fn(lc);
+    bool nested = lc && lc->for_body, leaves = false;
+    for (int i = 0; i < count; i++) leaves = leaves || leaves_function(user[i], NULL);
+    leaves = leaves && owner;
+
+    Scope *saved = ctx->scope;
+    ctx->scope = scope_new(ctx->arena, saved);
+    Expr *stmts[6];
+    int n = 0;
+    Expr *result_let = NULL;
+    if (leaves && !nested) {
+        if (!owner->exit_type) {
+            owner->exit_type = arena_alloc(ctx->arena, sizeof(Type));
+            *owner->exit_type = owner->is_seq ? *type_bool() : *type_unresolved();
+        }
+        stmts[n++] = seq_let(ctx, SEQ_LEFT, seq_bool(ctx, false, loc), true);
+        Expr *none = seq_typed(ctx, EXPR_DEFAULT, loc, owner->exit_type);
+        none->default_expr.target = owner->exit_type;
+        stmts[n++] = result_let = seq_let(ctx, SEQ_RESULT, none, true);
+    }
+
+    Expr *body = seq_node(ctx, EXPR_BLOCK, loc);
+    body->block.stmts = user;
+    body->block.count = count;
+    Expr *steps[4];
+    int k = 0;
+    if (e->for_expr.index_var) {
+        if (e->for_expr.index_var == e->for_expr.var)
+            diag_error(e->for_expr.index_var_loc, "duplicate binding '%s' in for-loop header",
+                       e->for_expr.index_var);
+        Expr *zero = seq_typed(ctx, EXPR_INT_LIT, loc, type_int64());
+        zero->int_lit.lit_type = type_int64();
+        stmts[n++] = seq_let(ctx, SEQ_COUNT, zero, true);
+        Expr *index = seq_node(ctx, EXPR_LET, loc);
+        index->let_expr.let_name = e->for_expr.index_var;
+        index->let_expr.let_name_loc = e->for_expr.index_var_loc;
+        index->let_expr.made_up = true;
+        index->let_expr.let_init = seq_name(ctx, SEQ_COUNT, loc);
+        steps[k++] = index;
+        Expr *one = seq_typed(ctx, EXPR_INT_LIT, loc, type_int64());
+        one->int_lit.lit_type = type_int64();
+        one->int_lit.value = 1;
+        Expr *sum = seq_node(ctx, EXPR_BINARY, loc);
+        sum->binary.op = TOK_PLUS;
+        sum->binary.left = seq_name(ctx, SEQ_COUNT, loc);
+        sum->binary.right = one;
+        Expr *step = seq_node(ctx, EXPR_ASSIGN, loc);
+        step->assign.target = seq_name(ctx, SEQ_COUNT, loc);
+        step->assign.value = sum;
+        steps[k++] = step;
+    }
+    if (e->for_expr.var_pattern) {
+        Expr *take = seq_node(ctx, EXPR_LET_DESTRUCT, loc);
+        take->let_destruct.pattern = e->for_expr.var_pattern;
+        take->let_destruct.init = seq_name(ctx, SEQ_ELEM, loc);
+        steps[k++] = take;
+    }
+    steps[k++] = body;
+
+    Param *p = arena_alloc(ctx->arena, sizeof *p);
+    p->name = e->for_expr.var ? e->for_expr.var : intern_cstr(ctx->intern, SEQ_ELEM);
+    p->loc = e->for_expr.var ? e->for_expr.var_loc : loc;
+    p->type = elem;
+    Expr *lam = seq_node(ctx, EXPR_FUNC, loc);
+    lam->func.params = p;
+    lam->func.param_count = 1;
+    lam->func.body = arena_dup(ctx->arena, steps, k, sizeof(Expr *));
+    lam->func.body_count = k;
+    lam->func.for_body = true;
+
+    Expr *run = seq_run(ctx, e->for_expr.iter, lam);
+    LetToFunc handoff = ctx->pending;
+    ctx->pending = (LetToFunc){0};
+    check_expr(ctx, run);
+    ctx->pending = handoff;
+    stmts[n++] = run;
+
+    /* `checked` and `unguarded` reach a loop's body, and do not reach a function's. */
+    Expr *inner = body;
+    for (int axis = 0; axis < 2; axis++) {
+        if (!(axis ? ctx->overflow_checked : ctx->guards_suppressed)) continue;
+        Expr *copy = arena_dup(ctx->arena, inner, 1, sizeof *inner);
+        memset(&body->guard, 0, sizeof body->guard);
+        body->kind = EXPR_GUARD;
+        body->guard.body = copy;
+        body->guard.is_overflow_axis = axis;
+        body->guard.enable = axis;
+        body->guard.inherited = true;
+    }
+
+    if (leaves) {
+        Expr *out = seq_typed(ctx, EXPR_RETURN, loc, type_never());
+        Expr *test = seq_typed(ctx, EXPR_IF, loc, type_void());
+        test->if_expr.cond = seq_use(ctx, SEQ_LEFT, loc);
+        test->if_expr.then_body = out;
+        if (nested) {
+            become_return(ctx, out, false);
+        } else {
+            out->return_expr.value = seq_use(ctx, SEQ_RESULT, loc);
+            struct SeqPatch *x = arena_alloc(ctx->arena, sizeof *x);
+            *x = (struct SeqPatch){ owner->seq_exits, result_let, out };
+            owner->seq_exits = x;
+        }
+        stmts[n++] = test;
+    }
+    ctx->scope = saved;
+    return become_block(ctx, e, stmts, n, type_void());
+}
+
+/* The function's return type is known: put it where its loops over sequences
+ * keep what it returns, or drop those places when it returns nothing. */
+static void settle_seq_exits(LambdaCtx *lc, Type *ret) {
+    if (!lc->exit_type || lc->is_seq) return;
+    bool none = ret->kind == TYPE_VOID || ret->kind == TYPE_NEVER;
+    *lc->exit_type = *ret;
+    for (struct SeqPatch *x = lc->seq_exits; x && none; x = x->next) {
+        x->node->kind = EXPR_VOID_LIT;
+        x->ret->return_expr.value = NULL;
+    }
+    for (struct SeqPatch *f = lc->seq_fails; f; f = f->next) {
+        if (f->node->kind == EXPR_ERR)
+            f->node->err_expr.target = ret->kind == TYPE_RESULT ? ret->result.inner : type_error();
+        else
+            f->node->default_expr.target = ret;
+    }
+}
+
+/* The element type of sequence function `e`, about to be checked with its
+ * hand-off in ctx->pending: what the inference of recursive functions found, or
+ * what checking a copy of the body finds. */
+static Type *infer_seq_elem(CheckCtx *ctx, Expr *e) {
+    Type *known = ctx->pending.fn_sym ? ctx->pending.fn_sym->type : ctx->pending.self_type;
+    Type *elem = known && known->kind == TYPE_FUNC ? seq_elem(known->func.return_type) : NULL;
+    if (elem) return elem;
+    LetToFunc handoff = ctx->pending;
+    bool top = ctx->is_top_level_init, saved_static = ctx->in_static_init;
+    set_inferring(ctx, true);
+    int mark = diag_muted_count();
+    Type *t = check_func(ctx, expr_clone(ctx->arena, e));
+    bool explained = diag_muted_count() > mark;
+    diag_forget_muted(mark);
+    set_inferring(ctx, false);
+    ctx->pending = handoff;
+    ctx->is_top_level_init = top;
+    ctx->in_static_init = saved_static;
+    elem = t->kind == TYPE_FUNC ? seq_elem(t->func.return_type) : NULL;
+    if (elem) return elem;
+    if (!explained)
+        diag_error(e->loc, "cannot tell what this sequence yields: every element comes from "
+            "the sequence itself, so there is none to start from");
+    return type_error();
+}
+
 /* ---- Recursive return types: types that do not depend on the unknown part ---- */
 
 static Symbol *struct_lit_symbol(CheckCtx *ctx, Expr *e, Symbol **hidden);
@@ -8133,7 +8914,12 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     /* If this function was already type-checked (e.g., during on-demand
      * checking of a forward-referenced function), return the cached result.
      * Re-checking would assign different codegen names from a new scope. */
-    if (e->type) return e->type;
+    if (e->type) return e->func.is_seq ? e->func.seq_type : e->type;
+    if (e->func.is_seq && !ctx->is_top_level_init && !ctx->pending.self_name) {
+        diag_error(e->loc, "a sequence function needs a name to be called by: bind it with 'let'");
+        return poison(e);
+    }
+    Type *elem = e->func.is_seq && !ctx->inferring ? infer_seq_elem(ctx, e) : NULL;
     bool is_top = ctx->is_top_level_init;
     ctx->is_top_level_init = false;
     bool saved_static = ctx->in_static_init;
@@ -8184,7 +8970,9 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     /* Create inner scope for function body with lambda boundary */
     Scope *inner = scope_new(ctx->arena, ctx->scope);
     inner->is_lambda_boundary = true;
-    inner->loop_level = 0;              /* a function body: loops count from here */
+    inner->is_loop_body = e->func.for_body;
+    /* A function body: loops count from here. */
+    inner->loop_level = e->func.for_body ? inner->loop_level + 1 : 0;
     for (int i = 0; i < pc; i++) {
         ctx->type_loc = e->func.params[i].loc;  /* precise loc for unknown-type errors */
         ptypes[i] = resolve_type(ctx, e->func.params[i].type);
@@ -8237,7 +9025,23 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
          * it holds the function decl or an earlier param). Other
          * block-locals (let/for/match) keep their doc scan. */
         scope_add(inner, e->func.params[i].name, e->func.params[i].codegen_name,
-                  ptypes[i], false, e->func.params[i].loc)->is_param = true;
+                  ptypes[i], false, e->func.params[i].loc)->is_param = !e->func.for_body;
+        if (e->func.for_body) inner->locals[inner->local_count - 1].kind = BIND_FOR;
+    }
+    if (e->func.for_body) pretaint_loop_body(ctx, inner, e->func.body, e->func.body_count);
+
+    if (elem) {
+        Param *params = arena_alloc(ctx->arena, sizeof(Param) * (size_t)(pc + 1));
+        memset(params, 0, sizeof(Param) * (size_t)(pc + 1));
+        if (pc) memcpy(params, e->func.params, sizeof(Param) * (size_t)pc);
+        Param *k = &params[pc];
+        k->name = intern_cstr(ctx->intern, SEQ_CONSUMER);
+        k->codegen_name = local_c_name(ctx->arena, "consumer");
+        k->type = seq_consumer_type(ctx, elem);
+        k->loc = e->loc;
+        scope_add(inner, k->name, k->codegen_name, k->type, false, k->loc)->is_param = true;
+        e->func.params = params;
+        mark_tail_yield(e->func.body, e->func.body_count);
     }
 
     /* Take the hand-off from the `let` this lambda initializes. Clearing it
@@ -8255,7 +9059,8 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
                   handoff.self_loc)->named_fn = e;
 
     /* Push lambda context for capture tracking */
-    LambdaCtx lctx = { .parent = ctx->lambda_ctx };
+    LambdaCtx lctx = { .parent = ctx->lambda_ctx, .is_seq = e->func.is_seq,
+                       .for_body = e->func.for_body, .elem = elem };
     if (self_name) {
         lctx.self_name = self_name;
         lctx.self_codegen_name = self_cg;
@@ -8284,17 +9089,39 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
 
     if (!ctx->inferring) check_param_defaults(ctx, e, is_top || self_name);
 
+    /* A loop around the function is not one its break and continue can leave. */
+    Type **saved_break = ctx->loop_break_type;
+    ProvPair *saved_break_prov = ctx->loop_break_prov;
+    bool saved_in_for = ctx->in_for;
+    lctx.in_loop = saved_break || (lctx.parent && lctx.parent->for_body);
+    ctx->loop_break_type = NULL;
+    ctx->loop_break_prov = NULL;
+    ctx->in_for = false;
+
     Scope *saved = ctx->scope;
     ctx->scope = inner;
-    Type *ret = check_block(ctx, e->func.body, e->func.body_count, /*tail_used=*/true);
+    bool runs = e->func.is_seq || e->func.for_body;     /* its last value is dropped */
+    Type *ret = check_block(ctx, e->func.body, e->func.body_count, /*tail_used=*/!runs);
+    if (runs && !ctx->inferring) {
+        Expr **body = arena_alloc(ctx->arena, sizeof(Expr *) * (size_t)(e->func.body_count + 1));
+        memcpy(body, e->func.body, sizeof(Expr *) * (size_t)e->func.body_count);
+        body[e->func.body_count++] = seq_bool(ctx, true, e->loc);
+        e->func.body = body;
+        ret = type_bool();
+    }
     ctx->scope = saved;
+    ctx->loop_break_type = saved_break;
+    ctx->loop_break_prov = saved_break_prov;
+    ctx->in_for = saved_in_for;
     if (is_top) {
         ctx->active_type_vars = saved_atv;
         ctx->active_type_var_count = saved_atvc;
         ctx->active_fn_sym = saved_afs;
         free(atv);
     }
-    ret = result_type(ctx, &lctx, ret);
+    if (!runs) ret = result_type(ctx, &lctx, ret);
+    else if (ctx->inferring) ret = lctx.elem ? seq_of(ctx, lctx.elem) : type_unresolved();
+    settle_seq_exits(&lctx, ret);
 
     /* Reject unconditional infinite self-recursion. If every path through the
        body reaches a direct self-recursive call before it can return or
@@ -8360,7 +9187,12 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     ft->func.type_params = e->func.explicit_type_vars;
     ft->func.type_param_count = e->func.explicit_type_var_count;
     e->type = ft;
-    return e->type;
+    if (!elem) return ft;
+    ft->func.return_type = type_is_error(elem) ? type_error() : seq_of(ctx, elem);
+    e->func.seq_type = ft;
+    e->type = seq_run_type(ctx, ft);
+    e->func.param_count++;
+    return ft;
 }
 
 /* Address-of `&x`.
@@ -8656,6 +9488,10 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
         &cg_name, &is_mut, &boundary_crossings, &is_global_binding, &local_def_loc,
         &local_is_param);
     if (t) {
+        /* What a loop over a sequence uses is the function's own, as in any
+         * loop, though the body holds it as a closure does. */
+        bool by_loop = boundary_crossings > 0 && captured_by_loops_only(ctx->scope, e->ident.name);
+        bool foreign = boundary_crossings > 0 && !by_loop;
         if (boundary_crossings > 0) {
             /* A closure sees the variables around it themselves (spec:
              * "Closures & Capture"). A `let` cannot change, so a copy of it is the same
@@ -8663,6 +9499,10 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
              * its address and each use reads or writes through it. */
             bool by_ref = is_mut && !type_is_error(t);
             Type *cap_type = by_ref ? type_pointer(ctx->arena, t) : t;
+            if (t->kind == TYPE_FUNC && seq_elem(t->func.return_type)) {
+                LocalBinding *b = scope_find(ctx->scope, e->ident.name, true);
+                if (b && b->named_fn && b->named_fn->func.is_seq) cap_type = seq_run_type(ctx, t);
+            }
             /* Add capture to each lambda_ctx level, unless the name is a
              * static function's, which is a constant and not storage, or is
              * used only where it is never evaluated (a `%T` operand). */
@@ -8723,11 +9563,12 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
         e->ident.is_mut = is_mut;
         {
             LocalBinding *lb = scope_find(ctx->scope, e->ident.name, false);
-            e->ident.is_capture = boundary_crossings > 0;
+            e->ident.is_capture = foreign;
             /* A captured copy lives in the closure's own call, so from
              * inside the closure it is storage of the whole call. */
             e->ident.binding_loop_level =
-                (lb && !is_global_binding && boundary_crossings == 0) ? lb->decl_level : 0;
+                boundary_crossings > 0 ? captured_copy_level(ctx->scope)
+                : lb && !is_global_binding ? lb->decl_level : 0;
             e->ident.binding_kind = !lb ? BIND_LET : lb->is_param ? BIND_PARAM : lb->kind;
             lb = is_global_binding ? NULL : scope_find(ctx->scope, e->ident.name, true);
             e->ident.local_fn = lb ? lb->named_fn : NULL;
@@ -8758,7 +9599,7 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
         /* Across a lambda boundary the loop levels are the creator's; the
          * closure cannot outlive one pass of them, so inside it the value
          * is stack storage that outlives the call. */
-        if (boundary_crossings > 0) {
+        if (foreign) {
             if (prov_is_stack(e->prov)) e->prov = PROV_STACK;
             if (prov_is_stack(e->elem_prov)) e->elem_prov = PROV_STACK;
         }
@@ -8772,10 +9613,12 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
             Expr *ref = arena_alloc(ctx->arena, sizeof(Expr));
             *ref = *e;
             ref->type = type_pointer(ctx->arena, t);
-            ref->prov = PROV_STACK;
+            ref->prov = by_loop ? prov_stack_at(scope_find(ctx->scope, e->ident.name, true)->decl_level)
+                                : PROV_STACK;
             ref->elem_prov = PROV_UNKNOWN;
             ref->ident.is_mut = false;
             ref->ident.is_by_ref_capture = true;
+            ref->ident.is_capture = foreign;
             Provenance vprov = e->prov, velem = e->elem_prov;
             SrcLoc loc = e->loc;
             memset(&e->unary_prefix, 0, sizeof e->unary_prefix);
@@ -9423,8 +10266,8 @@ static Type *check_let(CheckCtx *ctx, Expr *e) {
        captured the placeholder cell) observe the final inferred return type. */
     if (self_placeholder) settle_recursive_ret(t, self_placeholder);
 
-    e->let_expr.let_type = t;
     Expr *init = e->let_expr.let_init;
+    e->let_expr.let_type = init->kind == EXPR_FUNC ? init->type : t;
     LocalBinding *b = scope_add(ctx->scope, e->let_expr.let_name, cg, t,
                                 e->let_expr.let_is_mut, e->let_expr.let_name_loc);
     b->prov = init->prov;
@@ -9446,7 +10289,10 @@ static Type *check_let(CheckCtx *ctx, Expr *e) {
  * destructuring pattern. */
 static Type *check_for(CheckCtx *ctx, Expr *e) {
     /* Type check the iterator/range */
-    Type *iter_type = check_operand(ctx, e->for_expr.iter);
+    Type *iter_type = e->for_expr.range_end ? check_operand(ctx, e->for_expr.iter)
+                                            : check_seq_source(ctx, e->for_expr.iter);
+    Type *yielded = e->for_expr.range_end ? NULL : seq_elem(iter_type);
+    if (yielded && !ctx->inferring) return check_seq_for(ctx, e, yielded);
 
     Scope *inner = scope_new(ctx->arena, ctx->scope);
     inner->loop_level++;                /* header bindings and body: per iteration */
@@ -9511,7 +10357,7 @@ static Type *check_for(CheckCtx *ctx, Expr *e) {
         }
     } else {
         /* Collection iteration: for x in slice */
-        if (iter_type->kind == TYPE_SLICE) {
+        if (iter_type->kind == TYPE_SLICE || yielded) {
             /* The element binding is a copy of a stored value, so it takes
              * the container's element provenance (not the backing's):
              * `for p in i32*[] { &a }` yields a stack pointer, while
@@ -9521,7 +10367,7 @@ static Type *check_for(CheckCtx *ctx, Expr *e) {
              * container's element tag for what it holds too (as indexing does). */
             ctx->bind_prov = (ProvPair){ prov_loaded(e->for_expr.iter->elem_prov),
                                          e->for_expr.iter->elem_prov };
-            bind_for_element(ctx, e, iter_type->slice.elem);
+            bind_for_element(ctx, e, yielded ? yielded : iter_type->slice.elem);
             ctx->bind_prov = saved_bind;
             if (e->for_expr.index_var) {
                 if (!e->for_expr.index_codegen_name)
@@ -9532,7 +10378,7 @@ static Type *check_for(CheckCtx *ctx, Expr *e) {
                     e->for_expr.index_var_loc);
             }
         } else {
-            diag_error(e->loc, "for-in requires slice or range, got %s", type_name(iter_type));
+            diag_error(e->loc, "for-in requires a slice, range or sequence, got %s", type_name(iter_type));
             if (e->for_expr.var_pattern)
                 for_pattern_bind_error(ctx, e->for_expr.var_pattern);
             else
@@ -9690,7 +10536,8 @@ static bool is_captured_value(const Expr *e) {
     if (e->kind == EXPR_IDENT) return e->ident.is_capture;
     return e->kind == EXPR_UNARY_PREFIX && e->unary_prefix.op == TOK_STAR &&
            e->unary_prefix.operand->kind == EXPR_IDENT &&
-           e->unary_prefix.operand->ident.is_by_ref_capture;
+           e->unary_prefix.operand->ident.is_by_ref_capture &&
+           e->unary_prefix.operand->ident.is_capture;
 }
 
 static bool target_in_enclosing_frame(Expr *t) {
@@ -10006,6 +10853,11 @@ static Type *check_interp_string(CheckCtx *ctx, Expr *e) {
     return e->type;
 }
 
+static const char *loop_around_lambda(const CheckCtx *ctx) {
+    return ctx->lambda_ctx && ctx->lambda_ctx->in_loop
+         ? ": the loop is around this function, which cannot leave it for its caller" : "";
+}
+
 static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
     ctx->type_loc = e->loc;  /* best-effort loc for any type resolution in this expr */
     switch (e->kind) {
@@ -10175,6 +11027,8 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
             e->type = ot->kind == TYPE_RESULT ? ot->result.inner : ot->option.inner;
             inherit_prov(e, e->unary_postfix.operand);
             LambdaCtx *lc = ctx->lambda_ctx;
+            if (!ctx->inferring && (lc->for_body || lc->is_seq))
+                return check_seq_propagation(ctx, e);
             DA_APPEND(lc->props, lc->prop_count, lc->prop_cap, e);
             return e->type;
         }
@@ -10343,6 +11197,9 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
     }
 
     case EXPR_RETURN: {
+        if (ctx->lambda_ctx && !ctx->inferring &&
+            (ctx->lambda_ctx->for_body || ctx->lambda_ctx->is_seq))
+            return check_seq_return(ctx, e);
         if (e->return_expr.value) {
             check_expr(ctx, e->return_expr.value);
             check_returned_value(e->return_expr.value, e->loc);
@@ -10814,8 +11671,13 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         return check_for(ctx, e);
 
     case EXPR_BREAK: {
+        if (!ctx->loop_break_type && ctx->lambda_ctx && ctx->lambda_ctx->for_body) {
+            if (e->break_expr.value)
+                diag_error(e->loc, "break with value is not allowed in for loops");
+            return become_return(ctx, e, false);
+        }
         if (!ctx->loop_break_type) {
-            diag_error(e->loc, "break outside of loop");
+            diag_error(e->loc, "break outside of loop%s", loop_around_lambda(ctx));
             e->type = type_void();
             return e->type;
         }
@@ -10854,8 +11716,10 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
     }
 
     case EXPR_CONTINUE: {
+        if (!ctx->loop_break_type && ctx->lambda_ctx && ctx->lambda_ctx->for_body)
+            return become_return(ctx, e, true);
         if (!ctx->loop_break_type) {
-            diag_error(e->loc, "continue outside of loop");
+            diag_error(e->loc, "continue outside of loop%s", loop_around_lambda(ctx));
         }
         e->type = type_never();
         return e->type;
@@ -11061,6 +11925,12 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         e->type = type_void();
         return e->type;
     }
+
+    case EXPR_YIELD:
+        return check_yield(ctx, e);
+
+    case EXPR_YIELD_ALL:
+        return check_yield_all(ctx, e);
 
     case EXPR_ALLOC:
         return check_alloc(ctx, e);
@@ -13214,6 +14084,8 @@ static Expr *const_clone_expr(CheckCtx *ctx, Expr *src, const ArgCopy *as) {
     case EXPR_STATIC_ASSERT:
     case EXPR_DEFER:
     case EXPR_IGNORE:
+    case EXPR_YIELD:
+    case EXPR_YIELD_ALL:
     case EXPR_ATOMIC_LOAD:
     case EXPR_ATOMIC_STORE:
     case EXPR_ATOMIC_RMW:
@@ -14174,7 +15046,7 @@ static void check_decl_let(CheckCtx *ctx, Decl *d) {
     /* If we pre-registered a recursive function type, patch the return type */
     if (recursive_ret) settle_recursive_ret(t, recursive_ret);
 
-    d->let.resolved_type = t;
+    d->let.resolved_type = decl_is_function(d) && d->let.init->func.is_seq ? d->let.init->type : t;
     if (sym) sym->type = t;
     /* An immutable binding to a static function stands for that function. */
     if (!d->let.is_mut && !decl_is_function(d) && d->let.init && t->kind == TYPE_FUNC)

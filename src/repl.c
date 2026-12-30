@@ -213,7 +213,7 @@ static void describe_unit(Unit *u, Decl **decls, int n) {
         Decl *d = decls[i];
         switch (d->kind) {
         case DECL_LET: {
-            Type *t = d->let.resolved_type;
+            Type *t = fn_front_type(d->let.resolved_type, d->let.init);
             if (!t || t->kind == TYPE_VOID || t->kind == TYPE_NEVER) break;
             if (d->let.name == intern_cstr(&S.intern, SESSION_DESTRUCTURED)) break;
             if (decl_is_function(d) || t->kind == TYPE_FUNC || !u->desc) {

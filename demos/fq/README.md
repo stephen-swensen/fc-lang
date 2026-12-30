@@ -63,18 +63,17 @@ Input may nest 1000 deep. A filter that builds something far deeper than that
 | `eval.fc` | the evaluator and the functions |
 | `main.fc` | the command line, input and output |
 
-A filter yields any number of values, so `eval` takes a function to call with
-each one. `a | b` is then "run `a`, and run `b` on each value", with nothing
-collected in between:
+A filter yields any number of values, so `eval` is a sequence function: it
+hands each one over with `yield`. `a | b` is then "for each value of `a`, all
+that `b` yields for it", with nothing collected in between:
 
 ```fc
 | pipe({ left, right }) ->
-    eval(m, left, env, input, (v: json) -> eval(m, right, env, v, emit))
+    for v in eval(m, left, env, input) do yield_all eval(m, right, env, v?)
 ```
 
-That function returns `void!`. A failure comes back through every filter that
-was running by way of `?`, and `first` and `limit` stop a filter early by
-returning an error of their own.
+It yields `json!`, and `v?` passes a failure on to the next filter along.
+`first` and `limit` are `seq.take`, which stops the filter it reads from.
 
 Whatever one input needs comes from an arena that is reset before the next, so
 memory does not grow with the number of inputs. Strings without escapes are

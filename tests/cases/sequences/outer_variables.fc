@@ -1,0 +1,32 @@
+// A loop's body over a sequence uses the variables around it as any loop's
+// does: it may point one at another, and what it stored is known after it.
+
+struct node =
+    next: node*?
+    v: i32
+
+let two = () ->
+    yield 1
+    yield 2
+
+let main = (args: str[]) ->
+    let mut a = node { next = none(node*), v = 1 }
+    let mut b = node { next = none(node*), v = 2 }
+    let mut p = &a
+    let xs = i32[] { 7, 8, 9 }
+    let mut s = xs[..0]
+    let k = 5
+    let g = () -> k
+    let mut f = () -> 0
+    for x in two() do
+        for y in two() do p = &b
+        s = xs[0..x]
+        a.next = some(p)
+        f = g
+        // kept for as long as what it is kept in
+        let mut c = x
+        let mut q = &a.v
+        for y in two() do q = &c
+        assert(*q == x)
+    assert(*p == b && s.len == 2 && a.next!.v == 2 && f() == 5)
+    0

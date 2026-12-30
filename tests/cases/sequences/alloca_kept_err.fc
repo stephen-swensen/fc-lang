@@ -1,0 +1,11 @@
+// alloca in the body lasts an iteration, as the body is a function in C.
+let two = () ->
+    yield 1
+    yield 2
+
+let main = (args: str[]) ->
+    let xs = u8[] { 1u8 }
+    let mut s = xs[0..1]
+    let k = args.len + 3
+    for x in two() do s = alloca(u8[] { len = k })
+    (i32) s[0]

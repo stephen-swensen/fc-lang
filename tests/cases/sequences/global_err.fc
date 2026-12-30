@@ -1,0 +1,8 @@
+let two = (a: i32) ->
+    yield a
+    yield a + 1
+
+let g = two(1)
+
+let main = (args: str[]) ->
+    0

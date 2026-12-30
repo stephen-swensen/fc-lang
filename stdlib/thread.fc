@@ -3,7 +3,7 @@ namespace std::
 // Threads: starting them and joining or detaching them (spawn, join, detach),
 // running one function on several threads until all are done (parallel), a mutex and a condition variable for threads that must wait for each other
 // (lock, try_lock, unlock, wait, signal, broadcast), and the processor count and a yield for sizing and
-// spinning (cpu_count, yield). Memory the threads share is read and written
+// spinning (cpu_count, yield_now). Memory the threads share is read and written
 // with the atomic builtins or under a mutex; see the spec's §Atomics &
 // Memory Model.
 //
@@ -485,7 +485,7 @@ module thread =
 
     // Offers the rest of the calling thread's time slice to other threads,
     // for a loop that spins while it waits.
-    let yield = () ->
+    let yield_now = () ->
 #if os == "windows"
         ignore w.switch_to_thread()
 #else

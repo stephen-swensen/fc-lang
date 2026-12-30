@@ -1,0 +1,11 @@
+let two = () ->
+    yield 1
+    yield 2
+
+let main = (args: str[]) ->
+    let ys = i32[] { 4 }
+    let mut s = alloc(i32[] { 1 })!
+    for x in two() do
+        if x == 2 then free(s)      // ys by then
+        s = ys
+    0

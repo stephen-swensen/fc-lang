@@ -17,12 +17,18 @@ bool is_builtin_file(const char *filename) {
 }
 
 bool is_builtin_decl_type(const char *name) {
-    return strcmp(name, "allocator") == 0 || strcmp(name, "allocator_ops") == 0;
+    return strcmp(name, "allocator") == 0 || strcmp(name, "allocator_ops") == 0 ||
+           strcmp(name, "seq") == 0;
 }
 
 bool builtin_wanted(const Token *tokens, int count) {
     static const char *const names[] = { "allocator", "allocator_ops", "heap" };
     for (int i = 0; i < count; i++) {
+        if (tokens[i].kind == TOK_YIELD || tokens[i].kind == TOK_YIELD_ALL) return true;
+        /* `seq` is a likely name for a value, so only a use as a type counts. */
+        if (tokens[i].kind == TOK_IDENT && tokens[i].length == 3 && i + 1 < count &&
+            tokens[i + 1].kind == TOK_LT && memcmp(tokens[i].start, "seq", 3) == 0)
+            return true;
         if (tokens[i].kind != TOK_IDENT) continue;
         for (size_t j = 0; j < sizeof names / sizeof names[0]; j++)
             if (tokens[i].length == (int)strlen(names[j]) &&

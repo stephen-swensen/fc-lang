@@ -2,7 +2,8 @@ namespace std::
 
 // Generic containers and collection utilities: the growable array_list, the
 // doubly-linked linked_list, the open-addressing hash_dict and hash_set, and
-// a slice module of functional operations over the built-in 'a[].
+// a slice module of functional operations over the built-in 'a[], and a seq
+// module of the same over sequences (seq<'a>), which are made as they are read.
 //
 // Each container follows the companion pattern — a struct beside a module of
 // the same name — and is a reference-semantics handle: make() allocates the
@@ -935,6 +936,17 @@ module data =
                     if pred(ptr.value) then linked_list.append(result, ptr.value)
                     cur = ptr.next
 
+        // The elements, first to last, as a sequence.
+        let items = (l: const linked_list<'a>*) ->
+            let mut cur = l.head
+            loop
+                match cur with
+                | none -> break
+                | some(n) ->
+                    // Taken first, so that the loop may remove the element it is given.
+                    cur = n.next
+                    yield n.value
+
         // Applies f to each element for side effects.
         let iter = (l: const linked_list<'a>*, f: ('a) -> void) ->
             let mut cur = l.head
@@ -1282,6 +1294,15 @@ module data =
         let remove = (d: hash_dict<'a, 'b>*, key: 'a) ->
             hash_dict.try_remove(d, key)!
 
+        // Each key and its value, in no particular order, as a sequence. The loop
+        // over it must not add to or remove from d.
+        // ```fc
+        // for { word, n } in hash_dict.items(counts) do io.write(word, stdout)
+        // ```
+        let items = (d: const hash_dict<'a, 'b>*) ->
+            for entry in d.buckets do
+                if entry.state == 1 then yield { entry.key, entry.value }
+
         // Folds over all (key, value) pairs.
         let fold = (d: const hash_dict<'a, 'b>*, init: 'c, f: ('c, 'a, 'b) -> 'c) ->
             let mut acc = init
@@ -1479,6 +1500,12 @@ module data =
             s.len = 0
             s.used = 0
 
+        // The elements, in no particular order, as a sequence. The loop over it must
+        // not add to or remove from s.
+        let items = (s: const hash_set<'a>*) ->
+            for entry in s.buckets do
+                if entry.state == 1 then yield entry.key
+
         // Folds over all elements.
         let fold = (s: const hash_set<'a>*, init: 'b, f: ('b, 'a) -> 'b) ->
             let mut acc = init
@@ -1537,3 +1564,195 @@ module data =
                 if entry.state == 1 && pred(entry.key) then
                     n = n + 1
             n
+
+    // =========================================================================
+    //   seq
+    // =========================================================================
+
+    // Functional operations on sequences.
+    //
+    // A seq<'a> is what calling a function that yields makes. It holds no
+    // elements: a loop over it runs the function, which hands them over one at a
+    // time, and running it again starts over. So map, filter, take and the others
+    // that give a sequence allocate nothing and do nothing until the result is
+    // read, and then only as much as is read of it. An endless sequence is fine
+    // as long as something stops reading.
+    //
+    // ```fc
+    // let squares = seq.map(naturals(), (n: i64) -> n * n)
+    // for n in seq.take(squares, 5) do io.write("%d{n}\n", stdout)
+    // ```
+    //
+    // A sequence holds the arguments of the call that made it in the calling
+    // function's frame, so it cannot be returned or stored anywhere that outlives
+    // the frame. to_slice and to_list keep the elements.
+    module seq =
+
+        // The elements of xs.
+        let of_slice = (xs: const 'a[]) ->
+            yield_all xs
+
+        // The numbers from start up to but not including end, step apart, or down to
+        // but not including end if step is negative. None if end is not in that
+        // direction. Aborts when read if step is 0. For a loop with steps of 1,
+        // start..end is plainer, and keeps the type of its ends.
+        //
+        // ```fc
+        // for i in seq.range(0, 10, 3) do ...     // 0 3 6 9
+        // for i in seq.range(9, -1, -1) do ...    // 9 8 ... 0
+        // ```
+        let range = (start: i64, end: i64, step: i64 = 1) ->
+            assert(step != 0, "seq.range: step is 0")
+            let up = step > 0
+            let mut i = start
+            if up && i < end || !up && i > end then
+                loop
+                    yield i
+                    let next = i + step
+                    // next is on the wrong side of i when the sum wrapped
+                    if up && (next <= i || next >= end) || !up && (next >= i || next <= end) then
+                        break
+                    i = next
+
+        // f of each element.
+        let map = (s: seq<'a>, f: ('a) -> 'b) ->
+            for x in s do yield f(x)
+
+        // f of each element and its index.
+        let mapi = (s: seq<'a>, f: ('a, i64) -> 'b) ->
+            for x at i in s do yield f(x, i)
+
+        // The elements that match the predicate.
+        let filter = (s: seq<'a>, pred: ('a) -> bool) ->
+            for x in s do
+                if pred(x) then yield x
+
+        // The first n elements, or all of them if there are fewer. No more than n
+        // are asked of s.
+        let take = (s: seq<'a>, n: i64) ->
+            if n <= 0 then return
+            for x at i in s do
+                yield x
+                if i + 1 == n then break
+
+        // The elements up to the first that does not match the predicate.
+        let take_while = (s: seq<'a>, pred: ('a) -> bool) ->
+            for x in s do
+                if !pred(x) then break
+                yield x
+
+        // The elements after the first n.
+        let skip = (s: seq<'a>, n: i64) ->
+            for x at i in s do
+                if i >= n then yield x
+
+        // The elements of a, then those of b.
+        let concat = (a: seq<'a>, b: seq<'a>) ->
+            yield_all a
+            yield_all b
+
+        // Like fold_left, but gives each accumulator value, init first.
+        let scan = (s: seq<'a>, init: 'b, f: ('b, 'a) -> 'b) ->
+            let mut acc = init
+            yield acc
+            for x in s do
+                acc = f(acc, x)
+                yield acc
+
+        // Left fold (first to last).
+        let fold_left = (s: seq<'a>, init: 'b, f: ('b, 'a) -> 'b) ->
+            let mut acc = init
+            for x in s do acc = f(acc, x)
+            acc
+
+        // Fold using first element as init. Returns none if empty.
+        let try_reduce = (s: seq<'a>, f: ('a, 'a) -> 'a) ->
+            let mut acc = none('a)
+            for x in s do
+                acc = match acc with
+                      | some(a) -> some(f(a, x))
+                      | none -> some(x)
+            acc
+
+        // Fold using first element as init. Aborts if empty.
+        let reduce = (s: seq<'a>, f: ('a, 'a) -> 'a) ->
+            seq.try_reduce(s, f)!
+
+        // Returns the first element as option. No more than one is asked of s.
+        let try_first = (s: seq<'a>) ->
+            for x in s do return some(x)
+            none('a)
+
+        // Returns the first element. Aborts if empty.
+        let first = (s: seq<'a>) ->
+            seq.try_first(s)!
+
+        // Returns the last element as option.
+        let try_last = (s: seq<'a>) ->
+            let mut last = none('a)
+            for x in s do last = some(x)
+            last
+
+        // Returns the last element. Aborts if empty.
+        let last = (s: seq<'a>) ->
+            seq.try_last(s)!
+
+        // Returns first element matching predicate, or none.
+        let try_find = (s: seq<'a>, pred: ('a) -> bool) ->
+            for x in s do
+                if pred(x) then return some(x)
+            none('a)
+
+        // Returns first element matching predicate. Aborts if none.
+        let find = (s: seq<'a>, pred: ('a) -> bool) ->
+            seq.try_find(s, pred)!
+
+        // Applies f to each element for side effects.
+        let iter = (s: seq<'a>, f: ('a) -> void) ->
+            for x in s do f(x)
+
+        // Applies f to each (element, index) for side effects.
+        let iteri = (s: seq<'a>, f: ('a, i64) -> void) ->
+            for x at i in s do f(x, i)
+
+        // True if any element matches predicate.
+        let any = (s: seq<'a>, pred: ('a) -> bool) ->
+            for x in s do
+                if pred(x) then return true
+            false
+
+        // True if all elements match predicate.
+        let all = (s: seq<'a>, pred: ('a) -> bool) ->
+            for x in s do
+                if !pred(x) then return false
+            true
+
+        // Number of elements matching predicate.
+        let count = (s: seq<'a>, pred: ('a) -> bool) ->
+            let mut n = 0i64
+            for x in s do
+                if pred(x) then n = n + 1
+            n
+
+        // Number of elements, which takes making them all.
+        let len = (s: seq<'a>) ->
+            let mut n = 0i64
+            for _ in s do n = n + 1
+            n
+
+        // True if there are no elements. No more than one is asked of s.
+        let is_empty = (s: seq<'a>) ->
+            for _ in s do return false
+            true
+
+        // Returns the elements as a new array_list. Caller must destroy.
+        let to_list = (s: seq<'a>, mem: allocator = heap) ->
+            let result = array_list.make<'a>(mem = mem)
+            for x in s do array_list.add(result, x)
+            result
+
+        // Returns the elements as a new slice. Caller must free.
+        let to_slice = (s: seq<'a>, mem: allocator = heap) ->
+            let list = seq.to_list(s)
+            defer array_list.destroy(list)
+            alloc_copy(array_list.to_slice(list), mem)!

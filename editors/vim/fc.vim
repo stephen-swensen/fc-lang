@@ -10,7 +10,7 @@ endif
 " Keywords
 syn keyword fcKeyword let mut struct union enum error module namespace import from as
 syn keyword fcKeyword extern private match with when if then else for in loop do
-syn keyword fcKeyword break continue return defer ignore define
+syn keyword fcKeyword break continue return yield yield_all defer ignore define
 syn keyword fcKeyword guarded unguarded checked unchecked
 
 " Built-in operators (reserved identifiers)
@@ -31,7 +31,7 @@ syn keyword fcConstant none void
 " Built-in type names
 syn keyword fcType i8 i16 i32 i64 u8 u16 u32 u64
 syn keyword fcType isize usize f32 f64 bool char str cstr any
-syn keyword fcType allocator allocator_ops
+syn keyword fcType allocator allocator_ops seq
 syn keyword fcType const
 
 " Built-in globals

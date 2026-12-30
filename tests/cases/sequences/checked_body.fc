@@ -1,0 +1,9 @@
+// checked around a loop reaches the body, as it does over a slice.
+let two = () ->
+    yield 200u8
+    yield 100u8
+
+let main = (args: str[]) ->
+    let mut t = 0u8
+    checked for x in two() do t = t + x
+    1   // not reached

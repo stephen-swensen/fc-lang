@@ -1,0 +1,7 @@
+// seq names a type; a value may be called it, as it may be called str.
+let seq = (n: i32) -> n + 1
+
+let main = (args: str[]) ->
+    let seq2 = seq(1)
+    let seq = seq2
+    if seq == 2 then 0 else 1

@@ -1,0 +1,28 @@
+// The guard and overflow markers around a loop over a sequence reach its body,
+// each can be turned back inside it, and none reaches the sequence's own body.
+let two = () ->
+    yield 1
+    yield 2
+
+let wraps = () ->
+    let mut n = 255u8
+    n = n + 1u8
+    yield n
+
+let main = (args: str[]) ->
+    let xs = i32[] { 5, 6 }
+    let mut t = 0
+    unguarded for x in two() do t = t + xs[x - 1]
+    assert(t == 11)
+    checked
+        for w in wraps() do
+            let mut m = 255u8
+            unchecked m = m + 1u8 + w
+            assert(m == 0u8)
+            t = t + 1
+    assert(t == 12)
+    unguarded
+        for x in two() do
+            t = xs[x - 1]
+            guarded t = xs[x]       // aborts at x == 2
+    1   // not reached

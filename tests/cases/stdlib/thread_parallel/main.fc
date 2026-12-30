@@ -48,7 +48,7 @@ let main = (args: str[]) ->
         ignore atomic_fetch_add(&arrived, 1)
         loop
             if atomic_load_acquire(&arrived) == 2 then break
-            thread.yield()
+            thread.yield_now()
     thread.parallel(2, meet)!
 
     // Nothing to run.

@@ -1723,7 +1723,8 @@ static bool expr_structurally_equal(Expr *a, Expr *b) {
     case EXPR_INTERP_STRING: case EXPR_ASSIGN: case EXPR_SOME: case EXPR_OK:
     case EXPR_ERR: case EXPR_ERROR_NAME: case EXPR_LET: case EXPR_LET_DESTRUCT:
     case EXPR_TYPE_VAR_REF: case EXPR_ASSERT: case EXPR_STATIC_ASSERT:
-    case EXPR_DEFER: case EXPR_IGNORE: case EXPR_ATOMIC_LOAD:
+    case EXPR_DEFER: case EXPR_IGNORE: case EXPR_YIELD: case EXPR_YIELD_ALL:
+    case EXPR_ATOMIC_LOAD:
     case EXPR_ATOMIC_STORE: case EXPR_ATOMIC_RMW: case EXPR_ASM: case EXPR_GUARD:
     case EXPR_ERROR:
         return false;
@@ -4085,7 +4086,10 @@ static void emit_match(Expr *e, FILE *out) {
            initialized for -Wuninitialized and stops the program if a
            compiler bug ever leaves a case uncovered. */
         emit_indent(out);
-        fprintf(out, "if (!_matchdone%d) FC_ABORT();\n", done_id);
+        /* When every arm leaves, nothing sets _matchdoneN, and the plain call
+           tells the C compiler that control ends here. */
+        if (type_is_never(e->type)) fprintf(out, "FC_ABORT();\n");
+        else fprintf(out, "if (!_matchdone%d) FC_ABORT();\n", done_id);
     }
 
     if (!match_is_void) {
@@ -6249,6 +6253,11 @@ static void emit_expr(Expr *e, FILE *out) {
         emit_interp_string(e, out, NULL, -1);
         break;
 
+
+    case EXPR_YIELD:
+    case EXPR_YIELD_ALL:
+        internal_error(e->loc, "yield reached codegen");
+        break;
 
     case EXPR_ERROR:
         /* Error nodes exist only when diag_error_count() > 0, and codegen runs

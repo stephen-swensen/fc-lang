@@ -178,6 +178,11 @@ bool expr_any_child(Expr *e, ExprPredFn pred, void *ctx) {
     case EXPR_IGNORE:
         CHILD(e->ignore_expr.value);
         break;
+    case EXPR_YIELD:
+    case EXPR_YIELD_ALL:
+        CHILD(e->yield_expr.value);
+        CHILD(e->yield_expr.range_end);
+        break;
     case EXPR_ATOMIC_LOAD:
         CHILD(e->atomic_load.ptr);
         break;
@@ -215,6 +220,11 @@ static bool visit_and_continue(Expr *child, void *for_each) {
 void expr_for_each_child(Expr *e, ExprVisitFn fn, void *ctx) {
     ForEach f = { fn, ctx };
     expr_any_child(e, visit_and_continue, &f);
+}
+
+Type *fn_front_type(Type *t, const Expr *fn) {
+    return fn && fn->kind == EXPR_FUNC && fn->func.is_seq && fn->func.seq_type
+         ? fn->func.seq_type : t;
 }
 
 void expr_for_each_written_child(Expr *e, ExprVisitFn fn, void *ctx) {
@@ -479,6 +489,11 @@ Expr *expr_clone(Arena *a, const Expr *e) {
     case EXPR_STATIC_ASSERT: CLONE(static_assert_expr.condition); break;
     case EXPR_DEFER:         CLONE(defer_expr.value); break;
     case EXPR_IGNORE:        CLONE(ignore_expr.value); break;
+    case EXPR_YIELD:
+    case EXPR_YIELD_ALL:
+        CLONE(yield_expr.value);
+        CLONE(yield_expr.range_end);
+        break;
     case EXPR_ATOMIC_LOAD:   CLONE(atomic_load.ptr); break;
     case EXPR_ATOMIC_STORE:
         CLONE(atomic_store.ptr);

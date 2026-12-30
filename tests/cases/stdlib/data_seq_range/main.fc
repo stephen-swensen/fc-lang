@@ -1,0 +1,23 @@
+// seq.range: up, down, by steps, empty, and at the ends of i64.
+
+import seq, slice from std::data
+let is = (s: seq<i64>, want: const i64[]) ->
+    let got = seq.to_slice(s)
+    defer free(got)
+    got == want
+let main = (args: str[]) ->
+    assert(is(seq.range(0, 4), i64[] { 0, 1, 2, 3 }))
+    assert(is(seq.range(0, 10, 3), i64[] { 0, 3, 6, 9 }) && is(seq.range(0, 9, 3), i64[] { 0, 3, 6 }))
+    assert(is(seq.range(3, -1, -1), i64[] { 3, 2, 1, 0 }) && is(seq.range(5, 0, -2), i64[] { 5, 3, 1 }))
+    assert(seq.is_empty(seq.range(3, 3)) && seq.is_empty(seq.range(4, 3)) && seq.is_empty(seq.range(3, 4, -1)))
+    // stops where i64 does
+    assert(is(seq.range(i64.max - 1, i64.max, 5), i64[] { i64.max - 1 }))
+    assert(is(seq.range(i64.min + 3, i64.min, -2), i64[] { i64.min + 3, i64.min + 1 }))
+    assert(is(seq.range(i64.min, i64.max, i64.max), i64[] { i64.min, -1, i64.max - 1 }))
+    let xs = i32[] { 5, 6, 7 }
+    let mut t = 0
+    for i in seq.range(xs.len - 1, -1, -1) do t = t * 10 + xs[i]
+    assert(t == 765)
+    for i in seq.range(0, xs.len, 2) do t = t + xs[i]
+    assert(t == 777)
+    0

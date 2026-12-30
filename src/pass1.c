@@ -392,7 +392,9 @@ static void check_builtin_type_name_decls(Decl **decls, int count) {
         case DECL_ERROR:
             break;
         }
-        if (is_builtin_type_name(name) && !is_builtin_file(d->loc.filename))
+        /* std::data declares seq's companion module. */
+        bool companion = d->kind == DECL_MODULE && strcmp(name, "seq") == 0;
+        if (is_builtin_type_name(name) && !companion && !is_builtin_file(d->loc.filename))
             diag_error(d->loc,
                 "'%s' is a built-in type name and cannot be used as %s name",
                 name, what);
@@ -410,7 +412,8 @@ static void drop_clashing_builtins(Program *prog) {
                          : d->kind == DECL_UNION ? d->unio.name
                          : d->kind == DECL_ENUM ? d->enu.name
                          : d->kind == DECL_MODULE ? d->module.name : NULL;
-        clash = name && is_builtin_decl_type(name) && !is_builtin_file(d->loc.filename);
+        clash = name && is_builtin_decl_type(name) &&
+                !(d->kind == DECL_MODULE && strcmp(name, "seq") == 0) && !is_builtin_file(d->loc.filename);
     }
     if (!clash) return;
     int n = 0;

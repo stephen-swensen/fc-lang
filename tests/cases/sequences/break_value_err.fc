@@ -1,0 +1,7 @@
+let two = (a: i32) ->
+    yield a
+    yield a + 1
+
+let main = (args: str[]) ->
+    for x in two(1) do break x
+    0

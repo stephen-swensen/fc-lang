@@ -108,13 +108,15 @@ let print = (s: session*, v: json, mem: allocator) ->
 // and the next input still gets its turn; err is for output that fails.
 let run_on = (s: session*, input: json, mem: allocator) ->
     let mut m = machine { mem = mem }
-    match machine.eval(&m, s.program, s.variables, input, (v: json) -> print(s, v, mem)) with
-    | err(eval_error.failed) ->
-        s.failed = true
-        flush(s)?
-        complain(alloca("error: %s{m.message}"))
-        ok
-    | r -> r
+    for result in machine.eval(&m, s.program, s.variables, input) do
+        match result with
+        | ok(v) -> print(s, v, mem)?
+        | err(_) ->
+            s.failed = true
+            flush(s)?
+            ignore complain(alloca("error: %s{m.message}"))
+            break
+    ok
 
 let report_position = (name: const str, r: json.reader*) ->
     let { line, col } = json.position(r)

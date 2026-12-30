@@ -200,6 +200,17 @@ module c_files from "stdio.h" =
 
 // A read-only slice parameter: `const str[]` takes both a plain `str[]` and a
 // slice whose elements are themselves read-only (see Const, below).
+// Sequence functions: `yield` hands a value to the loop that reads them.
+let countdown = (n: i32) ->
+    let mut i = n
+    loop
+        if i == 0 then return      // ends the sequence
+        yield i
+        i = i - 1
+
+let doubles = (s: seq<i32>) ->
+    for n in s do yield n * 2
+
 let count_titles = (ts: const (const str)[]) ->
     (i32) ts.len
 
@@ -473,6 +484,18 @@ let main = (args: str[]) ->
     for { cx, cy } in coords do
         coord_sum = coord_sum + cx + cy
     assert(coord_sum == 10)
+
+    // for — over a sequence: the loop runs countdown, which hands it each value
+    // it yields. A sequence is also a value, of type seq<'a>.
+    let mut seq_sum = 0
+    for n in countdown(5) do
+        if n == 1 then break
+        seq_sum = seq_sum + n
+    assert(seq_sum == 14)      // 5 + 4 + 3 + 2
+    let doubled = doubles(countdown(3))
+    seq_sum = 0
+    for n at i in doubled do seq_sum = seq_sum + n * (i32) i
+    assert(seq_sum == 8)       // 4 * 1 + 2 * 2
 
     // Inline forms — a one-line body. `do` introduces the for body (required
     // in both the block and inline forms, like `then`/`with`); `loop` has no

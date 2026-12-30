@@ -6403,6 +6403,9 @@ static void gen_expr(Expr *e) {
     case EXPR_CONTINUE: gen_continue(); return;
     case EXPR_RETURN: gen_return(e->return_expr.value); return;
     case EXPR_IGNORE: gen_expr(e->ignore_expr.value); return;
+    case EXPR_YIELD: case EXPR_YIELD_ALL:
+        internal_error(e->loc, "yield reached the native backend");
+        return;
     case EXPR_DEFER:
         internal_error(e->loc, "defer emitted as an expression");
         return;
@@ -6751,7 +6754,8 @@ static int ra_calls(Expr *e) {
     case EXPR_DEFAULT: case EXPR_ASSIGN: case EXPR_SOME: case EXPR_OK: case EXPR_ERR:
     case EXPR_ERROR_NAME: case EXPR_DEREF_FIELD: case EXPR_LET: case EXPR_LET_DESTRUCT:
     case EXPR_TYPE_VAR_REF: case EXPR_ASSERT: case EXPR_STATIC_ASSERT: case EXPR_DEFER:
-    case EXPR_IGNORE: case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE: case EXPR_ATOMIC_RMW:
+    case EXPR_IGNORE: case EXPR_YIELD: case EXPR_YIELD_ALL:
+    case EXPR_ATOMIC_LOAD: case EXPR_ATOMIC_STORE: case EXPR_ATOMIC_RMW:
     case EXPR_GUARD: case EXPR_FN_INST:
     case EXPR_ERROR:
         return 0;

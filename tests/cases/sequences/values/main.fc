@@ -1,0 +1,65 @@
+// A sequence as a value: held in a struct and a slice, chosen by an if, read
+// twice, made by a generic function.
+
+import io from std::
+struct holder =
+    s: seq<i32>
+let seqf = (n: i32) ->
+    for i in 0..n do yield i
+let gen = (a: 'a, n: i32) ->
+    let inner = (k: i32) ->
+        for i in 0..k do yield { a, i }
+    yield_all inner(n)
+    for p in inner(1) do yield p
+let sum = (h: holder) ->
+    let mut t = 0
+    for x in h.s do t = t + x
+    t
+let ints = (xs: const seq<i32>[]) ->
+    for s in xs do yield_all s
+let big = (n: i32) ->
+    let mut i = 0
+    loop
+        if i == n then return
+        i = i + 1
+        yield "n=%d{i}"
+let pick = (b: bool) ->
+    let s = if b then seqf(3) else seqf(5)
+    let mut t = 0
+    for x in s do t = t + x
+    t
+let count_to = (n: i64, lo: i64) ->
+    if lo < n then
+        yield lo
+        yield_all count_to(n, lo + 1)
+let ret_slice = (n: i32) ->
+    for s in big(n) do
+        if s.len > 3 then return alloc_copy(s)!
+    alloc("none%d{n}")!
+let inner_loop = (n: i32) ->
+    for x in seqf(n) do
+        for y in 0..n do
+            loop
+                if y == 2 then return x * 10 + y
+                if y > 0 then break
+                break
+    0
+let main = (args: str[]) ->
+    let mut t = 0
+    for { a, i } in gen(5, 3) do t = t + a * i
+    assert(t == 15)
+    for { a, i } in gen("x", 2) do io.write("%.4s{a}%d{i} ", stdout)
+    assert(sum(holder { s = seqf(4) }) == 6)
+    t = 0
+    for x in ints(seq<i32>[] { seqf(2), seqf(3) }) do t = t + x
+    assert(t == 4)
+    for s in big(3) do io.write(s, stdout)
+    assert(pick(true) == 3 && pick(false) == 10)
+    let mut last = 0i64
+    for v in count_to(args.len + 1000i64, 0) do last = v
+    assert(last > 999i64)
+    let r = ret_slice(12)
+    assert(r == "n=10")
+    free(r)
+    assert(inner_loop(3) == 2)
+    0

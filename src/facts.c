@@ -521,6 +521,7 @@ bool expr_has_side_effects(Expr *e) {
     case EXPR_BREAK: case EXPR_CONTINUE: case EXPR_RETURN: case EXPR_BLOCK:
     case EXPR_LET: case EXPR_LET_DESTRUCT: case EXPR_ASSERT:
     case EXPR_STATIC_ASSERT: case EXPR_DEFER: case EXPR_IGNORE: case EXPR_ERROR:
+    case EXPR_YIELD: case EXPR_YIELD_ALL:
         return true;
     case EXPR_UNARY_POSTFIX:
         /* x? may return early from the enclosing function; treat it as an

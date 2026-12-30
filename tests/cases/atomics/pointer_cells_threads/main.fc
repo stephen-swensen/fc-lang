@@ -52,7 +52,7 @@ let main = (args: str[]) ->
                 free(n)
             | none -> break
         if done then break
-        thread.yield()
+        thread.yield_now()
     for t in 0..4 do thread.join(hs[t])
     assert(total == 4 * per_thread)
     for t in 0..4 do assert(seen[t] == per_thread)

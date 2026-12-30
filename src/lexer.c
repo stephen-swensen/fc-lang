@@ -135,6 +135,8 @@ static const struct { const char *kw; int klen; TokenKind kind; } KEYWORDS[] = {
     KW("return", TOK_RETURN),
     KW("defer", TOK_DEFER),
     KW("ignore", TOK_IGNORE),
+    KW("yield", TOK_YIELD),
+    KW("yield_all", TOK_YIELD_ALL),
     KW("some", TOK_SOME),
     KW("true", TOK_TRUE),
     KW("false", TOK_FALSE),

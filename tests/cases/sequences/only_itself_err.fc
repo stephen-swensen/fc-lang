@@ -1,0 +1,5 @@
+let f = (n: i32) ->
+    if n > 0 then yield_all f(n - 1)
+
+let main = (args: str[]) ->
+    0

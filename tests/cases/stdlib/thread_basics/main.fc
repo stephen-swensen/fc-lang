@@ -76,7 +76,7 @@ let produce = (b: mailbox*) ->
 
 let main = (args: str[]) ->
     assert(thread.cpu_count() >= 1)
-    thread.yield()
+    thread.yield_now()
 
     // Value arguments: each thread gets its own copy of its range.
     let mut parts = i64[] { len = 4 }

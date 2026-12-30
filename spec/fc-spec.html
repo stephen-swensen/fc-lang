@@ -728,7 +728,7 @@ Type variable names begin with an apostrophe (`'`) followed by a letter, then ze
 
 The following are **reserved words** and may not be used as identifiers:
 
-`let`, `mut`, `const`, `struct`, `union`, `enum`, `error`, `module`, `namespace`, `import`, `from`, `as`, `extern`, `private`, `match`, `with`, `when`, `if`, `then`, `else`, `for`, `in`, `do`, `loop`, `break`, `continue`, `return`, `defer`, `ignore`, `some`, `true`, `false`, `none`, `ok`, `err`, `void`, `guarded`, `unguarded`, `checked`, `unchecked`
+`let`, `mut`, `const`, `struct`, `union`, `enum`, `error`, `module`, `namespace`, `import`, `from`, `as`, `extern`, `private`, `match`, `with`, `when`, `if`, `then`, `else`, `for`, `in`, `do`, `loop`, `break`, `continue`, `return`, `yield`, `yield_all`, `defer`, `ignore`, `some`, `true`, `false`, `none`, `ok`, `err`, `void`, `guarded`, `unguarded`, `checked`, `unchecked`
 
 The following are **reserved identifiers** — built-in compile-time operators that may not be shadowed by user-defined bindings:
 
@@ -742,7 +742,7 @@ The following are **built-in globals** — predefined identifiers typed `any*` t
 
 The following are **built-in type names**:
 
-`i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `isize`, `usize`, `f32`, `f64`, `bool`, `char`, `any`, `str`, `cstr`, `allocator`, `allocator_ops`
+`i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `isize`, `usize`, `f32`, `f64`, `bool`, `char`, `any`, `str`, `cstr`, `allocator`, `allocator_ops`, `seq`
 
 Unlike reserved identifiers, these are not enforced keywords, and the rule depends on which namespace the name enters. A **value** — a `let` binding, a function, a parameter, a loop variable, or an import alias that names a value — may carry one of these names: values occupy a namespace distinct from types, so the name never shadows the primitive (a `: i32` annotation still means the built-in `i32`). This is discouraged, since it obscures the built-in type for a reader, but permitted — the standard library relies on it, giving every container an `any` combinator.
 
@@ -2649,11 +2649,11 @@ let v = loop
 
 ### for
 
-`for` iterates over slices and ranges. It is always void-returning — if a value needs to be produced from an iteration, use `loop` with `break value` instead. `for` is syntactic sugar — everything it can do can also be done with `loop`. It is the more convenient choice when a common iteration pattern applies cleanly.
+`for` iterates over slices, ranges and sequences (§Sequences). It is always void-returning — if a value needs to be produced from an iteration, use `loop` with `break value` instead. `for` is syntactic sugar — everything it can do can also be done with `loop`. It is the more convenient choice when a common iteration pattern applies cleanly.
 
 Three forms are supported:
 
-**Element iteration** — iterates over a slice, binding each element as a `let` binding:
+**Element iteration** — iterates over a slice or a sequence, binding each element as a `let` binding:
 
 ```fc
 for p in points do
@@ -2673,9 +2673,11 @@ Both endpoints are evaluated exactly once, in left-to-right order, before the lo
 
 If the start exceeds or equals the end, the body executes zero times. This handles signed endpoints naturally — `for i in -5..5` iterates from -5 to 4.
 
+A range goes up by one. For another step, or to count down, loop over `seq.range` (§std::data): `for i in seq.range(xs.len - 1, -1, -1)`.
+
 The `..` syntax is only valid in `for` position and slice indexing position — it is not a general-purpose range expression and does not produce a value of any type.
 
-**Index-element iteration** — iterates over a slice, binding both the element and, after `at`, its index:
+**Index-element iteration** — iterates over a slice or a sequence, binding both the element and, after `at`, its index:
 
 ```fc
 for p at i in points do
@@ -2683,6 +2685,8 @@ for p at i in points do
 ```
 
 The index type is inferred from the implicit range `0..slice.len`, following the same widening rules as explicit ranges — in practice this is always `i64`. The element is a copy, same as plain element iteration. As with a range bound, the slice iterable is evaluated exactly once before the loop — `for x in next_batch()` calls `next_batch()` once, not once per element.
+
+Over a sequence the index counts the elements from 0, as an `i64`.
 
 The element comes first, as in `for p in points`, and the index is what `at` adds. Two names with a comma between them (`for i, p in points`) are a compile error: which is the index would be a matter of order alone, and with integer elements a swapped pair would compile. `at` is a keyword only there, after the element of a `for` header; elsewhere it is an ordinary name. A range has no index apart from its values, so `for x at i in 0..n` is a compile error.
 
@@ -2814,7 +2818,7 @@ loop
 ```
 
 > **Transpilation**
-> All three `for` forms transpile to standard C `for` loops. The slice iterable
+> Over slices and ranges, all three `for` forms transpile to standard C `for` loops (§Sequences shows a loop over a sequence). The slice iterable
 > (or range end) is hoisted into a temporary first, so it is evaluated exactly
 > once even when it is a side-effecting expression:
 > ```c
@@ -4751,6 +4755,154 @@ Through casts it becomes an `any*`, a `usize` or a C function pointer of another
 >
 > Function values are **opaque** — the compiler never exposes `.fn_ptr` or `.ctx` as accessible fields. The only operation that matters is calling. This is intentional: a function value's internal layout is an implementation detail, and exposing it would be noise for the overwhelming majority of use cases and unsafe for the rest. Constructing a function value from raw parts is not supported. C's bare function pointer is a separate type (§C function pointers).
 ---
+
+## Sequences
+
+A function whose body has a `yield` is a **sequence function**. It hands over any number of values, one at a time, to a `for` loop:
+
+```fc
+let prime_factors = (num: i64) ->
+    let mut n = num
+    let mut p = 2i64
+    loop
+        if p * p > n then break
+        if n % p == 0 then
+            yield p
+            n = n / p
+        else p = p + 1
+    if n > 1 then yield n
+
+for p in prime_factors(360) do io.write("%d{p} ", stdout)    // 2 2 2 3 3 5
+
+let is_prime = (n: i64) ->
+    for p in prime_factors(n) do return p == n           // stops at the first
+    false
+```
+
+Calling a sequence function runs none of its body. The call makes a **sequence**, a value of the built-in type `seq<'a>`, which holds the arguments. A loop over the sequence runs the body, and each `yield` runs the loop's body with the value. Looping over the same sequence again runs it again from the start.
+
+### yield and yield_all
+
+`yield e` hands over the value of `e`. `yield_all s` hands over everything in `s`, which is anything `for` takes: a sequence, a slice or a range `a..b`. With `yield_all` a sequence function can be recursive:
+
+```fc
+struct tree =
+    left: tree*?
+    right: tree*?
+    value: i32
+
+let in_order = (t: const tree*?) ->
+    match t with
+    | none -> void()
+    | some(n) ->
+        yield_all in_order(n.left)
+        yield n.value
+        yield_all in_order(n.right)
+```
+
+A `yield_all` of a sequence that is the last thing its function does, with no `defer` in force, is a tail call.
+
+Both are statements: neither has a value, and neither can be deferred. The values a function yields must all be of one type, with no widening between them, as the values it returns must. That type is found from any `yield` whose type does not depend on the function's own sequence, in any order; a function that only yields its own elements has none and is a compile error.
+
+A bare `return` ends the sequence, as reaching the end of the body does. `return e` is a compile error in a sequence function, whose result is the sequence.
+
+### Loops over sequences
+
+`for` takes a sequence in each form it takes a slice, with `at` for the index and patterns for the element. Everything in the loop's body means what it means in any loop: `break`, `continue`, `return`, `x?`, assignment to the variables around it, and an enclosing `checked`, `unchecked`, `guarded` or `unguarded`. These cover the loop's body, not the body of the sequence function, which is a function of its own. The one difference is `alloca`: what the body allocates with it is given back at the end of each iteration, so it cannot be kept past one, where in other loops it lasts until the function returns.
+
+A loop that is left early, by `break`, `return` or `x?`, ends the sequence at the `yield` it had reached, and runs the sequence's `defer`s then. They run after those of the loop's body and before those of the function the loop is in. So an endless sequence is fine as long as the loop ends:
+
+```fc
+let bytes = (path: const str) ->
+    let f = io.open(path, "r")!
+    defer io.close(f)
+    let buf = u8[] { len = 4096 }
+    loop
+        let n = io.read(buf, buf.len, f)
+        if n == 0 then return
+        yield_all buf[0..n]
+
+for b in bytes("notes.txt") do
+    if b == '\n' then break               // closes the file
+    line_length = line_length + 1
+```
+
+The two sides take turns on one stack: a sequence function is suspended only while the loop's body runs. A sequence cannot be paused by anything else, so two of them cannot be read in step.
+
+### Failures in a sequence
+
+A sequence whose values can fail yields results, or options. In a sequence function `x?` gives the payload of `x`, and on failure yields the failure and ends the sequence:
+
+```fc
+let numbers = (words: const (const str)[]) ->
+    for w in words do yield ok(parse_number(w)?)
+
+let total = (words: const (const str)[]) ->
+    let mut t = 0
+    for n in numbers(words) do t = t + n?      // leaves total with the failure
+    ok(t)
+```
+
+The `ok` is needed because the two do different jobs: `parse_number(w)?` is the number, an `i32`, and `ok` makes the element, an `i32!`. Three spellings are close, and mean different things:
+
+| | Element | On a failure |
+|---|---|---|
+| `yield ok(parse_number(w)?)` | `i32!` | hands it over and ends |
+| `yield parse_number(w)` | `i32!` | hands it over and goes on to the next word |
+| `yield parse_number(w)?` | `i32` | compile error: an `i32` sequence has no element for it |
+
+The sequence must yield the same carrier `x` is, a result or an option.
+
+### Sequences as values
+
+A sequence can be bound, passed, and kept in a struct or slice. A function that takes one names its type `seq<'a>`, and one that gives one is a sequence function itself, so operations on sequences are ordinary generic functions:
+
+```fc
+let map = (s: seq<'a>, f: ('a) -> 'b) ->
+    for x in s do yield f(x)
+
+let squares = map(naturals(), (n: i64) -> n * n)       // runs nothing
+for n in squares do if n > 100 then break
+```
+
+`std::data` has these in its `seq` module (§std::data).
+
+The arguments of the call are evaluated when the call is, and kept in the frame of the function that makes the call. A sequence therefore has the lifetime of a capturing closure made there (§Stack frames and lifetime): it may be passed down, but not returned, stored in heap or static memory, or kept past the iteration of the loop that made it. Each is a compile error. To return a sequence, make the function a sequence function and `yield_all` it:
+
+```fc
+let evens = () -> filter(naturals(), is_even)               // compile error: cannot return a sequence
+let evens = () -> yield_all filter(naturals(), is_even)     // ok
+```
+
+Only the call of a sequence function gives a value. The function itself, like `naturals` without its `()`, cannot be assigned, passed as an argument or stored; pass the sequence, `naturals()`. For the same reason a lambda with a `yield` is written only as the right side of a `let`, at any scope, and called by that name:
+
+```fc
+let odds = () -> for n in naturals() do if n % 2 == 1 then yield n
+for n in odds() do ...                          // ok
+for n in naturals() do ...                      // ok
+apply(naturals)                                 // compile error: a sequence function is not a value
+apply((n: i32) -> yield n)                      // compile error: needs a name
+```
+
+The arguments are values as of the call, but what they point at is read when the sequence runs. A sequence over a slice sees elements changed in the meantime, and one given a closure sees the `let mut` variables the closure shares.
+
+A yielded pointer, slice or closure may refer to the sequence function's own storage, such as a string it built in its frame. It is good until the loop's body ends for that element, and the compiler does not report one kept longer, as it does not for a parameter that is kept: copy it with `alloc_copy` to keep it.
+
+> **Transpilation**
+> A sequence function takes one more parameter, a function that is given each value and returns `false` to stop, and returns whether it ran to its end. `yield e` calls it, and returns `false` if it does. A `for` over a call of a sequence function calls that function with the loop's body as a closure on the stack; `seq<'a>` is a struct of one closure, made only where a sequence is used as a value. Nothing is allocated on the heap.
+> ```c
+> // for p in prime_factors(n) do return p == n
+> static bool body(int64_t p, void *ctx) {
+>     struct vars *v = ctx;
+>     *v->result = p == *v->n;
+>     *v->left = true;
+>     return false;
+> }
+>
+> bool left = false, result = false;
+> prime_factors(n, (consumer){ body, &(struct vars){ &n, &left, &result } });
+> if (left) return result;
+> ```
 
 ## Static Type Properties
 
@@ -7933,6 +8085,7 @@ Contains:
 - **`linked_list`** — Doubly-linked list with O(1) prepend/append. Pointer-based nodes, each a separate allocation. Supports pop from either end, insert at index, sort, and the same functional operations as array_list.
 - **`hash_dict`** — Hash map with open addressing and linear probing. Keys may be of any type (below). Supports put, get, remove, copy, and iteration over key-value pairs. A removed key's bucket counts towards the load until the table is rebuilt, which `put` does when 70% of the buckets are in use, at twice the size or, where most of those are removed keys, at the same size.
 - **`hash_set`** — Hash set using the same probing strategy as hash_dict. Supports add, has, remove, copy, and filtered iteration.
+- **`seq`** — Functional operations on sequences (§Sequences). `map`, `mapi`, `filter`, `take`, `take_while`, `skip`, `concat`, `scan`, `of_slice` and `range` give a sequence: they allocate nothing, and do nothing until it is read. `fold_left`, `reduce`, `first`, `last`, `find`, `any`, `all`, `count`, `len`, `is_empty`, `iter` and `iteri` read one, no further than they need to, and `to_slice` and `to_list` keep its elements in new memory. `range(start, end, step = 1)` gives the `i64`s from `start` up to but not including `end`, or down to it if `step` is negative; a `step` of 0 aborts when it is read.
 - **`slice`** — Functional operations on built-in `'a[]` slices: map, filter, fold, scan, reduce, find, sort, reverse, and more (a heap copy of a slice is `alloc_copy(s)!`). Read-only functions take `const 'a[]`; mutating functions (sort, reverse, retain, apply) take `'a[]`.
 
 **Allocators.** A container's memory comes from the heap unless it is made with an allocator (§Allocators), the last argument of `make`, after the capacity:
@@ -7965,6 +8118,15 @@ arena.reset(a)                                      // hits is gone, kept is not
 ```
 
 All sequential collections (array_list, linked_list, slice) share a consistent functional API: `fold_left`, `fold_right`, `reduce`, `scan`, `map`, `mapi`, `filter`, `iter`, `iteri`, `any`, `all`, `find`, `count`. In-place mutating variants: `sort`, `sort_desc`, `reverse`, `retain`, `apply`, `applyi`. `sort` puts elements in ascending order by `<`, or by the comparison function it is given (`slice.sort(xs)`, `slice.sort(people, by_age)`), which a type without an order needs (§Ordering). `sort_desc` sorts the other way: by `>`, or by the reverse of the function it is given. Each is stable (equal elements keep their order), and on a slice allocates nothing. By `<` a NaN is neither before nor after any number, so floats that include one end up in no particular order. The callbacks of `mapi`, `iteri` and `applyi` take the element and then its index, an `i64` (`slice.mapi(xs, (x: i32, i: i64) -> ...)`), in the order a `for` header names them. The callback of `iter` and `iteri` is `void`, so one with a value to drop says so with `ignore`.
+
+`linked_list.items`, `hash_set.items` and `hash_dict.items` give a container's elements as a sequence, the last as pairs of a key and its value:
+
+```fc
+for { word, n } in hash_dict.items(counts) do
+    if n > 100 then io.write(word, stdout)
+```
+
+The loop's body must not add to a hash container or remove from it.
 
 **Keys.** By default a hash container hashes its keys with `hash` and tells them apart with `==`, so a key of any type works, a string by its contents. A `hash_ops` gives it another rule: `hash_ops.of(hash, equals)` makes one of two functions, which must agree as `hash` and `==` do. Its zero value is the default. A container of a program's own can take one the same way and call `hash_ops.hash(ops, key)` and `hash_ops.equals(ops, a, b)`, as it calls an allocator's functions.
 
@@ -8239,7 +8401,7 @@ hljs.registerLanguage('fc', function(hljs) {
       },
       {
         className: 'keyword',
-        begin: '\\b(let|mut|const|struct|union|enum|error|module|namespace|import|from|as|extern|private|define|match|with|when|if|then|else|for|in|loop|do|break|continue|return|defer|ignore|guarded|unguarded|checked|unchecked|default|some|ok|err|alloc|alloc_copy|alloca|free|size_of|align_of|assert|static_assert|error_name|enum_of|bit_cast|atomic_load_acquire|atomic_store_release|atomic_fetch_add|atomic_fetch_sub|atomic_exchange|atomic_compare_exchange|volatile_load|volatile_store|asm)\\b'
+        begin: '\\b(let|mut|const|struct|union|enum|error|module|namespace|import|from|as|extern|private|define|match|with|when|if|then|else|for|in|loop|do|break|continue|return|yield|yield_all|defer|ignore|guarded|unguarded|checked|unchecked|default|some|ok|err|alloc|alloc_copy|alloca|free|size_of|align_of|assert|static_assert|error_name|enum_of|bit_cast|atomic_load_acquire|atomic_store_release|atomic_fetch_add|atomic_fetch_sub|atomic_exchange|atomic_compare_exchange|volatile_load|volatile_store|asm)\\b'
       },
       { className: 'literal', begin: '\\b(true|false|none|void)\\b' }
     ]

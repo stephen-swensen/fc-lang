@@ -1,0 +1,147 @@
+// Every way out of a loop over a sequence, and what is in scope and in force in
+// its body.
+
+error bad =
+    | odd
+
+let mut log = 0
+let note = (n: i32) -> (log = log * 10 + n; n)
+
+let two = (a: i32, b: i32) ->
+    yield a
+    yield b
+
+let named = (a: i32 = 1, b: i32 = 2) -> yield_all two(a, b)
+
+let fails = (n: i32) -> if n == 2 then err(void, bad.odd) else ok
+let value = (n: i32) -> if n == 3 then none(i32) else some(n)
+
+// ? on each carrier, with and without a payload, in a loop body
+let run_all = (n: i32) ->
+    for x in two(1, n) do fails(x)?
+    ok
+let sum_opt = (n: i32) ->
+    let mut t = 0
+    for x in two(1, n) do
+        for y in two(x, 0) do t = t + value(y)?
+    some(t)
+// ? as the operand of a return, deep in loops of both kinds
+let deep = (n: i32) ->
+    for x in two(1, n) do
+        for i in 0..2 do
+            for y in two(x, x) do
+                match y with
+                | 1 when i == 0 -> continue
+                | 1 -> break
+                | _ -> return some(value(y)? * 100)
+    some(-1)
+
+// a sequence of failures that a nested loop's ? ends
+let checked_pairs = (n: i32) ->
+    for x in two(1, n) do
+        for y in two(x, x + 1) do
+            fails(y - 1)?
+            yield ok(x * 10 + y)
+
+let gate = (n: i32) ->
+    for x in two(1, n) do
+        for y in two(x, 5) do yield some(value(y)?)
+
+// defers in the sequence, the loop and the function around it, innermost first
+let held = () ->
+    defer note(1)
+    yield 0
+    defer note(2)
+    yield 0
+let with_defer = () ->
+    defer note(9)
+    for x at i in held() do
+        defer note(3)
+        if i == 1 then return note(4)
+    0
+
+let shadow = (x: i32) ->
+    for x in two(x, x + 1) do
+        let x = x * 2
+        yield x
+
+let struct_yield = () ->
+    yield { 1, "a" }
+    yield { 2, "b" }
+
+struct box =
+    n: i32
+
+let boxes = () ->
+    let mut b = box { n = 1 }
+    yield b
+    b.n = 2
+    yield b
+
+let after = (n: i32) ->
+    if n == 0 then return
+    yield n
+    match n with
+    | 1 -> yield_all two(7, 8)
+    | _ -> yield_all i32[] { 5, 6 }
+
+let digits = (s: seq<i32>) ->
+    let mut t = 0
+    for x in s do t = t * 10 + x
+    t
+
+let apply = (f: (i32) -> i32) -> f(1)
+
+let main = (args: str[]) ->
+    assert(run_all(1).is_ok && run_all(2) == err(void, bad.odd))
+    assert(sum_opt(2) == some(3) && sum_opt(3).is_none)
+    assert(deep(2) == some(200) && deep(3).is_none && deep(1) == some(-1))
+    let mut n = 0
+    let mut errs = 0
+    for r in checked_pairs(2) do
+        match r with
+        | ok(v) -> n = n * 100 + v
+        | err(_) -> errs = errs + 1
+    assert(n == 111222 && errs == 1)
+    n = 0
+    for r in gate(3) do
+        let v = match r with
+                | some(v) -> v
+                | none -> 9
+        n = n * 10 + v
+    assert(n == 159)
+    log = 0
+    assert(with_defer() == 4)
+    assert(log == 343219)
+    assert(digits(shadow(1)) == 24)
+    // arguments run once, in order, when the call is evaluated, not when read
+    log = 0
+    let s = two(note(1), note(2))
+    note(3)
+    assert(digits(s) == 12 && digits(s) == 12 && log == 123)
+    log = 0
+    let t = named(b = note(4), a = note(5))
+    assert(digits(t) == 54 && log == 45)
+    for { k, name } at i in struct_yield() do assert(k == (i32) i + 1 && name.len == 1)
+    for b in boxes() do n = n + b.n
+    assert(n == 162)
+    assert(digits(after(0)) == 0 && digits(after(1)) == 178 && digits(after(2)) == 256)
+    // a sequence in a lambda, and a loop over one in a lambda in a loop
+    let total = apply((k: i32) ->
+        let mut t = 0
+        for x in two(k, k + 1) do
+            t = t + apply((q: i32) ->
+                for y in two(q, x) do if y == 2 then return 10
+                0)
+        t)
+    assert(total == 10)
+    // unguarded and checked reach the loop's body
+    let xs = i32[] { 1, 2 }
+    let mut u = 0
+    unguarded for i in two(0, 1) do u = u + xs[i]
+    assert(u == 3)
+    let mut g = 0u8
+    checked
+        for i in two(1, 2) do g = g + 1u8
+    assert(g == 2u8)
+    0

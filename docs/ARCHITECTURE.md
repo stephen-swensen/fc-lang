@@ -79,7 +79,7 @@ step 8 only when pass2 reported nothing, as here; see
 | `lexer.c/h` | Tokenizer, the `#if` evaluator, the `#flag`/`#embed` resolver, and the layout pass that turns indentation into `INDENT`/`DEDENT`/`NEWLINE` tokens (the offside rule; a leading `\|` of a match arm is a same-level delimiter). |
 | `ast.c/h` | AST node types (`Expr`, `Pattern`, `Decl`, `Program`) and the shared child visitors `expr_for_each_child`, `expr_any_child` and `pattern_for_each_child`. |
 | `parser.c/h` | Pratt parser with error recovery. Produces the AST, including desugared forms (an `error` group becomes a module of constants). |
-| `allocator.fc`, `builtin.c/h` | The part of the language written in FC: the `allocator` types and the functions an `alloc` or `free` with an allocator calls. The build turns `allocator.fc` into bytes that `builtin.c` holds, and `parse_files` adds it to a program as a file named `<built-in>`, only when the program's tokens name `allocator`, `allocator_ops` or `heap`, so other programs' output is unchanged. The interactive session always adds it. |
+| `allocator.fc`, `builtin.c/h` | The part of the language written in FC: the `allocator` types, the functions an `alloc` or `free` with an allocator calls, and the `seq` struct. The build turns `allocator.fc` into bytes that `builtin.c` holds, and `parse_files` adds it to a program as a file named `<built-in>`, only when the program's tokens name `allocator`, `allocator_ops` or `heap`, or use a sequence (`yield`, `seq<`), so other programs' output is unchanged. The interactive session always adds it. |
 | `types.c/h` | The `Type` representation, equality, printing (`type_name`), substitution, the context-free const-expression evaluator used by const generics, and type-name mangling (`instance_base_name` is the one rule for the template an instance is named from). Also the rules pass2 and codegen share about types: the constant operators (`const_binary_op`, `const_unary_op`, `const_cast_value`), what a type embeds by value (`type_byval_aggregate`), and which options are null-sentinel pointers (`option_inner_is_null_sentinel`). `str` and `cstr` are true aliases of `u8[]` and `u8*`: the `Type` keeps the alias spelling for messages only. |
 | `pass1.c/h` | Symbol tables. Collects every top-level and module-level name, type layout and function signature so declarations can refer to each other in any order; resolves imports; assigns C names; numbers error codes; checks that no two declarations claim one C name. |
 | `pass2.c/h` | The type checker: inference, name resolution, widening, casts, match exhaustiveness and reachability, provenance (escape) analysis, constant folding, generic validation, and registration of generic instances. `front_end_free` tears down what the front end built, for both fcc and the language server. |
@@ -205,6 +205,28 @@ type settles its function, and the rounds go on until one settles nothing.
 Then each member is checked once in the ordinary way, with every type known,
 so the inference leaves nothing behind but the types. A local function is a
 group of one (`infer_local`).
+
+**Sequences** are rewritten by pass2 as it checks them ("Sequences" in
+`pass2.c`), so no backend knows of `yield`, `yield_all` or a `for` over a
+sequence. A sequence function becomes one that takes a consumer,
+`(elem) -> bool`, as a last parameter and returns whether it ran to its end;
+a loop's body becomes a lambda (`func.for_body`) passed as that consumer; and
+`return`, `break` and `x?` in it become an assignment to variables around the
+loop and a `return false`. What follows from that:
+
+- Such a function has two types: `func.seq_type`, `(params) -> seq<T>`, which
+  its symbol and binding carry and callers see, and `Expr.type`, that of the
+  function emitted, which the backends read. `fn_front_type` picks the first.
+- The consumer's type needs the element type before the body is checked, so
+  `infer_seq_elem` checks a copy of the body first, as `infer_group` does.
+- A rewritten node is made with its type and marked `Expr.checked`, so that
+  `check_expr` does not go over it again. Names the rewriting makes up begin
+  with a space, which no source name can, and the language server hides them.
+- The enclosing function's return type is not known where the rewritten
+  `return` needs it. The code refers to one `Type` cell for each function,
+  `LambdaCtx.exit_type`, which `settle_seq_exits` fills in at its end.
+- A `for` or `yield_all` directly over a call passes the consumer to it; only
+  a sequence used as a value makes a `seq` struct (`make_seq`).
 
 Besides typing, pass2 does:
 

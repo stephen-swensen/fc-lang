@@ -1,0 +1,5 @@
+let use = (f: (i32) -> void) -> f(1)
+
+let main = (args: str[]) ->
+    use((x: i32) -> yield x)
+    0

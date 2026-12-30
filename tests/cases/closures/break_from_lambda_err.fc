@@ -1,0 +1,6 @@
+// A function made in a loop cannot leave it for its caller.
+let main = (args: str[]) ->
+    for x in i32[] { 1 } do
+        let f = () -> break
+        f()
+    0

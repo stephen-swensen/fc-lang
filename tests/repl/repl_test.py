@@ -68,6 +68,7 @@ class Term:
             os.execv(BIN, [BIN, "--interactive", *args])
         self.out = b""
         self.prompts = 0
+        self.patience = 30      # seconds to wait for a prompt
         self.status = None
 
     def _read(self, until, timeout=30):
@@ -89,7 +90,7 @@ class Term:
         """Wait for the next prompt."""
         self.prompts += 1
         n = self.prompts
-        return self._read(lambda: self.out.count(self.PROMPT) >= n)
+        return self._read(lambda: self.out.count(self.PROMPT) >= n, self.patience)
 
     def send(self, keys):
         """Wait for the prompt, then type `keys` (\\x03 is Ctrl+C, \\x04 Ctrl+D).
@@ -1100,8 +1101,9 @@ check("an input nested too deeply is an error, and the session goes on",
 # So is one too deep for the type checker, which runs before the backend.
 t = Term()
 t.send("let keep = 42\n")
-t.paste("let big = " + " + ".join("keep" for _ in range(20000)))
+t.paste("let big = " + " + ".join("keep" for _ in range(60000)))
 os.write(t.fd, b"\r")
+t.patience = 240        # an fcc built with AddressSanitizer takes a while
 t.send("keep + 1\n")
 t.send("\x04")
 t.finish()
@@ -1341,6 +1343,20 @@ script("an address in an earlier entry's global is a constant", """\
     module j
     val it: i32 = 6
     val it: i32 = 7
+    """)
+
+script("a sequence made by one entry is read by later ones", """\
+    let up = (n: i32) -> for i in 0..n do yield i * 10
+    let s = up(4)
+    let mut t = 0
+    for x at i in s do t = t + x + (i32) i
+    t
+    for x in s do if x == 20 then break
+    """, """\
+    val up: (i32) -> seq<i32>
+    val s: seq<i32> = seq<i32> { run = <fun> }
+    val t: i32 = 0
+    val it: i32 = 66
     """)
 
 shutil.rmtree(TMP, ignore_errors=True)

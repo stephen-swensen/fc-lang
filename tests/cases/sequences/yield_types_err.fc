@@ -1,0 +1,6 @@
+let f = () ->
+    yield 1
+    yield 2i64
+
+let main = (args: str[]) ->
+    0

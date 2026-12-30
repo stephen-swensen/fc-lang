@@ -1,0 +1,97 @@
+// Sequence functions read by for: loops with an early return, recursion through
+// yield_all, an endless sequence, generic pipelines and a local sequence function.
+
+import array_list from std::data
+import io from std::
+
+let prime_factors = (num: i64) ->
+    let mut n = num
+    loop
+        if n <= 1 || n % 2 != 0 then break
+        yield 2i64
+        n = n / 2
+    let mut p = 3i64
+    loop
+        if p * p > n then break
+        if n % p == 0 then
+            yield p
+            n = n / p
+        else
+            p = p + 2
+    if n > 1 then yield n
+
+let is_prime = (num: i64) ->
+    for f in prime_factors(num) do return f == num
+    false
+
+struct tree =
+    left: tree*?
+    right: tree*?
+    value: i64
+
+let walk = (t: const tree*?) ->
+    match t with
+    | none -> void()
+    | some(n) ->
+        yield_all walk(n.left)
+        yield n.value
+        yield_all walk(n.right)
+
+let naturals = () ->
+    let mut n = 0i64
+    loop
+        yield n
+        n = n + 1
+
+let map = (s: seq<'a>, f: ('a) -> 'b) ->
+    for x in s do yield f(x)
+
+let filter = (s: seq<'a>, keep: ('a) -> bool) ->
+    for x in s do
+        if keep(x) then yield x
+
+let take = (s: seq<'a>, n: i64) ->
+    if n <= 0 then return
+    let mut left = n
+    for x in s do
+        yield x
+        left = left - 1
+        if left == 0 then return
+
+let first = (s: seq<'a>) ->
+    for x in s do return some(x)
+    none('a)
+
+let sum = (s: seq<i64>) ->
+    let mut t = 0i64
+    for x in s do t = t + x
+    t
+
+let main = (args: str[]) ->
+    let mut total = 0i64
+    for f at i in prime_factors(360) do
+        io.write("%d{i}:%d{f} ", stdout)
+        total = total + f
+    io.write("\n", stdout)
+    assert(total == 2 + 2 + 2 + 3 + 3 + 5)
+    assert(is_prime(97))
+    assert(!is_prime(91))
+    assert(!is_prime(1))
+    let mut a = tree { left = none(tree*), right = none(tree*), value = 1 }
+    let mut c = tree { left = none(tree*), right = none(tree*), value = 3 }
+    let mut b = tree { left = some(&a), right = some(&c), value = 2 }
+    for v in walk(some(&b)) do io.write("%d{v} ", stdout)
+    io.write("\n", stdout)
+    let sq = map(filter(naturals(), (n: i64) -> n % 2 == 1), (n: i64) -> n * n)
+    assert(sum(take(sq, 4)) == 1 + 9 + 25 + 49)
+    assert(first(sq) == some(1i64))
+    let factors = array_list.make<i64>()
+    for f in prime_factors(12) do array_list.add(factors, f)
+    assert(factors.len == 3)
+    array_list.destroy(factors)
+    let scale = 10i64
+    let local = (k: i64) ->
+        for i in 0..k do yield i * scale
+        yield_all 100i64..102i64
+    assert(sum(local(3)) == 30 + 201)
+    0

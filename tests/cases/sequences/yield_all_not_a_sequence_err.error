@@ -1,0 +1,1 @@
+yield_all requires a sequence, slice or range, got i32

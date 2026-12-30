@@ -42,7 +42,8 @@ A complete inventory of the language and its tooling. For the rationale behind a
 ## Control flow
 
 - **`if`, `match`, and `loop` are expressions** — `loop` yields a value via `break value`
-- **`for`** in three forms — `for i in 0..n`, `for x in slice`, `for x at i in slice` (`i` is the element's index)
+- **`for`** in three forms — `for i in 0..n`, `for x in xs`, `for x at i in xs` (`i` is the element's index), where `xs` is a slice or a sequence
+- **Sequences** — a function that says `yield` is run by the `for` loop that reads it, an element at a time, and `yield_all` hands over a whole slice, range or other sequence (recursively too); `break`, `return` and `?` leave the loop and run the sequence's `defer`s; `seq<'a>` is the type, for generic operations; no heap allocation
 - **Exhaustive pattern matching** — wildcards, nested patterns, or-patterns (whose alternatives may bind), `when` guards, struct destructuring
 - **Dead statements are errors** — a statement that only computes a value (`x == 5` for `x = 5`, `flush` for `flush()`) and a statement after a `return`, `break` or `continue`; a call's value may be dropped, and `ignore e` drops any other
 - **`defer`** — block-scoped, LIFO, correctly unwound by `return`/`break`/`continue`
@@ -102,10 +103,10 @@ Ten modules, written in FC ([`stdlib/`](stdlib/)). Functions that return allocat
 
 - **`std::io`** — files, directories, stdin/stdout/stderr, read/write/seek
 - **`std::sys`** — environment, exit, time, sleep, pid, temp/home directories
-- **`std::thread`** — `spawn`/`join`/`detach`, and `parallel` to run a closure on several threads and wait for them, with options (stack size, thread name), a zero-initialized `mutex` (with `try_lock`) and `cond`, `cpu_count`, `yield`; POSIX threads on Linux and macOS, Win32 on Windows
+- **`std::thread`** — `spawn`/`join`/`detach`, and `parallel` to run a closure on several threads and wait for them, with options (stack size, thread name), a zero-initialized `mutex` (with `try_lock`) and `cond`, `cpu_count`, `yield_now`; POSIX threads on Linux and macOS, Win32 on Windows
 - **`std::math`** — the usual `<math.h>` surface plus `min`/`max`/`is_nan`/`is_finite`
 - **`std::text`** — strict whole-string parsing to `T!`, search, trim, case, split/join
-- **`std::data`** — `array_list`, `linked_list`, `hash_dict`, `hash_set` (generic, reference-semantics handles, each made with a capacity and an allocator that all its memory comes from, each with a `copy`, which like `map` and `filter` builds on the heap or in an allocator the call names, with keys of any type, by the built-in `hash` and `==` or a `hash_ops` of the caller's own, and with lookups and removals in two forms: `try_pop` returns an option, `pop` aborts) and a `slice` module of `map`/`filter`/`fold`-style operations; `sort` is stable, and ascending unless given a comparison, and `sort_desc` reverses it
+- **`std::data`** — `array_list`, `linked_list`, `hash_dict`, `hash_set` (generic, reference-semantics handles, each made with a capacity and an allocator that all its memory comes from, each with a `copy`, which like `map` and `filter` builds on the heap or in an allocator the call names, with keys of any type, by the built-in `hash` and `==` or a `hash_ops` of the caller's own, and with lookups and removals in two forms: `try_pop` returns an option, `pop` aborts) a `slice` module of `map`/`filter`/`fold`-style operations and a lazy `seq` module of the same over sequences, with `items` for the elements of a container and `range` for numbers by any step, up or down; `sort` is stable, and ascending unless given a comparison, and `sort_desc` reverses it
 - **`std::net`** — TCP, UDP, and raw ICMP sockets; address construction and DNS resolution. A send on a closed connection returns an error, never `SIGPIPE`
 - **`std::random`** — LCG and PCG generators
 - **`std::memory`** — allocators: `arena` (grows by blocks or works in a caller's buffer, `arena.over(buf)`; freed or reset all at once), `pool` (slots of one size, each freed and reused) and `tracking` (counts live allocations and bytes, for leak checks and sizing buffers)

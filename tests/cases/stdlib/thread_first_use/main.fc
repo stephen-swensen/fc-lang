@@ -19,7 +19,7 @@ struct round =
 let race = (r: round*) ->
     loop
         if atomic_load_acquire(&r.gate) != 0u32 then break
-        thread.yield()
+        thread.yield_now()
     thread.lock(&r.m)
     r.count = r.count + 1
     thread.unlock(&r.m)

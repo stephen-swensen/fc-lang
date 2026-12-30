@@ -1,0 +1,11 @@
+// seq.first aborts on an empty sequence.
+
+import seq from std::data
+
+let none_at_all = (n: i32) ->
+    for i in 0..n do yield i
+
+let main = (args: str[]) ->
+    assert(seq.try_first(none_at_all(0)).is_none)
+    ignore seq.first(none_at_all(0))
+    1   // not reached

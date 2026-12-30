@@ -162,35 +162,29 @@ in the spec. Left out, each to be added when a program needs it:
   a `void` thread is then an instance like any other.
 - **Timed waits, thread-local storage** — neither has had a use yet.
 
-## To consider: interfaces, satisfied implicitly
+## Sequences: open questions
 
-Not decided, and not designed. An interface would name a set of functions, and a struct would
-satisfy it by having them, with nothing declared on the struct, as in Go. The check would be
-made where a value is passed to something that names the interface.
+- **Functions that return sequences cannot be passed.** A sequence function is not a value,
+  and a lambda cannot return a sequence, so there is no `seq.flat_map`. Written as a loop
+  (`for x in xs do yield_all f(x)`) it works.
+- **Pausing.** A sequence runs on its reader's stack, so two cannot be read in step
+  (`zip`), nor one kept half read. That needs the body's state in a struct, as Rust and C#
+  make, whose size a recursive sequence does not have.
+- **Failures cost a copy.** A sequence that can fail yields `T!`, which is wrapped and
+  unwrapped at each level it passes through. In `demos/fq`, whose elements are 40 bytes and
+  levels many, evaluating is up to 1.5 times as slow as with a callback that returns its
+  failure on the side.
+- **Yielded pointers into the sequence's frame** are not tracked past the loop's body, as a
+  parameter's are not.
 
-`allocator` is an interface written by hand, and shows what the feature would replace: a
-struct of functions, a context as `any*`, a cast back at the top of each function, a constant
-table, and an `as_allocator(x)` function on each of `arena`, `pool` and
-`tracking` to pair the two. The call could take `&a` and build the pair itself.
+## Not doing: interfaces
 
-This would reverse a decision. The spec says FC has none and why a closed union serves instead
-(§Unions instead of subtypes), and `spec/generics-constraint-model.md` argues that generics
-need none. Both reasons hold for closed sets and for constraints; allocators are an open set
-chosen at run time, which neither covers. One case may not be enough: look for a second one
-in real programs before building it.
-
-To settle:
-- What counts as having a function. FC has no methods; the natural reading is a function of
-  the type's companion module whose first parameter is a pointer to the type.
-- Whether the conversion at a call is explicit enough. It makes a two-word value and points it
-  at the argument, which must outlive it, so escape analysis has to follow it.
-- Whether an interface is a type for values, with a call through a table, or also a constraint
-  on a type variable, resolved at instantiation with no table. They are separate features.
-- Optional functions, which `resize` in `allocator_ops` is.
-- `private` functions: an allocator's `request` and `release` are private to its module today.
-- The zero value. `allocator`'s is the heap, which a general interface would not have.
-- Errors: a mismatch is found at the call and should name the missing function and the
-  signature it needs.
+Considered as sets of functions a struct satisfies by having them, as in Go. Two uses were in
+view, and neither needs them. Iteration is sequences (§Sequences): `for` takes any `seq<'a>`, and
+the operations on them are ordinary generic functions. Allocators are the one open set chosen at
+run time, and stay as they are, a struct of functions and a context, with an `as_allocator` for
+each kind. Closed sets are unions (§Unions instead of subtypes), and generics take the functions
+they need as arguments (`spec/generics-constraint-model.md`).
 
 ## Not doing: `void` as an ordinary type
 

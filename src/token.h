@@ -41,6 +41,8 @@ typedef enum {
     TOK_RETURN,
     TOK_DEFER,
     TOK_IGNORE,
+    TOK_YIELD,
+    TOK_YIELD_ALL,
     TOK_SOME,
     TOK_TRUE,
     TOK_FALSE,

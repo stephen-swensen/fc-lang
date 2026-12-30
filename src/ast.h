@@ -94,6 +94,10 @@ typedef enum {
     EXPR_STATIC_ASSERT,  /* compile-time predicate; statement position, emits nothing */
     EXPR_DEFER,
     EXPR_IGNORE,       /* ignore expr: evaluate for effect, yield void */
+    EXPR_YIELD,        /* yield v: hand an element to the consumer of a sequence. pass2 rewrites
+                          this and yield_all as calls (see "Sequences" there), so neither
+                          reaches a backend */
+    EXPR_YIELD_ALL,    /* yield_all xs, yield_all a..b: each element of a sequence, slice or range */
     EXPR_ATOMIC_LOAD,   /* atomic_load_acquire(p) or volatile_load(p) */
     EXPR_ATOMIC_STORE,  /* atomic_store_release(p, v) or volatile_store(p, v) */
     EXPR_ATOMIC_RMW,    /* atomic_fetch_add/_sub(p, v), atomic_exchange(p, v),
@@ -224,6 +228,8 @@ struct Expr {
      * so an element load must not inherit the backing's tag. PROV_UNKNOWN
      * means "not tracked here" (function results, raw-parts slices, params). */
     Provenance elem_prov;
+    bool checked;       /* pass2 checked this node before it made the tree around it, so the
+                           check of that tree takes it as it is */
     union {
         /* EXPR_INT_LIT */
         struct { uint64_t value; Type *lit_type; bool out_of_range;
@@ -308,6 +314,8 @@ struct Expr {
             int type_arg_count;
             bool is_indirect;     /* callee is a function value (fat pointer) */
             bool is_extern_call;  /* callee is an extern function (no _ctx) */
+            bool is_seq_run;      /* made by pass2: runs the sequence function `func`, whose
+                                     last argument is the consumer; yields a bool */
             bool bare_inst;       /* `name<Types>` as a value, with no '(': pass2 makes it an
                                      EXPR_FN_INST or rejects it */
             const char *mangled_name;   /* C function name for monomorphized call, NULL for non-generic */
@@ -353,7 +361,10 @@ struct Expr {
              `+ - *`, signed `/` at INT_MIN/-1, and lossy integer narrowing casts.
            is_overflow_axis selects which axis; enable is the polarity within it
            (guard axis: true=guarded; overflow axis: true=checked). */
-        struct { Expr *body; bool is_overflow_axis; bool enable; } guard;
+        struct { Expr *body; bool is_overflow_axis; bool enable;
+                 bool inherited;    /* made by pass2: carries the marker around a loop over a
+                                       sequence into the loop's body */
+        } guard;
 
         /* EXPR_IF */
         struct { Expr *cond; Expr *then_body; Expr *else_body; } if_expr;
@@ -381,7 +392,10 @@ struct Expr {
         struct { Expr *value; } break_expr;
 
         /* EXPR_RETURN */
-        struct { Expr *value; } return_expr;
+        struct { Expr *value;
+                 bool fails;    /* made by pass2 from x? in a loop body over a sequence: value
+                                   is the failure, of the enclosing function's type */
+        } return_expr;
 
         /* EXPR_BLOCK */
         struct { Expr **stmts; int count; } block;
@@ -402,6 +416,11 @@ struct Expr {
                                               the heap at the alloc site, no stack backing hoisted */
             const char **explicit_type_vars;    /* <'a, 'b> prefix, NULL if implicit-only */
             int explicit_type_var_count;
+            bool is_seq;                   /* the body has a yield: a sequence function. pass2
+                                              appends the consumer to params */
+            Type *seq_type;                /* a sequence function's type as calls see it, which
+                                              returns seq<T>; `type` is the function emitted */
+            bool for_body;                 /* made by pass2: the body of a for over a sequence */
             struct Symbol *default_fn;     /* set by pass2 on a lambda in a parameter's default
                                               that uses type variables: the generic function
                                               it stands for (make_default_fn) */
@@ -570,6 +589,7 @@ struct Expr {
             Expr *let_init;
             Type *let_type;     /* filled by pass2 */
             SrcLoc let_name_loc;        /* source loc of the binding name (editor go-to-def) */
+            bool made_up;               /* pass2's own: no `let` is written there */
         } let_expr;
 
         /* EXPR_LET_DESTRUCT */
@@ -607,6 +627,12 @@ struct Expr {
 
         /* EXPR_IGNORE */
         struct { Expr *value; } ignore_expr;
+
+        /* EXPR_YIELD, EXPR_YIELD_ALL */
+        struct { Expr *value;
+                 Expr *range_end;   /* yield_all lo..hi, else NULL */
+                 bool is_tail;      /* the function's last act, set by pass2 */
+        } yield_expr;
 
         /* EXPR_ATOMIC_LOAD: atomic_load_acquire(p), or volatile_load(p) when
          * is_volatile: one load through a pointer to a plain object */
@@ -723,6 +749,11 @@ void expr_for_each_child(Expr *e, ExprVisitFn fn, void *ctx);
 /* The index in call.args of the k'th argument the call `e` evaluates: the
  * written ones in written order, then the defaults it leaves out. */
 int call_eval_arg(const Expr *e, int k);
+
+/* The type of the function `fn` as its callers see it: a sequence function's
+ * (func.seq_type) is not `t`, the type of the function emitted for it. `fn` may
+ * be NULL or no function, whose type is `t`. */
+Type *fn_front_type(Type *t, const Expr *fn);
 
 /* The direct subexpressions the source has at e, for a walk that reads the
  * source (editor queries, which module names which): a function's parameter

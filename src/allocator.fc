@@ -1,3 +1,8 @@
+// A sequence: elements made one at a time, as a loop over it asks for them.
+// Calling a function whose body has a `yield` makes one, and `for` runs it.
+struct seq =
+    run: (('a) -> bool) -> bool     // hands each element over until told false; false: it was told so
+
 // The functions an allocator is made of, shared by every allocator of one
 // kind. Keep the table in a global `let`, and point allocator values at it.
 struct allocator_ops =

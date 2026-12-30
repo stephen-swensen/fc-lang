@@ -1,18 +1,21 @@
 // Runs a filter on a value.
 //
-// A filter yields any number of values, so it is given a function, `emit`, to
-// call with each. That makes `a | b` "run a, and run b on each value it
-// emits", with nothing collected in between, and lets a failure anywhere come
-// back through every filter that was running as an ordinary `void!`.
+// A filter yields any number of values, so running one makes a sequence:
+// `a | b` is "for each value of a, yield all that b yields for it", with
+// nothing collected in between.
+//
+// A filter that fails yields the failure, and whoever is given one asks for no
+// more. Taking each value with `?` does that, and passes the failure on to the
+// next filter along; a loop that matches on it instead has caught it.
 
 import array_list from std::data
 import slice from std::data
+import seq from std::data
 import math from std::
 import text from std::
 
 error eval_error =
     | failed        // the machine has the message
-    | stopped       // whoever is collecting has what it wants
 
 // The variables in scope. Each lives on the stack of the filter that set it.
 struct scope =
@@ -45,66 +48,83 @@ module machine =
     private let cannot = <'a>(m: machine*, v: json, what: const str) ->
         fail<'a>(m, alloc("%s{shown(m, v)} %s{what}", m.mem)!)
 
-    // Runs f on input, calling emit with each value it yields.
-    let eval = (m: machine*, f: filter*, env: scope*?, input: json, emit: (json) -> void!) ->
+    // What f yields for input.
+    let eval = (m: machine*, f: filter*, env: scope*?, input: json) ->
         match *f with
-        | identity -> emit(input)
-        | literal(v) -> emit(v)
-        | variable(name) -> emit(look_up(env, name))
-        | recurse -> eval_recurse(input, emit)
-        | pipe({ left, right }) -> eval(m, left, env, input, (v: json) -> eval(m, right, env, v, emit))
+        | identity -> yield ok(input)
+        | literal(v) -> yield ok(v)
+        | variable(name) -> yield ok(look_up(env, name))
+        | recurse -> yield_all eval_recurse(input)
+        | pipe({ left, right }) ->
+            for v in eval(m, left, env, input) do yield_all eval(m, right, env, v?)
         | sequence({ left, right }) ->
-            eval(m, left, env, input, emit)?
-            eval(m, right, env, input, emit)
+            yield_all eval(m, left, env, input)
+            yield_all eval(m, right, env, input)
         | index({ target, key, skips }) ->
-            eval(m, target, env, input, (t: json) ->
-                eval(m, key, env, input, (k: json) -> emit_step(index_value(m, t, k), skips, emit)))
+            for t in eval(m, target, env, input) do
+                let t = t?
+                for k in eval(m, key, env, input) do
+                    yield_all found(index_value(m, t, k?), skips)
         | range({ target, start, end, skips }) ->
-            eval(m, target, env, input, (t: json) ->
-                eval_bound(m, end, env, input, (e: json) ->
-                    eval_bound(m, start, env, input, (s: json) ->
-                        emit_step(range_value(m, t, s, e), skips, emit))))
+            for t in eval(m, target, env, input) do
+                let t = t?
+                for e in eval_bound(m, end, env, input) do
+                    let e = e?
+                    for s in eval_bound(m, start, env, input) do
+                        yield_all found(range_value(m, t, s?, e), skips)
         | iterate({ target, skips }) ->
-            eval(m, target, env, input, (t: json) ->
-                if skips && !has_elements(t) then ok else iterate_value(m, t, emit))
-        | attempt({ body, handler }) -> eval_attempt(m, body, handler, env, input, emit)
-        | binary({ op, left, right }) -> eval_binary(m, op, left, right, env, input, emit)
+            for t in eval(m, target, env, input) do
+                let t = t?
+                if skips && !has_elements(t) then continue
+                for x in elements(m, t)? do yield ok(x)
+        | attempt({ body, handler }) ->
+            for r in eval(m, body, env, input) do
+                if r.is_ok then
+                    yield r
+                    continue
+                match handler with
+                | some(h) -> yield_all eval(m, h, env, json.string(m.message))
+                | none -> void()
+                return
+        | binary({ op, left, right }) -> yield_all eval_binary(m, op, left, right, env, input)
         | negate(body) ->
-            eval(m, body, env, input, (v: json) ->
-                emit(json.of_f64(-to_number(m, v, "cannot be negated")?)))
-        | collect(some(body)) -> emit(json.array(collect_values(m, body, env, input)?))
-        | collect(none) -> emit(json.array(default(const json[])))
-        | build(entries) -> eval_build(m, entries, object.make(m.mem), env, input, emit)
-        | interpolate(parts) -> eval_interpolate(m, parts, "", env, input, emit)
+            for v in eval(m, body, env, input) do
+                yield ok(json.of_f64(-to_number(m, v?, "cannot be negated")?))
+        | collect(some(body)) -> yield ok(json.array(collect_values(m, body, env, input)?))
+        | collect(none) -> yield ok(json.array(default(const json[])))
+        | build(entries) -> yield_all eval_build(m, entries, object.make(m.mem), env, input)
+        | interpolate(parts) -> yield_all eval_interpolate(m, parts, "", env, input)
         | branch({ test, yes, no }) ->
-            eval(m, test, env, input, (t: json) ->
-                if json.is_truthy(t) then eval(m, yes, env, input, emit)
-                else eval_optional(m, no, env, input, emit))
+            for t in eval(m, test, env, input) do
+                if json.is_truthy(t?) then yield_all eval(m, yes, env, input)
+                else
+                    match no with
+                    | some(f) -> yield_all eval(m, f, env, input)
+                    | none -> yield ok(input)
         | bind(b) ->
-            eval(m, b.source, env, input, (v: json) ->
-                let mut inner = scope { name = b.name, value = v, outer = env }
-                eval(m, b.body, some(&inner), input, emit))
-        | reduce(r) -> eval_reduce(m, r, env, input, emit)
-        | call({ op, args }) -> eval_call(m, op, args, env, input, emit)
+            for v in eval(m, b.source, env, input) do
+                let mut inner = scope { name = b.name, value = v?, outer = env }
+                yield_all eval(m, b.body, some(&inner), input)
+        | reduce(r) ->
+            for start in eval(m, r.start, env, input) do
+                let mut total = start?
+                for v in eval(m, r.source, env, input) do
+                    let mut inner = scope { name = r.name, value = v?, outer = env }
+                    let mut last = json.null
+                    for t in eval(m, r.step, some(&inner), total) do last = t?
+                    total = last
+                yield ok(total)
+        | call({ op, args }) -> yield_all eval_call(m, op, args, env, input)
 
     // What a step into a value found. With skips, a failed one yields nothing.
-    private let emit_step = (found: json!, skips: bool, emit: (json) -> void!) ->
-        match found with
-        | ok(v) -> emit(v)
-        | err(_) when skips -> ok
-        | err(e) -> err(void, e)
-
-    // f, or `.` where there is none.
-    private let eval_optional = (m: machine*, f: filter*?, env: scope*?, input: json, emit: (json) -> void!) ->
-        match f with
-        | some(g) -> eval(m, g, env, input, emit)
-        | none -> emit(input)
+    private let found = (step: json!, skips: bool) ->
+        if step.is_ok || !skips then yield step
 
     // One end of a slice: f, or null where it is left out.
-    private let eval_bound = (m: machine*, f: filter*?, env: scope*?, input: json, emit: (json) -> void!) ->
+    private let eval_bound = (m: machine*, f: filter*?, env: scope*?, input: json) ->
         match f with
-        | some(g) -> eval(m, g, env, input, emit)
-        | none -> emit(json.null)
+        | some(g) -> yield_all eval(m, g, env, input)
+        | none -> yield ok(json.null)
 
     // The parser has checked that the variable is in scope.
     private let look_up = (env: scope*?, name: const str) ->
@@ -113,108 +133,65 @@ module machine =
             if at.name == name then break at.value
             at = at.outer!
 
-    private let eval_recurse = (v: json, emit: (json) -> void!) ->
-        emit(v)?
+    private let eval_recurse = (v: json) ->
+        yield ok(v)
         match v with
-        | array(xs) ->
-            for x in xs do eval_recurse(x, emit)?
-            ok
-        | object(o) ->
-            for member in object.members(o) do eval_recurse(member.value, emit)?
-            ok
-        | _ -> ok
+        | array(xs) -> for x in xs do yield_all eval_recurse(x)
+        | object(o) -> for member in object.members(o) do yield_all eval_recurse(member.value)
+        | _ -> void()
 
     // Everything f yields.
     private let collect_values = (m: machine*, f: filter*, env: scope*?, input: json) ->
         let out = array_list.make<json>(mem = m.mem)
-        eval(m, f, env, input, (v: json) -> (array_list.add(out, v); ok))?
+        for v in eval(m, f, env, input) do array_list.add(out, v?)
         ok(array_list.to_slice(out))
 
-    // The first value f yields that `wanted` takes, without running f further.
-    private let first_where = (m: machine*, f: filter*, env: scope*?, input: json, wanted: (json) -> bool) ->
-        let mut found = none(json)
-        let look = (v: json) ->
-            if wanted(v) then
-                found = some(v)
-                err(void, eval_error.stopped)
-            else ok
-        match eval(m, f, env, input, look) with
-        | ok | err(eval_error.stopped) -> ok(found)
-        | err(e) -> err(json?, e)
-
-    // A failure in body is caught. One in emit is not: that is a filter
-    // further along, running inside this one.
-    private let eval_attempt = (m: machine*, body: filter*, handler: filter*?, env: scope*?,
-                                input: json, emit: (json) -> void!) ->
-        let mut downstream = false
-        let watch = (v: json) ->
-            let r = emit(v)
-            if r.is_err then downstream = true
-            r
-        match eval(m, body, env, input, watch) with
-        | err(eval_error.failed) when !downstream ->
-            match handler with
-            | some(h) -> eval(m, h, env, json.string(m.message), emit)
-            | none -> ok
-        | r -> r
-
     private let eval_binary = (m: machine*, op: operator, left: filter*, right: filter*, env: scope*?,
-                               input: json, emit: (json) -> void!) ->
+                               input: json) ->
         match op with
         | alternative ->
-            // The true values of left, or else all of right.
+            // The true values of left up to its failure, or else all of right.
             let mut any = false
-            let mut downstream = false
-            let pass = (v: json) ->
-                if !json.is_truthy(v) then return ok
-                any = true
-                let r = emit(v)
-                if r.is_err then downstream = true
-                r
-            match eval(m, left, env, input, pass) with
-            | err(eval_error.failed) when !downstream -> void()
-            | r -> r?
-            if any then ok else eval(m, right, env, input, emit)
-        | either ->
-            eval(m, left, env, input, (l: json) ->
-                if json.is_truthy(l) then emit(json.boolean(true))
-                else eval(m, right, env, input, (r: json) -> emit(json.boolean(json.is_truthy(r)))))
-        | both ->
-            eval(m, left, env, input, (l: json) ->
-                if !json.is_truthy(l) then emit(json.boolean(false))
-                else eval(m, right, env, input, (r: json) -> emit(json.boolean(json.is_truthy(r)))))
+            for r in eval(m, left, env, input) do
+                match r with
+                | ok(v) ->
+                    if json.is_truthy(v) then
+                        any = true
+                        yield r
+                | err(_) -> break
+            if !any then yield_all eval(m, right, env, input)
+        | either | both ->
+            // The left value alone may settle it.
+            let settles = op == operator.either
+            for l in eval(m, left, env, input) do
+                if json.is_truthy(l?) == settles then yield ok(json.boolean(settles))
+                else
+                    for r in eval(m, right, env, input) do yield ok(json.boolean(json.is_truthy(r?)))
         | _ ->
-            eval(m, right, env, input, (r: json) ->
-                eval(m, left, env, input, (l: json) -> emit(combine(m, op, l, r)?)))
+            for r in eval(m, right, env, input) do
+                let r = r?
+                for l in eval(m, left, env, input) do yield combine(m, op, l?, r)
 
     // An object for each combination of the keys and values the entries yield.
-    private let eval_build = (m: machine*, entries: entry[], built: object*, env: scope*?,
-                              input: json, emit: (json) -> void!) ->
-        if entries.len == 0 then return emit(json.object(built))
+    private let eval_build = (m: machine*, entries: entry[], built: object*, env: scope*?, input: json) ->
+        if entries.len == 0 then
+            yield ok(json.object(built))
+            return
         let entry = entries[0]
-        eval(m, entry.key, env, input, (k: json) ->
-            eval(m, entry.value, env, input, (v: json) ->
-                let name = string_of(m, k, "cannot be an object key")?
+        for k in eval(m, entry.key, env, input) do
+            let k = k?
+            for v in eval(m, entry.value, env, input) do
+                let v = v?
                 let next = object.copy(built, m.mem)
-                object.put(next, name, v)
-                eval_build(m, entries[1..], next, env, input, emit)))
+                object.put(next, string_of(m, k, "cannot be an object key")?, v)
+                yield_all eval_build(m, entries[1..], next, env, input)
 
-    private let eval_interpolate = (m: machine*, parts: filter*[], before: const str, env: scope*?,
-                                    input: json, emit: (json) -> void!) ->
-        if parts.len == 0 then return emit(json.string(before))
-        eval(m, parts[0], env, input, (v: json) ->
-            eval_interpolate(m, parts[1..], concat(m, before, to_text(m, v)), env, input, emit))
-
-    private let eval_reduce = (m: machine*, r: reduction, env: scope*?, input: json, emit: (json) -> void!) ->
-        eval(m, r.start, env, input, (start: json) ->
-            let mut total = start
-            eval(m, r.source, env, input, (v: json) ->
-                let mut inner = scope { name = r.name, value = v, outer = env }
-                let mut last = json.null
-                eval(m, r.step, some(&inner), total, (t: json) -> (last = t; ok))?
-                total = last
-                ok)?
-            emit(total))
+    private let eval_interpolate = (m: machine*, parts: filter*[], before: const str, env: scope*?, input: json) ->
+        if parts.len == 0 then
+            yield ok(json.string(before))
+            return
+        for v in eval(m, parts[0], env, input) do
+            yield_all eval_interpolate(m, parts[1..], concat(m, before, to_text(m, v?)), env, input)
 
     // ------------------------------------------------------------
     // Reaching into values
@@ -224,10 +201,6 @@ module machine =
         match v with
         | array(_) | object(_) -> true
         | _ -> false
-
-    private let iterate_value = (m: machine*, v: json, emit: (json) -> void!) ->
-        for x in elements(m, v)? do emit(x)?
-        ok
 
     private let index_value = (m: machine*, v: json, key: json) ->
         match { v, key } with
@@ -391,77 +364,70 @@ module machine =
     // Functions
     // ------------------------------------------------------------
 
-    private let eval_call = (m: machine*, op: builtin, args: filter*[], env: scope*?,
-                             input: json, emit: (json) -> void!) ->
+    private let eval_call = (m: machine*, op: builtin, args: filter*[], env: scope*?, input: json) ->
         match op with
-        | empty -> ok
-        | recurse -> eval_recurse(input, emit)
-        | values -> if input == json.null then ok else emit(input)
+        | empty -> void()
+        | recurse -> yield_all eval_recurse(input)
+        | values -> if input != json.null then yield ok(input)
         | select ->
-            eval(m, args[0], env, input, (t: json) ->
-                if json.is_truthy(t) then emit(input) else ok)
+            for t in eval(m, args[0], env, input) do
+                if json.is_truthy(t?) then yield ok(input)
         | map ->
             let out = array_list.make<json>(mem = m.mem)
-            let keep = (v: json) -> (array_list.add(out, v); ok)
-            iterate_value(m, input, (x: json) -> eval(m, args[0], env, x, keep))?
-            emit(json.array(array_list.to_slice(out)))
+            for x in elements(m, input)? do
+                for v in eval(m, args[0], env, x) do array_list.add(out, v?)
+            yield ok(json.array(array_list.to_slice(out)))
         | with_entries ->
             let out = array_list.make<json>(mem = m.mem)
-            let keep = (v: json) -> (array_list.add(out, v); ok)
-            for x in to_entries(m, input)? do eval(m, args[0], env, x, keep)?
-            emit(from_entries(m, array_list.to_slice(out))?)
-        | first_of ->
-            match first_where(m, args[0], env, input, (v: json) -> true)? with
-            | some(v) -> emit(v)
-            | none -> ok
+            for x in to_entries(m, input)? do
+                for v in eval(m, args[0], env, x) do array_list.add(out, v?)
+            yield from_entries(m, array_list.to_slice(out))
+        | first_of -> yield_all seq.take(eval(m, args[0], env, input), 1)
         | last_of ->
             match slice.try_last(collect_values(m, args[0], env, input)?) with
-            | some(v) -> emit(v)
-            | none -> ok
+            | some(v) -> yield ok(v)
+            | none -> void()
         | limit ->
-            eval(m, args[0], env, input, (n: json) ->
-                for v in take(m, args[1], env, input, (i64) to_number(m, n, "cannot be a limit")?)? do emit(v)?
-                ok)
+            for n in eval(m, args[0], env, input) do
+                yield_all seq.take(eval(m, args[1], env, input), (i64) to_number(m, n?, "cannot be a limit")?)
         | range_to ->
-            eval(m, args[0], env, input, (n: json) ->
-                emit_range(0.0, to_number(m, n, "cannot be the end of a range")?, emit))
+            for n in eval(m, args[0], env, input) do
+                yield_all numbers(0.0, to_number(m, n?, "cannot be the end of a range")?)
         | range_over ->
-            eval(m, args[0], env, input, (a: json) ->
-                eval(m, args[1], env, input, (b: json) ->
-                    emit_range(to_number(m, a, "cannot be the start of a range")?,
-                               to_number(m, b, "cannot be the end of a range")?, emit)))
+            for a in eval(m, args[0], env, input) do
+                let a = a?
+                for b in eval(m, args[1], env, input) do
+                    let b = b?
+                    yield_all numbers(to_number(m, a, "cannot be the start of a range")?,
+                                      to_number(m, b, "cannot be the end of a range")?)
         | any_by | all_by ->
             // Stops at the first element that settles it.
             let wanted = op == builtin.any_by
             for x in elements(m, input)? do
-                if first_where(m, args[0], env, x, (v: json) -> json.is_truthy(v) == wanted)?.is_some then
-                    return emit(json.boolean(wanted))
-            emit(json.boolean(!wanted))
-        | sort_by -> emit(json.array(values_of(m, sort_by(m, args[0], env, input)?)))
-        | group_by -> emit(json.array(group(m, sort_by(m, args[0], env, input)?)))
-        | unique_by -> emit(json.array(firsts(m, group(m, sort_by(m, args[0], env, input)?))))
+                for v in eval(m, args[0], env, x) do
+                    if json.is_truthy(v?) == wanted then
+                        yield ok(json.boolean(wanted))
+                        return
+            yield ok(json.boolean(!wanted))
+        | sort_by -> yield ok(json.array(values_of(m, sort_by(m, args[0], env, input)?)))
+        | group_by -> yield ok(json.array(group(m, sort_by(m, args[0], env, input)?)))
+        | unique_by -> yield ok(json.array(firsts(m, group(m, sort_by(m, args[0], env, input)?))))
         | min_by | max_by ->
             let sorted = sort_by(m, args[0], env, input)?
             let best = if op == builtin.min_by then slice.try_first(sorted) else slice.try_last(sorted)
             match best with
-            | some(k) -> emit(k.value)
-            | none -> emit(json.null)
-        | _ when args.len == 1 -> eval(m, args[0], env, input, (arg: json) -> emit(apply_to(m, op, input, arg)?))
-        | _ -> emit(apply(m, op, input)?)
+            | some(k) -> yield ok(k.value)
+            | none -> yield ok(json.null)
+        | _ when args.len == 1 ->
+            for arg in eval(m, args[0], env, input) do yield apply_to(m, op, input, arg?)
+        | _ -> yield apply(m, op, input)
 
-    private let emit_range = (start: f64, end: f64, emit: (json) -> void!) ->
+    private let numbers = (start: f64, end: f64) ->
         let mut x = start
         loop
-            if !(x < end) then break ok
-            emit(json.of_f64(x))?
+            if !(x < end) then return
+            yield ok(json.of_f64(x))
             x = x + 1.0
-
-    // The first n values f yields.
-    private let take = (m: machine*, f: filter*, env: scope*?, input: json, n: i64) ->
-        let out = array_list.make<json>(mem = m.mem)
-        if n > 0 then
-            first_where(m, f, env, input, (v: json) -> (array_list.add(out, v); array_list.len(out) == n))?
-        ok(array_list.to_slice(out))
 
     private let elements = (m: machine*, v: json) ->
         match v with

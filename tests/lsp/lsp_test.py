@@ -336,6 +336,57 @@ check("definition of a shared 'let mut' inside a closure finds its let",
       isinstance(cdef, dict) and cdef.get("range", {}).get("start", {}).get("line") == 1,
       json.dumps(cdef))
 
+# --- A sequence function shows as it is written, not as the function it becomes,
+# and a loop over a sequence shows nothing the compiler made up. ---
+sqdir = tmpdir("fc_lsp_sequence_")
+squri = "file://" + os.path.join(sqdir, "doc.fc")
+SEQUENCE = (
+    "let up = (n: i32, step: i32 = 1) ->\n"             # line 0: 'up' col 4
+    "    for i in 0..n do yield i * step\n"              # line 1: 'yield' col 21
+    "let main = (args: str[]) ->\n"
+    "    let numbers = up(3)\n"                          # line 3: 'numbers' col 8
+    "    let mut t = 0\n"
+    "    for item at pos in numbers do t = t + item\n"   # line 5: 'item' cols 8 and 42, 'pos' col 16
+    "    t - 3\n"
+)
+sqresp, sqdiags, _, _, _ = run_session([
+    req(1, "initialize", {"capabilities": {}}),
+    note("initialized", {}),
+    note("textDocument/didOpen", {"textDocument": {"uri": squri, "languageId": "fc",
+         "version": 1, "text": SEQUENCE}}),
+] + [req(i, "textDocument/hover", {"textDocument": {"uri": squri},
+         "position": {"line": l, "character": c}})
+     for i, l, c in [(2, 0, 4), (3, 1, 21), (4, 3, 8), (5, 5, 8), (6, 5, 16), (7, 5, 42)]] + [
+    req(8, "textDocument/definition",
+        {"textDocument": {"uri": squri}, "position": {"line": 5, "character": 42}}),
+    req(9, "textDocument/inlayHint", {"textDocument": {"uri": squri},
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 7, "character": 0}}}),
+    req(10, "textDocument/completion",
+        {"textDocument": {"uri": squri}, "position": {"line": 5, "character": 42}}),
+    req(99, "shutdown", None),
+    note("exit", None),
+])
+check("hover on a sequence function shows its declaration",
+      "up: (n: i32, step: i32 = 1) -> seq<i32>\n" in hover_text(sqresp, 2), hover_text(sqresp, 2))
+check("hover on 'yield' shows nothing the compiler made up",
+      hover_text(sqresp, 3) == "", hover_text(sqresp, 3))
+check("hover on a sequence, and on the element and index of a loop over it",
+      "numbers: seq<i32>\n" in hover_text(sqresp, 4) and "item: i32\n" in hover_text(sqresp, 5) and
+      "pos: i64\n" in hover_text(sqresp, 6) and "item: i32\n" in hover_text(sqresp, 7),
+      " | ".join(hover_text(sqresp, i) for i in range(4, 8)))
+sqdef = sqresp.get(8, {}).get("result") or {}
+check("definition of the element of a loop over a sequence finds the loop header",
+      sqdef.get("range", {}).get("start") == {"line": 5, "character": 8}, json.dumps(sqdef))
+sqhints = [(h["position"]["line"], h["label"]) for h in sqresp.get(9, {}).get("result") or []]
+check("inlay hints of a program with sequences",
+      sqhints == [(0, ": -> seq<i32>"), (2, ": -> i32"), (3, ": seq<i32>"), (4, ": i32")], str(sqhints))
+sqitems = sqresp.get(10, {}).get("result") or []
+sqitems = sqitems["items"] if isinstance(sqitems, dict) else sqitems
+sqlabels = [i["label"] for i in sqitems]
+check("completion in a loop over a sequence offers its names, and none made up",
+      "item" in sqlabels and "pos" in sqlabels and not [l for l in sqlabels if l[0] == " "],
+      str(sqlabels[:20]))
+
 # --- A generic function named as a value is still the name to the editor, in an
 # argument and in a parameter's default. ---
 gvdir = tmpdir("fc_lsp_generic_value_")

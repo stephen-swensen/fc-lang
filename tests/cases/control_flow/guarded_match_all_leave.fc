@@ -1,0 +1,30 @@
+// A match whose every arm leaves ends the code around it, guards or not.
+
+let f = (y: i32, z: i32) ->
+    match y with
+    | 1 when z == 0 -> return true
+    | 1 -> return false
+    | _ -> return z > 3
+let g = (y: i32) ->
+    if y > 5 then
+        match y with
+        | n when n > 7 -> return n
+        | _ -> return 6
+    else return 1
+let h = (y: i32) ->
+    loop
+        match y with
+        | n when n > 7 -> return n
+        | 2 -> assert(false); return 0
+        | _ -> break 4
+let main = (args: str[]) ->
+    assert(f(1, 0) && !f(1, 1) && f(2, 4) && !f(2, 3))
+    assert(g(9) == 9 && g(6) == 6 && g(0) == 1 && h(8) == 8 && h(1) == 4)
+    let mut n = 0
+    for i in 0..4 do
+        match i with
+        | 1 when n == 0 -> continue
+        | 3 -> break
+        | _ -> n = n + 1
+    assert(n == 3)
+    0

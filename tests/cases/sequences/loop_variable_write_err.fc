@@ -1,0 +1,7 @@
+let two = () ->
+    yield 1
+    yield 2
+
+let main = (args: str[]) ->
+    for x in two() do x = 3
+    0

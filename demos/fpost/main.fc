@@ -95,7 +95,7 @@ let produce = (p: producer*) ->
             | some(i) -> break i
             | none ->
                 p.counts.dry = p.counts.dry + 1u64
-                thread.yield()
+                thread.yield_now()
         slots[(i64) slot] = message { sender = p.id, seq = k, payload = payload_of(p.id, k) }
         push(&mailbox, slot, &p.counts)
     atomic_fetch_add(&total_retries, p.counts.retries)
@@ -137,7 +137,7 @@ let main = (args: str[]) ->
         let taken = atomic_exchange(&mailbox, stack_head { top = empty, tag = 0u16 })
         if taken.top == empty then
             if finished then break
-            thread.yield()
+            thread.yield_now()
         else
             // Reverse the taken stack into posting order.
             let mut prev = empty
