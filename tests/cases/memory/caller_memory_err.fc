@@ -1,30 +1,55 @@
+// Stack memory of a call may not stay in memory the caller passed in, unless its
+// address is written where it is stored.
 struct holder =
     p: i32*
+struct note =
+    text: const str
+    name: const cstr
+    pts: const i32[]
 
 let put = (h: holder*, p: i32*) ->
     h.p = p
+let set = (m: note*, s: const str) ->
+    m.text = s
+let copy_text = (dst: note*, src: note*) ->
+    dst.text = src.text
 
-let field = (h: holder*) ->
+let string = (m: note*, n: i32) ->
+    m.text = "item %d{n}"
+let c_string = (m: note*, n: i32) ->
+    m.name = c"item %d{n}"
+let slice = (m: note*, n: i32) ->
+    m.pts = i32[] { 0, n }
+let string_through_call = (m: note*, n: i32) ->
+    set(m, "item %d{n}")
+let by_name = (h: holder*) ->
     let mut c = 1
-    h.p = &c
-let element = (ps: i32*[]) ->
+    let p = &c
+    h.p = p
+let by_name_through_call = (h: holder*) ->
     let mut c = 1
-    ps[0] = &c
+    let p = &c
+    put(h, p)
+let atomic_by_name = (pp: i32**) ->
+    let mut c = 1
+    let p = &c
+    ignore atomic_exchange(pp, p)
+let in_a_struct = (h: holder*) ->
+    let mut c = 1
+    *h = holder { p = &c }
+// The address is written, but what is kept is a string behind it.
+let behind = (m: note*, n: i32) ->
+    let mut mine = *m
+    mine.text = "item %d{n}"
+    copy_text(m, &mine)
+// One iteration is too short, however it is written.
 let in_loop = (ps: i32*[]) ->
     for i in 0..2 do
         let mut c = (i32) i
         ps[i] = &c
-let deref = (pp: i32**) ->
+let mut kept = default(i32*)
+let in_static = () ->
     let mut c = 1
-    *pp = &c
-let by_value = (h: holder*[]) ->
-    let mut c = 1
-    h[0].p = &c
-let through_call = (h: holder*) ->
-    let mut c = 1
-    put(h, &c)
-let atomic = (pp: i32**) ->
-    let mut c = 1
-    ignore atomic_exchange(pp, &c)
+    kept = &c
 
 let main = (args: str[]) -> 0

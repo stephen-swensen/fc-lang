@@ -3744,6 +3744,8 @@ static void taint_stored_binding(CheckCtx *ctx, Expr *lv, ProvPair v) {
  * stack address may not land in heap or static memory, and a local cell, `&lv`,
  * holds it from then on. */
 static void note_store(CheckCtx *ctx, Provenance dest, ProvPair v);
+static bool lends_local(CheckCtx *ctx, const Expr *value);
+static const char *lend_advice(Expr *value, Type *vt);
 
 static void atomic_store_escape(CheckCtx *ctx, Expr *p, Expr *v, const char *op, SrcLoc loc) {
     if (!type_has_provenance(v->type)) return;
@@ -3751,9 +3753,10 @@ static void atomic_store_escape(CheckCtx *ctx, Expr *p, Expr *v, const char *op,
     if (p->kind == EXPR_UNARY_PREFIX && p->unary_prefix.op == TOK_AMP)
         taint_stored_binding(ctx, p->unary_prefix.operand, prov_of(v));
     if (!prov_is_stack(v->prov)) return;
-    if (prov_is_params(p->prov) && v->prov != PROV_ENCLOSING)
+    if (prov_is_params(p->prov) && v->prov != PROV_ENCLOSING && !lends_local(ctx, v))
         diag_error(loc, "%s cannot store stack-allocated %s made in this call in memory the "
-                   "caller passed in: it dies when the call returns", op, type_name(v->type));
+                   "caller passed in: it dies when the call returns; %s", op, type_name(v->type),
+                   lend_advice(v, v->type));
     else if (prov_is_alloc(p->prov) || p->prov == PROV_STATIC)
         diag_error(loc, "%s cannot store stack-allocated %s in %s memory", op,
                    type_name(v->type), p->prov == PROV_STATIC ? "static" : "heap-allocated");
@@ -7277,6 +7280,22 @@ static void note_frame_link(CheckCtx *ctx) {
     for (LambdaCtx *lc = ctx->lambda_ctx; lc; lc = lc->parent) lc->fn->func.links_frame = true;
 }
 
+/* Whether `e` is an address as written: `&x` or `some(&x)`. */
+static bool is_written_address(const Expr *e) {
+    while (e->kind == EXPR_SOME || (e->kind == EXPR_CAST && e->cast.implicit))
+        e = e->kind == EXPR_SOME ? e->some_expr.value : e->cast.operand;
+    return e->kind == EXPR_UNARY_PREFIX && e->unary_prefix.op == TOK_AMP;
+}
+
+/* Whether `value`, stored in memory the caller passed in, is the address of a
+ * local written there, which says that the function answers for how long it is
+ * kept. Its frame then has to stay for the calls it makes. */
+static bool lends_local(CheckCtx *ctx, const Expr *value) {
+    if (!is_written_address(value)) return false;
+    for (LambdaCtx *lc = ctx->lambda_ctx; lc; lc = lc->parent) lc->fn->func.lends_frame = true;
+    return true;
+}
+
 /* The call stored a value tagged `p` in what `arg` points at, or, when `held`,
  * further in: the binding there holds it from now on. */
 static void taint_argument(CheckCtx *ctx, Expr *arg, bool held, Provenance p) {
@@ -7303,8 +7322,9 @@ static void taint_argument(CheckCtx *ctx, Expr *arg, bool held, Provenance p) {
 }
 
 /* The function stores argument `from`, tagged `p`, in what `to` points at
- * (NULL: static memory). */
-static bool check_kept_argument(Expr *from, Provenance p, Expr *to) {
+ * (NULL: static memory). `itself`: what it stores is the argument, and nothing
+ * in this frame that is reached through it. */
+static bool check_kept_argument(CheckCtx *ctx, Expr *from, Provenance p, Expr *to, bool itself) {
     if (!prov_is_stack(p)) return true;
     Provenance dest = to ? to->prov : PROV_STATIC;
     if (dest == PROV_STATIC || prov_is_alloc(dest)) {
@@ -7313,10 +7333,10 @@ static bool check_kept_argument(Expr *from, Provenance p, Expr *to) {
             dest == PROV_STATIC ? "static" : "heap-allocated", heap_advice(from, from->type));
         return false;
     }
-    if (prov_is_params(dest) && p != PROV_ENCLOSING) {
+    if (prov_is_params(dest) && p != PROV_ENCLOSING && !(itself && lends_local(ctx, from))) {
         diag_error(from->loc, "cannot pass stack-allocated %s made in this call here: this "
             "function stores it in memory the caller passed in, and it dies when the call "
-            "returns; %s", type_name(from->type), heap_advice(from, from->type));
+            "returns; %s", type_name(from->type), lend_advice(from, from->type));
         return false;
     }
     if (dest == PROV_ENCLOSING && p != PROV_ENCLOSING) {
@@ -7412,7 +7432,7 @@ static void mark_self_tail(Expr *e, TailWalk w) {
     case EXPR_CALL:
         if (w.tail && !w.pending && sr_is_self_call(e, &w.self)) {
             Expr *fn = (Expr *)w.self.fn;
-            bool needs = e->call.arg_count != fn->func.param_count;
+            bool needs = fn->func.lends_frame || e->call.arg_count != fn->func.param_count;
             for (int i = 0; i < e->call.arg_count && !needs; i++)
                 needs = argument_needs_frame(e->call.args[i], fn);
             if (!needs) e->call.is_self_tail = fn->func.has_self_tail = true;
@@ -7445,7 +7465,7 @@ static void check_call_flow(CheckCtx *ctx, Expr *e, const Expr *fn) {
     for (int i = 0; i < n; i++) {
         Provenance p = prov_from_arg(e, fn, i, flow->to_static);
         note_store(ctx, PROV_STATIC, (ProvPair){ p, PROV_UNKNOWN });
-        bool ok = check_kept_argument(args[i], p, NULL);
+        bool ok = check_kept_argument(ctx, args[i], p, NULL, false);
         note_store(ctx, PROV_ALLOC, (ProvPair){ prov_from_arg(e, fn, i, flow->to_alloc),
                                                 PROV_UNKNOWN });
         for (int j = 0; j < n && ok; j++) {
@@ -7454,7 +7474,9 @@ static void check_call_flow(CheckCtx *ctx, Expr *e, const Expr *fn) {
             for (int held = 0; held < 2 && ok; held++) {
                 p = prov_from_arg(e, fn, i, flow->to_param[2 * at + held]);
                 if (p == PROV_UNKNOWN) continue;
-                ok = check_kept_argument(args[i], p, args[j]);
+                bool deeper = prov_is_stack(args[i]->elem_prov) &&
+                    param_set_has(flow->to_param[2 * at + held], 2 * arg_param_index(e, fn, i) + 1);
+                ok = check_kept_argument(ctx, args[i], p, args[j], !deeper);
                 if (!ok) break;
                 /* Further in is still the caller's memory only if the argument is:
                  * a new list may hold an allocator of the caller's. */
@@ -11084,6 +11106,14 @@ static const char *heap_advice(Expr *value, Type *vt) {
         : "copy what it refers to to the heap with alloc_copy(...)";
 }
 
+/* The same for one stored in memory the caller passed in (lends_local). */
+static const char *lend_advice(Expr *value, Type *vt) {
+    if (!is_pointer_value(vt) || is_cstr_type(vt) || is_written_address(value))
+        return heap_advice(value, vt);
+    return "if this function takes it out again before it returns, write the address here, as "
+           "&x; if not, copy what it points at to the heap with alloc_copy(...)";
+}
+
 /* A value whose storage lives for one loop iteration, stored where it would
  * outlive it. */
 static void report_iteration_escape(SrcLoc loc, Expr *value, Type *vt) {
@@ -11203,10 +11233,11 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
              * direct local ident is exempt: its own storage is the frame,
              * and the taint below tracks the binding instead. */
             Provenance dest = lvalue_storage_prov(target);
-            if (prov_is_params(dest) && stored.prov != PROV_ENCLOSING) {
+            if (prov_is_params(dest) && stored.prov != PROV_ENCLOSING &&
+                !lends_local(ctx, e->assign.value)) {
                 diag_error(e->loc, "cannot store stack-allocated %s made in this call in memory "
                     "the caller passed in: it dies when the call returns; %s",
-                    type_name(carrier), heap_advice(e->assign.value, carrier));
+                    type_name(carrier), lend_advice(e->assign.value, carrier));
                 stores_stack = false;       /* reported */
             } else if (prov_is_alloc(dest) || dest == PROV_STATIC) {
                 bool is_field = (target->kind == EXPR_DEREF_FIELD ||

@@ -31,12 +31,60 @@ let wake = (q: queue*) ->
     n
 
 // A node on the stack linked into the caller's queue, and out of it again: the
-// cast through an integer says that this function answers for it.
+// address written there says that this function answers for it.
 let wait_on = (q: queue*, id: i32) ->
     let mut me = waiter { id = id, next = q.head }
-    q.head = (waiter*) (usize) &me
+    q.head = &me
     defer q.head = me.next
     if id == 0 then wake(q) else wait_on(q, id - 1)
+
+// The same through a call.
+let push = (q: queue*, w: waiter*) ->
+    w.next = q.head
+    q.head = w
+let pushed = (q: queue*) ->
+    let mut me = waiter { id = 4, next = default(waiter*) }
+    push(q, &me)
+    let n = wake(q)
+    q.head = me.next
+    n
+
+// Each call's node has to last for the calls after it, so this tail call keeps
+// a frame of its own.
+let linked = (q: queue*, id: i32) ->
+    let mut me = waiter { id = id, next = q.head }
+    q.head = &me
+    if id == 0 then wake(q) else linked(q, id - 1)
+let pushed_all = (q: queue*, id: i32) ->
+    let mut me = waiter { id = id, next = default(waiter*) }
+    push(q, &me)
+    if id == 0 then wake(q) else pushed_all(q, id - 1)
+
+// Through an option, and with an atomic.
+struct link =
+    id: i32
+    next: link*?
+struct chain =
+    head: link*?
+let total = (c: chain*) ->
+    let mut n = 0
+    let mut at = c.head
+    loop
+        match at with
+        | none -> break n
+        | some(l) ->
+            n = n + l.id
+            at = l.next
+let chained = (c: chain*, id: i32) ->
+    let mut me = link { id = id, next = c.head }
+    c.head = some(&me)
+    if id == 0 then total(c) else chained(c, id - 1)
+let swapped = (pp: i32**) ->
+    let mut c = 9
+    let was = atomic_exchange(pp, &c)
+    let n = **pp
+    *pp = was
+    n
 
 let main = (args: str[]) ->
     let mut x = 2
@@ -45,4 +93,13 @@ let main = (args: str[]) ->
     let mut q = queue { head = default(waiter*) }
     assert(wait_on(&q, 10) == 55)
     assert(q.head == default(waiter*))
+    assert(pushed(&q) == 4)
+    assert(q.head == default(waiter*))
+    assert(linked(&q, 10) == 55)
+    q.head = default(waiter*)
+    assert(pushed_all(&q, 10) == 55)
+    let mut c = chain { head = none(link*) }
+    assert(chained(&c, 10) == 55)
+    let mut at = &x
+    assert(swapped(&at) == 9 && *at == 2)
     0

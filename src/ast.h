@@ -460,6 +460,8 @@ struct Expr {
             bool has_self_tail;            /* set by pass2: a call in it has is_self_tail */
             bool links_frame;              /* set by pass2: it stores a pointer into its frame
                                               through a pointer, which its locals do not show */
+            bool lends_frame;              /* set by pass2: it stores a pointer into its frame
+                                              in memory the caller passed in */
             bool has_seq_loop;             /* set by pass2 on an outermost function: there is a
                                               for over a sequence in it, for expand.c */
             struct Symbol *default_fn;     /* set by pass2 on a lambda in a parameter's default

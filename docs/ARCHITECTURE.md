@@ -287,6 +287,8 @@ Besides typing, pass2 does:
   result its own, and judges each store as an assignment through the argument.
   A named callee is always checked before a call of it is judged, except a
   recursive one, which says nothing, so the order of declarations never shows.
+  Stack memory stored in what a parameter points into is an error unless the
+  address is written there (`lends_local`), which sets `func.lends_frame`.
   A new kind of expression that passes a value on must pass on both tags.
 - **Visibility.** `member_visible` is the one test of whether a private
   module member can be named from the code being checked. `m.x` in an
@@ -476,8 +478,8 @@ stack slice literal, interpolation buffer, `alloca` or capturing closure in
 the function, all arguments in registers).
 
 A tail call a function makes of itself is a jump in both backends, with no such
-conditions. pass2 decides it, from the provenance of the arguments
-(`mark_self_tail`), and sets `call.is_self_tail`. A backend gives the
+conditions. pass2 decides it, from the provenance of the arguments and
+`func.lends_frame` (`mark_self_tail`), and sets `call.is_self_tail`. A backend gives the
 parameters the arguments, once all are evaluated, and jumps to the start of the
 body: `goto _fc_again` in C, `gen_self_tail` in the native backend. A generic
 function's call is one only when it names the instance being emitted, which is
