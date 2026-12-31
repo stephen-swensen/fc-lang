@@ -12,8 +12,6 @@ typedef enum {
     PROV_ALLOC,     /* one of those two, not known which: a pointer loaded from
                      * memory alloc made, or a merge of both */
     PROV_STATIC,    /* static storage: string/cstring literals */
-    PROV_ELEMENT,   /* an element of a sequence the function was given: what that is
-                     * is known where it is called (see "Sequences" in pass2.c) */
     PROV_STACK,     /* stack-allocated: &local, slice literals, interp strings, cstr casts */
     /* PROV_STACK + n, for n >= 1: stack storage the function reuses on every
      * iteration of its n-th enclosing loop (counted within the function), so
@@ -24,20 +22,42 @@ typedef enum {
      * with prov_is_stack, never == PROV_STACK. */
     PROV_ENCLOSING = 1 << 20,   /* stack storage of a function around this one, which a
                                  * closure reaches through a capture */
+    /* PROV_PARAMS + a set of bits: what the function was given, which is known only
+     * where it is called. Parameter i has bit 2i for what it points into, and bit
+     * 2i + 1 for what is reached through that: the elements of a slice or sequence,
+     * the pointers in a struct behind a pointer. See "What a call does with its
+     * arguments" in pass2.c. */
+    PROV_PARAMS = 1 << 28,
 } Provenance;
 
-static inline bool prov_is_stack(Provenance p) { return p >= PROV_STACK; }
+enum {
+    PROV_MAX_PARAMS = 14,           /* the parameters after these are not followed */
+    PROV_FRESH_LEVEL = 1 << 16,     /* the loop level of an element in its sequence's own
+                                     * frame, until the loop that receives it is known */
+};
+
+static inline bool prov_is_stack(Provenance p) { return p >= PROV_STACK && p < PROV_PARAMS; }
+static inline bool prov_is_params(Provenance p) { return p >= PROV_PARAMS; }
 /* Memory alloc made, from the heap or an allocator. */
 static inline bool prov_is_alloc(Provenance p) {
     return p == PROV_HEAP || p == PROV_ALLOCATOR || p == PROV_ALLOC;
 }
 /* The loop depth a stack value's storage is reused at (0: the whole call). */
 static inline int prov_loop_level(Provenance p) {
-    return p > PROV_STACK && p != PROV_ENCLOSING ? (int)(p - PROV_STACK) : 0;
+    return p > PROV_STACK && p < PROV_ENCLOSING ? (int)(p - PROV_STACK) : 0;
 }
 static inline Provenance prov_stack_at(int loop_level) {
     return (Provenance)(PROV_STACK + (loop_level > 0 ? loop_level : 0));
 }
+
+/* What a function does with what its arguments point into, each a set of
+ * parameters (PROV_PARAMS) or PROV_UNKNOWN for none. */
+typedef struct FnFlow {
+    Provenance result, result_held;     /* what its result may point into, and hold */
+    Provenance to_static;               /* what it stores in static memory */
+    Provenance to_alloc;                /* and in memory from alloc */
+    Provenance to_param[2 * PROV_MAX_PARAMS];   /* and in what each bit of a set stands for */
+} FnFlow;
 
 /* ---- Expression nodes ---- */
 
@@ -428,11 +448,11 @@ struct Expr {
             Type *seq_type;                /* a sequence function's type as calls see it, which
                                               returns seq<T>; `type` is the function emitted */
             bool for_body;                 /* made by pass2: the body of a for over a sequence */
-            Provenance yields, yields_held; /* a sequence function: whether an element points into
-                                              its frame (PROV_STACK) or is one of a sequence it
-                                              was given (PROV_ELEMENT), and what elements hold */
-            bool keeps_element;            /* it returns an element of a sequence it was given,
-                                              or stores one in allocated or static memory */
+            Provenance yields, yields_held; /* a sequence function: what an element points into,
+                                              and what it holds. The function's own frame is
+                                              stack at PROV_FRESH_LEVEL */
+            FnFlow *flow;                  /* NULL when it does nothing with its arguments that
+                                              a call of it needs to know */
             bool has_seq_loop;             /* set by pass2 on an outermost function: there is a
                                               for over a sequence in it, for expand.c */
             struct Symbol *default_fn;     /* set by pass2 on a lambda in a parameter's default
@@ -889,6 +909,8 @@ struct Decl {
              * calls go through (pass2's RecGroup, arena-backed). NULL for any
              * other let. */
             struct RecGroup *rec_group;
+            bool is_checked;    /* pass2 has checked the initializer */
+            int search;         /* the last search of the group's calls to come here */
             /* A member's type as the group's inference found it, before its
              * own check: a function's, whose return type is a cell the check
              * writes too. */

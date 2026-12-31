@@ -147,6 +147,10 @@ bool interp_const_buffer_size(Expr *e, Type *(*resolve)(Type *), int64_t *out_si
  * codegen sequences operands by it. */
 bool expr_has_side_effects(Expr *e);
 
+/* Whether an iteration of a loop with this body may use alloca, whose memory lasts for that
+ * iteration, so the loop gives it back before the next. */
+bool facts_loop_allocas(Expr **body, int count);
+
 /* The allocator an alloc or free names, or NULL for the heap: no operand, or
  * the name `heap` itself, which pass2 turned into the type's zero value. */
 /* The state hash(x) starts from and the multiplier that mixes each 64-bit word

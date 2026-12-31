@@ -1,0 +1,147 @@
+// What a function does with its arguments is judged where it is called: these are
+// all sound, and must stay accepted.
+import * from std::data
+import text from std::
+
+struct node =
+    value: i32
+    next: node*?
+struct holder =
+    p: i32*
+struct view =
+    s: const str
+    n: i64
+struct chain =
+    name: const str
+    up: chain*?
+
+let same = (x: 'a) -> x
+let pick = (c: bool, a: 'a, b: 'a) -> if c then a else b
+let keep = (h: holder*, p: i32*) ->
+    h.p = p
+let rest = (v: view*) -> v.s[v.n..]
+let push = (top: node*?, n: node*) ->
+    n.next = top
+    some(n)
+let sum = (top: node*?) ->
+    let mut total = 0
+    let mut at = top
+    loop
+        match at with
+        | some(n) ->
+            total = total + n.value
+            at = n.next
+        | none -> break
+    total
+
+// A stack node on each call, linked to the caller's: gone when the call is.
+let depth = (c: chain*, n: i32) ->
+    if n == 0 then
+        let mut k = 0
+        let mut at = some(c)
+        loop
+            match at with
+            | some(l) ->
+                k = k + (i32) l.name.len
+                at = l.up
+            | none -> break
+        k
+    else
+        let mut inner = chain { name = "in", up = some(c) }
+        depth(&inner, n - 1)
+
+// What it returns points where its argument does.
+let first_word = (s: const str) ->
+    match text.index_of(s, " ") with
+    | some(i) -> s[0..i]
+    | none -> s
+
+let to_heap = (n: i32) -> alloc_copy(same("copied %d{n}"))!
+
+let main = (args: str[]) ->
+    let n = (i32) args.len
+
+    // A list of stack strings that live as long as the list does.
+    let mut l = default(array_list<const str>)
+    let a = "one %d{n}"
+    array_list.add(&l, a)
+    array_list.add(&l, "two %d{n}")
+    assert(l.data[0] == "one 1" && l.data[1] == "two 1")
+
+    // One made and used in each iteration, with strings of that iteration.
+    for i in 0..3 do
+        let mut each = default(array_list<const str>)
+        let s = "s %d{i}"
+        array_list.add(&each, s)
+        array_list.add(&each, same(s))
+        assert(each.data[1] == "s %d{i}")
+        free(each.data)
+
+    // Heap strings made in a loop outlive it, passed through a call or not.
+    for i in 0..3 do array_list.add(&l, alloc("heap %d{i}")!)
+    assert(l.data[2] == "heap 0" && l.data[4] == "heap 2")
+
+    // Numbers and bytes hold no pointer, wherever their text was made.
+    let mut out = default(array_list<u8>)
+    for i in 0..3 do array_list.add_all(&out, "%d{i},")
+    assert(array_list.to_slice(&out) == "0,1,2,")
+
+    // A pointer to a local through a call, within its life.
+    let mut x = 1
+    let mut h = holder { p = &x }
+    for i in 0..3 do
+        let mut y = i
+        let mut inner = holder { p = &x }
+        keep(&inner, &y)
+        *inner.p = 9
+        assert(y == 9)
+    keep(&h, &x)
+    *same(h.p) = 5
+    assert(x == 5)
+    assert(*pick(n == 1, &x, h.p) == 5)
+
+    // Stack nodes linked through calls.
+    let mut n1 = node { value = 1, next = none(node*) }
+    let mut n2 = node { value = 2, next = none(node*) }
+    let top = push(push(none(node*), &n1), &n2)
+    assert(sum(top) == 3)
+    let mut outermost = chain { name = "out", up = none(chain*) }
+    assert(depth(&outermost, 3) == 9)
+
+    // What a stack buffer's arena gives.
+    let mut v = view { s = "key value", n = 4 }
+    assert(rest(&v) == "value")
+    let mut longest = ""
+    for w in (const str)[] { "a b", "ccc d" } do
+        let f = first_word(w)
+        if f.len > longest.len then longest = f
+    assert(longest == "ccc")
+
+    // Sorting, mapping and filtering what the stack holds.
+    let words = (const str)[] { "pear %d{n}", "apple %d{n}" }
+    slice.sort(words)
+    let big = slice.filter(words, (w: const str) -> w.len > 6)
+    assert(big.len == 1 && big[0] == "apple 1")
+    free(big)
+
+    // Elements of a sequence that point to the caller's own storage.
+    let mut last = ""
+    for w in seq.filter(seq.of_slice(words), (w: const str) -> w.len > 3) do last = w
+    assert(last == "pear 1")
+    assert(seq.last(seq.of_slice(words)) == "pear 1")
+    let kept = seq.to_list(seq.of_slice(words))
+    assert(kept.data[0] == "apple 1")
+
+    // Looking a key up keeps nothing.
+    let d = hash_dict.make<const str, i32>()
+    hash_dict.put(d, "k 0", 7)
+    for i in 0..3 do
+        match hash_dict.try_get(d, "k %d{i}") with
+        | some(v) -> assert(i == 0 && v == 7)
+        | none -> assert(i > 0)
+    hash_dict.destroy(d)
+
+    let c = to_heap(n)
+    assert(c == "copied 1")
+    free(c)
+    0

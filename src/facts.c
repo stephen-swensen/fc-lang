@@ -591,3 +591,15 @@ bool const_address(const Expr *e, const Symbol **global, const Expr **backing) {
     if (backing) *backing = ok ? b : NULL;
     return ok;
 }
+
+static bool uses_alloca(Expr *e, void *unused) {
+    if (e->kind == EXPR_FUNC) return false;     /* its own frame */
+    if (e->kind == EXPR_ALLOC && e->alloc_expr.is_stack) return true;
+    return expr_any_child(e, uses_alloca, unused);
+}
+
+bool facts_loop_allocas(Expr **body, int count) {
+    for (int i = 0; i < count; i++)
+        if (uses_alloca(body[i], NULL)) return true;
+    return false;
+}

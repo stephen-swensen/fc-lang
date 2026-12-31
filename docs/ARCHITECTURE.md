@@ -268,7 +268,7 @@ Besides typing, pass2 does:
   stack, freeing non-heap memory, and storing stack pointers in heap objects.
   Stack provenance also records a loop level: `PROV_STACK + n` is storage a
   loop body makes (a slice literal, an interpolated string, a closure
-  context, the address of a body variable), reused by every iteration of the
+  context, an `alloca`, the address of a body variable), reused by every iteration of the
   function's n-th enclosing loop, since codegen gives each such site one
   function-level slot. Storing it in a variable declared at a lower level is
   rejected; a `loop`'s break value is demoted to the level outside it. Always
@@ -277,10 +277,17 @@ Besides typing, pass2 does:
   the closure's call.
 - An element that points into its sequence's frame lasts one iteration of the
   loop over it. A sequence function notes that it yields such
-  (`func.yields`), and a `seq` value carries it as its `elem_prov`. An element
-  of a sequence that is a parameter is `PROV_ELEMENT`: a function that yields,
-  returns or stores one notes that (`func.yields`, `func.keeps_element`), and
-  each call settles it by the sequence passed.
+  (`func.yields`, stack at `PROV_FRESH_LEVEL`), and a `seq` value carries it as
+  its `elem_prov`; the loop gives its variable the level of its body.
+- **What a call does with its arguments.** Inside a function, what a parameter
+  points into is `PROV_PARAMS` with a set of bits: for each parameter, one for
+  what it points into and one for what is reached through that. Checking the
+  body gathers, in `func.flow`, the sets its result carries and those it stores,
+  and in what. `check_call_flow` puts in the arguments' provenance, gives the
+  result its own, and judges each store as an assignment through the argument.
+  A named callee is always checked before a call of it is judged, except a
+  recursive one, which says nothing, so the order of declarations never shows.
+  A new kind of expression that passes a value on must pass on both tags.
 - **Visibility.** `member_visible` is the one test of whether a private
   module member can be named from the code being checked. `m.x` in an
   expression is judged by `check_module_member`, and every other written name

@@ -1,0 +1,46 @@
+let count_down = (n: i32) ->
+    for i in 0..n do yield n - i
+
+// What a loop's body gets from alloca lasts one iteration, in every kind of loop:
+// each of these asks for far more stack in total than there is.
+let main = (args: str[]) ->
+    let n = 20000i64
+    let word = "word"
+    let mut sum = 0i64
+    for i in 0i64..20000i64 do
+        let buf = alloca(u8[] { len = n / 5 })
+        buf[7] = (u8) (i & 1)
+        sum = sum + (i64) buf[7]
+    assert(sum == 10000)
+    let xs = alloca(i64[] { len = n })
+    for x at i in xs do
+        let p = alloca(i64[n / 40])
+        if i % 3 == 0 then continue
+        p[5] = i
+        xs[i] = p[5]
+    assert(xs[19999] == 19999 && xs[3] == 0)
+    let mut k = 0
+    let last = loop
+        k = k + 1
+        let inner = alloca("%s{word} %d{k}")
+        for j in 0..3 do
+            let t = alloca(u8[] { len = n / 20 })
+            t[0] = 1u8
+        if k == 200 then break inner
+        let big = alloca(u8[] { len = n / 7 })
+        big[1] = 2u8
+    // The value a loop is left with lasts as long as the loop around it.
+    assert(last == "word 200")
+    k = 0
+    loop
+        k = k + 1
+        let big = alloca(u8[] { len = n / 4 })
+        big[1] = 2u8
+        if k > 20000 then break
+    sum = 0
+    for c in count_down(20000) do
+        let b = alloca(i32[n / 20])
+        b[3] = c
+        sum = sum + (i64) b[3]
+    assert(sum == 200010000)
+    0

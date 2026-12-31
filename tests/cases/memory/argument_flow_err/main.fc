@@ -1,0 +1,82 @@
+// A call that lets stack memory outlive its frame or its iteration is an error, as
+// the assignment or return it does would be.
+import * from std::data
+import text from std::
+
+struct holder =
+    p: i32*
+struct pair =
+    name: const str
+    n: i32
+
+let same = (x: 'a) -> x
+let again = (x: 'a) -> same(x)
+let pick = (c: bool, a: 'a, b: 'a) -> if c then a else b
+let keep = (h: holder*, p: i32*) ->
+    h.p = p
+let keep_deep = (h: holder*, p: i32*) -> keep(h, p)
+let make = (p: i32*) -> holder { p = p }
+let boxed = (p: i32*) -> alloc(holder { p = p })!
+let wrap = (s: const str) -> some(pair { name = s, n = 1 })
+let mut saved = default(i32*)
+let save = (p: i32*) ->
+    saved = p
+let named = (a: i32*, b: i32* = default(i32*)) -> b
+
+let ret_same = () ->
+    let mut n = 7
+    same(&n)
+let ret_again = () ->
+    let mut n = 7
+    again(&n)
+let ret_pick = (p: i32*) ->
+    let mut n = 7
+    pick(true, p, &n)
+let ret_trim = (n: i32) -> text.trim("  item %d{n}  ")
+let ret_field = () ->
+    let mut n = 7
+    make(&n).p
+let ret_box = () ->
+    let mut n = 7
+    boxed(&n)
+let ret_wrap = (n: i32) -> wrap("w %d{n}")
+let ret_list = (n: i32) ->
+    let mut l = default(array_list<const str>)
+    array_list.add(&l, "item %d{n}")
+    l
+let ret_split = (n: i32) -> text.split("a,%d{n}", ",")
+let ret_named = () ->
+    let mut n = 7
+    named(default(i32*), b = &n)
+let ret_early = (c: bool) ->
+    let mut n = 7
+    if c then return same(&n)
+    default(i32*)
+
+let names = (l: array_list<const str>*) ->
+    for i in 0..3 do array_list.add(l, "item %d{i}")
+
+let main = (args: str[]) ->
+    let mut l = default(array_list<const str>)
+    for i in 0..3 do array_list.add(&l, "item %d{i}")
+    for i in 0..3 do
+        let s = "s %d{i}"
+        array_list.add(&l, same(s))
+    let mut z = 0
+    let mut h = holder { p = &z }
+    for i in 0..3 do
+        let mut y = i
+        keep(&h, &y)
+        keep_deep(&h, &y)
+        h.p = same(&y)
+        h = make(&y)
+    let on_heap = alloc(holder { p = saved })!
+    keep(on_heap, &z)
+    save(&z)
+    let mut d = default(hash_dict<const str, i32>)
+    for i in 0..3 do hash_dict.put(&d, "k %d{i}", i)
+    for s in seq.map(seq.range(0i64, 3i64), (i: i64) -> alloc("m %d{i}")!) do
+        array_list.add(&l, "%.9s{s}")
+    let add = (s: const str) -> array_list.add(&l, "%.9s{s}")
+    add("x")
+    0

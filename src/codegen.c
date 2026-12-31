@@ -782,8 +782,8 @@ static void collect_hoisted_bindings(Expr *e) {
         break;
     case EXPR_INTERP_STRING: {
         /* A constant-size buffer (no runtime-length %s) gets a fixed slot.
-         * Runtime-sized buffers stay on alloca, which grows per loop iteration
-         * (documented; alloc(s)! promotes to the heap). */
+         * Runtime-sized buffers stay on alloca, which a loop gives back at
+         * each iteration (emit_loop_stack). */
         int64_t bsize = 0;
         if (interp_const_buffer_size(e, instance_type, &bsize)) {
             add_fn_backing(e, &e->interp_string.codegen_backing_name);
@@ -4905,9 +4905,33 @@ static void emit_cast(Expr *e, FILE *out) {
     }
 }
 
+/* What a loop's body gets from alloca lasts one iteration, by a macro before the
+ * loop and one at the start of its body (see emit_runtime_support). Returns the
+ * number both take, or -1 when the body uses no alloca. */
+static int emit_loop_stack(Expr **body, int count, FILE *out) {
+    if (!facts_loop_allocas(body, count)) return -1;
+    int t = g_temp_counter++;
+    fprintf(out, "FC_LOOP_STACK(%d)\n", t);
+    emit_indent(out);
+    return t;
+}
+
+static void emit_iter_stack(int t, FILE *out) {
+    if (t < 0) return;
+    emit_indent(out);
+    fprintf(out, "FC_ITER_STACK(%d)\n", t);
+}
+
+/* Whether a loop's value can point nowhere, so not into its last iteration. */
+static bool loop_value_is_plain(Type *t) {
+    t = subst_resolve(t);
+    return type_is_integer(t) || type_is_float(t) || t->kind == TYPE_BOOL || t->kind == TYPE_ENUM;
+}
+
 /* A for loop over a range or a slice, with a fresh defer scope per
  * iteration. */
 static void emit_for(Expr *e, FILE *out) {
+    int stack;
     if (e->for_expr.range_end) {
         /* Range iteration: for i in lo..hi. The end bound goes into a temp
          * so a side-effecting end expression (`for i in 0..get_end()`) runs
@@ -4931,6 +4955,7 @@ static void emit_for(Expr *e, FILE *out) {
         emit_expr(e->for_expr.range_end, out);
         fprintf(out, ";\n");
         emit_indent(out);
+        stack = emit_loop_stack(e->for_expr.body, e->for_expr.body_count, out);
         fprintf(out, "for (");
         emit_type(var_type, out);
         const char *rvar = e->for_expr.var_codegen_name
@@ -4951,11 +4976,13 @@ static void emit_for(Expr *e, FILE *out) {
         emit_expr(e->for_expr.iter, out);
         fprintf(out, ";\n");
         emit_indent(out);
+        stack = emit_loop_stack(e->for_expr.body, e->for_expr.body_count, out);
         /* The element-iteration counter is internal (the index binding below
          * is a separate i64), so it runs at the stored length width. */
         fprintf(out, "for (fc_len_t _fi%d = 0; _fi%d < _fs%d.len; _fi%d++) {\n",
             tid, tid, tid, tid);
         g_indent_level++;
+        emit_iter_stack(stack, out);
 
         /* Element binding, into a temp first when destructuring. The
          * (void) cast suppresses -Wunused-variable when the binding is
@@ -4999,6 +5026,7 @@ static void emit_for(Expr *e, FILE *out) {
 
     /* Body for range iteration */
     g_indent_level++;
+    emit_iter_stack(stack, out);
     defer_scope_push(true);
     emit_block_stmts(e->for_expr.body, e->for_expr.body_count, out, TAIL_DISCARD, NULL);
     defer_scope_pop();
@@ -6042,6 +6070,7 @@ static void emit_expr(Expr *e, FILE *out) {
             fprintf(out, valued ? "})" : "}");
             break;
         }
+        int stack = -1;
         if (e->type && !type_is_void(e->type)) {
             /* Loop as expression: produces value via break */
             fprintf(out, "({\n");
@@ -6050,8 +6079,11 @@ static void emit_expr(Expr *e, FILE *out) {
             emit_type(e->type, out);
             fprintf(out, " _loop_result;\n");
             emit_indent(out);
+            if (loop_value_is_plain(e->type))
+                stack = emit_loop_stack(e->loop_expr.body, e->loop_expr.body_count, out);
             fprintf(out, "while (1) {\n");
             g_indent_level++;
+            emit_iter_stack(stack, out);
             defer_scope_push(true);
             emit_block_stmts(e->loop_expr.body, e->loop_expr.body_count, out, TAIL_DISCARD, NULL);
             defer_scope_pop();
@@ -6065,14 +6097,18 @@ static void emit_expr(Expr *e, FILE *out) {
             fprintf(out, "})");
         } else {
             /* Void loop */
+            bool scoped = facts_loop_allocas(e->loop_expr.body, e->loop_expr.body_count);
+            if (scoped) fprintf(out, "{ ");
+            stack = emit_loop_stack(e->loop_expr.body, e->loop_expr.body_count, out);
             fprintf(out, "while (1) {\n");
             g_indent_level++;
+            emit_iter_stack(stack, out);
             defer_scope_push(true);
             emit_block_stmts(e->loop_expr.body, e->loop_expr.body_count, out, TAIL_DISCARD, NULL);
             defer_scope_pop();
             g_indent_level--;
             emit_indent(out);
-            fprintf(out, "}");
+            fprintf(out, scoped ? "} }" : "}");
         }
         break;
     }
@@ -8230,6 +8266,7 @@ static void collect_defines(Decl *d, CDefine **defs, int *count, int *cap) {
 static bool g_needs_stdio;
 static bool g_needs_float;
 static bool g_needs_errno;
+static bool g_needs_loop_stack;    /* a loop whose body uses alloca */
 /* Set by codegen_emit from the emitted body (scan_body_needs) before the
  * preamble and runtime support are written. g_backtraces and
  * g_uses_error_name are declared at the top of the file. */
@@ -8450,7 +8487,7 @@ static const struct { const char *name; const char *text; } STDIO_HELPERS[] = {
  * what it wrote. A name that matches by coincidence (an extern of the same
  * name) only adds a header. */
 typedef struct {
-    bool stdio, flt, err_no, error_names;
+    bool stdio, flt, err_no, error_names, loop_stack;
 } BodyNeeds;
 
 static bool ident_is(const char *s, int n, const char *word) {
@@ -8471,6 +8508,7 @@ static void note_ident_need(BodyNeeds *needs, const char *s, int n) {
     if (n > 4 && (memcmp(s, "FLT_", 4) == 0 || memcmp(s, "DBL_", 4) == 0)) needs->flt = true;
     else if (ident_is(s, n, "errno")) needs->err_no = true;
     else if (ident_is(s, n, "fc_error_lookup")) needs->error_names = true;
+    else if (ident_is(s, n, "FC_LOOP_STACK")) needs->loop_stack = true;
 }
 
 static BodyNeeds scan_body_needs(const char *text, size_t len) {
@@ -8701,6 +8739,20 @@ static void emit_runtime_support(FILE *out) {
      * widen losslessly and guards may compare at stored width. */
     fprintf(out, "typedef int%d_t fc_len_t;\n", g_len_repr);
     fprintf(out, "#define FC_LEN_MAX INT%d_MAX\n", g_len_repr);
+
+    /* alloca's memory given back at each iteration of a loop. gcc can keep and put
+     * back the stack pointer; clang has no builtin for that, but frees what was
+     * allocated after a variable-length array when its scope ends (gcc does not in
+     * a function that uses alloca). */
+    if (g_needs_loop_stack)
+        fprintf(out,
+            "#if defined(__clang__)\n"
+            "#define FC_LOOP_STACK(n) int _sp##n = 1;\n"
+            "#define FC_ITER_STACK(n) char _sv##n[_sp##n]; (void)_sv##n;\n"
+            "#else\n"
+            "#define FC_LOOP_STACK(n) void *_sp##n = __builtin_stack_save();\n"
+            "#define FC_ITER_STACK(n) __builtin_stack_restore(_sp##n);\n"
+            "#endif\n");
 
     /* Always emit fc_str (alias for uint8 slice) */
     fprintf(out, "typedef struct { uint8_t* ptr; fc_len_t len; } fc_str;\n");
@@ -9718,6 +9770,7 @@ void codegen_emit(Program *prog, FILE *out, MonoTable *mono,
     g_needs_float = needs.flt;
     g_needs_errno = needs.err_no;
     g_uses_error_name = needs.error_names;
+    g_needs_loop_stack = needs.loop_stack;
 
     emit_preamble(out, defines, define_count, from_libs, from_lib_count);
     free(from_libs);

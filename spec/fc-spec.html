@@ -503,7 +503,7 @@ The *Transpilation* notes in this document show the shape of the emitted C, with
 The generated C uses the following extensions beyond the C11 standard:
 
 - **GNU statement expressions** (`({ ... })`) — used pervasively for bounds-checked slice access, option unwrap, `alloc` expressions, match-as-expression, loop-as-expression, and other constructs that must evaluate a sequence of statements and produce a value. This is the primary GNU dependency.
-- **`__builtin_alloca`** — used only for *runtime-sized* stack temporaries the programmer asked for explicitly with the `alloca` operator (an unbounded interpolation, a runtime str→cstr copy, or a runtime-sized buffer), plus the `argc`/`argv` conversion in the generated `main` wrapper. Constant-size temporaries — slice literals (whose length is always a compile-time literal) and interpolation buffers whose every segment is compile-time-bounded — instead use a plain fixed C array hoisted to the top of the enclosing function, so a single stack slot is reused across loop iterations rather than the frame growing on every pass. There is no *implicit* `alloca`. Avoids any `<alloca.h>` dependency.
+- **`__builtin_alloca`** — used only for *runtime-sized* stack temporaries the programmer asked for explicitly with the `alloca` operator (an unbounded interpolation, a runtime str→cstr copy, or a runtime-sized buffer), plus the `argc`/`argv` conversion in the generated `main` wrapper. Constant-size temporaries — slice literals (whose length is always a compile-time literal) and interpolation buffers whose every segment is compile-time-bounded — instead use a plain fixed C array hoisted to the top of the enclosing function, so a single stack slot is reused across loop iterations rather than the frame growing on every pass. There is no *implicit* `alloca`. In a loop body its memory is given back on each iteration, with `__builtin_stack_save` and `__builtin_stack_restore` in gcc and the scope of a variable-length array in clang. Avoids any `<alloca.h>` dependency.
 - **`__attribute__`** — every emitted function and helper is marked `static __attribute__((unused))` (so unreferenced ones stay warning-clean), and the out-of-line failure helpers are also `((cold))` and `((noreturn))`. `--backtraces` adds `((noinline))` to FC functions and a `((constructor))` that sorts its symbol table, and on Windows a `((constructor))` turns off the C runtime's abort dialog.
 - **`__builtin_expect`** — emitted in slice/option bounds checks to hint the failure branch as cold.
 - **`__builtin_add_overflow`, `__builtin_sub_overflow`, `__builtin_mul_overflow`** — emitted for arithmetic inside a `checked` region, which must detect overflow (a checked negation is `0 - x`); see §Checked arithmetic.
@@ -979,7 +979,7 @@ A `%s`/cstr segment **without** a precision is *runtime-sized* — its buffer le
 
 - **Bound it** — add a precision (`%.64s{name}`). The precision is a compile-time cap on that segment; a longer string is truncated (standard printf semantics). The whole buffer becomes constant-size and loop-safe. Where a clip would be a bug rather than the intent, check the length first (`assert(name.len <= 64)`) or choose one of the two homes below, which are sized to the string.
 - **Heap** — `alloc("...%s{name}")!` copies the result to the heap; the caller must `free` it. Loop-safe if freed per iteration.
-- **Dynamic stack** — `alloca("...%s{name}")` allocates the runtime-sized buffer on the stack. The result is reclaimed when the function returns and may not escape it. Because the memory is held until return, evaluating an `alloca` repeatedly *within the same function's* loop extends the frame each iteration — that cost is now explicit at the call site (see §Stack Allocation → `alloca`).
+- **Dynamic stack** — `alloca("...%s{name}")` allocates the runtime-sized buffer on the stack. The result is reclaimed when the function returns, or in a loop body when the iteration ends, and may not outlive that (see §Stack Allocation → `alloca`).
 
 ```fc
 let name = arg                       // runtime-length str
@@ -1094,7 +1094,7 @@ let c = alloca(c"%s{path}")       // dynamic stack: dies at function return
 
 `alloc(c"%s{s}")` / `alloca(c"%s{s}")` are non-truncating — the buffer is sized to the source length plus the NUL, and a `%s` segment is a direct memory copy of its bytes. The compiler's escape analysis tracks every str→cstr result by its home — the two stack homes (`c"%.Ns{s}"` and `alloca`) cannot be returned from a function, while the `alloc` heap home can (the caller then owns and frees it). `cstr` **literals** (written as `c"..."`) are static data and involve no copy; `(cstr) "literal"` is a compile error that points to them. The `.ptr` field of a `str` is also freely available without a cast, but does not guarantee null-termination.
 
-> **Passing a runtime string to a C function** that takes the string only for the duration of the call (e.g. `fopen`, `getenv`): pass `alloca(c"%s{path}")`. The buffer is non-truncating and is reclaimed when the *wrapping FC function* returns, so a caller looping over that function frees it each iteration — the standard-library interop layer is written this way.
+> **Passing a runtime string to a C function** that takes the string only for the duration of the call (e.g. `fopen`, `getenv`): pass `alloca(c"%s{path}")`. The buffer is non-truncating and is reclaimed when the wrapping FC function returns, or the loop iteration that made it ends — the standard-library interop layer is written this way.
 
 **cstr to str** — `(str)` constructs a `str` slice from a `cstr` by computing its length with `strlen` and **sharing** the original backing memory — no copy or allocation occurs. The result is valid only as long as the underlying C string stays live, and assumes it is null-terminated:
 
@@ -3137,7 +3137,7 @@ let f = () ->
 
 A pointer to a local binding is valid for the entire function call. It must not escape the function — storing it in a heap-allocated struct, returning it, or passing it to something that outlives the call will result in a dangling pointer. Use heap allocation for data that must outlive a function call.
 
-**A loop body's storage lasts one iteration.** What a loop body makes on the stack — a variable declared in the body whose address is taken, the elements of a slice literal (unless it is `const`, §Read-only slice literals), an interpolated string or bounded C-string copy, a capturing closure's context — is made in storage that every iteration reuses, as C reuses a block's storage. A pointer, slice or closure made from it is valid until the iteration that made it ends: it can be used and passed within the iteration, stored in variables declared in the same loop body (at any depth), and leave the loop as a `break` value, but storing it in a variable declared outside the loop body is a compile error, since the next iteration would overwrite what it refers to. Copy it to the heap with `alloc_copy` to keep it.
+**A loop body's storage lasts one iteration.** What a loop body makes on the stack — a variable declared in the body whose address is taken, the elements of a slice literal (unless it is `const`, §Read-only slice literals), an interpolated string or bounded C-string copy, a capturing closure's context, a buffer from `alloca` — is made in storage that every iteration reuses, as C reuses a block's storage. A pointer, slice or closure made from it is valid until the iteration that made it ends: it can be used and passed within the iteration, stored in variables declared in the same loop body (at any depth), and leave the loop as a `break` value, but storing it in a variable declared outside the loop body is a compile error, since the next iteration would overwrite what it refers to. Copy it to the heap with `alloc_copy` to keep it.
 
 ```fc
 let mut rows = (i32[])[] { len = 3 }
@@ -3148,7 +3148,7 @@ for i in 0..3 do
     rows[i] = alloc_copy(row)!     // ok: a heap copy
 ```
 
-The compiler performs **escape analysis** on pointer and slice expressions, tracking whether they refer to stack, heap, or static memory. Returning a stack-derived pointer from a function, freeing a stack pointer, storing a stack pointer in heap or static memory (including through an assignment such as `h.field = &x`), and keeping a loop body's storage past its iteration are all compile errors. See §Stack Allocation for details.
+The compiler performs **escape analysis** on pointer and slice expressions, tracking whether they refer to stack, heap, or static memory. Returning a stack-derived pointer from a function, freeing a stack pointer, storing a stack pointer in heap or static memory (including through an assignment such as `h.field = &x`), and keeping a loop body's storage past its iteration are all compile errors, also where a function called with it does so. See §Stack Allocation for details.
 
 ---
 
@@ -4808,7 +4808,7 @@ A bare `return` ends the sequence, as reaching the end of the body does. `return
 
 ### Loops over sequences
 
-`for` takes a sequence in each form it takes a slice, with `at` for the index and patterns for the element. Everything in the loop's body means what it means in any loop: `break`, `continue`, `return`, `x?`, assignment to the variables around it, and an enclosing `checked`, `unchecked`, `guarded` or `unguarded`. These cover the loop's body, not the body of the sequence function, which is a function of its own. The one difference is `alloca`: what the body allocates with it is given back at the end of each iteration, so it cannot be kept past one, where in other loops it lasts until the function returns.
+`for` takes a sequence in each form it takes a slice, with `at` for the index and patterns for the element. Everything in the loop's body means what it means in any loop: `break`, `continue`, `return`, `x?`, assignment to the variables around it, and an enclosing `checked`, `unchecked`, `guarded` or `unguarded`. These cover the loop's body, not the body of the sequence function, which is a function of its own.
 
 A loop that is left early, by `break`, `return` or `x?`, ends the sequence at the `yield` it had reached, and runs the sequence's `defer`s then. They run after those of the loop's body and before those of the function the loop is in. So an endless sequence is fine as long as the loop ends:
 
@@ -4917,9 +4917,9 @@ let l = seq.last(labels(3))                                     // compile error
 let l = seq.last(seq.map(labels(3), (s: str) -> alloc_copy(s)!))    // ok
 ```
 
-This follows an element through the functions it passes: `for s in seq.filter(labels(3), p)` has the same rule, and a function given a sequence, such as `seq.last` or `seq.to_slice`, may not be given this one if it returns an element or stores one in allocated or static memory itself. An element that refers to something else, such as the slice the sequence was given, can be kept as long as that lasts.
+This follows an element through the functions it passes: `for s in seq.filter(labels(3), p)` has the same rule, and a function given a sequence, such as `seq.last` or `seq.to_slice`, may not be given this one if it returns an element or stores one. An element that refers to something else, such as the slice the sequence was given, can be kept as long as that lasts.
 
-An element passed to another function which keeps it, as in `array_list.add(list, s)`, is not reported, as no argument is that a function keeps.
+Passing an element to a function that keeps it, as in `array_list.add(list, s)`, is an error in the same way (§Stack Allocation).
 
 > **Transpilation**
 > A sequence function takes one more parameter, a function that is given each value and returns `false` to stop, and returns whether it ran to its end. `yield e` calls it, and returns `false` if it does. A `for` over a call of a sequence function calls that function with the loop's body as a closure on the stack; `seq<'a>` is a struct of one closure, made only where a sequence is used as a value. Nothing is allocated on the heap.
@@ -6588,7 +6588,7 @@ Stack slices are backed by a compiler-generated C array. The slice binding is th
 
 #### Dynamic stack (`alloca`)
 
-When a stack temporary's size is only known at runtime, the `alloca` operator allocates it on the current frame explicitly. It is the stack counterpart of `alloc` for what a plain local cannot hold, a size known only at run time: it takes a raw buffer (`alloca(T[n])`, zeroed as `alloc(T[n])` is), a slice literal, or an interpolated string. It yields the value **directly** (no option, no failure sentinel) and there is **no `free`** — the memory is reclaimed automatically when the enclosing function returns. Any other operand is a compile error: a `let` already puts a single value, such as a struct, on the stack.
+When a stack temporary's size is only known at runtime, the `alloca` operator allocates it on the current frame explicitly. It is the stack counterpart of `alloc` for what a plain local cannot hold, a size known only at run time: it takes a raw buffer (`alloca(T[n])`, zeroed as `alloc(T[n])` is), a slice literal, or an interpolated string. It yields the value **directly** (no option, no failure sentinel) and there is **no `free`** — the memory is reclaimed automatically when the enclosing function returns, or the iteration of a loop that made it ends. Any other operand is a compile error: a `let` already puts a single value, such as a struct, on the stack.
 
 ```fc
 let n = parse(arg)                   // runtime length
@@ -6601,9 +6601,9 @@ let cs  = alloca(c"%s{path}")        // cstr — runtime str→cstr copy on the 
 
 `alloca` exists so that runtime-sized stack allocation is always a deliberate, visible choice — the constructs that would otherwise allocate it implicitly (an unbounded `%s` interpolation, a `(cstr) str` cast) are instead compile errors that point here. Wrapping an interpolation — `alloca(c"%s{s}")` — *is* that deliberate choice, giving the runtime-sized result a home. It is reached only through the keyword: no other construct in an FC function uses `alloca`, and the generated C `main` wrapper uses it once, for `args` (§Entry point).
 
-**Cost** — `alloca` memory lives until the function returns, exactly like a normal local. Evaluating an `alloca` inside a loop *within the same function* therefore extends the frame on every iteration (the C `alloca` behavior); the size and the loop are both visible at the call site. For a hot loop, prefer a compile-time bound (`%.Ns`, including the bounded copy `c"%.Ns{s}"`) so the buffer is a single reused slot, or `alloc`/`free` per iteration. A runtime str→cstr copy passed straight to a C function — `c_fn(alloca(c"%s{s}"))` — is loop-safe from the *caller's* side, since the wrapping FC function reclaims the buffer on return.
+**Lifetime** — an `alloca` result is stack memory like any other: it lasts until the function returns or, made in a loop body, until the iteration ends (§Stack frames and lifetime), whatever the loop is over. The same escape analysis governs it: returning it, storing it in heap or static memory, or keeping it past its iteration is a compile error.
 
-**Lifetime** — an `alloca` result is stack memory and is governed by the same escape analysis as any other stack binding: returning it or storing it in heap/static memory is a compile error.
+**Cost** — a loop gives back what each iteration allocated, so a loop needs the stack its largest iteration does, however often it runs. The exception is a `loop` whose value may point into that memory (`break buf`), where it may be held until the function returns. For memory that is to be kept from one iteration to the next, allocate it once before the loop, `alloca(T[n])`, or use `alloc`.
 
 #### Lifetime of stack memory
 
@@ -6647,7 +6647,7 @@ let h = alloc(node { data = default(i32*) })!
 h.data = &x                        // compile error: cannot store stack-allocated i32* in heap-allocated struct field
 ```
 
-The destination is judged by its **root** storage: a local stack binding is exempt (it shares the frame), while a heap or static root is rejected. A write *through* a pointer of unknown provenance (a function parameter, an extern result) is not rejected — see the intraprocedural limitation below.
+The destination is judged by its **root** storage: a local stack binding is exempt (it shares the frame), while a heap or static root is rejected. A write *through* a pointer of unknown provenance (a function parameter, an extern result) is not rejected (see what a call does with its arguments, below).
 
 The same judgment covers every way `alloc` and `alloc_copy` perform that store implicitly, since a heap promotion copies exactly one level and whatever it copies keeps pointing where it always did: a union payload (`alloc(carrier.held(&x))`), a copied value's members (`alloc_copy(h)` where `h` holds `&x`), the elements of a container (`alloc(i32*[] { &x })`, or `alloc_copy(ptrs)` where `ptrs` holds `&x`), and a promoted closure's captured values (`alloc(() -> buf[0])` where `buf` is a stack slice — including a captured closure, whose own context is stack memory).
 
@@ -6717,7 +6717,7 @@ let bad = () ->
 
 A struct or tuple has one provenance for everything it holds, whether a literal or a later store put it there. After `w.tmp = &x`, reading any pointer field of `w` gives a stack-derived value, so `free(w.buf)` is rejected even where `buf` is heap memory; keep the two in separate bindings. Fields that hold no pointers are unaffected. A store through a pointer to the binding (`let q = &h`, then `q.p = &x`) is not traced back to `h`.
 
-The analysis is **intraprocedural** — function parameters and call return values have unknown provenance. A function that receives a pointer (or a struct/union carrying one) may use it freely inside its body, including storing it in globals or heap-reachable structures; the compiler does not propagate stack-provenance across call boundaries. The caller is responsible for ensuring that any stack-derived value passed into a function does not outlive the frame that produced it. In particular, this pattern is accepted by the compiler but produces a dangling pointer:
+**A call is judged by what the function does with its arguments**, as if that were written where the call is. Two things a function may do matter: its result may point into an argument, or it may store an argument. The first gives the result the lifetime of the argument, and the second is an assignment to wherever the function stores it:
 
 ```fc
 struct holder =
@@ -6725,15 +6725,28 @@ struct holder =
 
 let mut gh = holder { p = default(i32*) }
 
+let same = (p: i32*) -> p
 let stash = (h: holder) ->
-    gh = h                          // allowed: h has unknown provenance inside stash
+    gh = h
 
 let leak = () ->
     let mut local = 42
-    stash(holder { p = &local })    // accepted — &local escapes via stash, dangles after leak returns
+    stash(holder { p = &local })    // compile error: stash stores it in static memory
+    same(&local)                    // compile error: cannot return stack-allocated i32*
+
+let mut names = default(array_list<const str>)
+array_list.add(&names, "total %d{n}")           // ok: the string lasts as long as names
+for i in 0..3 do
+    array_list.add(&names, "item %d{i}")        // compile error: cannot keep str past the loop iteration
+    array_list.add(&names, alloc("item %d{i}")!)    // ok: on the heap
 ```
 
-The same limitation applies to indirect calls (function pointers, callbacks, closures) and to non-pointer escape sinks reached through a callee. When in doubt, promote stack data to the heap before handing it across a call boundary.
+Nothing is written in a function's declaration for this: it follows from the body, through the functions the body calls in turn. It covers a function called by name, and the sequence functions a loop reads. These are not followed, and the caller is responsible for them:
+
+- a call of a function value (a parameter, a closure held in a variable or a field) or of an `extern` function;
+- a call a function makes of itself, or of another function that calls it back;
+- a function's own local stored through a pointer it was given, `h.p = &local` where `h` is a parameter, which is allowed, so a function may link a local into the caller's structure and unlink it before it returns. (One made in a loop body, stored that way, is an error, as in any store past the iteration.)
+- parameters after the fourteenth.
 
 `alloc_copy(stack_data)` produces heap provenance — the copy promotes stack data to the heap, which is the intended escape hatch:
 

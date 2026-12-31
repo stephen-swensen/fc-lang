@@ -10,8 +10,9 @@ module b =
     let set = (p: u8*) -> a.ptr = p
     let set_const = (p: const u8*) -> a.cptr = p
 
+let mut x = 7u8
+
 let main = (args: str[]) ->
-    let mut x = 7u8
     b.set(&x)
     assert(a.ptr[0] == 7u8)
     a.ptr = &a.byte

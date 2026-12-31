@@ -177,10 +177,6 @@ in the spec. Left out, each to be added when a program needs it:
 - **What is not expanded.** The compiler puts a sequence's code in the loop when the loop names
   the call. A sequence bound to a `let` first, one that recurses, and a larger body given to
   several yields go through a call for each element.
-- **Elements kept by another function.** An element that points into its sequence's frame is
-  not reported where a function it is passed to keeps it (`array_list.add(list, s)`), as a
-  slice literal or `&local` is not. Reporting any of them needs each function to note which
-  arguments it keeps.
 
 ## Not doing: interfaces
 
@@ -221,23 +217,21 @@ Reopen this for a library function that has to unwrap and rewrap an `'a` and is 
 
 ## Not doing: more escape analysis
 
-The analysis stays within one function, with no lifetimes to write and nothing followed
-across a call. These leave a dangling pointer and are accepted:
+A call is judged by what the function does with its arguments, inferred from its body (§Stack
+Allocation), with no lifetimes to write. These still leave a dangling pointer and are accepted:
 
 - A local's address stored through a parameter, or any pointer of unknown provenance:
   `h.p = &c` where `h` is a `holder*` parameter. Rejecting it would be a small change to
   `check_assign`, and a trial (2026-12-27) rejected nothing in the tests, the stdlib, the
   demos, wolf-fc, doom-fc or euler-fc. It would forbid linking a stack node into a caller's
   list and unlinking it before returning.
-- A call that returns its argument, or part of it: `text.trim("  item %d{n}  ")` returned.
-- A call that keeps its argument: `array_list.add(xs, "n=%d{i}")` in a loop, where every
-  element ends up as the last string, since the loop reuses one buffer. Keeping the string
-  takes `alloc("n=%d{i}")!`.
 - A store through a pointer to a local (`let q = &h`, then `q.p = &x`), then returning `h`.
+- What a function value or an `extern` does with its arguments, and what a recursive call does.
+  Following recursive calls was tried: a scope on the stack that links to the caller's, passed
+  down as `demos/fq` does, was taken to end up in the values found through it. One tag for all
+  a struct holds cannot tell the two apart.
 
 Reopen this if such a bug costs real time in a program. The first is the cheapest to close.
-The two about calls could be closed without annotations, by inferring for each function
-which arguments its result may point into and which it stores.
 
 ## To consider: operators as functions
 

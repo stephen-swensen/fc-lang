@@ -1,0 +1,15 @@
+// What a loop's body gets from alloca lasts one iteration, whatever the loop is over.
+let numbers = (n: i64) ->
+    for i in 0i64..n do yield i
+let main = (args: str[]) ->
+    let n = args.len
+    let mut p = alloca(i32[n])
+    for i in 0i64..n do p = alloca(i32[i])
+    for x in i64[] { 1, 2 } do p = alloca(i32[x])
+    for x in numbers(n) do p = alloca(i32[x])
+    loop
+        p = alloca(i32[n])
+        break
+    let mut s = ""
+    for a in args do s = alloca("%s{a}!")
+    0

@@ -5730,6 +5730,21 @@ static void gen_match(Expr *e, bool tail) {
     label(lend);
 }
 
+/* What a loop's body gets from alloca lasts one iteration: %rsp is kept before
+ * the loop and put back at the start of each. The last iteration's stays until
+ * the loop is entered again, so a `break` may hand it out. Returns the slot, or
+ * 0 when the body uses no alloca. */
+static int32_t stack_save(Expr **body, int count) {
+    if (!facts_loop_allocas(body, count)) return 0;
+    int32_t sp = slot_alloc(8, 8);
+    movq(R(RSP), fp(sp));
+    return sp;
+}
+
+static void stack_restore(int32_t sp) {
+    if (sp) movq(fp(sp), R(RSP));
+}
+
 static void gen_loop(Expr *e) {
     LoopCtx lc = { 0, new_label(), new_label(), 0, NULL, g_loop };
     bool valued = e->type && conc(e->type)->kind != TYPE_VOID && !type_valueless(e->type);
@@ -5739,7 +5754,11 @@ static void gen_loop(Expr *e) {
     }
     lc.label = e->loop_expr.label;
     g_loop = &lc;
-    if (!lc.label) label(lc.cont);
+    if (!lc.label) {
+        int32_t sp = stack_save(e->loop_expr.body, e->loop_expr.body_count);
+        label(lc.cont);
+        stack_restore(sp);
+    }
     defer_push(!lc.label);
     g_defer->label = lc.label;
     bool done = gen_stmts(e->loop_expr.body, e->loop_expr.body_count, TAIL_DISCARD);
@@ -5806,7 +5825,9 @@ static void gen_for(Expr *e) {
             end = fp(slot_alloc(8, 8));
             movq(R(RAX), end);
         }
+        int32_t sp = stack_save(e->for_expr.body, e->for_expr.body_count);
         label(ltop);
+        stack_restore(sp);
         Opnd cur = iv;
         if (iv.kind != OPND_REG) { load_int(vt, iv); cur = R(RAX); }
         cmpq(end, cur);
@@ -5845,7 +5866,9 @@ static void gen_for(Expr *e) {
     const char *en = e->for_expr.var_pattern ? e->for_expr.elem_tmp
         : (e->for_expr.var_codegen_name ? e->for_expr.var_codegen_name : e->for_expr.var);
     Opnd ev = local_home(en, elem);
+    int32_t sp = stack_save(e->for_expr.body, e->for_expr.body_count);
     label(ltop);
+    stack_restore(sp);
     movq(fp(cnt), R(RAX));
     cmpq(fp(sl + 8), R(RAX));
     jcc(CC_GE, lc.brk);
