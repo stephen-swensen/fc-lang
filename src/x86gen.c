@@ -5730,12 +5730,20 @@ static void gen_match(Expr *e, bool tail) {
     label(lend);
 }
 
+static bool uses_alloca(Expr *e, void *unused) {
+    if (e->kind == EXPR_FUNC) return false;     /* its own frame */
+    if (e->kind == EXPR_ALLOC && e->alloc_expr.is_stack) return true;
+    return expr_any_child(e, uses_alloca, unused);
+}
+
 /* What a loop's body gets from alloca lasts one iteration: %rsp is kept before
  * the loop and put back at the start of each. The last iteration's stays until
  * the loop is entered again, so a `break` may hand it out. Returns the slot, or
  * 0 when the body uses no alloca. */
 static int32_t stack_save(Expr **body, int count) {
-    if (!facts_loop_allocas(body, count)) return 0;
+    bool any = false;
+    for (int i = 0; i < count && !any; i++) any = uses_alloca(body[i], NULL);
+    if (!any) return 0;
     int32_t sp = slot_alloc(8, 8);
     movq(R(RSP), fp(sp));
     return sp;

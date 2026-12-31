@@ -31,6 +31,27 @@ let main = (args: str[]) ->
         big[1] = 2u8
     // The value a loop is left with lasts as long as the loop around it.
     assert(last == "word 200")
+    // It is also given back when each iteration's memory might have been that value,
+    let mut m = 0i64
+    let kept = loop
+        m = m + 1
+        let buf = alloca(u8[] { len = n / 5 })
+        buf[9] = (u8) (m % 100)
+        if m == 20000 then break buf
+    let after = alloca(u8[] { len = n / 5 })
+    after[9] = 77u8
+    assert(m == 20000 && kept.len == 4000 && kept[9] == 0u8)
+    // when each asks for more than the last,
+    sum = 0
+    for i in 1i64..20001i64 do
+        let buf = alloca(u8[] { len = i })
+        assert(buf[i - 1] == 0u8)
+        buf[i - 1] = 1u8
+        sum = sum + (i64) buf[i - 1]
+    assert(sum == 20000)
+    // and when a slice has no elements.
+    for i in 0..2000000 do sum = sum + (i32[] {}).len
+    assert(sum == 20000)
     k = 0
     loop
         k = k + 1
