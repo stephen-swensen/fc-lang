@@ -280,8 +280,7 @@ static bool name_addressed(const char *codegen_name) {
  *
  * An alloca in a loop, whose size is known only when it runs, has a slot too: a
  * pointer to memory it got from the stack and how much that is, used again by
- * each iteration and replaced when one needs more (FC_STACK_SLOT). So no loop's
- * use of the stack grows with the times it runs. */
+ * each iteration and replaced when one asks for more (FC_STACK_SLOT). */
 static Expr **g_fn_backings = NULL;
 static int g_fn_backing_count = 0;
 static int g_fn_backing_cap = 0;
@@ -8807,13 +8806,12 @@ static void emit_runtime_support(FILE *out) {
 
     /* The memory of an alloca in a loop, `n` bytes from its slot: a pointer and
      * how much it has (see g_fn_backings). A request that fits what an earlier
-     * iteration got uses that again. One that does not gets at least twice as
-     * much, so all the slot ever takes is under four times the largest. */
+     * iteration got uses that again. One that does not takes what it asks for
+     * and no more, so a loop never takes more than its requests add up to. */
     if (g_needs_stack_slot)
         fprintf(out,
             "#define FC_STACK_SLOT(s, n) \\\n"
-            "    (!s || (n) > s##_cap ? (s##_cap = (n) > 2 * s##_cap ? (n) : 2 * s##_cap, \\\n"
-            "                            s = __builtin_alloca(s##_cap)) : s)\n");
+            "    (!s || (n) > s##_cap ? (s = __builtin_alloca(s##_cap = (n))) : s)\n");
 
     /* Always emit fc_str (alias for uint8 slice) */
     fprintf(out, "typedef struct { uint8_t* ptr; fc_len_t len; } fc_str;\n");
