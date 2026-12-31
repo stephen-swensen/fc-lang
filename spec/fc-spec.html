@@ -4795,7 +4795,7 @@ let is_prime = (n: i64) ->
     false
 ```
 
-Calling a sequence function runs none of its body. The call makes a **sequence**, a value of the built-in type `seq<'a>`, which holds the arguments. A loop over the sequence runs the body, and each `yield` runs the loop's body with the value. Looping over the same sequence again runs it again from the start.
+Calling a sequence function runs none of its code. The call makes a **sequence**, a value of the built-in type `seq<'a>`, which holds the arguments. The function runs when a `for` loop reads the sequence. Each time it reaches a `yield`, the body of the `for` runs once, with the loop variable set to the yielded value, and then the function continues after the `yield`. Looping over the same sequence again runs the function again from the start.
 
 ### yield and yield_all
 
