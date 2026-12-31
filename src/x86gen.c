@@ -945,6 +945,9 @@ static int g_ret_label;
 static Type *g_fn_ret;              /* the function's return type */
 static int32_t g_hidden_ret;        /* slot holding the hidden return pointer, or 0 */
 static bool g_fn_is_main;
+static const struct FnSpec *g_self; /* the function, */
+static int g_self_label;            /* where its body starts over (gen_self_tail), */
+static int32_t g_self_sp;           /* and the %rsp it starts with, when it uses alloca */
 static bool g_tco_ok;               /* no frame address can escape: tail calls allowed */
 static bool g_guards_suppressed;    /* inside `unguarded` */
 static bool g_overflow_checked;     /* inside `checked` */
@@ -3778,8 +3781,87 @@ static void gen_protocol_wrap(Expr *e, ExternProtocol proto, Type *ret) {
     internal_error(e->loc, "error protocol not supported on this target");
 }
 
+typedef struct FnSpec {
+    const char *sym;
+    bool global;
+    Param *params;
+    int nparams;
+    Type *ret;
+    bool has_ctx;
+    Expr **body;
+    int body_count;
+    Expr *lambda;       /* a lifted lambda: its captures and self binding */
+    bool is_main;
+    bool self_tail;     /* a call in it may start the body over (is_self_tail) */
+    const char *disp;   /* --backtraces: its name in a frame, or NULL to leave it out */
+    SrcLoc def;         /* and where it is defined */
+    const char *dbg_name; /* -g: its name for a debugger, when not disp: a generic
+                             instance's is its template's, as C++'s are */
+} FnSpec;
+
+static int32_t value_to_slot(Type *t);
+static void stack_restore(int32_t sp);
+
+/* A tail call the function makes of itself (is_self_tail): the parameters take
+ * the arguments, all evaluated first, and the body starts over. */
+static void gen_self_tail(Expr *e) {
+    int n = e->call.arg_count;
+    int32_t *slot = xcalloc((size_t)n + 1, sizeof(int32_t));
+    for (int k = 0; k <= n; k++) {
+        /* The last to be evaluated goes straight to its parameter; then the
+         * others follow from their slots. */
+        for (int j = k < n ? k : 0; j < (k < n ? k + 1 : n - 1); j++) {
+            int i = call_eval_arg(e, j);
+            Param *p = &g_self->params[i];
+            const char *name = p->codegen_name ? p->codegen_name : p->name;
+            Type *pt = conc(p->type);
+            Opnd home;
+            if (k < n) {
+                Expr *a = e->call.args[i];
+                if (a->kind == EXPR_IDENT && a->ident.is_local && a->ident.codegen_name &&
+                    strcmp(a->ident.codegen_name, name) == 0) continue;     /* as it is */
+                Expr *unw = g_subst ? widen_for_instance(&e->call.args[i], instance_arg_target(e, i))
+                                    : NULL;
+                gen_expr(e->call.args[i]);
+                if (unw) e->call.args[i] = unw;
+                if (val_kind(pt) == VK_VOID) continue;
+                if (k < n - 1) { slot[i] = value_to_slot(pt); continue; }
+            } else if (!slot[i]) {
+                continue;
+            }
+            if (!local_find(name, &home)) continue;
+            switch (val_kind(pt)) {
+            case VK_AGG:
+                if (k < n) copy_mem(RBP, home.disp, RAX, 0, ty_size(pt));
+                else copy_mem(RBP, home.disp, RBP, slot[i], ty_size(pt));
+                break;
+            case VK_FLOAT:
+                if (k == n) movq(fp(slot[i]), X(0));
+                if (home.kind == OPND_XMM) movaps(X(0), home);
+                else movq(X(0), home);
+                break;
+            default:
+                if (k == n) movq(fp(slot[i]), R(RAX));
+                movq(R(RAX), home);
+                break;
+            }
+        }
+    }
+    free(slot);
+    stack_restore(g_self_sp);
+    jmp(g_self_label);
+}
+
 static bool gen_call(Expr *e, bool want_tail) {
     Expr *fn = e->call.func;
+    if (e->call.is_self_tail) {
+        const char *name = e->call.is_indirect ? NULL : resolve_direct_name(e);
+        if (e->call.is_indirect ? g_self->lambda != NULL
+                                : name && !g_self->lambda && strcmp(name, g_self->sym) == 0) {
+            gen_self_tail(e);
+            return true;
+        }
+    }
     if (fn->kind == EXPR_FIELD && fn->field.is_variant_constructor) {
         Type *ut = conc(e->type);
         Layout *L = agg_layout(ut);
@@ -6590,23 +6672,6 @@ static bool frame_escapes(Expr *e) {
  * Functions
  * ================================================================ */
 
-typedef struct {
-    const char *sym;
-    bool global;
-    Param *params;
-    int nparams;
-    Type *ret;
-    bool has_ctx;
-    Expr **body;
-    int body_count;
-    Expr *lambda;       /* a lifted lambda: its captures and self binding */
-    bool is_main;
-    const char *disp;   /* --backtraces: its name in a frame, or NULL to leave it out */
-    SrcLoc def;         /* and where it is defined */
-    const char *dbg_name; /* -g: its name for a debugger, when not disp: a generic
-                             instance's is its template's, as C++'s are */
-} FnSpec;
-
 /* ---- Register locals ----
  * Before a function's code is generated, its locals are ranked by how
  * often they are read or written, a use inside a loop counting eight times
@@ -7426,6 +7491,10 @@ static void emit_function(FnSpec *f) {
         }
     }
 
+    g_self = f;
+    g_self_label = new_label();
+    g_self_sp = f->self_tail ? stack_save(f->body, f->body_count) : 0;
+    if (f->self_tail) label(g_self_label);
     defer_push(false);
     bool done = gen_stmts(f->body, f->body_count, TAIL_RETURN);
     if (!done) emit_scope_defers(g_defer);
@@ -7458,6 +7527,7 @@ static void emit_lambda(Expr *lam) {
     f.has_ctx = true;
     f.body = lam->func.body;
     f.body_count = lam->func.body_count;
+    f.self_tail = lam->func.has_self_tail;
     f.lambda = lam;
     f.disp = "<lambda>";
     f.def = lam->loc;
@@ -9945,6 +10015,7 @@ static void emit_program(Program *prog, Obj *obj, MonoTable *mono,
         f.nparams = fn->func.param_count;
         f.body = fn->func.body;
         f.body_count = fn->func.body_count;
+        f.self_tail = fn->func.has_self_tail;
         f.disp = d->let.name;
         f.def = d->loc;
         if (!unit && !d->let.is_module_member && strcmp(d->let.name, "main") == 0) {
@@ -9983,6 +10054,7 @@ static void emit_program(Program *prog, Obj *obj, MonoTable *mono,
         f.has_ctx = true;
         f.body = fn->func.body;
         f.body_count = fn->func.body_count;
+        f.self_tail = fn->func.has_self_tail;
         f.def = tmpl->loc;
         f.dbg_name = tmpl->let.name;
         if (g_backtraces) {     /* name<T1, T2> */

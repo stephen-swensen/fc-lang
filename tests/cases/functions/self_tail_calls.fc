@@ -1,0 +1,93 @@
+// A tail call a function makes of itself takes no stack, whatever else its body does.
+// Each of these would need far more than there is.
+struct pt =
+    x: i64
+    y: i64
+let plain = (n: i64, acc: i64) -> if n == 0i64 then acc else plain(n - 1i64, acc + n)
+let str_len = (n: i32, acc: i64) ->
+    let s = "%d{n}"
+    if n == 0 then acc else str_len(n - 1, acc + (i64) s.len)
+let lit = (n: i32, acc: i64) ->
+    let mut xs = i32[] { n, 2, 3 }
+    xs[1] = n
+    if n == 0 then return acc
+    lit(n - 1, acc + (i64) (xs[0] - xs[1]))
+let dyn = (n: i64, acc: i64) ->
+    let b = alloca(u8[] { len = 100 + n % 50 })
+    match n with
+    | 0 -> acc
+    | _ -> dyn(n - 1i64, acc + (i64) b.len)
+let addr = (n: i64, acc: i64) ->
+    let mut x = n
+    let p = &x
+    *p = *p + 1
+    if n == 0i64 then acc else addr(n - 1i64, acc + x)
+let swap = (n: i32, a: pt, b: pt, f: f32, g: f64) ->
+    if n == 0 then a.x * 1000 + b.y + (i64) f + (i64) g
+    else swap(n - 1, b, a, f + 1.0f32, g + 2.0)
+let res = (n: i32, r: i32!) ->
+    match r with
+    | ok(v) -> if n == 0 then v else res(n - 1, ok(v + 1))
+    | err(_) -> -1
+let res2 = (n: i32, r: i32!, q: i32!) ->
+    let keep = r
+    if n == 0 then keep! - q! else res2(n - 1, q, keep)
+let gen = (n: i32, x: 'a, y: 'a) -> if n == 0 then x else gen(n - 1, y, x)
+let many = (n: i32, a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32) ->
+    if n == 0 then a - b + c - d + e - f + g - h else many(n - 1, b, c, d, e, f, g, h, a)
+let quiet = (n: i32, t: i64*) ->
+    if n > 0 then
+        *t = *t + 1i64
+        quiet(n - 1, t)
+let in_loop = (n: i32, acc: i32) ->
+    for i in 0..3 do
+        let s = "%d{i}"
+        if n == 0 then return acc
+        if i == 2 then return in_loop(n - 1, acc + (i32) s.len)
+    0
+let kept = (n: i32, s: const str) -> if n == 0 then (i32) s.len else kept(n - 1, "%d{n}")
+let last_one = (n: i32, t: i32*) ->
+    defer *t = *t + 1
+    if n == 0 then 0 else last_one(n - 1, t)
+
+
+let down = (n: i32) ->
+    if n > 0 then
+        yield n
+        yield_all down(n - 1)
+module m =
+    let go = (n: i32, acc: i32) ->
+        let s = "%d{n}"
+        if n == 0 then acc + (i32) s.len else m.go(n - 1, acc + 1)
+
+let main = (args: str[]) ->
+    let n = 3000000
+    assert(plain(3000000i64, 0i64) == 4500001500000i64)
+    assert(str_len(n, 0) == 19888896)
+    assert(lit(n, 0) == 0)
+    assert(dyn(3000000i64, 0i64) == 373500000)
+    assert(addr(3000000i64, 0i64) == 4500004500000i64)
+    assert(swap(n + 1, pt { x = 1, y = 2 }, pt { x = 3, y = 4 }, 0.0f32, 0.0) == 3000 + 2 + 3000001 + 6000002)
+    assert(res(n, ok(1)) == n + 1)
+    assert(res2(n + 1, ok(5), ok(3)) == -2)
+    assert(gen(n + 1, 1, 2) == 2)
+    assert(gen(n + 1, "a", "bc") == "bc")
+    assert(many(n + 1, 1, 0, 0, 0, 0, 0, 0, 0) == -1)
+    let mut t = 0i64
+    quiet(n, &t)
+    assert(t == 3000000)
+    assert(in_loop(n, 0) == n)
+    assert(kept(1000, "") == 1)
+    let mut total = 0i64
+    for x in down(3000000) do total = total + (i64) x
+    assert(total == 4500001500000i64)
+    assert(m.go(3000000, 0) == 3000001)
+    let mut d = 0
+    last_one(1000, &d)
+    assert(d == 1001)
+    let step = 2
+    let local = (k: i32, acc: i32) ->
+        let s = "%d{k}"
+        if k <= 0 then acc + (i32) s.len else local(k - step, acc + 1)
+    assert(local(n, 0) == n / 2 + 1)
+    0

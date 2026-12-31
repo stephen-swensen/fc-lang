@@ -288,6 +288,10 @@ static int g_fn_backing_cap = 0;
 static int g_fn_backing_counter = 0;
 static int g_hoist_loops = 0;       /* loops around the node being collected */
 
+/* The function whose body is being emitted, and its C name (NULL: a lambda). */
+static const Expr *g_self_fn = NULL;
+static const char *g_self_name = NULL;
+
 /* Block-scoped defer tracking */
 typedef struct DeferScope DeferScope;
 struct DeferScope {
@@ -2736,11 +2740,18 @@ static void emit_block_stmts(Expr **stmts, int count, FILE *out, TailMode tail,
  * hoisted declarations first, the last statement's value returned. Guards are
  * on and overflow is unchecked at every function boundary: an `unguarded` or
  * `checked` marker never reaches a callee. */
-static void emit_fn_body(Expr **body, int count, FILE *out) {
+static void emit_fn_body(const Expr *fn, const char *c_name, FILE *out) {
+    Expr **body = fn->func.body;
+    int count = fn->func.body_count;
+    g_self_fn = fn;
+    g_self_name = c_name;
     g_indent_level = 1;
     g_guards_suppressed = false;
     g_overflow_checked = false;
+    g_hoist_loops = fn->func.has_self_tail;     /* its body may run many times */
     begin_hoisted_scope(body, count, out);
+    g_hoist_loops = 0;
+    if (fn->func.has_self_tail) fprintf(out, "    _fc_again: __attribute__((unused));\n");
     defer_scope_push(false);
     emit_block_stmts(body, count, out, TAIL_RETURN, NULL);
     defer_scope_pop();
@@ -4443,6 +4454,62 @@ static void emit_fc_args(Expr *call, const int *temps, FILE *out) {
     }
 }
 
+/* The C name a direct call's callee has, or NULL. */
+static const char *direct_callee_name(const Expr *e) {
+    const Expr *callee = e->call.func;
+    if (e->call.mangled_name) return e->call.mangled_name;     /* monomorphized */
+    /* A deferred generic call, under the instance's substitution: pass2's
+     * resolved_callee is set for single-level and multi-level qualified calls. */
+    if (g_subst && e->call.type_arg_count > 0 && e->call.resolved_callee) {
+        const char *name = instance_fn_name(e->call.resolved_callee, e->call.type_args,
+                                            e->call.type_arg_count, e->loc);
+        if (name) return name;
+    }
+    if (callee->kind == EXPR_IDENT)
+        return callee->ident.codegen_name ? callee->ident.codegen_name : callee->ident.name;
+    return callee->kind == EXPR_FIELD ? callee->field.codegen_name : NULL;
+}
+
+/* A tail call the function being emitted makes of itself (is_self_tail): the
+ * parameters take the arguments, all evaluated first, and the body starts over. */
+static void emit_self_tail(Expr *e, FILE *out) {
+    int n = e->call.arg_count, base = g_temp_counter;
+    g_temp_counter += n;
+    fprintf(out, "({ ");
+    for (int pass = 0; pass < 2; pass++) {
+        for (int k = 0; k < n; k++) {
+            int i = pass ? k : call_eval_arg(e, k);
+            const Param *p = &g_self_fn->func.params[i];
+            const Expr *a = e->call.args[i];
+            if (type_is_void(p->type)) {
+                if (!pass) { emit_expr(e->call.args[i], out); fprintf(out, "; "); }
+                continue;
+            }
+            const char *name = param_c_name(p);
+            if (a->kind == EXPR_IDENT && a->ident.is_local && a->ident.codegen_name &&
+                strcmp(a->ident.codegen_name, name) == 0) continue;     /* as it is */
+            if (!pass) {
+                emit_type(p->type, out);
+                fprintf(out, " _a%d = ", base + i);
+                emit_expr(e->call.args[i], out);
+                fprintf(out, "; ");
+            } else if (split_payload(p->type) && is_parts(name)) {
+                fprintf(out, "%s_err = _a%d.err; %s_value = _a%d.value; ",
+                        name, base + i, name, base + i);
+            } else {
+                fprintf(out, "%s = _a%d; ", name, base + i);
+            }
+        }
+    }
+    fprintf(out, "goto _fc_again; ");
+    if (!type_valueless(e->type)) {
+        fprintf(out, "(");
+        emit_type(e->type, out);
+        fprintf(out, "){0}; ");
+    }
+    fprintf(out, "})");
+}
+
 /* A call: a variant constructor, a direct call with its context argument,
  * an indirect call through a function value, or an extern call. */
 static void emit_call(Expr *e, FILE *out) {
@@ -4470,6 +4537,14 @@ static void emit_call(Expr *e, FILE *out) {
         unwidened = arena_alloc(g_arena, sizeof(Expr*) * (size_t)e->call.arg_count);
         for (int i = 0; i < e->call.arg_count; i++)
             unwidened[i] = widen_for_instance(&e->call.args[i], instance_arg_target(e, i));
+    }
+
+    if (e->call.is_self_tail) {
+        const char *name = e->call.is_indirect ? NULL : direct_callee_name(e);
+        if (e->call.is_indirect ? !g_self_name : name && g_self_name && !strcmp(name, g_self_name)) {
+            emit_self_tail(e, out);
+            goto restore;
+        }
     }
 
     /* Force left-to-right argument evaluation when any argument has side
@@ -4508,26 +4583,7 @@ static void emit_call(Expr *e, FILE *out) {
         }
         /* Direct call: emit the function name directly (not via emit_expr,
            which would wrap it in a fat pointer) and append NULL for _ctx */
-        Expr *callee = e->call.func;
-        const char *fn_name = e->call.mangled_name; /* monomorphized name if generic */
-
-        /* Resolve deferred generic call under substitution context */
-        if (!fn_name && g_subst && e->call.type_arg_count > 0) {
-            /* pass2's resolved_callee, set for single-level and multi-level
-               qualified calls alike */
-            if (e->call.resolved_callee)
-                fn_name = instance_fn_name(e->call.resolved_callee, e->call.type_args,
-                                           e->call.type_arg_count, e->loc);
-        }
-
-        if (!fn_name) {
-            if (callee->kind == EXPR_IDENT) {
-                fn_name = callee->ident.codegen_name
-                    ? callee->ident.codegen_name : callee->ident.name;
-            } else if (callee->kind == EXPR_FIELD && callee->field.codegen_name) {
-                fn_name = callee->field.codegen_name;
-            }
-        }
+        const char *fn_name = direct_callee_name(e);
 
         if (fn_name && !e->call.is_extern_call) {
             bool open = split_args_need_temps(e);
@@ -4570,6 +4626,7 @@ static void emit_call(Expr *e, FILE *out) {
             seq_restore(aseq.slots, aseq.n, aseq.saved);
         }
     }
+restore:
     for (int i = 0; unwidened && i < e->call.arg_count; i++)
         if (unwidened[i]) e->call.args[i] = unwidened[i];
 }
@@ -6712,7 +6769,7 @@ static void emit_func_decl(Decl *d, FILE *out) {
                             fn->func.body_count, out);
     }
 
-    emit_fn_body(fn->func.body, fn->func.body_count, out);
+    emit_fn_body(fn, cname, out);
 
     /* main returns 0 unless its body ends in a return or an integer value
      * (which emit_block_stmts already returned). */
@@ -8624,11 +8681,13 @@ static void emit_lambda_defs(LambdaSet *ls, FILE *out) {
             fprintf(out, " %s = { .fn_ptr = %s, .ctx = %s };\n",
                 lam->func.self_codegen_name, ln,
                 lam->func.capture_count > 0 ? "_ctx" : "NULL");
+            /* Its only use may be a tail call, which starts the body over. */
+            if (lam->func.has_self_tail) fprintf(out, "    (void)%s;\n", lam->func.self_codegen_name);
         }
 
         begin_result_params(lam->func.params, lam->func.param_count, lam->func.body,
                             lam->func.body_count, out);
-        emit_fn_body(lam->func.body, lam->func.body_count, out);
+        emit_fn_body(lam, NULL, out);
         fprintf(out, "}\n\n");
     }
 }
@@ -9573,7 +9632,7 @@ static void emit_functions(FILE *out, Decl **all_decls, int all_count,
         fprintf(out, " {\n    (void)_ctx;\n");
         begin_result_params(fn->func.params, fn->func.param_count, fn->func.body,
                             fn->func.body_count, out);
-        emit_fn_body(fn->func.body, fn->func.body_count, out);
+        emit_fn_body(fn, inst->mangled_name, out);
         fprintf(out, "}\n\n");
         leave_instance();
     }

@@ -1,0 +1,30 @@
+struct holder =
+    p: i32*
+
+let put = (h: holder*, p: i32*) ->
+    h.p = p
+
+let field = (h: holder*) ->
+    let mut c = 1
+    h.p = &c
+let element = (ps: i32*[]) ->
+    let mut c = 1
+    ps[0] = &c
+let in_loop = (ps: i32*[]) ->
+    for i in 0..2 do
+        let mut c = (i32) i
+        ps[i] = &c
+let deref = (pp: i32**) ->
+    let mut c = 1
+    *pp = &c
+let by_value = (h: holder*[]) ->
+    let mut c = 1
+    h[0].p = &c
+let through_call = (h: holder*) ->
+    let mut c = 1
+    put(h, &c)
+let atomic = (pp: i32**) ->
+    let mut c = 1
+    ignore atomic_exchange(pp, &c)
+
+let main = (args: str[]) -> 0

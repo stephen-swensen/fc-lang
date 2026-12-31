@@ -475,6 +475,15 @@ cannot see the caller's frame (no pending defer, no address of a local,
 stack slice literal, interpolation buffer, `alloca` or capturing closure in
 the function, all arguments in registers).
 
+A tail call a function makes of itself is a jump in both backends, with no such
+conditions. pass2 decides it, from the provenance of the arguments
+(`mark_self_tail`), and sets `call.is_self_tail`. A backend gives the
+parameters the arguments, once all are evaluated, and jumps to the start of the
+body: `goto _fc_again` in C, `gen_self_tail` in the native backend. A generic
+function's call is one only when it names the instance being emitted, which is
+known there. Since the body may then run many times in one frame, codegen gives
+every `alloca` in it a slot, and the native backend puts `%rsp` back.
+
 The emitter and the register walk recurse with the expression tree, and use
 more stack for each level than the front end does. They check the stack as it
 does (see [Walkers](#walkers)) but report an ordinary error, after which every walk

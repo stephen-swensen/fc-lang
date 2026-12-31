@@ -2164,9 +2164,9 @@ On GCC, `--backtraces` additionally emits `#pragma GCC optimize("no-reorder-bloc
 
 The categories of optimization this forfeits are those that depend on the callee's body being available at the call site: full inlining, cross-call constant propagation (GCC's `.constprop` clones), and interprocedural dead-store elimination. Each FC call becomes a real call/return pair, with arguments and return values flowing through registers per the C ABI rather than being folded into the caller's surrounding computation.
 
-**TCO is preserved — deliberately.** Tail call optimization is structurally compatible with `noinline`: `noinline` controls whether a callee's body is *copied into* its callers, while TCO rewrites a `call+ret` into a `jmp` that reuses the existing frame. No body copy is involved, so the attribute and the optimization don't conflict. In observed builds (gcc/clang at `-O2`) the following all retain TCO under `--backtraces`: direct self-recursion → backward jump within the same function; mutual recursion between named functions → `jmp` sibcalls between them; cross-function tail calls (`return helper(args)`) → `jmp` sibcalls; and closure-mediated self-recursion where GCC can devirtualize the indirect call. Recursion-heavy FC code remains stack-safe. This is a deliberate choice, not just incidental compatibility: `--backtraces` *could* force every call to leave a frame by disabling sibling-call optimization (`-fno-optimize-sibling-calls`, Clang's `disable_tail_calls`), but it does **not** — in FC's ML/F# lineage the tail-recursive loop pattern relies on TCO to stay stack-safe, and suppressing it would turn stack-safe programs into stack overflows. A frame elided by a genuine tail call is accepted as graceful degradation instead (see §Optimization and frame completeness below).
+**TCO is preserved — deliberately.** Tail call optimization is structurally compatible with `noinline`: `noinline` controls whether a callee's body is *copied into* its callers, while TCO rewrites a `call+ret` into a `jmp` that reuses the existing frame. No body copy is involved, so the attribute and the optimization don't conflict. A tail call a function makes of itself is a jump in the generated C at every level (§Blocks). In observed builds (gcc/clang at `-O2`) the following retain TCO under `--backtraces` too: mutual recursion between named functions → `jmp` sibcalls between them, and cross-function tail calls (`return helper(args)`) → `jmp` sibcalls. Recursion-heavy FC code remains stack-safe. This is a deliberate choice, not just incidental compatibility: `--backtraces` *could* force every call to leave a frame by disabling sibling-call optimization (`-fno-optimize-sibling-calls`, Clang's `disable_tail_calls`), but it does **not** — in FC's ML/F# lineage the tail-recursive loop pattern relies on TCO to stay stack-safe, and suppressing it would turn stack-safe programs into stack overflows. A frame elided by a genuine tail call is accepted as graceful degradation instead (see §Optimization and frame completeness below).
 
-This is "observed under the configurations we test" rather than a hard guarantee — TCO is the C compiler's call and depends on factors unrelated to `noinline` (frame escapes, varargs, ABI mismatches, address-taken locals that outlive the tail call). The same constraints apply with or without `--backtraces`. If you're relying on TCO for correctness (e.g. deep recursion that would otherwise overflow), verify it holds in the C output for your target compiler, just as you would in a non-traced build.
+For calls between functions this is "observed under the configurations we test" rather than a hard guarantee — TCO is the C compiler's call and depends on factors unrelated to `noinline` (frame escapes, varargs, ABI mismatches, address-taken locals that outlive the tail call). The same constraints apply with or without `--backtraces`. If you're relying on TCO for correctness (e.g. deep recursion that would otherwise overflow), verify it holds in the C output for your target compiler, just as you would in a non-traced build.
 
 **Platform support.** The trace uses `backtrace()` from `<execinfo.h>`, available on Linux and macOS. On other platforms the same `.c` file still compiles (the helper body is gated with `#if defined(__linux__) || defined(__APPLE__)`) but the trace silently degrades to just the existing one-line diagnostic. Generated code remains portable.
 
@@ -2182,7 +2182,7 @@ This is "observed under the configurations we test" rather than a hard guarantee
 - Frames in another library, such as libc's `qsort` calling a comparator back, appear as the platform's `backtrace_symbols()` gives them: the library, the symbol if it exports one, and the address. C code linked into the program itself has no entry in the table, and its frames may be left out or take a neighbouring function's name.
 - The walk halts at `main`, so the C runtime's entry frames are not shown.
 
-**Optimization and frame completeness.** `noinline` (plus the GCC no-reorder pragma) keeps every *non-tail* call a distinct, correctly-named frame. What it deliberately does **not** do is defeat tail-call optimization, so at higher `-O` the C compiler legitimately elides tail-call frames: a function that tail-calls another — `return helper(args)`, a lambda reached through an `apply`-style forwarder, direct or mutual tail recursion — reuses the caller's frame and cannot appear in the walk. That is graceful degradation, not a bug. The **top failure line is always exact**: `#0`'s `file:line` and failure kind are passed as *data* to the abort helper, never read off the stack, so they survive any optimization; only intermediate tail frames may be missing. Frame *completeness* is therefore a low-optimization property, dialed through the C build — the same trade-off you meet debugging an optimized C program: run `gdb` on an `-O2` binary and the stack still walks, but tail-called and inlined frames collapse and locals read `<optimized out>`; you drop to `-O0 -g` (or `-Og`) when you need every frame faithfully. FC's own test C is built at `-O0`, where frames are complete; `-Og` or `-fno-optimize-sibling-calls` restores full frames at higher `-O`; a plain `-O2` trades some tail frames for speed. The trace shape is thus stable across compilers at a given fidelity level, but not across `-O` levels.
+**Optimization and frame completeness.** `noinline` (plus the GCC no-reorder pragma) keeps every *non-tail* call a distinct, correctly-named frame. What it deliberately does **not** do is defeat tail-call optimization, so at higher `-O` the C compiler legitimately elides tail-call frames: a function that tail-calls another — `return helper(args)`, a lambda reached through an `apply`-style forwarder, direct or mutual tail recursion — reuses the caller's frame and cannot appear in the walk. That is graceful degradation, not a bug. The **top failure line is always exact**: `#0`'s `file:line` and failure kind are passed as *data* to the abort helper, never read off the stack, so they survive any optimization; only intermediate tail frames may be missing. Frame *completeness* is therefore a low-optimization property, dialed through the C build — the same trade-off you meet debugging an optimized C program: run `gdb` on an `-O2` binary and the stack still walks, but tail-called and inlined frames collapse and locals read `<optimized out>`; you drop to `-O0 -g` (or `-Og`) when you need every frame faithfully. At `-O0` the frames are complete but for the calls a function makes of itself last, which reuse its frame at every level; `-Og` or `-fno-optimize-sibling-calls` restores full frames at higher `-O`; a plain `-O2` trades some tail frames for speed. The trace shape is thus stable across compilers at a given fidelity level, but not across `-O` levels.
 
 ---
 
@@ -3302,7 +3302,22 @@ Semantics of the promoted closure:
 >
 > The compiler may elide the fat-pointer wrapping when it can prove a function value is never used in a first-class manner — never stored, never passed as a `() -> T` parameter. This is an implementation quality optimization, not a language guarantee. Correct code is always generated without it.
 >
-> **Tail-call optimization** — FC does not perform tail-call optimization itself, but the generated C does not close the door on it. A tail-recursive function — whether a top-level function or a self-recursive local lambda (see §Blocks) — compiles to C whose recursive call sits in tail position, and a standard C compiler (e.g. gcc or clang at `-O2`) will turn it into a loop with no stack growth. This is notable for local lambdas specifically: a self-recursive call is emitted in the uniform fat-pointer call form `closure.fn_ptr(arg, closure.ctx)`, an *indirect* call through a function pointer. Because the function value is a compile-time-constant local, the optimizer devirtualizes the call and applies the same tail-call optimization it would to a direct one — so the fat-pointer representation imposes no penalty here. As with the elision above, this is the C compiler's optimization rather than an FC guarantee; FC's contribution is to keep the recursive call in tail position so the optimization remains available.
+> **Tail calls** — a call a function makes of itself as its last act takes no stack: it starts the function's body over in the frame the function already has, whatever the compiler, the backend or the optimization level. This holds for a declared function, a function of a module, a generic function calling the same instance of itself, and a local function calling itself by name.
+>
+> ```fc
+> let digits = (n: i32, total: i64) ->
+>     let s = "%d{n}"
+>     if n == 0 then total else digits(n - 1, total + (i64) s.len)    // any n: one frame
+> ```
+>
+> The call is the last act when the function returns its value as it is: the last expression of the body, of a branch or of a match arm there, or the operand of `return`. The previous call's locals end where the new one starts, as a loop's do from one iteration to the next (§Stack frames and lifetime). The call therefore stays an ordinary one, with a frame of its own, when the frame is still needed:
+>
+> - an argument may point into it, as in `f("%d{n}")` or `f(&local)`;
+> - a `defer` is still to run.
+>
+> A `return f(x)` in the body of a loop over a sequence is an ordinary call too. A pointer to a local that the function put out of the compiler's sight, through a function value, an `extern` or a cast to an integer, is dead once such a call starts. To keep the frame, use the result before returning it: `let r = f(x)`, then `r`.
+>
+> A tail call of another function has no such guarantee. It sits in tail position in the generated C, where gcc and clang at `-O2` usually make a jump of it, and the native backend makes one when the callee cannot see the caller's frame and its arguments travel in registers.
 
 ### Static functions
 
@@ -4800,7 +4815,7 @@ let in_order = (t: const tree*?) ->
         yield_all in_order(n.right)
 ```
 
-A `yield_all` of a sequence that is the last thing its function does, with no `defer` in force, is a tail call.
+A `yield_all` of a sequence that is the last thing its function does, with no `defer` in force, is a tail call, so a sequence function that ends by yielding all of itself takes no stack for it.
 
 Both are statements: neither has a value, and neither can be deferred. The values a function yields must all be of one type, with no widening between them, as the values it returns must. That type is found from any `yield` whose type does not depend on the function's own sequence, in any order; a function that only yields its own elements has none and is a compile error.
 
@@ -6647,7 +6662,33 @@ let h = alloc(node { data = default(i32*) })!
 h.data = &x                        // compile error: cannot store stack-allocated i32* in heap-allocated struct field
 ```
 
-The destination is judged by its **root** storage: a local stack binding is exempt (it shares the frame), while a heap or static root is rejected. A write *through* a pointer of unknown provenance (a function parameter, an extern result) is not rejected (see what a call does with its arguments, below).
+The destination is judged by its **root** storage: a local stack binding is exempt (it shares the frame), while a heap or static root is rejected. Memory the caller passed in outlives the call too, so storing a local's address there is an error:
+
+```fc
+let bad = (h: holder*) ->
+    let mut x = 42
+    h.p = &x                        // compile error: x dies when the call returns
+
+let ok_copy = (h: holder*) ->
+    let mut x = 42
+    let mut inner = *h              // a copy in this frame, which may hold it
+    inner.p = &x
+    use(&inner)
+```
+
+A write through a pointer whose origin is not known (an extern's result, a function value's) is not rejected.
+
+An integer has no provenance, so a cast through one, `(T*) (usize) p`, gives a pointer the compiler does not follow. It is how a function says that it answers for the pointer itself, in any of these stores: one that links a node on its stack into a list of the caller's, and unlinks it before returning, writes
+
+```fc
+let wait_on = (q: queue*) ->
+    let mut me = waiter { next = q.head }
+    q.head = (waiter*) (usize) &me      // linked,
+    defer q.head = me.next              // and unlinked on every way out
+    sleep(q)
+```
+
+A cast to another pointer type, `any*` included, keeps the provenance.
 
 The same judgment covers every way `alloc` and `alloc_copy` perform that store implicitly, since a heap promotion copies exactly one level and whatever it copies keeps pointing where it always did: a union payload (`alloc(carrier.held(&x))`), a copied value's members (`alloc_copy(h)` where `h` holds `&x`), the elements of a container (`alloc(i32*[] { &x })`, or `alloc_copy(ptrs)` where `ptrs` holds `&x`), and a promoted closure's captured values (`alloc(() -> buf[0])` where `buf` is a stack slice — including a captured closure, whose own context is stack memory).
 
@@ -6745,7 +6786,6 @@ Nothing is written in a function's declaration for this: it follows from the bod
 
 - a call of a function value (a parameter, a closure held in a variable or a field) or of an `extern` function;
 - a call a function makes of itself, or of another function that calls it back;
-- a function's own local stored through a pointer it was given, `h.p = &local` where `h` is a parameter, which is allowed, so a function may link a local into the caller's structure and unlink it before it returns. (One made in a loop body, stored that way, is an error, as in any store past the iteration.)
 - parameters after the fourteenth.
 
 `alloc_copy(stack_data)` produces heap provenance — the copy promotes stack data to the heap, which is the intended escape hatch:

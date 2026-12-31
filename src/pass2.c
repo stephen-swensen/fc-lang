@@ -81,6 +81,7 @@ struct LambdaCtx {
     Expr *fn;
     bool is_top;                 /* a declaration's function; one checked where another
                                     needs its type has that one as its parent */
+    bool calls_self;             /* it calls itself by name (mark_self_tail) */
     bool is_seq;
     bool for_body;
     bool in_loop;                /* made in a loop's body, for the message on its break */
@@ -3703,7 +3704,10 @@ static void atomic_store_escape(CheckCtx *ctx, Expr *p, Expr *v, const char *op,
     if (p->kind == EXPR_UNARY_PREFIX && p->unary_prefix.op == TOK_AMP)
         taint_stored_binding(ctx, p->unary_prefix.operand, prov_of(v));
     if (!prov_is_stack(v->prov)) return;
-    if (prov_is_alloc(p->prov) || p->prov == PROV_STATIC)
+    if (prov_is_params(p->prov) && v->prov != PROV_ENCLOSING)
+        diag_error(loc, "%s cannot store stack-allocated %s made in this call in memory the "
+                   "caller passed in: it dies when the call returns", op, type_name(v->type));
+    else if (prov_is_alloc(p->prov) || p->prov == PROV_STATIC)
         diag_error(loc, "%s cannot store stack-allocated %s in %s memory", op,
                    type_name(v->type), p->prov == PROV_STATIC ? "static" : "heap-allocated");
 }
@@ -7218,6 +7222,12 @@ static void note_store(CheckCtx *ctx, Provenance dest, ProvPair v) {
             if (dest >> i & 1) note_flow(&flow->to_param[i], p);
 }
 
+/* Note a pointer into the frame of the function being checked stored through a
+ * pointer into it: which binding holds it now is not known. */
+static void note_frame_link(CheckCtx *ctx) {
+    for (LambdaCtx *lc = ctx->lambda_ctx; lc; lc = lc->parent) lc->fn->func.links_frame = true;
+}
+
 /* The call stored a value tagged `p` in what `arg` points at, or, when `held`,
  * further in: the binding there holds it from now on. */
 static void taint_argument(CheckCtx *ctx, Expr *arg, bool held, Provenance p) {
@@ -7226,6 +7236,7 @@ static void taint_argument(CheckCtx *ctx, Expr *arg, bool held, Provenance p) {
     bool address = arg->kind == EXPR_UNARY_PREFIX && arg->unary_prefix.op == TOK_AMP;
     if (address) root = arg->unary_prefix.operand;
     bool contents = held || !address;
+    if (contents && prov_is_stack(p)) note_frame_link(ctx);
     for (;;) {
         if (root->kind == EXPR_GUARD) root = root->guard.body;
         else if (root->kind == EXPR_FIELD && !root->field.resolved_member) root = root->field.object;
@@ -7253,6 +7264,12 @@ static bool check_kept_argument(Expr *from, Provenance p, Expr *to) {
             dest == PROV_STATIC ? "static" : "heap-allocated", heap_advice(from, from->type));
         return false;
     }
+    if (prov_is_params(dest) && p != PROV_ENCLOSING) {
+        diag_error(from->loc, "cannot pass stack-allocated %s made in this call here: this "
+            "function stores it in memory the caller passed in, and it dies when the call "
+            "returns; %s", type_name(from->type), heap_advice(from, from->type));
+        return false;
+    }
     if (dest == PROV_ENCLOSING && p != PROV_ENCLOSING) {
         diag_error(from->loc, "cannot pass stack-allocated %s made in this call here: this "
             "function stores it in a variable of the enclosing function, and it dies when the "
@@ -7264,6 +7281,98 @@ static bool check_kept_argument(Expr *from, Provenance p, Expr *to) {
         return false;
     }
     return true;
+}
+
+/* ---- Tail calls a function makes of itself ----
+ * One of these starts the function's body over in the frame it has, as a loop
+ * starts its next iteration, so it is not one when an argument may point into
+ * the frame, or a defer still has to run. */
+
+typedef struct {
+    SelfFn self;
+    bool tail;          /* the function returns the value of what is walked */
+    bool pending;       /* a defer is to run after it */
+} TailWalk;
+
+static void mark_self_tail(Expr *e, TailWalk w);
+
+static void mark_self_tail_child(Expr *child, void *ctx) {
+    TailWalk w = *(TailWalk *)ctx;
+    w.tail = false;
+    mark_self_tail(child, w);
+}
+
+static void mark_self_tail_block(Expr **stmts, int count, TailWalk w) {
+    bool tail = w.tail;
+    for (int i = 0; i < count; i++) {
+        w.tail = tail && i == count - 1;
+        mark_self_tail(stmts[i], w);
+        if (stmts[i]->kind == EXPR_DEFER) w.pending = true;
+    }
+}
+
+static bool argument_needs_frame(const Expr *arg, const Expr *fn) {
+    if (!type_has_provenance(arg->type)) return false;
+    if (prov_is_stack(arg->prov) && arg->prov != PROV_ENCLOSING) return true;
+    if (type_holds_provenance(arg->type) && prov_is_stack(arg->elem_prov) &&
+        arg->elem_prov != PROV_ENCLOSING) return true;
+    if (!fn->func.links_frame || arg->prov == PROV_STATIC) return false;
+    for (int i = 0; arg->kind == EXPR_IDENT && i < fn->func.param_count; i++)
+        if (fn->func.params[i].codegen_name == arg->ident.codegen_name) return false;
+    return true;
+}
+
+static void mark_self_tail(Expr *e, TailWalk w) {
+    if (!e) return;
+    switch (e->kind) {
+    case EXPR_FUNC: case EXPR_DEFER:
+        return;
+    case EXPR_BLOCK:
+        mark_self_tail_block(e->block.stmts, e->block.count, w);
+        return;
+    case EXPR_GUARD:
+        mark_self_tail(e->guard.body, w);
+        return;
+    case EXPR_IF:
+        mark_self_tail_child(e->if_expr.cond, &w);
+        mark_self_tail(e->if_expr.then_body, w);
+        mark_self_tail(e->if_expr.else_body, w);
+        return;
+    case EXPR_MATCH:
+        mark_self_tail_child(e->match_expr.subject, &w);
+        for (int i = 0; i < e->match_expr.arm_count; i++) {
+            MatchArm *arm = &e->match_expr.arms[i];
+            mark_self_tail_child(arm->guard, &w);
+            mark_self_tail_block(arm->body, arm->body_count, w);
+        }
+        return;
+    case EXPR_LOOP:
+        w.tail = false;
+        mark_self_tail_block(e->loop_expr.body, e->loop_expr.body_count, w);
+        return;
+    case EXPR_FOR:
+        mark_self_tail_child(e->for_expr.iter, &w);
+        mark_self_tail_child(e->for_expr.range_end, &w);
+        w.tail = false;
+        mark_self_tail_block(e->for_expr.body, e->for_expr.body_count, w);
+        return;
+    case EXPR_RETURN:
+        w.tail = true;
+        mark_self_tail(e->return_expr.value, w);
+        return;
+    case EXPR_CALL:
+        if (w.tail && !w.pending && sr_is_self_call(e, &w.self)) {
+            Expr *fn = (Expr *)w.self.fn;
+            bool needs = e->call.arg_count != fn->func.param_count;
+            for (int i = 0; i < e->call.arg_count && !needs; i++)
+                needs = argument_needs_frame(e->call.args[i], fn);
+            if (!needs) e->call.is_self_tail = fn->func.has_self_tail = true;
+        }
+        break;
+    default:
+        break;
+    }
+    expr_for_each_child(e, mark_self_tail_child, &w);
 }
 
 /* Judge the call `e` of `fn` by what `fn` does with its arguments. */
@@ -7321,6 +7430,7 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
     if (ctx->inferring || e->kind != EXPR_CALL) return t;
     const Expr *fn = named_fn(e->call.func, e->call.resolved_callee);
     if (!fn) return t;
+    if (ctx->lambda_ctx && ctx->lambda_ctx->fn == fn) ctx->lambda_ctx->calls_self = true;
     check_call_flow(ctx, e, fn);
     if (!fn->func.is_seq || !seq_elem(t)) return t;
     if (!direct) return make_seq(ctx, e);
@@ -9496,6 +9606,7 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     if (!is_top) {
         e->func.lifted_name = arena_sprintf(ctx->arena, "_fn_%d", local_id_counter++);
     }
+    const Symbol *self_sym = is_top ? handoff.fn_sym : NULL;
 
     /* The body's value is returned implicitly. */
     if (e->func.body_count > 0) {
@@ -9512,11 +9623,15 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     ft->func.type_params = e->func.explicit_type_vars;
     ft->func.type_param_count = e->func.explicit_type_var_count;
     e->type = ft;
-    if (!elem) return ft;
-    ft->func.return_type = type_is_error(elem) ? type_error() : seq_of(ctx, elem);
-    e->func.seq_type = ft;
-    e->type = seq_run_type(ctx, ft);
-    e->func.param_count++;
+    if (elem) {
+        ft->func.return_type = type_is_error(elem) ? type_error() : seq_of(ctx, elem);
+        e->func.seq_type = ft;
+        e->type = seq_run_type(ctx, ft);
+        e->func.param_count++;
+    }
+    if (lctx.calls_self || (elem && !ctx->inferring))
+        mark_self_tail_block(e->func.body, e->func.body_count,
+                             (TailWalk){ { self_sym, e }, true, false });
     return ft;
 }
 
@@ -11039,7 +11154,12 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
              * direct local ident is exempt: its own storage is the frame,
              * and the taint below tracks the binding instead. */
             Provenance dest = lvalue_storage_prov(target);
-            if (prov_is_alloc(dest) || dest == PROV_STATIC) {
+            if (prov_is_params(dest) && stored.prov != PROV_ENCLOSING) {
+                diag_error(e->loc, "cannot store stack-allocated %s made in this call in memory "
+                    "the caller passed in: it dies when the call returns; %s",
+                    type_name(carrier), heap_advice(e->assign.value, carrier));
+                stores_stack = false;       /* reported */
+            } else if (prov_is_alloc(dest) || dest == PROV_STATIC) {
                 bool is_field = (target->kind == EXPR_DEREF_FIELD ||
                                  target->kind == EXPR_FIELD);
                 diag_error(e->loc,
@@ -11049,6 +11169,12 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
                     is_field ? "struct field" : "memory");
             }
         }
+    }
+    if (stores_stack) {
+        const Expr *root = target;
+        while (root->kind == EXPR_FIELD || root->kind == EXPR_GUARD)
+            root = root->kind == EXPR_FIELD ? root->field.object : root->guard.body;
+        if (root->kind != EXPR_IDENT) note_frame_link(ctx);
     }
     if (carries && target->kind == EXPR_IDENT ? !target->ident.is_local : carries)
         note_store(ctx, lvalue_storage_prov(target), stored);

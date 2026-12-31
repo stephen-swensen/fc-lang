@@ -1,0 +1,44 @@
+// Cases that must keep the frame: each result is right only if they do.
+struct link =
+    v: i32
+    up: link*
+let sum = (l: link*) ->
+    let mut p = l
+    let mut t = 0
+    loop
+        if p == default(link*) then break
+        t = t + p.v
+        p = p.up
+    t
+let chain = (n: i32, up: link*) ->
+    let mut me = link { v = n, up = up }
+    if n == 0 then sum(&me) else chain(n - 1, &me)
+let hidden = (n: i32, l: link) ->
+    if n == 0 then sum(l.up)
+    else
+        let mut me = link { v = n, up = l.up }
+        let mut next = link { v = 0, up = default(link*) }
+        let q = &next
+        q.up = &me
+        hidden(n - 1, next)
+let set = (l: link*, up: link*) ->
+    l.up = up
+let hidden2 = (n: i32, l: link) ->
+    if n == 0 then sum(l.up)
+    else
+        let mut me = link { v = n, up = l.up }
+        let mut next = link { v = 0, up = default(link*) }
+        let q = &next
+        set(q, &me)
+        hidden2(n - 1, next)
+let texts = (n: i32, xs: (const str)[]) ->
+    if n == 0 then xs[0].len + xs[1].len else texts(n - 1, (const str)[] { "%d{n}", xs[0] })
+let calls = (n: i32, f: () -> i32) ->
+    if n == 0 then f() else calls(n - 1, () -> n + f())
+let main = (args: str[]) ->
+    assert(chain(100, default(link*)) == 5050)
+    assert(hidden(100, link { v = 0, up = default(link*) }) == 5050)
+    assert(hidden2(100, link { v = 0, up = default(link*) }) == 5050)
+    assert(texts(12, (const str)[] { "", "" }) == 2)
+    assert(calls(10, () -> 0) == 55)
+    0

@@ -1,0 +1,48 @@
+// What a function may do with memory the caller passed in and a local of its own.
+struct holder =
+    p: i32*
+
+struct waiter =
+    id: i32
+    next: waiter*
+
+struct queue =
+    head: waiter*
+
+let put = (h: holder*, p: i32*) ->
+    h.p = p
+let read = (h: holder*) -> *h.p
+
+// A copy in the frame may hold the local.
+let copied = (h: holder*) ->
+    let mut c = 5
+    let mut inner = *h
+    inner.p = &c
+    put(&inner, &c)
+    read(&inner) + *h.p
+
+let wake = (q: queue*) ->
+    let mut n = 0
+    let mut w = q.head
+    loop
+        if w == default(waiter*) then break
+        n = n + w.id
+        w = w.next
+    n
+
+// A node on the stack linked into the caller's queue, and out of it again: the
+// cast through an integer says that this function answers for it.
+let wait_on = (q: queue*, id: i32) ->
+    let mut me = waiter { id = id, next = q.head }
+    q.head = (waiter*) (usize) &me
+    defer q.head = me.next
+    if id == 0 then wake(q) else wait_on(q, id - 1)
+
+let main = (args: str[]) ->
+    let mut x = 2
+    let mut h = holder { p = &x }
+    assert(copied(&h) == 7)
+    let mut q = queue { head = default(waiter*) }
+    assert(wait_on(&q, 10) == 55)
+    assert(q.head == default(waiter*))
+    0

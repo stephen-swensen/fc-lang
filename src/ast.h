@@ -340,6 +340,9 @@ struct Expr {
             bool is_extern_call;  /* callee is an extern function (no _ctx) */
             bool is_seq_run;      /* made by pass2: runs the sequence function `func`, whose
                                      last argument is the consumer; yields a bool */
+            bool is_self_tail;    /* set by pass2: the last act of the function it calls, with
+                                     nothing left that needs the frame, so the backends start
+                                     the body over (a generic one: when it is this instance) */
             bool bare_inst;       /* `name<Types>` as a value, with no '(': pass2 makes it an
                                      EXPR_FN_INST or rejects it */
             const char *mangled_name;   /* C function name for monomorphized call, NULL for non-generic */
@@ -453,6 +456,9 @@ struct Expr {
                                               stack at PROV_FRESH_LEVEL */
             FnFlow *flow;                  /* NULL when it does nothing with its arguments that
                                               a call of it needs to know */
+            bool has_self_tail;            /* set by pass2: a call in it has is_self_tail */
+            bool links_frame;              /* set by pass2: it stores a pointer into its frame
+                                              through a pointer, which its locals do not show */
             bool has_seq_loop;             /* set by pass2 on an outermost function: there is a
                                               for over a sequence in it, for expand.c */
             struct Symbol *default_fn;     /* set by pass2 on a lambda in a parameter's default

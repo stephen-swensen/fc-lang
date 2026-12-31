@@ -220,18 +220,13 @@ Reopen this for a library function that has to unwrap and rewrap an `'a` and is 
 A call is judged by what the function does with its arguments, inferred from its body (§Stack
 Allocation), with no lifetimes to write. These still leave a dangling pointer and are accepted:
 
-- A local's address stored through a parameter, or any pointer of unknown provenance:
-  `h.p = &c` where `h` is a `holder*` parameter. Rejecting it would be a small change to
-  `check_assign`, and a trial (2026-12-27) rejected nothing in the tests, the stdlib, the
-  demos, wolf-fc, doom-fc or euler-fc. It would forbid linking a stack node into a caller's
-  list and unlinking it before returning.
 - A store through a pointer to a local (`let q = &h`, then `q.p = &x`), then returning `h`.
 - What a function value or an `extern` does with its arguments, and what a recursive call does.
   Following recursive calls was tried: a scope on the stack that links to the caller's, passed
   down as `demos/fq` does, was taken to end up in the values found through it. One tag for all
   a struct holds cannot tell the two apart.
 
-Reopen this if such a bug costs real time in a program. The first is the cheapest to close.
+Reopen this if such a bug costs real time in a program.
 
 ## To consider: operators as functions
 
