@@ -1,0 +1,42 @@
+// Generic sequence functions that call other generic functions, read by loops in
+// functions that are not generic, in generic ones, and through one another: each
+// call names the instance for the types at hand, wherever the body ends up.
+let same = (a: 'a) -> a
+let pair = (a: 'a, b: 'b) -> { a, b }
+let apply = (f: ('a) -> 'b, x: 'a) -> f(x)
+
+let one = (z: 'b) ->
+    yield same(z)
+let bound = (z: 'b) ->
+    let r = same(z)
+    yield r
+let paired = (xs: const 'a[], z: 'b) ->
+    for x in xs do yield pair(x, z)
+// The type variables change places on the way.
+let flipped = (xs: const 'b[], z: 'a) ->
+    for { p, q } in paired(xs, z) do yield { q, p, size_of('a) }
+// A generic function as a value.
+let by_value = (z: 'b) ->
+    yield apply(same<'b>, z)
+
+let sizes = (z: 'c) ->
+    let mut n = 0
+    for x in one(z) do n = n + (i32) size_of('c)
+    for { a, _ } in paired(i32[] { 1, 2 }, z) do n = n + same(a)
+    n
+
+let main = (args: str[]) ->
+    for a in one(7u8) do assert(a == 7u8)
+    for a in one("abc") do assert(a == "abc")
+    for a in bound(2.5) do assert(a == 2.5)
+    for a in by_value(9i64) do assert(a == 9i64)
+    let mut n = 0i64
+    for { a, b, size } in flipped(i32[] { 1, 2 }, 7u8) do
+        assert(a == 7u8)
+        n = n * 10 + (i64) b + (i64) size
+    assert(n == 23)
+    for { a, b, size } in flipped(i64[] { 5000000000i64 }, 3i16) do
+        assert(a == 3i16 && b == 5000000000i64 && (i64) size == 2)
+    assert(sizes(1u8) == 4)
+    assert(sizes(1i64) == 11)
+    0

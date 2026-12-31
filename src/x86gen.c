@@ -3703,7 +3703,7 @@ static void call_c(const char *sym) {
 static const char *resolve_direct_name(Expr *e) {
     Expr *callee = e->call.func;
     const char *fn_name = e->call.mangled_name;
-    if (!fn_name && g_subst && e->call.type_arg_count > 0) {
+    if (!fn_name && e->call.type_arg_count > 0) {
         if (e->call.resolved_callee)
             fn_name = instance_fn_name(e->call.resolved_callee, e->call.type_args,
                                        e->call.type_arg_count, e->loc);

@@ -151,10 +151,13 @@ clean:
 
 # === Install / Uninstall (GNU coding standards) ===
 
+# The installed stdlib is cleared first, so that a module since removed or renamed
+# does not stay beside the new ones.
 install: $(BIN)
 	install -d $(DESTDIR)$(bindir)
 	install -m 755 $(BIN) $(DESTDIR)$(bindir)/$(BIN_NAME)
 	install -d $(DESTDIR)$(datadir)/fcc/stdlib
+	rm -f $(DESTDIR)$(datadir)/fcc/stdlib/*.fc
 	install -m 644 stdlib/*.fc $(DESTDIR)$(datadir)/fcc/stdlib/
 
 uninstall:

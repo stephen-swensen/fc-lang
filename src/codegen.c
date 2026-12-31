@@ -4459,7 +4459,7 @@ static const char *direct_callee_name(const Expr *e) {
     if (e->call.mangled_name) return e->call.mangled_name;     /* monomorphized */
     /* A deferred generic call, under the instance's substitution: pass2's
      * resolved_callee is set for single-level and multi-level qualified calls. */
-    if (g_subst && e->call.type_arg_count > 0 && e->call.resolved_callee) {
+    if (e->call.type_arg_count > 0 && e->call.resolved_callee) {
         const char *name = instance_fn_name(e->call.resolved_callee, e->call.type_args,
                                             e->call.type_arg_count, e->loc);
         if (name) return name;
