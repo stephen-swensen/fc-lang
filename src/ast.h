@@ -22,16 +22,15 @@ typedef enum {
      * with prov_is_stack, never == PROV_STACK. */
     PROV_ENCLOSING = 1 << 20,   /* stack storage of a function around this one, which a
                                  * closure reaches through a capture */
-    /* PROV_PARAMS + a set of bits: what the function was given, which is known only
-     * where it is called. Parameter i has bit 2i for what it points into, and bit
-     * 2i + 1 for what is reached through that: the elements of a slice or sequence,
-     * the pointers in a struct behind a pointer. See "What a call does with its
-     * arguments" in pass2.c. */
+    /* PROV_PARAMS + the number of a set of bits (ParamSet in pass2.c): what the
+     * function was given, which is known only where it is called. Parameter i has
+     * bit 2i for what it points into, and bit 2i + 1 for what is reached through
+     * that: the elements of a slice or sequence, the pointers in a struct behind a
+     * pointer. See "What a call does with its arguments" in pass2.c. */
     PROV_PARAMS = 1 << 28,
 } Provenance;
 
 enum {
-    PROV_MAX_PARAMS = 14,           /* the parameters after these are not followed */
     PROV_FRESH_LEVEL = 1 << 16,     /* the loop level of an element in its sequence's own
                                      * frame, until the loop that receives it is known */
 };
@@ -56,7 +55,9 @@ typedef struct FnFlow {
     Provenance result, result_held;     /* what its result may point into, and hold */
     Provenance to_static;               /* what it stores in static memory */
     Provenance to_alloc;                /* and in memory from alloc */
-    Provenance to_param[2 * PROV_MAX_PARAMS];   /* and in what each bit of a set stands for */
+    int param_count;
+    Provenance to_param[];              /* and in what each bit of a set stands for: two
+                                         * for each parameter */
 } FnFlow;
 
 /* ---- Expression nodes ---- */

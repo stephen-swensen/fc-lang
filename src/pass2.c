@@ -249,6 +249,45 @@ static Provenance scope_lookup_elem_prov(Scope *s, const char *name) {
     return b ? b->elem_prov : PROV_UNKNOWN;
 }
 
+/* The sets of parameters that tags name (PROV_PARAMS). Each set is kept once, so
+ * equal sets have equal tags, and for as long as the process runs: a set says
+ * nothing about the program it came from. */
+typedef struct {
+    uint64_t *words;        /* the last is not 0 */
+    int count;
+} ParamSet;
+
+static ParamSet *param_sets;
+static int param_set_count, param_set_cap;
+
+/* The tag of the set in `words`, which this takes over. */
+static Provenance param_set_tag(uint64_t *words, int count) {
+    while (count > 0 && !words[count - 1]) count--;
+    size_t size = sizeof *words * (size_t)count;
+    for (int i = 0; i < param_set_count; i++)
+        if (param_sets[i].count == count && memcmp(param_sets[i].words, words, size) == 0) {
+            free(words);
+            return (Provenance)(PROV_PARAMS + i);
+        }
+    ParamSet set = { words, count };
+    DA_APPEND(param_sets, param_set_count, param_set_cap, set);
+    return (Provenance)(PROV_PARAMS + param_set_count - 1);
+}
+
+static bool param_set_has(Provenance p, int bit) {
+    const ParamSet *s = &param_sets[p - PROV_PARAMS];
+    return bit / 64 < s->count && (s->words[bit / 64] >> (bit % 64) & 1);
+}
+
+static Provenance param_set_union(Provenance a, Provenance b) {
+    ParamSet x = param_sets[a - PROV_PARAMS], y = param_sets[b - PROV_PARAMS];
+    int count = x.count > y.count ? x.count : y.count;
+    uint64_t *words = xcalloc((size_t)count, sizeof *words);
+    for (int i = 0; i < count; i++)
+        words[i] = (i < x.count ? x.words[i] : 0) | (i < y.count ? y.words[i] : 0);
+    return param_set_tag(words, count);
+}
+
 /* Conservative merge: if any branch is stack, the result is stack, reused at
  * the deepest loop level either side is (the shortest lifetime). */
 static Provenance merge_prov(Provenance a, Provenance b) {
@@ -260,8 +299,9 @@ static Provenance merge_prov(Provenance a, Provenance b) {
         int lb = prov_is_stack(b) ? prov_loop_level(b) : 0;
         return prov_stack_at(la > lb ? la : lb);
     }
-    if (prov_is_params(a) || prov_is_params(b))
-        return (Provenance)((prov_is_params(a) ? a : 0) | (prov_is_params(b) ? b : 0));
+    if (prov_is_params(a) && prov_is_params(b)) return param_set_union(a, b);
+    if (prov_is_params(a)) return a;
+    if (prov_is_params(b)) return b;
     return prov_is_alloc(a) && prov_is_alloc(b) ? PROV_ALLOC : PROV_UNKNOWN;
 }
 
@@ -274,8 +314,12 @@ static Provenance prov_loaded(Provenance p) {
 /* The tag of a pointer loaded through one tagged `p`. */
 static Provenance prov_through(Provenance p) {
     if (!prov_is_params(p)) return prov_loaded(p);
-    int bits = p - PROV_PARAMS, points = 0x5555555;
-    return (Provenance)(PROV_PARAMS + (((bits & points) << 1) | (bits & ~points)));
+    const uint64_t points = 0x5555555555555555u;
+    ParamSet from = param_sets[p - PROV_PARAMS];
+    uint64_t *words = xcalloc((size_t)from.count, sizeof *words);
+    for (int i = 0; i < from.count; i++)
+        words[i] = (from.words[i] & points) << 1 | (from.words[i] & ~points);
+    return param_set_tag(words, from.count);
 }
 
 /* Whether a value so tagged is followed: into the frame, or a parameter's. */
@@ -452,7 +496,10 @@ static FnFlow *flow_of(struct CheckCtx *ctx, Expr *fn);
 
 /* What parameter `i` points into, or what is reached through that. */
 static Provenance prov_param(int i, bool held) {
-    return (Provenance)(PROV_PARAMS + (1 << (2 * i + held)));
+    int bit = 2 * i + held, count = bit / 64 + 1;
+    uint64_t *words = xcalloc((size_t)count, sizeof *words);
+    words[bit / 64] = (uint64_t)1 << (bit % 64);
+    return param_set_tag(words, count);
 }
 
 /* An element in its sequence's own frame, or what holds one: good for one
@@ -7172,8 +7219,11 @@ static bool is_recursive_call(CheckCtx *ctx, const Expr *e, const Expr *fn) {
 
 static FnFlow *flow_of(CheckCtx *ctx, Expr *fn) {
     if (!fn->func.flow) {
-        fn->func.flow = arena_alloc(ctx->arena, sizeof(FnFlow));
-        memset(fn->func.flow, 0, sizeof(FnFlow));
+        int params = fn->func.param_count;
+        size_t size = sizeof(FnFlow) + 2 * (size_t)params * sizeof(Provenance);
+        fn->func.flow = arena_alloc(ctx->arena, size);
+        memset(fn->func.flow, 0, size);
+        fn->func.flow->param_count = params;
     }
     return fn->func.flow;
 }
@@ -7188,11 +7238,10 @@ static FnFlow *enclosing_flow(CheckCtx *ctx) {
 static Provenance prov_from_arg(const Expr *call, const Expr *fn, int i, Provenance p) {
     if (!prov_is_params(p)) return PROV_UNKNOWN;
     int at = arg_param_index(call, fn, i);
-    if (at >= PROV_MAX_PARAMS) return PROV_UNKNOWN;
     const Expr *arg = call->call.args[i];
     Provenance out = PROV_UNKNOWN;
-    if ((p >> (2 * at) & 1) && type_has_provenance(arg->type)) out = arg->prov;
-    if ((p >> (2 * at + 1) & 1) && type_holds_provenance(arg->type))
+    if (param_set_has(p, 2 * at) && type_has_provenance(arg->type)) out = arg->prov;
+    if (param_set_has(p, 2 * at + 1) && type_holds_provenance(arg->type))
         out = merge_prov(out, arg->elem_prov);
     return prov_is_followed(out) ? out : PROV_UNKNOWN;
 }
@@ -7218,8 +7267,8 @@ static void note_store(CheckCtx *ctx, Provenance dest, ProvPair v) {
     if (dest == PROV_STATIC) note_flow(&flow->to_static, p);
     else if (prov_is_alloc(dest)) note_flow(&flow->to_alloc, p);
     else if (prov_is_params(dest))
-        for (int i = 0; i < 2 * PROV_MAX_PARAMS; i++)
-            if (dest >> i & 1) note_flow(&flow->to_param[i], p);
+        for (int i = 0; i < 2 * flow->param_count; i++)
+            if (param_set_has(dest, i)) note_flow(&flow->to_param[i], p);
 }
 
 /* Note a pointer into the frame of the function being checked stored through a
@@ -7384,7 +7433,7 @@ static void check_call_flow(CheckCtx *ctx, Expr *e, const Expr *fn) {
      * moved on, wherever it was kept. */
     Provenance kept = merge_prov(merge_prov(flow->result, flow->result_held),
                                  merge_prov(flow->to_static, flow->to_alloc));
-    for (int i = 0; i < 2 * PROV_MAX_PARAMS; i++) kept = merge_prov(kept, flow->to_param[i]);
+    for (int i = 0; i < 2 * flow->param_count; i++) kept = merge_prov(kept, flow->to_param[i]);
     for (int i = 0; i < n; i++)
         if (prov_is_fresh(prov_from_arg(e, fn, i, kept))) {
             diag_error(e->loc, "this keeps an element the sequence made in its own frame, which it "
@@ -7401,7 +7450,7 @@ static void check_call_flow(CheckCtx *ctx, Expr *e, const Expr *fn) {
                                                 PROV_UNKNOWN });
         for (int j = 0; j < n && ok; j++) {
             int at = arg_param_index(e, fn, j);
-            if (i == j || at >= PROV_MAX_PARAMS) continue;
+            if (i == j || at >= flow->param_count) continue;
             for (int held = 0; held < 2 && ok; held++) {
                 p = prov_from_arg(e, fn, i, flow->to_param[2 * at + held]);
                 if (p == PROV_UNKNOWN) continue;
@@ -9458,7 +9507,7 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
             b->kind = BIND_FOR;
             b->prov = prov_is_fresh(e->func.yields) ? once : e->func.yields;
             b->elem_prov = prov_is_fresh(e->func.yields_held) ? once : e->func.yields_held;
-        } else if (i < PROV_MAX_PARAMS) {
+        } else {
             if (type_has_provenance(ptypes[i])) b->prov = prov_param(i, false);
             if (type_holds_provenance(ptypes[i])) b->elem_prov = prov_param(i, true);
         }

@@ -198,8 +198,6 @@ module c_files from "stdio.h" =
     extern fopen: (const cstr, const cstr) -> any*! from errno(null)
     extern remove: (const cstr) -> void! from errno(-1)
 
-// A read-only slice parameter: `const str[]` takes both a plain `str[]` and a
-// slice whose elements are themselves read-only (see Const, below).
 // Sequence functions: `yield` hands a value to the loop that reads them.
 let countdown = (n: i32) ->
     let mut i = n
@@ -211,6 +209,8 @@ let countdown = (n: i32) ->
 let doubles = (s: seq<i32>) ->
     for n in s do yield n * 2
 
+// A read-only slice parameter: `const str[]` takes both a plain `str[]` and a
+// slice whose elements are themselves read-only (see Const, below).
 let count_titles = (ts: const (const str)[]) ->
     (i32) ts.len
 

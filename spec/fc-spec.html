@@ -975,7 +975,7 @@ Interpolated strings are stack-allocated. The compiler computes a buffer size gu
 
 FC has **no implicit unbounded stack allocation**: a string interpolation is only allowed as a bare expression when its buffer size is a compile-time constant — i.e., every segment is bounded (numeric/char/pointer/`%T`, or a `%s` carrying an explicit precision). Such a buffer is a fixed array hoisted to the top of the enclosing function: a single slot reused on every iteration, so building the string in a loop uses bounded stack and supports static stack analysis.
 
-A `%s`/cstr segment **without** a precision is *runtime-sized* — its buffer length is not known until execution. A bare interpolation containing one is a **compile error**, because evaluating it in a loop would extend the stack frame on every iteration. You must give it an explicit home, in increasing cost:
+A `%s`/cstr segment **without** a precision is *runtime-sized* — its buffer length is not known until execution. A bare interpolation containing one is a **compile error**, because the stack it takes would depend on the data: a long enough string overflows it, and nothing at the site would show that. You must give it an explicit home, in increasing cost:
 
 - **Bound it** — add a precision (`%.64s{name}`). The precision is a compile-time cap on that segment; a longer string is truncated (standard printf semantics). The whole buffer becomes constant-size and loop-safe. Where a clip would be a bug rather than the intent, check the length first (`assert(name.len <= 64)`) or choose one of the two homes below, which are sized to the string.
 - **Heap** — `alloc("...%s{name}")!` copies the result to the heap; the caller must `free` it. Loop-safe if freed per iteration.
@@ -6785,8 +6785,15 @@ for i in 0..3 do
 Nothing is written in a function's declaration for this: it follows from the body, through the functions the body calls in turn. It covers a function called by name, and the sequence functions a loop reads. These are not followed, and the caller is responsible for them:
 
 - a call of a function value (a parameter, a closure held in a variable or a field) or of an `extern` function;
-- a call a function makes of itself, or of another function that calls it back;
-- parameters after the fourteenth.
+- a call a function makes of itself, or of another function that calls it back.
+
+A function given to another is such a function value, also when it is a lambda written in the call. So what a `for` loop may not do with an element is accepted from a function that is given each element (`labels` is the sequence function of §Sequences, whose strings last one iteration):
+
+```fc
+for s in labels(3) do array_list.add(&names, s)                             // compile error
+seq.iter(labels(3), (s: str) -> array_list.add(&names, s))                  // accepted, but the strings dangle
+seq.iter(labels(3), (s: str) -> array_list.add(&names, alloc_copy(s)!))     // ok: heap copies
+```
 
 `alloc_copy(stack_data)` produces heap provenance — the copy promotes stack data to the heap, which is the intended escape hatch:
 
