@@ -1,0 +1,6 @@
+// A captured variable is the variable itself.
+let main = (args: str[]) ->
+    let mut a = 3
+    let f = () -> a = a
+    f()
+    a

@@ -1,0 +1,81 @@
+// Sequences bound to a `let` and given to ordinary functions, which the compiler may
+// put in place too: what they do, in what order, and how often the arguments run.
+import seq from std::data
+
+let mut log = 0i64
+let note = (n: i32) -> (log = log * 10 + n; n)
+
+let upto = (n: i32) ->
+    defer note(9)
+    for i in 0..n do yield i
+
+// Ordinary functions that read a sequence: early return, break, defer, twice.
+let index_of = (s: seq<i32>, want: i32) ->
+    defer note(7)
+    for x at i in s do
+        if x == want then return (i32) i
+        if x > 5 then break
+    -1
+let pairs = (s: seq<i32>) ->
+    let mut n = 0
+    for x in s do for y in s do if x < y then n = n + 1
+    n
+error e =
+    | odd
+let check = (s: seq<i32>) ->
+    for x in s do if x == 3 then return err(i32, e.odd)
+    ok(1)
+let through = (s: seq<i32>) -> ok(check(s)? + 1)
+
+let wraps = (s: seq<i32>) ->
+    let mut n = i32.max
+    for x in s do n = n + x
+    n
+
+let main = (args: str[]) ->
+    assert(index_of(upto(4), 2) == 2 && log == 97)
+    log = 0
+    assert(index_of(upto(9), 8) == -1 && log == 97)
+
+    // the arguments once, where the let is; the body each time it is read
+    log = 0
+    let s = upto(note(3))
+    assert(log == 3)
+    let mut t = 0
+    for x in s do t = t + x
+    for x in s do t = t + x
+    assert(t == 6 && log == 399)
+    assert(pairs(s) == 3 && seq.len(s) == 3)
+
+    // one over another, with a closure over a variable that changes
+    let mut by = 2
+    let scaled = seq.map(s, (x: i32) -> x * by)
+    assert(seq.fold_left(scaled, 0, (a: i32, b: i32) -> a + b) == 6)
+    by = 5
+    assert(seq.fold_left(scaled, 0, (a: i32, b: i32) -> a + b) == 15)
+    for i in 0..3 do
+        let mine = seq.concat(seq.take(scaled, i), upto(i))
+        let mut n = 0
+        for x in mine do n = n + x
+        assert(n == match i with
+                    | 0 -> 0
+                    | 1 -> 0
+                    | _ -> 6)
+
+    // one bound in a branch, a match arm and a closure
+    let pick = (k: i32) ->
+        match k with
+        | 0 ->
+            let a = upto(4)
+            seq.last(a)
+        | _ ->
+            if k == 1 then
+                let b = seq.filter(upto(6), (x: i32) -> x % 2 == 0)
+                seq.last(b)
+            else k
+    assert(pick(0) == 3 && pick(1) == 4 && pick(2) == 2)
+
+    assert(through(upto(3))! == 2 && through(upto(5)).is_err)
+    // the markers around a call are not the function's own
+    assert(checked(wraps(upto(3))) == i32.min + 2)
+    0

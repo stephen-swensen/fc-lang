@@ -240,7 +240,9 @@ types substituted and every copy gets its own names. A `return` in what was
 copied becomes a break with a label, out of an `EXPR_LOOP` with that label, which
 runs once: a `goto` in C. What a `let` or parameter is bound to is known when it
 is a lambda or a `seq` literal, so `seq.take(seq.map(...))` expands all the way
-down. Recursive functions, bodies that use `alloca`, and larger bodies given to
+down. An ordinary function given a known sequence, such as `seq.fold_left`, is
+expanded too, and what a `let` of a sequence binds is moved out to the statements
+around it (`lift_list`) so that loops over it see it. Recursive functions, bodies that use `alloca`, and larger bodies given to
 several yields stay calls. gcc does not see through a sequence over a sequence by
 itself, and the native backend inlines nothing.
 
@@ -289,6 +291,12 @@ Besides typing, pass2 does:
   recursive one, which says nothing, so the order of declarations never shows.
   Stack memory stored in what a parameter points into is an error unless the
   address is written there (`lends_local`), which sets `func.lends_frame`.
+  A parameter that is a function is followed through its calls: `func.flow` records
+  what each is given (`Applied`), and two more bits stand for what it returned.
+  At the call, if the argument is a lambda or names a function, that function's own
+  flow says what becomes of those (`prov_returned_by`, `check_applied`); any other
+  function value says nothing. What a closure stores in what it captured is only
+  known as `PROV_OUTER`, enough to report an element of a sequence kept there.
   A new kind of expression that passes a value on must pass on both tags.
 - **Visibility.** `member_visible` is the one test of whether a private
   module member can be named from the code being checked. `m.x` in an

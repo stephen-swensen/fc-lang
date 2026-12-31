@@ -1,0 +1,75 @@
+// Functions given to others that keep nothing they should not: all sound, and
+// must stay accepted.
+import * from std::data
+struct holder =
+    p: i32*
+struct box =
+    v: str
+    n: i32
+let labels = (n: i32) ->
+    for i in 0..n do yield "item %d{i}"
+let boxes = (n: i32) ->
+    for s in labels(n) do yield box { v = s, n = (i32) s.len }
+let dup = (s: str) -> alloc_copy(s)!
+let len_of = (s: str) -> s.len
+let cut = (s: const str) -> s[0..1]
+let point = (h: holder*, f: (holder*) -> holder*, p: i32*) -> f(h).p = p
+let peek = (f: (holder*) -> holder*) ->
+    let mut n = 1
+    let mut h = holder { p = &n }
+    f(&h).p = &n
+    *h.p
+let main = (args: str[]) ->
+    let a = seq.last(seq.map(labels(3), dup))
+    let b = seq.last(seq.map(labels(3), (s: str) -> alloc_copy(s[0..2])!))
+    let c = seq.fold_left(seq.map(labels(3), (s: str) -> s[1..]), 0i64, (n: i64, s: str) -> n + s.len)
+    let d = seq.to_slice(seq.map(labels(3), len_of))
+    let l = array_list.make<str>()
+    seq.iter(labels(3), (s: str) -> array_list.add(l, alloc_copy(s)!))
+    let mut total = 0i64
+    seq.iter(labels(3), (s: str) -> total = total + s.len)
+    let l2 = seq.fold_left(labels(3), array_list.make<str>(), (o: array_list<str>*, s: str) -> (array_list.add(o, alloc_copy(s)!); o))
+    let e = seq.last(seq.map(boxes(3), (x: box) -> x.n))
+    let names = const (const str)[] { "ann", "bob" }
+    let f = seq.last(seq.map(seq.of_slice(names), cut))
+    let mut keep = default(const str)
+    seq.iter(seq.of_slice(names), (s: const str) -> keep = s)
+    for s in seq.map(labels(3), (x: str) -> x[0..2]) do assert(s == "it")
+    let words = (const str)[] { "one %d{e}", "two" }
+    let g = slice.map(words, cut)
+    let longest = slice.reduce(words, (x: const str, y: const str) -> if x.len >= y.len then x else y)
+    let n = seq.count(seq.filter(labels(12), (s: str) -> s.len > 6), (s: str) -> s[5] == '1')
+    let d1 = hash_dict.make<str, i64>()
+    seq.iter(labels(3), (s: str) -> hash_dict.put(d1, dup(s), s.len))
+    let mut w = 0i64
+    for { k, v } in hash_dict.items(d1) do w = w + k.len * v
+    // one made and used inside
+    seq.iter(labels(2), (s: str) ->
+        let mut each = default(array_list<str>)
+        array_list.add(&each, s)
+        total = total + each.data[0].len
+        free(each.data))
+    assert(a == "item 2" && b == "it" && c == 15 && d[2] == 6 && l.len == 3)
+    assert(l.data[0] == "item 0" && total == 30 && l2.data[2] == "item 2")
+    assert(e == 6 && f == "b" && keep == "bob" && g[0] == "o" && longest == "one 6")
+    assert(n == 2 && w == 108)
+    // a function value that could be any function is not followed
+    let mut any_fn = cut
+    assert(seq.last(seq.map(seq.of_slice(names), any_fn)) == "b")
+    // memory reached through what a function value returned may be anywhere
+    let mut far = 5
+    let mut near = 6
+    let mut at = holder { p = &far }
+    point(&at, (h: holder*) -> h, &near)
+    assert(*at.p == 6 && peek((h: holder*) -> h) == 1)
+    free(a)
+    free(b)
+    free(d)
+    for s in array_list.to_slice(l) do free(s)
+    for s in array_list.to_slice(l2) do free(s)
+    for { k, _ } in hash_dict.items(d1) do free(k)
+    free(g)
+    array_list.destroy(l)
+    array_list.destroy(l2)
+    hash_dict.destroy(d1)
+    0

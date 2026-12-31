@@ -1,0 +1,55 @@
+// What a function given to another returns or stores of what it is given is judged
+// where it is given: each function below keeps memory that is gone.
+import * from std::data
+struct holder =
+    p: i32*
+let labels = (n: i32) ->
+    for i in 0..n do yield "item %d{i}"
+let cut = (s: str) -> s[0..2]
+let same = (x: 'a) -> x
+let mut saved = default(str)
+let map2 = (s: seq<'a>, g: ('a) -> 'b) -> yield_all seq.map(s, g)
+let last_of = (s: seq<'a>, g: ('a) -> 'b) -> seq.last(seq.map(s, g))
+let a1 = () -> seq.last(seq.map(labels(3), (s: str) -> s[0..6]))
+let a2 = () -> seq.last(seq.map(labels(3), cut))
+let a3 = () ->
+    let f = (s: str) -> { s, s.len }
+    seq.to_slice(seq.map(labels(3), f))
+let a4 = () -> seq.last(map2(labels(3), cut))
+let a5 = () -> last_of(labels(3), cut)
+let a6 = () -> seq.last(seq.map(labels(3), same<str>))
+let a7 = () -> seq.fold_left(labels(3), default(str), (a: str, b: str) -> if a.len > b.len then a else b)
+let a8 = () ->
+    let mut best = default(str)
+    seq.iter(labels(3), (s: str) -> best = s)
+    best.len
+let a9 = (l: array_list<str>*) -> seq.iter(labels(3), (s: str) -> array_list.add(l, s))
+let b1 = () ->
+    let l = array_list.make<str>()
+    seq.iter(labels(3), (s: str) -> array_list.add(l, s))
+    l
+let b2 = () ->
+    let mut l = default(array_list<str>)
+    seq.iter(labels(3), (s: str) -> array_list.add(&l, s))
+    l.len
+let b3 = () -> seq.iter(labels(3), (s: str) -> saved = s)
+let b4 = () -> seq.fold_left(labels(3), array_list.make<str>(), (l: array_list<str>*, s: str) -> (array_list.add(l, s); l))
+let b5 = () ->
+    let mut k = default(str)
+    for s in seq.map(labels(3), (x: str) -> x[0..2]) do k = s
+    k.len
+let b7 = (n: i32) ->
+    let xs = str[] { "a%d{n}", "b%d{n}" }
+    slice.map(xs, (s: str) -> s[0..1])
+let b8 = () ->
+    let out = array_list.make<str>()
+    for i in 0..3 do
+        let xs = str[] { "a%d{i}", "b%d{i}" }
+        array_list.add(out, slice.fold_left(xs, default(str), (a: str, b: str) -> b))
+    out
+let b9 = (n: i32) -> slice.iter(str[] { "a%d{n}" }, (s: str) -> saved = s)
+let edit = (h: holder*, f: (i32*) -> i32*, p: i32*) -> h.p = f(p)
+let c1 = (h: holder*) ->
+    let mut n = 1
+    edit(h, (q: i32*) -> q, &n)
+let main = (args: str[]) -> 0

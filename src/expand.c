@@ -9,8 +9,9 @@
  *                                                      then leave out with false ... }
  *
  * A block that a `return` left is an EXPR_LOOP with a label, run once and left
- * by EXPR_BREAKs with that label. A closure or a seq that a parameter is bound
- * to is known, so a sequence over a sequence is expanded in turn.
+ * by EXPR_BREAKs with that label. A closure or a seq that a parameter or a `let` is
+ * bound to is known, so a sequence over a sequence is expanded in turn, and so is
+ * an ordinary function given a known sequence, such as seq.fold_left.
  *
  * Every copy gets names of its own. A copy is left out where it is not known to
  * be the same program: a recursive function, a body given to several yields
@@ -347,12 +348,17 @@ static bool only_names(const Expr *e) {
            e->kind == EXPR_INT_LIT || e->kind == EXPR_BOOL_LIT;
 }
 
-/* A sequence made by a call is a block: the call's arguments, bound, and the seq
- * literal that holds them. Move what it binds to `stmts`, so that the literal
- * is known to code after it, and yield the literal. */
+/* Whether `e` is a sequence made by a call: a block of the call's arguments,
+ * bound, and the seq literal that holds them. */
+static bool is_made_seq(const Expr *e) {
+    return e->kind == EXPR_BLOCK && e->block.count > 0 &&
+           is_seq_lit(e->block.stmts[e->block.count - 1]);
+}
+
+/* Move what a made sequence binds to `stmts`, so that the literal is known to
+ * code after it, and yield the literal. */
 static Expr *lift_lets(Ex *x, Expr *arg, Expr ***stmts, int *n, int *cap) {
-    if (arg->kind != EXPR_BLOCK || arg->block.count == 0 ||
-        !is_seq_lit(arg->block.stmts[arg->block.count - 1])) return arg;
+    if (!is_made_seq(arg)) return arg;
     for (int i = 0; i < arg->block.count - 1; i++) {
         Expr *let = arg->block.stmts[i];
         if (let->kind == EXPR_LET && !let->let_expr.let_is_mut) {
@@ -457,8 +463,18 @@ static int copy_size(Expr *fn) {
     return size;
 }
 
+/* Whether the call `e` gives its function a sequence that is known. */
+static bool given_known_seq(Ex *x, const Expr *e) {
+    for (int i = 0; i < e->call.arg_count; i++) {
+        Expr *arg = e->call.args[i], *v = known_value(x, arg);
+        if (is_made_seq(arg) || (v && is_seq_lit(v))) return true;
+    }
+    return false;
+}
+
 /* Expand the call `e` if it runs a known function that may be copied: a sequence
- * function whose consumer is known, or, in what was expanded, any closure. */
+ * function whose consumer is known, a known sequence, a function given one, or,
+ * in what was expanded, any closure. */
 static bool try_expand(Ex *x, Expr *e) {
     if (e->call.is_extern_call || x->depth >= MAX_DEPTH) return false;
     Symbol *sym = NULL;
@@ -467,7 +483,9 @@ static bool try_expand(Ex *x, Expr *e) {
     if (sym && sym->is_generic && e->call.type_arg_count != sym->type_param_count) return false;
     for (int i = 0; i < x->depth; i++)
         if (x->active[i] == fn) return false;
-    if (!fn->func.is_seq && !(e->call.is_indirect && x->depth > 0)) return false;
+    bool runs_seq = e->call.func->kind == EXPR_FIELD;    /* s.run, of a known s */
+    if (!fn->func.is_seq &&
+        !(e->call.is_indirect ? x->depth > 0 || runs_seq : given_known_seq(x, e))) return false;
     int size = copy_size(fn);
     if (size < 0 || size > LARGE_FUNCTION || size > x->budget) return false;
     if (fn->func.is_seq) {
@@ -488,10 +506,39 @@ static bool try_expand(Ex *x, Expr *e) {
     return true;
 }
 
+/* `let s = f(a)`, where f is a sequence function, binds s to a block. Move what
+ * the block binds out to the statements around, for the loops over s there. */
+static void lift_list(Ex *x, Expr ***list, int *count) {
+    bool any = false;
+    for (int i = 0; i < *count && !any; i++) {
+        const Expr *e = (*list)[i];
+        any = e->kind == EXPR_LET && !e->let_expr.let_is_mut && is_made_seq(e->let_expr.let_init);
+    }
+    if (!any) return;
+    Expr **stmts = NULL;
+    int n = 0, cap = 0;
+    for (int i = 0; i < *count; i++) {
+        Expr *e = (*list)[i];
+        if (e->kind == EXPR_LET && !e->let_expr.let_is_mut)
+            e->let_expr.let_init = lift_lets(x, e->let_expr.let_init, &stmts, &n, &cap);
+        DA_APPEND(stmts, n, cap, e);
+    }
+    *list = arena_dup(x->arena, stmts, n, sizeof(Expr *));
+    *count = n;
+    free(stmts);
+}
+
 static void walk(Expr *e, void *ex) {
     Ex *x = ex;
     diag_stack_check(e->loc);
     switch (e->kind) {
+    case EXPR_BLOCK: lift_list(x, &e->block.stmts, &e->block.count); break;
+    case EXPR_LOOP:  lift_list(x, &e->loop_expr.body, &e->loop_expr.body_count); break;
+    case EXPR_FOR:   lift_list(x, &e->for_expr.body, &e->for_expr.body_count); break;
+    case EXPR_MATCH:
+        for (int i = 0; i < e->match_expr.arm_count; i++)
+            lift_list(x, &e->match_expr.arms[i].body, &e->match_expr.arms[i].body_count);
+        break;
     case EXPR_CALL:
         if (try_expand(x, e)) return;
         break;
@@ -505,15 +552,17 @@ static void walk(Expr *e, void *ex) {
     case EXPR_FUNC: {
         /* A function's own names, markers and size. */
         Ex inner = { .arena = x->arena, .intern = x->intern, .mono = x->mono, .budget = GROWTH };
+        lift_list(&inner, &e->func.body, &e->func.body_count);
         expr_for_each_child(e, walk, &inner);
         free(inner.known);
         return;
     }
     case EXPR_LET:
-        /* A local sequence function, known to the loops of this function. */
+        /* A sequence or a local sequence function, known to the loops of this function. */
         walk(e->let_expr.let_init, x);
-        if (!e->let_expr.let_is_mut && e->let_expr.let_init->kind == EXPR_FUNC &&
-            e->let_expr.let_init->func.is_seq)
+        if (!e->let_expr.let_is_mut &&
+            (is_seq_lit(e->let_expr.let_init) ||
+             (e->let_expr.let_init->kind == EXPR_FUNC && e->let_expr.let_init->func.is_seq)))
             note_known(x, e->let_expr.codegen_name, e->let_expr.let_init);
         return;
     default: break;
@@ -526,7 +575,7 @@ static void expand_decls(Decl **decls, int count, Ex *x) {
         Decl *d = decls[i];
         if (d->kind == DECL_MODULE) expand_decls(d->module.decls, d->module.decl_count, x);
         else if (d->kind == DECL_LET && d->let.init && d->let.init->kind == EXPR_FUNC &&
-                 d->let.init->func.has_seq_loop) walk(d->let.init, x);
+                 d->let.init->func.uses_seq) walk(d->let.init, x);
     }
 }
 

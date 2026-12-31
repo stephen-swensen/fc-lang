@@ -4933,7 +4933,7 @@ let l = seq.last(labels(3))                                     // compile error
 let l = seq.last(seq.map(labels(3), (s: str) -> alloc_copy(s)!))    // ok
 ```
 
-This follows an element through the functions it passes: `for s in seq.filter(labels(3), p)` has the same rule, and a function given a sequence, such as `seq.last` or `seq.to_slice`, may not be given this one if it returns an element or stores one. An element that refers to something else, such as the slice the sequence was given, can be kept as long as that lasts.
+This follows an element through the functions it passes: `for s in seq.filter(labels(3), p)` has the same rule, and a function given a sequence, such as `seq.last` or `seq.to_slice`, may not be given this one if it returns an element or stores one. So does a function given to one of these: `seq.map(labels(3), f)` gives elements that last one iteration if `f` returns its argument or a part of it, and ones that can be kept if `f` returns a copy. An element that refers to something else, such as the slice the sequence was given, can be kept as long as that lasts.
 
 Passing an element to a function that keeps it, as in `array_list.add(list, s)`, is an error in the same way (§Stack Allocation).
 
@@ -6789,18 +6789,24 @@ for i in 0..3 do
     array_list.add(&names, alloc("item %d{i}")!)    // ok: on the heap
 ```
 
-Nothing is written in a function's declaration for this: it follows from the body, through the functions the body calls in turn. It covers a function called by name, and the sequence functions a loop reads. These are not followed, and the caller is responsible for them:
+Nothing is written in a function's declaration for this: it follows from the body, through the functions the body calls in turn. It covers a function called by name, and the sequence functions a loop reads.
 
-- a call of a function value (a parameter, a closure held in a variable or a field) or of an `extern` function;
-- a call a function makes of itself, or of another function that calls it back.
-
-A function given to another is such a function value, also when it is a lambda written in the call. So what a `for` loop may not do with an element is accepted from a function that is given each element (`labels` is the sequence function of §Sequences, whose strings last one iteration):
+It also covers a function given to another, when the call gives a lambda, a local name bound to one by `let`, or the name of a function. What that returns or stores of what it is given counts as done by the function that calls it. So passing a function that is given each element is judged as a `for` loop with the same body is (`labels` is the sequence function of §Sequences, whose strings last one iteration):
 
 ```fc
 for s in labels(3) do array_list.add(&names, s)                             // compile error
-seq.iter(labels(3), (s: str) -> array_list.add(&names, s))                  // accepted, but the strings dangle
+seq.iter(labels(3), (s: str) -> array_list.add(&names, s))                  // compile error
 seq.iter(labels(3), (s: str) -> array_list.add(&names, alloc_copy(s)!))     // ok: heap copies
+
+let l = seq.last(seq.map(labels(3), (s: str) -> s[0..4]))                   // compile error: still the element's bytes
+let n = seq.last(seq.map(labels(3), (s: str) -> s.len))                     // ok: a number
 ```
+
+These are not followed, and the caller is responsible for them:
+
+- a call of a function value that could be any function (one held in a `let mut`, a field or an element, or returned by a call), or of an `extern` function;
+- a call of a parameter from inside a lambda, which has captured it;
+- a call a function makes of itself, or of another function that calls it back.
 
 `alloc_copy(stack_data)` produces heap provenance — the copy promotes stack data to the heap, which is the intended escape hatch:
 

@@ -12,6 +12,8 @@ typedef enum {
     PROV_ALLOC,     /* one of those two, not known which: a pointer loaded from
                      * memory alloc made, or a merge of both */
     PROV_STATIC,    /* static storage: string/cstring literals */
+    PROV_OUTER,     /* in a closure: what it captured, of unknown origin. Differs from
+                     * PROV_UNKNOWN only in what the closure stores there (FnFlow.to_outer) */
     PROV_STACK,     /* stack-allocated: &local, slice literals, interp strings, cstr casts */
     /* PROV_STACK + n, for n >= 1: stack storage the function reuses on every
      * iteration of its n-th enclosing loop (counted within the function), so
@@ -24,9 +26,10 @@ typedef enum {
                                  * closure reaches through a capture */
     /* PROV_PARAMS + the number of a set of bits (ParamSet in pass2.c): what the
      * function was given, which is known only where it is called. Parameter i has
-     * bit 2i for what it points into, and bit 2i + 1 for what is reached through
+     * bit 4i for what it points into, and bit 4i + 1 for what is reached through
      * that: the elements of a slice or sequence, the pointers in a struct behind a
-     * pointer. See "What a call does with its arguments" in pass2.c. */
+     * pointer. Bits 4i + 2 and 4i + 3 are the same two for what parameter i, a
+     * function, returned. See "What a call does with its arguments" in pass2.c. */
     PROV_PARAMS = 1 << 28,
 } Provenance;
 
@@ -49,12 +52,26 @@ static inline Provenance prov_stack_at(int loop_level) {
     return (Provenance)(PROV_STACK + (loop_level > 0 ? loop_level : 0));
 }
 
+/* What a function gives a parameter that is a function, over all its calls of it. */
+typedef struct Applied {
+    int param;
+    struct Applied *next;
+    bool resolving[2];                  /* the search for its result, or for what that holds,
+                                         * is going on */
+    int arg_count;
+    struct { Provenance prov, held;     /* sets of parameters, or PROV_UNKNOWN */
+             bool own;                  /* or something in the function's own frame */
+    } args[];
+} Applied;
+
 /* What a function does with what its arguments point into, each a set of
  * parameters (PROV_PARAMS) or PROV_UNKNOWN for none. */
 typedef struct FnFlow {
     Provenance result, result_held;     /* what its result may point into, and hold */
     Provenance to_static;               /* what it stores in static memory */
     Provenance to_alloc;                /* and in memory from alloc */
+    Provenance to_outer;                /* and, a closure, in what the functions around it have */
+    Applied *applied;                   /* the parameters it calls */
     int param_count;
     Provenance to_param[];              /* and in what each bit of a set stands for: two
                                          * for each parameter */
@@ -462,8 +479,8 @@ struct Expr {
                                               through a pointer, which its locals do not show */
             bool lends_frame;              /* set by pass2: it stores a pointer into its frame
                                               in memory the caller passed in */
-            bool has_seq_loop;             /* set by pass2 on an outermost function: there is a
-                                              for over a sequence in it, for expand.c */
+            bool uses_seq;                 /* set by pass2 on an outermost function: it makes or
+                                              loops over a sequence, for expand.c */
             struct Symbol *default_fn;     /* set by pass2 on a lambda in a parameter's default
                                               that uses type variables: the generic function
                                               it stands for (make_default_fn) */

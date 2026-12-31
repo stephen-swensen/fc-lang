@@ -175,8 +175,9 @@ in the spec. Left out, each to be added when a program needs it:
   times as slow as with callbacks that return the failure on the side. The native backend
   passes one struct; two arguments might gain it 15%.
 - **What is not expanded.** The compiler puts a sequence's code in the loop when the loop names
-  the call. A sequence bound to a `let` first, one that recurses, and a larger body given to
-  several yields go through a call for each element.
+  the call, a `let` bound to it, or a function such as `seq.fold_left` that is given it. One
+  that is a parameter of a function not itself expanded, one that recurses, and a larger body
+  given to several yields go through a call for each element.
 
 ## Not doing: interfaces
 
@@ -221,7 +222,8 @@ A call is judged by what the function does with its arguments, inferred from its
 Allocation), with no lifetimes to write. These still leave a dangling pointer and are accepted:
 
 - A store through a pointer to a local (`let q = &h`, then `q.p = &x`), then returning `h`.
-- What a function value or an `extern` does with its arguments, and what a recursive call does.
+- What an `extern` or a function value does with its arguments, unless the function value is a
+  parameter and the call gives a lambda or a function's name for it; and what a recursive call does.
   Following recursive calls was tried: a scope on the stack that links to the caller's, passed
   down as `demos/fq` does, was taken to end up in the values found through it. One tag for all
   a struct holds cannot tell the two apart.

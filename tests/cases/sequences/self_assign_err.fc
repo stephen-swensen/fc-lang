@@ -1,0 +1,8 @@
+// As in any other loop.
+let two = () ->
+    yield 1
+    yield 2
+let main = (args: str[]) ->
+    let mut a = 3
+    for x in two() do a = a
+    a
