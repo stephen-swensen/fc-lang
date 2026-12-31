@@ -170,16 +170,17 @@ in the spec. Left out, each to be added when a program needs it:
 - **Pausing.** A sequence runs on its reader's stack, so two cannot be read in step
   (`zip`), nor one kept half read. That needs the body's state in a struct, as Rust and C#
   make, whose size a recursive sequence does not have.
-- **Failures cost a copy.** A sequence that can fail yields `T!`, which is wrapped and
-  unwrapped at each level it passes through. In `demos/fq`, whose elements are 40 bytes and
-  levels many, evaluating is up to 1.5 times as slow as with a callback that returns its
-  failure on the side. Passing elements by address was measured there: 1-4% faster with gcc,
-  12-21% with clang, and it needs a rule for arguments that alias, so it was left out.
+- **Failures cost a little.** A sequence that can fail yields `T!`. In emitted C a function
+  takes one as two arguments, the code and the payload, which leaves `demos/fq` 1.1 to 1.5
+  times as slow as with callbacks that return the failure on the side. The native backend
+  passes one struct; two arguments might gain it 15%.
 - **What is not expanded.** The compiler puts a sequence's code in the loop when the loop names
   the call. A sequence bound to a `let` first, one that recurses, and a larger body given to
   several yields go through a call for each element.
-- **Yielded pointers into the sequence's frame** are not tracked past the loop's body, as a
-  parameter's are not.
+- **Elements kept by another function.** An element that points into its sequence's frame is
+  not reported where a function it is passed to keeps it (`array_list.add(list, s)`), as a
+  slice literal or `&local` is not. Reporting any of them needs each function to note which
+  arguments it keeps.
 
 ## Not doing: interfaces
 

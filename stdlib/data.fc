@@ -1747,8 +1747,13 @@ module data =
 
         // Returns the elements as a new array_list. Caller must destroy.
         let to_list = (s: seq<'a>, mem: allocator = heap) ->
-            let result = array_list.make<'a>(mem = mem)
-            for x in s do array_list.add(result, x)
+            let result = alloc(array_list { data = alloc('a[] { len = 8 }, mem)!, len = 0, mem = mem }, mem)!
+            for x in s do
+                if result.len == result.data.len then array_list.add(result, x)
+                else
+                    // Stored here and not by add, so the compiler sees that x is kept.
+                    result.data[result.len] = x
+                    result.len = result.len + 1
             result
 
         // Returns the elements as a new slice. Caller must free.

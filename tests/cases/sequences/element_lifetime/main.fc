@@ -1,0 +1,64 @@
+// An element that points into its sequence's frame may be used in the iteration, and a
+// copy of it kept. One that points elsewhere may be kept itself.
+import seq from std::data
+struct entry =
+    name: str
+    n: i32
+let labels = (n: i32) ->
+    for i in 0..n do yield "item %d{i}"
+let entries = (n: i32) ->
+    for s at i in labels(n) do yield entry { name = s, n = (i32) i }
+let windows = (xs: const (const str)[]) ->
+    for i in 0..xs.len - 1 do yield (const str)[] { xs[i], xs[i + 1] }
+let nodes = (xs: i32[]) ->
+    for i in 0..xs.len do yield &xs[i]
+let main = (args: str[]) ->
+    let mut n = 0i64
+    // used within the iteration, through let, field, match, nested loops
+    for s in labels(3) do
+        let t = s
+        n = n + t.len
+    for e in entries(3) do n = n + e.name.len
+    for s in seq.filter(labels(4), (s: str) -> s != "item 1") do n = n + s.len
+    // copied to keep
+    let mut kept = none(str)
+    for s in labels(2) do
+        match kept with
+        | some(old) -> free(old)
+        | none -> void()
+        kept = some(alloc_copy(s)!)
+    assert(kept! == "item 1")
+    free(kept!)
+    let copies = seq.to_slice(seq.map(labels(3), (s: str) -> alloc_copy(s)!))
+    assert(seq.last(seq.of_slice(copies)) == "item 2")
+    for s in copies do free(s)
+    free(copies)
+    // what an element holds is not in the frame
+    let names = (const str)[] { "a", "b", "c" }
+    let mut first = ""
+    for w in windows(names) do first = w[1]
+    assert(first == "c")
+    // pointers to what the sequence was given
+    let nums = i32[] { 1, 2, 3 }
+    let mut p = &nums[0]
+    for q in nodes(nums) do p = q
+    assert(*p == 3 && *seq.last(nodes(nums)) == 3)
+    // storage of the function around a local sequence function
+    let tails = () -> for i in 0..nums.len do yield nums[i..]
+    let mut tail = nums
+    for t in tails() do tail = t
+    assert(tail.len == 1 && tail[0] == 3)
+    // plain values
+    let mut len = 0i64
+    for k in seq.map(labels(3), (s: str) -> s.len) do len = k
+    assert(len == 6 && seq.last(seq.map(labels(3), (s: str) -> s.len)) == 6)
+    assert(seq.fold_left(labels(3), 0i64, (a: i64, s: str) -> a + s.len) == 18)
+    assert(seq.any(labels(3), (s: str) -> s == "item 2"))
+    let all = seq.to_slice(seq.map(labels(20), (s: str) -> alloc_copy(s)!))
+    assert(all.len == 20 && all[0] == "item 0" && all[19] == "item 19")
+    for s in all do free(s)
+    free(all)
+    let ns = seq.to_slice(seq.map(labels(3), (s: str) -> s.len))
+    assert(ns.len == 3 && ns[2] == 6)
+    free(ns)
+    0

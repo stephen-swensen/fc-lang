@@ -12,6 +12,8 @@ typedef enum {
     PROV_ALLOC,     /* one of those two, not known which: a pointer loaded from
                      * memory alloc made, or a merge of both */
     PROV_STATIC,    /* static storage: string/cstring literals */
+    PROV_ELEMENT,   /* an element of a sequence the function was given: what that is
+                     * is known where it is called (see "Sequences" in pass2.c) */
     PROV_STACK,     /* stack-allocated: &local, slice literals, interp strings, cstr casts */
     /* PROV_STACK + n, for n >= 1: stack storage the function reuses on every
      * iteration of its n-th enclosing loop (counted within the function), so
@@ -20,6 +22,8 @@ typedef enum {
      * site in the frame; a local declared in a loop body is one variable per
      * frame. PROV_STACK itself (n = 0) lives for the whole call. Always test
      * with prov_is_stack, never == PROV_STACK. */
+    PROV_ENCLOSING = 1 << 20,   /* stack storage of a function around this one, which a
+                                 * closure reaches through a capture */
 } Provenance;
 
 static inline bool prov_is_stack(Provenance p) { return p >= PROV_STACK; }
@@ -29,7 +33,7 @@ static inline bool prov_is_alloc(Provenance p) {
 }
 /* The loop depth a stack value's storage is reused at (0: the whole call). */
 static inline int prov_loop_level(Provenance p) {
-    return p > PROV_STACK ? (int)(p - PROV_STACK) : 0;
+    return p > PROV_STACK && p != PROV_ENCLOSING ? (int)(p - PROV_STACK) : 0;
 }
 static inline Provenance prov_stack_at(int loop_level) {
     return (Provenance)(PROV_STACK + (loop_level > 0 ? loop_level : 0));
@@ -424,6 +428,11 @@ struct Expr {
             Type *seq_type;                /* a sequence function's type as calls see it, which
                                               returns seq<T>; `type` is the function emitted */
             bool for_body;                 /* made by pass2: the body of a for over a sequence */
+            Provenance yields, yields_held; /* a sequence function: whether an element points into
+                                              its frame (PROV_STACK) or is one of a sequence it
+                                              was given (PROV_ELEMENT), and what elements hold */
+            bool keeps_element;            /* it returns an element of a sequence it was given,
+                                              or stores one in allocated or static memory */
             bool has_seq_loop;             /* set by pass2 on an outermost function: there is a
                                               for over a sequence in it, for expand.c */
             struct Symbol *default_fn;     /* set by pass2 on a lambda in a parameter's default

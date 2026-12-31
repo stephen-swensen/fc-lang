@@ -1,0 +1,72 @@
+// Each use that keeps an element made in its sequence's frame is an error.
+import seq from std::data
+struct entry =
+    name: str
+    n: i32
+struct box =
+    s: str
+let labels = (n: i32) ->
+    for i in 0..n do yield "item %d{i}"
+let both = (n: i32) ->
+    yield "static %d{n}"
+    yield_all labels(n)
+let entries = (n: i32) ->
+    for s at i in labels(n) do yield entry { name = s, n = (i32) i }
+let rec_labels = (n: i32) ->
+    if n > 0 then
+        yield "r %d{n}"
+        yield_all rec_labels(n - 1)
+let maybe = (n: i32) ->
+    for i in 0..n do yield if i == 1 then none(str) else some("m %d{i}")
+let fails = (n: i32) ->
+    for i in 0..n do yield if i == 1 then err(str, 3) else ok("m %d{i}")
+let points = (n: i32) ->
+    for i in 0..n do
+        let x = i * 2
+        yield &x
+let closures = (n: i32) ->
+    for i in 0..n do yield (x: i32) -> x + i
+let ret = () ->
+    for s in labels(2) do return s
+    "%d{1}"
+let my_last = (s: seq<'a>, d: 'a) ->
+    let mut r = d
+    for x in s do r = x
+    r
+let wrap = (s: seq<str>) -> my_last(s, "%d{1}")
+let main = (args: str[]) ->
+    let mut k = "%d{args.len}"
+    for s in both(2) do k = s
+    for e in entries(2) do k = e.name
+    for { name = nm, n = _ } in entries(2) do k = nm
+    for s in rec_labels(2) do k = s
+    let kept = labels(3)
+    for s in kept do k = s
+    for s in seq.filter(labels(3), (s: str) -> true) do k = s
+    for s in seq.take(seq.concat(seq.of_slice(str[] { k }), kept), 2) do k = s[1..]
+    let mut ko = none(str)
+    for o in maybe(2) do ko = o
+    for o in maybe(2) do
+        match o with
+        | some(s) -> k = s
+        | none -> void()
+    for r in fails(3) do
+        match r with
+        | ok(s) -> k = s
+        | err(_) -> void()
+    let zero = 0
+    let mut q = &zero
+    for x in points(2) do q = x
+    let mut f = (x: i32) -> x
+    for g in closures(2) do f = g
+    let b = alloc(box { s = alloc("%d{1}")! })!
+    for s in labels(2) do b.s = s
+    k = wrap(labels(2))
+    k = seq.find(labels(2), (s: str) -> true)
+    k = seq.reduce(labels(2), (a: str, b: str) -> b)
+    let arr = str[] { k, k }
+    for s at i in labels(2) do arr[i] = s
+    k = seq.last(kept)
+    let sl = seq.to_slice(labels(2))
+    let li = seq.to_list(kept)
+    0

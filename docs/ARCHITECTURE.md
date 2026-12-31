@@ -273,6 +273,14 @@ Besides typing, pass2 does:
   function-level slot. Storing it in a variable declared at a lower level is
   rejected; a `loop`'s break value is demoted to the level outside it. Always
   test with `prov_is_stack`, never `== PROV_STACK`.
+  `PROV_ENCLOSING` is the stack of a function around a closure, which outlives
+  the closure's call.
+- An element that points into its sequence's frame lasts one iteration of the
+  loop over it. A sequence function notes that it yields such
+  (`func.yields`), and a `seq` value carries it as its `elem_prov`. An element
+  of a sequence that is a parameter is `PROV_ELEMENT`: a function that yields,
+  returns or stores one notes that (`func.yields`, `func.keeps_element`), and
+  each call settles it by the sequence passed.
 - **Visibility.** `member_visible` is the one test of whether a private
   module member can be named from the code being checked. `m.x` in an
   expression is judged by `check_module_member`, and every other written name

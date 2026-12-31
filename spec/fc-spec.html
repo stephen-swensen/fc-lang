@@ -4901,7 +4901,25 @@ apply((n: i32) -> yield n)                      // compile error: needs a name
 
 The arguments are values as of the call, but what they point at is read when the sequence runs. A sequence over a slice sees elements changed in the meantime, and one given a closure sees the `let mut` variables the closure shares.
 
-A yielded pointer, slice or closure may refer to the sequence function's own storage, such as a string it built in its frame. It is good until the loop's body ends for that element, and the compiler does not report one kept longer, as it does not for a parameter that is kept: copy it with `alloc_copy` to keep it.
+**An element may refer to the sequence function's own storage**, such as a string it built in its frame. The frame is there while the loop's body runs, so such an element lasts one iteration, as what the body itself makes does (§Stack frames and lifetime), and keeping it longer is a compile error. A copy can be kept:
+
+```fc
+let labels = (n: i32) ->
+    for i in 0..n do yield "item %d{i}"
+
+let mut longest = ""
+for s in labels(3) do
+    use(s)                                      // ok: used within the iteration
+    longest = s                                 // compile error: cannot keep str past the loop iteration
+    longest = alloc_copy(s)!                    // ok: a heap copy
+
+let l = seq.last(labels(3))                                     // compile error: last keeps an element
+let l = seq.last(seq.map(labels(3), (s: str) -> alloc_copy(s)!))    // ok
+```
+
+This follows an element through the functions it passes: `for s in seq.filter(labels(3), p)` has the same rule, and a function given a sequence, such as `seq.last` or `seq.to_slice`, may not be given this one if it returns an element or stores one in allocated or static memory itself. An element that refers to something else, such as the slice the sequence was given, can be kept as long as that lasts.
+
+An element passed to another function which keeps it, as in `array_list.add(list, s)`, is not reported, as no argument is that a function keeps.
 
 > **Transpilation**
 > A sequence function takes one more parameter, a function that is given each value and returns `false` to stop, and returns whether it ran to its end. `yield e` calls it, and returns `false` if it does. A `for` over a call of a sequence function calls that function with the loop's body as a closure on the stack; `seq<'a>` is a struct of one closure, made only where a sequence is used as a value. Nothing is allocated on the heap.
