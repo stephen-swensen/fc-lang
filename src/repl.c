@@ -76,6 +76,7 @@ int repl_main(const CompileArgs *ca) {
 #include <stdio.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <ucontext.h>
@@ -877,6 +878,14 @@ static void holder_entry(void) {
 }
 
 static void holder_start(void) {
+    /* A statement that aborts is undone, so its core is of no use, and where
+     * the system pipes cores to a program the prompt would wait seconds for
+     * it. A limit of 0 does not stop a piped core; 1 stops both kinds. */
+    struct rlimit core;
+    if (getrlimit(RLIMIT_CORE, &core) == 0 && core.rlim_max >= 1) {
+        core.rlim_cur = 1;
+        setrlimit(RLIMIT_CORE, &core);
+    }
 #ifdef SANITIZED_ADDRESSES
     holder_entry();
 #endif

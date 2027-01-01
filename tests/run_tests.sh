@@ -23,7 +23,10 @@ if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
     echo "run_tests.sh needs bash 4 or later (this is $BASH_VERSION; on macOS: brew install bash)" >&2
     exit 1
 fi
-ulimit -c 0
+# No core dumps from the tests that abort. Where Linux pipes cores to a program
+# (systemd-coredump), a limit of 0 does not stop them and 1 byte does, which
+# ulimit, counting in KB, cannot set.
+prlimit --core=1 --pid $$ 2>/dev/null || ulimit -c 0
 # The stack limit fcc and the tests run with is the usual Linux default
 # whatever the machine's is (CI runners allow more), so a test of a depth limit,
 # such as expressions/native_nested_too_deep, means the same everywhere.

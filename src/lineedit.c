@@ -126,8 +126,8 @@ static void refresh(const char *prompt, const Line *l) {
     size_t pcols = columns(prompt, strlen(prompt));
     size_t room = (size_t)term_cols();
     room = room > pcols + 2 ? room - pcols - 1 : 1;
-    size_t start = 0;
-    while (columns(l->p + start, l->pos - start) >= room) start = char_right(l, start);
+    size_t start = l->pos;      /* back from the cursor: a pasted line may be long */
+    for (size_t c = 1; c < room && start > 0; c++) start = char_left(l, start);
     size_t end = start, cols = 0;
     while (end < l->len && cols < room) { end = char_right(l, end); cols++; }
     char buf[64];

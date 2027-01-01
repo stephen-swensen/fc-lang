@@ -13,7 +13,7 @@ Two kinds of scenario:
 Run by `make test-repl` (tests/repl/run_repl_tests.sh). Every scenario also
 checks the session ended as expected; a timeout is a failure.
 """
-import os, pty, re, select, shutil, subprocess, sys, tempfile, textwrap, time
+import os, pty, re, resource, select, shutil, subprocess, sys, tempfile, textwrap, time
 
 BIN = os.path.abspath(sys.argv[1])
 TMP = tempfile.mkdtemp(prefix="fc_repl_")
@@ -1082,6 +1082,20 @@ t.expect("Alt+Enter goes on to the next line, a blank one too", [
 # other, not a crash that takes the session's bindings with it. The column
 # the error names depends on the stack the session has, so it is not checked;
 # the chain is past the limit at the 8 MB stack run_repl_tests.sh sets.
+# A line wider than the terminal (80 columns, of which the prompt takes 2 and
+# the cursor's own 1) scrolls sideways, by characters, to keep the cursor in view.
+LONG = 'let s = "' + "abcdefghi\u00e9" * 15 + '"'
+t = Term()
+t.paste(LONG)
+os.write(t.fd, b"\x01\r")   # Ctrl+A, to the line's start
+t.send("s.len\n")
+t.send("\x04")
+t.finish()
+check("a line wider than the terminal scrolls to keep the cursor in view",
+      ("\r> " + LONG[-76:] + "\x1b[K\r\x1b[78C").encode() in t.out and
+      ("\r> " + LONG[:77] + "\x1b[K\r\x1b[2C").encode() in t.out and
+      "val it: i64 = 165" in [l.rstrip() for l in t.lines()], repr(t.out))
+
 t = Term()
 t.send("let keep = 42\n")
 t.paste("let big = " + " + ".join("keep" for _ in range(3000)))
@@ -1103,7 +1117,6 @@ t = Term()
 t.send("let keep = 42\n")
 t.paste("let big = " + " + ".join("keep" for _ in range(60000)))
 os.write(t.fd, b"\r")
-t.patience = 240        # an fcc built with AddressSanitizer takes a while
 t.send("keep + 1\n")
 t.send("\x04")
 t.finish()
@@ -1291,6 +1304,25 @@ script("a library that cannot be loaded ends the session", "1\n",
        "fcc: cannot load %s/libneedy.so: libgone.so: cannot open shared object file: "
        "No such file or directory\n" % LIBS,
        status=1, args=(DIR, "-lneedy"))
+
+# The system may pipe cores to a program that takes seconds over each, which
+# only a limit of 1 byte stops.
+if resource.getrlimit(resource.RLIMIT_CORE)[1] != 0:
+    script("a statement that aborts leaves no core to wait for", """\
+        module c from "sys/resource.h" =
+            extern struct rlimit =
+                rlim_cur: u64
+                rlim_max: u64
+            extern RLIMIT_CORE: i32
+            extern getrlimit: (i32, rlimit*) -> i32
+        let mut r = default(c.rlimit)
+        let _ = c.getrlimit(c.RLIMIT_CORE, &r)
+        r.rlim_cur
+        """, """\
+        module c
+        val r: c.rlimit = <c.rlimit>
+        val it: u64 = 1
+        """)
 
 script("an allocator is there from the first entry, and works across entries", """\
     let mem = heap
