@@ -7808,6 +7808,8 @@ A result type is one too, except as an extern function's own result, where an er
 - `T!` — has no C equivalent; `match` (or unwrap) and pass the payload or the code
 - Structs — pass an `extern struct` directly, by value or by pointer. A `struct` declared in FC is a different type to C even when a C struct has the same fields, so declare C's and build that. A pointer to an FC struct passes where C takes a `void*`, as `any*`
 
+**The generated C is not an interface.** What C may rely on is what an extern can name, along with the layouts the spec gives those types: an enum is its integer, a bit-layout struct is its integer, `T*?` is a nullable pointer, and the fields of a struct or a packed struct sit where C would put them, in declared order. Everything else in the generated C may differ from one version of the compiler to the next: its names, and how slices, other options, results, tuples, unions and function values are laid out. The C shown for these in this document illustrates what they cost.
+
 ### Automatic boundary casts
 
 The compiler automatically inserts C-level casts at extern call boundaries to bridge FC's type representations with C's conventions. These casts are invisible to the FC programmer — they only appear in the generated C:

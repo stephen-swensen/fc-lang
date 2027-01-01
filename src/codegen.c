@@ -4191,9 +4191,12 @@ static void emit_match(Expr *e, FILE *out) {
 }
 
 /* A struct literal as a compound literal, or field by field when a field is
- * a fixed array. */
-static void emit_struct_lit(Expr *e, FILE *out) {
+ * a fixed array. With `var`, an assignment of it to that variable: made inside
+ * the block that evaluates the fields, since gcc builds a block's value in a
+ * temporary and copies it. */
+static void emit_struct_lit(Expr *e, const char *var, FILE *out) {
     if (type_is_bits_struct(e->type)) {
+        if (var) fprintf(out, "%s = ", var);
         emit_bits_lit(e, out);
         return;
     }
@@ -4223,6 +4226,7 @@ static void emit_struct_lit(Expr *e, FILE *out) {
         fprintf(out, "({ ");
         seq_hoist(slseq.slots, slseq.n, slseq.scratch, slseq.saved, out);
     }
+    if (var) fprintf(out, "%s = ", var);
     if (has_fixed_array && g_const_context) {
         /* File-scope aggregate initializer: emit each field inline.  A
          * fixed-array field's value is a slice or string literal or the empty
@@ -6048,7 +6052,7 @@ static void emit_expr(Expr *e, FILE *out) {
     }
 
     case EXPR_STRUCT_LIT:
-        emit_struct_lit(e, out); break;
+        emit_struct_lit(e, NULL, out); break;
 
     case EXPR_TUPLE_LIT: {
         /* Anonymous tuple: a C compound literal of the synthesized struct, with
@@ -6472,6 +6476,10 @@ static void emit_expr(Expr *e, FILE *out) {
     case EXPR_LET: {
         const char *vname = e->let_expr.codegen_name ? e->let_expr.codegen_name : e->let_expr.let_name;
         if (is_hoisted(vname)) {
+            if (e->let_expr.let_init->kind == EXPR_STRUCT_LIT) {
+                emit_struct_lit(e->let_expr.let_init, vname, out);
+                break;
+            }
             fprintf(out, "%s = ", vname);
         } else {
             emit_type(e->let_expr.let_type, out);

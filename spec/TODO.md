@@ -172,9 +172,8 @@ in the spec. Left out, each to be added when a program needs it:
   make, whose size a recursive sequence does not have.
 - **Failures cost a little.** A sequence that can fail yields `T!`. In emitted C a function
   takes one as two arguments, the code and the payload. Against callbacks that return the
-  failure on the side, `demos/fq` is as fast or up to 1.15 times as slow, except that gcc
-  takes 1.4 times as long over a bare `range`. The native backend passes one struct, and two
-  arguments might gain it a little.
+  failure on the side, `demos/fq` is as fast or up to 1.15 times as slow. The native
+  backend passes one struct, and two arguments might gain it a little.
 - **What is not expanded.** The compiler puts a sequence's code in the loop when the loop names
   the call, a `let` bound to it, or a function such as `seq.fold_left` that is given it. One
   that is a parameter of a function not itself expanded, one that recurses, and a larger body
