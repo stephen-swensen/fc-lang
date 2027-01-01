@@ -85,6 +85,15 @@ endif
 endif
 endif
 
+# $(took), as a recipe's last line, prints how long the recipe ran; make -s
+# leaves it out. Make expands a whole recipe before running its first line, so
+# the date in here is the recipe's start. $(call took,TIME) counts from TIME
+# instead. BSD date has no %N, which leaves whole seconds.
+now  = $(shell date +%s.%N)
+took = $(if $(findstring s,$(filter-out -%,$(firstword $(MAKEFLAGS)))),,@date +%s.%N | \
+         awk '{ printf "$@: %.1f s\n", $$1 - "$(or $(1),$(now))" }')
+MAKE_START := $(now)
+
 all: $(BIN)
 
 # Echo the binary path, build/<os>/fcc[.exe]. run.sh, demos/*/run.sh and
@@ -92,8 +101,10 @@ all: $(BIN)
 print-bin:
 	@echo $(BIN)
 
+# Timed from make's start, which takes in the compiles.
 $(BIN): $(OBJS)
 	$(CC) $(CFLAGS) -o $@ $^
+	$(call took,$(MAKE_START))
 
 $(BUILD_DIR)/%.o: src/%.c $(HDRS) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -158,6 +169,7 @@ dev:
 # Removes every OS subdirectory under build/.
 clean:
 	rm -rf build
+	$(took)
 
 
 # === Install / Uninstall (GNU coding standards) ===
@@ -170,10 +182,12 @@ install: $(BIN)
 	install -d $(DESTDIR)$(datadir)/fcc/stdlib
 	rm -f $(DESTDIR)$(datadir)/fcc/stdlib/*.fc
 	install -m 644 stdlib/*.fc $(DESTDIR)$(datadir)/fcc/stdlib/
+	$(took)
 
 uninstall:
 	rm -f $(DESTDIR)$(bindir)/$(BIN_NAME)
 	rm -rf $(DESTDIR)$(datadir)/fcc
+	$(took)
 
 
 # === VSCode extension (Linux) ===
@@ -188,9 +202,11 @@ VSCODE_SRC := editors/vscode
 
 install-vscode: $(BIN)
 	@bash $(VSCODE_SRC)/install.sh install
+	$(took)
 
 uninstall-vscode:
 	@bash $(VSCODE_SRC)/install.sh uninstall
+	$(took)
 
 
 # === Tests ===
@@ -215,9 +231,11 @@ CHECK_QUICK := check-ascii check-warnings check-keywords check-examples test-gcc
 
 check:
 	@$(MAKE) --no-print-directory -j$(words $(CHECK_QUICK)) -Otarget $(CHECK_QUICK)
+	$(took)
 
 check-full: check-ascii check-warnings check-keywords check-examples test-all test-all-len16 \
             test-native test-native-len16 test-debug test-lsp test-repl
+	$(call took,$(MAKE_START))
 
 # The compiler builds warning-free under gcc and clang. This recompiles every
 # source with -Werror (syntax only, no objects), so warnings in files an
@@ -227,17 +245,20 @@ check-warnings: $(GEN_VERSION_H)
 	  command -v $$cc >/dev/null || { echo "check-warnings: $$cc not found"; exit 1; }; \
 	  $$cc $(CFLAGS) -Werror -fsyntax-only $(SRCS) || exit 1; \
 	done
+	$(took)
 
 # Compiler sources are plain ASCII. The one exception is src/builtin_docs.inc,
 # user-facing hover markdown that keeps its typography.
 check-ascii:
 	@if LC_ALL=C grep -nH "$$(printf '[\200-\377]')" src/*.c src/*.h; then \
 	  echo "error: non-ASCII bytes in src/ (see lines above)"; exit 1; fi
+	$(took)
 
 # Every hand-kept keyword list (token names, the spec, the editor grammars)
 # agrees with the lexer's table.
 check-keywords:
 	@python3 tools/check-keywords.py
+	$(took)
 
 # The language tour compiles and runs, asserting as it goes.
 check-examples: $(BIN)
@@ -245,6 +266,7 @@ check-examples: $(BIN)
 	  $(BIN) spec/examples.fc -o "$$tmp/examples.c" && \
 	  $(CC) -std=c11 -Wall -Werror -o "$$tmp/examples" "$$tmp/examples.c" -lm && \
 	  "$$tmp/examples" > /dev/null && echo "spec/examples.fc: ok"
+	$(took)
 
 test-gcc: $(BIN)
 	@echo "=== Testing with gcc ==="
@@ -258,6 +280,7 @@ $(X86ASM_TEST): tests/x86asm_test.c $(BUILD_DIR)/x86asm.o $(BUILD_DIR)/elfobj.o 
 
 test-x86asm: $(X86ASM_TEST)
 	@$(X86ASM_TEST)
+	$(took)
 
 # The native x86-64 backend (--native), which links the executable itself.
 # Then its linker on C objects, archives and the inputs it
@@ -267,6 +290,7 @@ test-x86asm: $(X86ASM_TEST)
 test-native: $(BIN) $(X86ASM_TEST)
 	@echo "=== Testing the native backend ==="
 	@NATIVE=1 CC=gcc $(RUN_TESTS); s=$$?; CC=gcc bash tests/run_link_tests.sh && $(X86ASM_TEST) && exit $$s
+	$(took)
 
 test-native-cc: $(BIN)
 	@echo "=== Testing the native backend, linked by cc ==="
@@ -278,6 +302,7 @@ test-native-cc: $(BIN)
 test-debug: $(BIN)
 	@echo "=== Testing debug information (gdb) ==="
 	@bash tests/run_debug_tests.sh
+	$(took)
 
 # The suite as Windows programs, from Linux: fcc emits C for Windows, the
 # mingw-w64 cross compiler builds each test and the language tour (against
@@ -293,6 +318,7 @@ test-wine: $(BIN)
 test-dos: $(BIN)
 	@echo "=== Testing 32-bit DOS programs (DJGPP, DOSBox) ==="
 	@bash tests/run_dos_tests.sh
+	$(took)
 
 test-clang: $(BIN)
 	@echo "=== Testing with clang ==="
@@ -359,17 +385,20 @@ test-all-len16: $(BIN)
 test-lsp: $(BIN)
 	@echo "=== Testing LSP server ==="
 	@bash tests/lsp/run_lsp_tests.sh
+	$(took)
 
 # The interactive session (fcc --interactive), at a script and at a terminal.
 test-repl: $(BIN)
 	@echo "=== Testing the interactive session ==="
 	@bash tests/repl/run_repl_tests.sh
+	$(took)
 
 # The VS Code extension against a real server, with the VS Code API mocked
 # (needs node). It uses this tree's stdlib, not an installed one.
 test-vscode: $(BIN)
 	@echo "=== Testing VS Code extension ==="
 	@FCC_STDLIB_DIR="$$(pwd)/stdlib" NODE_PATH=tests/vscode/mock node tests/vscode/smoke.js "$$(pwd)/$(BIN)"
+	$(took)
 
 # fcc built with AddressSanitizer and UBSan in its own build directory, and the
 # compiler, language-server and interactive-session suites run against it. Slower than test-all; run
@@ -393,6 +422,7 @@ test-asan: asan
 	@echo "=== Testing the interactive session (ASan/UBSan) ==="
 	@FCC=$(ASAN_BIN) ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
 	    bash tests/repl/run_repl_tests.sh
+	$(took)
 
 
 # === Help ===

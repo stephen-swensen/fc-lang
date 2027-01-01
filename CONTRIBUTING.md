@@ -18,6 +18,8 @@ conventions the code follows, and the principles behind design decisions.
 | `make install-vscode` | Build and install the VSCode extension. |
 | `make help` | List every target. |
 
+Targets end by printing how long they took; `make -s` leaves that out.
+
 The compiler is plain C11 and builds warning-free with
 `-std=c11 -Wall -Wextra -Wpedantic` under both gcc and clang;
 `make check-warnings` enforces it. The C it emits is C11 plus the GNU
