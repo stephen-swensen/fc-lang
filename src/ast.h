@@ -166,7 +166,7 @@ struct Param {
     const char *default_text;  /* its source text, for the editor and diagnostics */
     int default_text_len;
     Expr *default_arg;         /* set by pass2 once the default is checked: what a call that
-                                  leaves the argument out gets a copy of (default_arg_copy) */
+                                  leaves the argument out gets a copy of (const_clone_expr) */
     bool default_bad;          /* the default was wrong, which its declaration reported */
 };
 
@@ -484,7 +484,7 @@ struct Expr {
                                               loops over a sequence, for expand.c */
             struct Symbol *default_fn;     /* set by pass2 on a lambda in a parameter's default
                                               that uses type variables: the generic function
-                                              it stands for (make_default_fn) */
+                                              it stands for (make_default_fns) */
         } func;
 
         /* EXPR_FN_INST */
@@ -1094,6 +1094,14 @@ bool decl_is_variable(const Decl *d);
  * interactive session's prompt (whose initializer runs when it is entered).
  * Its initializer is a constant expression, and its value is static data. */
 bool decl_is_static(const Decl *d);
+
+/* Whether `d` is a template: a struct, union or function with type parameters,
+ * of which only the instances are emitted. */
+bool decl_is_generic(const Decl *d);
+
+/* Whether `d` is the program's entry point, a file-scope `let main`. A module
+ * member spelled `main` is an ordinary function. */
+bool decl_is_entry_point(const Decl *d);
 
 /* Whether `name` is `_`, which binds nothing wherever a name is bound (a
  * `let`, a parameter, a loop variable), as it does in a pattern: no binding

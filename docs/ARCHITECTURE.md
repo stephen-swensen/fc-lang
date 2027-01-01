@@ -89,11 +89,12 @@ step 8 only when pass2 reported nothing, as here; see
 | `facts.c/h` | Facts about expressions that pass2 judges by and codegen emits by, so the two agree: which operations `checked` and `unguarded` govern, which functions are static (`fn_static_target`: constants, and the only functions that cross to C), whether a pointer or integer is provably null/non-zero, whether an expression has a side effect, error-constant values, and how interpolated-string segments are sized. |
 | `monomorph.c/h` | The instance table (`mono_register`), transitive discovery, and the finalize step that resolves instance type names. |
 | `expand.c/h` | The expansion of sequences into loops: a loop over a call of a sequence function gets a copy of the function's body, with the loop's body where the function yields. |
+| `backend.c/h` | What the two emitters share, so that they cannot disagree: types and names as the instance being emitted sees them (`conc`, `instance_type`, `enter_instance`), which types `==`, `hash` and ordering need a function for (`needs_eq_func`, `needs_cmp_func`), the C names of functions, lambdas and instances, the error-protocol wrappers of externs, pending defers (`DeferScope`), and the walk that collects a function's lambdas. |
 | `codegen.c/h` | The C emitter. |
 | `x86gen.c/h` | The native x86-64 emitter (`--native`): machine code for Linux, linked against the C library. See [Native backend](#native-backend). |
 | `x86asm.c/h` | The native backend's assembler without text: the instruction encoder, code buffers with labels and relaxed branches, the layout of `.text`, and the object's `.eh_frame` and DWARF: the line table, and under `-g` the variables, scopes and types the emitter records. |
 | `gdb_printers.py` | The gdb pretty-printers a `-g` program carries. The build turns it into `gdb_printers.h` (a byte array in the build directory) for `x86gen.c`. |
-| `elfobj.c/h` | ELF64 relocatable objects in memory: sections, symbols and relocations, the writer, and the reader that merges an object the C compiler made (the header shim, and the linker's objects and archive members), resolving symbols as a linker does. |
+| `elfobj.c/h`, `elfbytes.h` | ELF64 relocatable objects in memory: sections, symbols and relocations, the writer, and the reader that merges an object the C compiler made (the header shim, and the linker's objects and archive members), resolving symbols as a linker does. `elfbytes.h` is the byte buffer and little-endian access it shares with the linker. |
 | `elflink.c/h` | The native backend's linker: the object, the command line's objects, archives and shared libraries, then libm and libc, become a position-independent executable for glibc. See [Native backend](#native-backend). |
 | `diag.c/h` | Error reporting. In server mode it reports to a sink and turns a fatal error into a `longjmp`. |
 | `common.c/h` | The arena allocator; the `xmalloc`/`xcalloc`/`xrealloc` wrappers, which exit on out-of-memory; growable arrays (`DA_APPEND`); a string-keyed hash map (`HMap`); exact-size string builders; the intern table (the parser interns every name, so names compare by pointer); file reading; name helpers shared by several passes (`c_safe_ident`, `is_mangled_root_name`, `mangled_source_name`, `ns_display`); string-literal decoding and the one escape table (`simple_escape_byte`); the one format-spec reader and conversion table (`interp_spec_scan`, `interp_conv_class`), shared by the lexer, facts and codegen; and `g_len_repr`, the `--len-repr` setting. |
@@ -732,8 +733,8 @@ cannot make is made per instance by the concrete rule.
 A type argument may be `void`, so in a generic body the type `'a` does not say
 that there is a value. pass2 refuses the instances where one is needed
 (`check_generic_void`, `type_void_misuse`); a backend deciding whether an
-expression yields a value has to ask the instance's type (`type_is_void` in
-codegen.c, `conc` in x86gen.c), not the node's.
+expression yields a value has to ask the instance's type (`type_is_void` and
+`type_valueless` in `backend.h`), not the node's.
 
 ### Generated C
 
@@ -807,10 +808,11 @@ otherwise form.
 Facts that pass2 and codegen both need (a type property's result type, a
 built-in member's type, the width of a fixed-size integer, an interpolation
 segment's size budget, which operations a marker governs) live in one table or
-function, in `types.c` or `facts.c`, that both read. The same holds within a
-pass: a rule that several checks or emitters apply (the length limits in
-pass2's `static_length_error`, codegen's `union_variant_payload` and
-`needs_eq_func`, the parser's `parse_body_lines`) is one function they call.
+function, in `types.c` or `facts.c`, that both read. What only the two backends
+need (`union_variant_payload`, `needs_eq_func`) is in `backend.c`, and neither
+has a copy of its own. The same holds within a pass: a rule that several checks
+apply (the length limits in pass2's `static_length_error`, the parser's
+`parse_body_lines`) is one function they call.
 
 Walks recurse with the program's nesting, and a long chain such as
 `a + b + c + ...` nests one level per operator. The central ones (the parser's

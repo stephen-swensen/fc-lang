@@ -270,6 +270,12 @@ MonoInstance *mono_find(MonoTable *t, const char *mangled_name) {
     return NULL;
 }
 
+Expr *mono_instance_fn(const MonoInstance *inst) {
+    if (inst->decl_kind != DECL_LET || !inst->template_decl) return NULL;
+    Expr *init = inst->template_decl->let.init;
+    return init && init->kind == EXPR_FUNC ? init : NULL;
+}
+
 void mono_resolve_type_names(MonoTable *t, Arena *a, InternTable *intern, Type *type) {
     diag_stack_check_here();
     if (!type) return;
@@ -785,7 +791,7 @@ void mono_finalize_types(MonoTable *t, Arena *a, InternTable *intern) {
 void mono_finalize_types_from(MonoTable *t, int first, Arena *a, InternTable *intern) {
     if (t->count == first) return;
 
-    /* Resolve all type names in concrete_types: convert canonical struct names
+    /* Resolve all type names in each concrete_type: convert canonical struct names
      * (e.g., "fc__m__entry") to instance C identifiers (e.g.,
      * "fc__m__entry__3_i323_i32"). Done after discovery so all instances are
      * registered and mono_find can prevent double-mangling. */
@@ -842,16 +848,13 @@ static void discover_from_instance(MonoTable *t, int i, Arena *a, InternTable *i
      * growth. */
     MonoInstance *inst = &t->entries[i];
     Type *ct = inst->concrete_type;
+    Expr *fn = mono_instance_fn(inst);
     t->walking = i + 1;
-    if (inst->decl_kind == DECL_LET) {
-        Decl *tmpl = inst->template_decl;
-        if (tmpl && tmpl->let.init && tmpl->let.init->kind == EXPR_FUNC) {
-            Expr *fn = tmpl->let.init;
-            DiscoverCtx c = { t, a, intern, symtab, inst->type_param_names,
-                              inst->type_args, inst->type_param_count };
-            for (int j = 0; j < fn->func.body_count; j++)
-                discover_in_expr(fn->func.body[j], &c);
-        }
+    if (fn) {
+        DiscoverCtx c = { t, a, intern, symtab, inst->type_param_names,
+                          inst->type_args, inst->type_param_count };
+        for (int j = 0; j < fn->func.body_count; j++)
+            discover_in_expr(fn->func.body[j], &c);
     } else if (ct && ct->kind == TYPE_STRUCT) {
         for (int f = 0; f < ct->struc.field_count; f++)
             discover_nested_types(ct->struc.fields[f].type, t, a, intern, symtab);

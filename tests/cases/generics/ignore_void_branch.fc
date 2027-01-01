@@ -1,0 +1,24 @@
+// `ignore` of an `if` or `loop` of type 'a in an instance where 'a is void,
+// which leaves no value to ignore.
+let either = (c: bool, f: () -> 'a, g: () -> 'a) ->
+    ignore (if c then f() else g())
+let once = (f: () -> 'a) ->
+    ignore (loop
+        break f())
+let pick = (n: i32, f: () -> 'a, g: () -> 'a) ->
+    match n with
+    | 0 -> ignore (if n == 0 then f() else g())
+    | _ -> ignore (match n with
+                   | 1 -> g()
+                   | _ -> f())
+let main = (args: str[]) ->
+    let mut n = 0
+    either(true, () -> n = n + 1, () -> n = n + 10)
+    either(false, () -> n = n + 1, () -> n = n + 10)
+    once(() -> n = n + 100)
+    pick(0, () -> n = n + 1000, () -> n = n + 10000)
+    pick(1, () -> n = n + 1000, () -> n = n + 10000)
+    assert(n == 11111)
+    either(true, () -> 1, () -> 2)
+    once(() -> 1)
+    0

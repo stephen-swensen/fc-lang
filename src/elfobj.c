@@ -4,6 +4,7 @@
  * it, so the result is a single object for the linker. */
 
 #include "elfobj.h"
+#include "elfbytes.h"
 #include "common.h"
 #include <string.h>
 
@@ -101,48 +102,11 @@ void obj_reloc(Obj *o, int sec, uint64_t off, uint32_t type, int sym, int64_t ad
 }
 
 /* ================================================================
- * Little-endian fields
- * ================================================================ */
-
-typedef struct { unsigned char *p; size_t len, cap; } Bytes;
-
-static void by_put(Bytes *b, const void *p, size_t n) {
-    if (n == 0) return;
-    if (b->len + n > b->cap) {
-        size_t nc = b->cap ? b->cap * 2 : 65536;
-        while (nc < b->len + n) nc *= 2;
-        b->p = xrealloc(b->p, nc);
-        b->cap = nc;
-    }
-    if (p) memcpy(b->p + b->len, p, n);
-    else memset(b->p + b->len, 0, n);
-    b->len += n;
-}
-
-static void by_le(Bytes *b, uint64_t v, int w) {
-    unsigned char t[8];
-    for (int i = 0; i < w; i++) t[i] = (unsigned char)(v >> (8 * i));
-    by_put(b, t, (size_t)w);
-}
-
-static void by_align(Bytes *b, uint64_t a) {
-    while (a > 1 && b->len % a) by_put(b, NULL, 1);
-}
-
-static uint64_t rd(const unsigned char *p, int w) {
-    uint64_t v = 0;
-    for (int i = w - 1; i >= 0; i--) v = (v << 8) | p[i];
-    return v;
-}
-
-/* ================================================================
  * Writing
  * ================================================================ */
 
-static uint32_t strtab_add(Bytes *t, const char *s) {
-    uint32_t at = (uint32_t)t->len;
-    by_put(t, s, strlen(s) + 1);
-    return at;
+static void by_align(Bytes *b, uint64_t a) {
+    while (a > 1 && b->len % a) by_put(b, NULL, 1);
 }
 
 bool obj_write(Obj *o, FILE *f) {
@@ -167,7 +131,7 @@ bool obj_write(Obj *o, FILE *f) {
     by_put(&symtab, NULL, 24 * (size_t)next);
     for (int i = 1; i < o->nsym; i++) {
         ObjSymbol *s = &o->syms[i];
-        uint32_t nm = s->name && *s->name ? strtab_add(&strtab, s->name) : 0;
+        uint32_t nm = s->name && *s->name ? (uint32_t)by_str(&strtab, s->name) : 0;
         unsigned char *e = symtab.p + 24 * (size_t)final[i];
         for (int k = 0; k < 4; k++) e[k] = (unsigned char)(nm >> (8 * k));
         e[4] = (unsigned char)(s->bind << 4 | (s->type & 0xf));
@@ -215,15 +179,15 @@ bool obj_write(Obj *o, FILE *f) {
     by_put(&out, strtab.p, strtab.len);
 
     uint32_t *names = xcalloc((size_t)nshdr, sizeof(uint32_t));
-    for (int i = 1; i < o->nsec; i++) names[i] = strtab_add(&shstr, o->secs[i].name);
+    for (int i = 1; i < o->nsec; i++) names[i] = (uint32_t)by_str(&shstr, o->secs[i].name);
     for (int i = 1 + ncontent; i < symtab_idx; i++) {
         char *nm = str_sprintf(".rela%s", o->secs[rela_target[i]].name);
-        names[i] = strtab_add(&shstr, nm);
+        names[i] = (uint32_t)by_str(&shstr, nm);
         free(nm);
     }
-    names[symtab_idx] = strtab_add(&shstr, ".symtab");
-    names[strtab_idx] = strtab_add(&shstr, ".strtab");
-    names[shstr_idx] = strtab_add(&shstr, ".shstrtab");
+    names[symtab_idx] = (uint32_t)by_str(&shstr, ".symtab");
+    names[strtab_idx] = (uint32_t)by_str(&shstr, ".strtab");
+    names[shstr_idx] = (uint32_t)by_str(&shstr, ".shstrtab");
     offs[shstr_idx] = out.len;
     sizes[shstr_idx] = shstr.len;
     by_put(&out, shstr.p, shstr.len);

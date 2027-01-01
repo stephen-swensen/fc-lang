@@ -1,0 +1,49 @@
+// == and hash() go through the elements of a slice (or fixed array) field whose
+// element type is a declared struct, not their bytes: two equal strings stored
+// in different places are equal. The struct may be declared after the one that
+// uses it, in a module, or be the same one.
+struct early =
+    items: late[]
+struct late =
+    name: const str
+struct node =
+    name: const str
+    kids: node[]
+module m =
+    struct outer =
+        items: item[]
+    struct item =
+        tag: u8
+        name: const str
+    struct pair =
+        two: item[2]
+    union u =
+        | many(item[])
+        | nothing
+    struct gen =
+        items: 'a[]
+let main = (args: str[]) ->
+    let buf = u8[] { 'a', 'b', 'c' }
+    let n = "abc"
+    let p = (const str) buf[0..3]
+    let e1 = early { items = late[] { late { name = n } } }
+    let e2 = early { items = late[] { late { name = p } } }
+    assert(e1 == e2 && hash(e1) == hash(e2))
+    let n1 = node { name = n, kids = node[] { node { name = n, kids = node[] { } } } }
+    let n2 = node { name = p, kids = node[] { node { name = p, kids = node[] { } } } }
+    assert(n1 == n2 && hash(n1) == hash(n2))
+    let n3 = node { name = p, kids = node[] { node { name = p, kids = node[] { n2 } } } }
+    assert(n1 != n3)
+    let o1 = m.outer { items = m.item[] { m.item { tag = 1u8, name = n } } }
+    let o2 = m.outer { items = m.item[] { m.item { tag = 1u8, name = p } } }
+    assert(o1 == o2 && hash(o1) == hash(o2))
+    let p1 = m.pair { two = m.item[] { m.item { tag = 1u8, name = n }, m.item { tag = 2u8, name = n } } }
+    let p2 = m.pair { two = m.item[] { m.item { tag = 1u8, name = p }, m.item { tag = 2u8, name = p } } }
+    assert(p1 == p2 && hash(p1) == hash(p2))
+    let u1 = m.u.many(o1.items)
+    let u2 = m.u.many(o2.items)
+    assert(u1 == u2 && hash(u1) == hash(u2) && u1 != m.u.nothing)
+    let g1 = m.gen { items = n1.kids }
+    let g2 = m.gen { items = n2.kids }
+    assert(g1 == g2 && hash(g1) == hash(g2))
+    0

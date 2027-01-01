@@ -549,6 +549,20 @@ bool decl_is_static(const Decl *d) {
     return d && d->kind == DECL_LET && !d->let.is_session;
 }
 
+bool decl_is_generic(const Decl *d) {
+    switch (d->kind) {
+    case DECL_STRUCT: return d->struc.is_generic;
+    case DECL_UNION:  return d->unio.is_generic;
+    case DECL_LET:    return d->let.is_generic;
+    default:          return false;
+    }
+}
+
+bool decl_is_entry_point(const Decl *d) {
+    return d->kind == DECL_LET && !d->let.is_module_member &&
+           strcmp(d->let.name, "main") == 0;
+}
+
 bool is_wildcard_name(const char *name) {
     return name && name[0] == '_' && name[1] == '\0';
 }

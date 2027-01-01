@@ -18,9 +18,8 @@
 
 /* ---- Checked allocation ---- */
 
-/* Report "fcc: out of memory" and exit. The x* allocators call it on failure,
- * so their results are never NULL. */
-_Noreturn void out_of_memory(void);
+/* When memory runs out these report "fcc: out of memory" and exit, so their
+ * results are never NULL. */
 void *xmalloc(size_t n);
 void *xcalloc(size_t count, size_t size);
 void *xrealloc(void *p, size_t n);
@@ -199,17 +198,16 @@ bool interp_conv_class(char conv, InterpConvClass *out);
  * the bytes emitted. Asm templates and constraints decode the same way. */
 int decode_str_lit(const char *s, int slen, unsigned char *out);
 
+/* The same bytes in a new buffer, which the caller frees, with a NUL after
+ * them; *n is their number. */
+unsigned char *str_lit_bytes(const char *s, int slen, int *n);
+
 /* ---- C identifier hygiene ---- */
 
-/* True if `name` is a C reserved word (a C11 or C23 keyword, or another
- * implementation-reserved spelling) and so cannot be any C identifier,
- * including a struct/union member, a parameter, or a local. FC allows these
- * spellings as identifiers (e.g. `register`, `restrict`), so codegen escapes
- * them before they reach C. */
-bool is_c_reserved(const char *name);
-
 /* Map a user identifier to a C-safe spelling: the interned "fc__"+name when
- * `name` is a C reserved word, otherwise `name` unchanged. No FC identifier
+ * `name` is a C reserved word (a C11 or C23 keyword, or another
+ * implementation-reserved spelling), which FC allows as an identifier (e.g.
+ * `register`, `restrict`), otherwise `name` unchanged. No FC identifier
  * contains `__` (the lexer rejects it), so the escaped form cannot collide
  * with a user identifier. The mapping is deterministic and idempotent, so
  * declaration and use sites that both call it agree without shared state. */

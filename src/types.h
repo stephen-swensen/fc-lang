@@ -429,6 +429,22 @@ bool type_needs_cmp_func(Type *t);
 /* Check if a type contains any type variables (recursively) */
 bool type_contains_type_var(Type *t);
 
+/* Field `name` of struct type `t`, or NULL: also when `t` is NULL or no struct.
+ * The two below do the same for a union's and an enum's variants. Names are
+ * interned, so they compare by pointer. */
+StructField *type_struct_field(const Type *t, const char *name);
+UnionVariant *type_union_variant(const Type *t, const char *name);
+EnumVariant *type_enum_variant(const Type *t, const char *name);
+
+/* The type arguments written on a struct, union or stub type, and how many;
+ * none for any other type. */
+Type **type_args_of(const Type *t, int *count);
+
+/* Give `stub` the C name of the struct, union or enum type it refers to,
+ * `named`, for codegen. Its qualified_name becomes that type's name in the
+ * source, so that diagnostics and the editor never show `fc__weapon`. */
+void type_stub_take_name(Type *stub, const Type *named);
+
 /* Collect unique type variable names from a type in order of first appearance */
 void type_collect_vars(Type *t, const char ***vars, int *count, int *cap);
 

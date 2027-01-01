@@ -813,14 +813,9 @@ static void consider_type_annotation(FindCtx *c, Type *t, int line, int col) {
 
 /* The declaration site of variant `name` of union or enum type `t`. */
 static SrcLoc variant_decl_loc(const Type *t, const char *name) {
-    if (t->kind == TYPE_UNION) {
-        for (int i = 0; i < t->unio.variant_count; i++)
-            if (t->unio.variants[i].name == name) return t->unio.variants[i].loc;
-    } else if (t->kind == TYPE_ENUM) {
-        for (int i = 0; i < t->enu.variant_count; i++)
-            if (t->enu.variants[i].name == name) return t->enu.variants[i].loc;
-    }
-    return NO_LOC;
+    const UnionVariant *uv = type_union_variant(t, name);
+    const EnumVariant *ev = type_enum_variant(t, name);
+    return uv ? uv->loc : ev ? ev->loc : NO_LOC;
 }
 
 /* The field-name token of a field access. Its exact source loc is recorded by
@@ -846,14 +841,12 @@ static void consider_field_name(FindCtx *c, Expr *e) {
     SrcLoc field_def = NO_LOC;
     if (!def && e->field.object) {
         Type *ot = peel_to_aggregate(e->field.object->type);
-        if (ot && ot->kind == TYPE_STRUCT)
-            for (int i = 0; i < ot->struc.field_count; i++)
-                if (ot->struc.fields[i].name == e->field.name) {
-                    field_def = ot->struc.fields[i].loc;
-                    doc_loc = field_def;       /* plain field: def == doc site */
-                    doc_is_field = true;
-                    break;
-                }
+        const StructField *f = type_struct_field(ot, e->field.name);
+        if (f) {
+            field_def = f->loc;
+            doc_loc = field_def;       /* plain field: def == doc site */
+            doc_is_field = true;
+        }
     }
     /* Module-member type reference (m.point, gfx.mode): the member itself is
      * a type or module, not a value, so it gets the declaration-form header.
@@ -1332,6 +1325,29 @@ static bool is_script_path(const char *path) {
     return l > 4 && strcmp(path + l - 4, ".fcx") == 0;
 }
 
+#if !defined(_WIN32)
+/* Append the path of every `.fc` file in directory `dir` to (*out, *n, *cap),
+ * malloc'd, leaving out the path `except` (or NULL). */
+static void list_fc_files(const char *dir, const char *except, char ***out, int *n, int *cap) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        const char *nm = e->d_name;
+        size_t l = strlen(nm);
+        if (l < 4 || strcmp(nm + l - 3, ".fc") != 0) continue;
+        char *full = str_sprintf("%s/%s", dir, nm);
+        struct stat st;
+        if ((except && strcmp(full, except) == 0) ||
+            (stat(full, &st) == 0 && S_ISDIR(st.st_mode)))
+            free(full);
+        else
+            DA_APPEND(*out, *n, *cap, full);
+    }
+    closedir(d);
+}
+#endif
+
 /* Collect sibling `.fc` files in the same directory as `doc_path` (excluding it).
  * Returns malloc'd path strings in a malloc'd array. Non-recursive on purpose:
  * recursing a workspace would pull in unrelated programs (test files, examples,
@@ -1343,22 +1359,7 @@ static void collect_sibling_fc(const char *doc_path, char ***out, int *count, in
 #else
     char *dir = doc_dir(doc_path);
     if (!dir) return;
-    DIR *d = opendir(dir);
-    if (!d) { free(dir); return; }
-    struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
-        const char *nm = e->d_name;
-        size_t l = strlen(nm);
-        if (l < 4 || strcmp(nm + l - 3, ".fc") != 0) continue;
-        char *full = str_sprintf("%s/%s", dir, nm);
-        struct stat st;
-        if (strcmp(full, doc_path) != 0 &&                  /* not the open file */
-            !(stat(full, &st) == 0 && S_ISDIR(st.st_mode)))
-            DA_APPEND(*out, *count, *cap, full);
-        else
-            free(full);
-    }
-    closedir(d);
+    list_fc_files(dir, doc_path, out, count, cap);
     free(dir);
 #endif
 }
@@ -2004,6 +2005,22 @@ static bool input_pending(void) {
 #endif
 }
 
+/* The open document a request is about, or NULL. */
+static LspDoc *request_doc(LspServer *S, JsonValue *params) {
+    const char *uri = json_get_str(json_get(params, "textDocument"), "uri");
+    return uri ? store_find(&S->store, uri) : NULL;
+}
+
+/* The position a request is about, as LSP counts (from 0). */
+static void request_position(JsonValue *params, int *line, int *ch) {
+    long l = 0, c = 0;
+    JsonValue *pos = json_get(params, "position");
+    json_get_int(pos, "line", &l);
+    json_get_int(pos, "character", &c);
+    *line = (int)l;
+    *ch = (int)c;
+}
+
 /* ======================================================================== */
 /* Handlers: text sync                                                       */
 /* ======================================================================== */
@@ -2243,20 +2260,16 @@ static const char *storage_note(const FindCtx *hit) {
 
 static void handle_hover(LspServer *S, JsonValue *id, JsonValue *params) {
     Arena *a = &S->msg_arena;
-    JsonValue *td = json_get(params, "textDocument");
-    const char *uri = json_get_str(td, "uri");
-    LspDoc *doc = uri ? store_find(&S->store, uri) : NULL;
-    long line = 0, ch = 0;
-    JsonValue *pos = json_get(params, "position");
-    json_get_int(pos, "line", &line);
-    json_get_int(pos, "character", &ch);
+    LspDoc *doc = request_doc(S, params);
+    int line, ch;
+    request_position(params, &line, &ch);
 
     if (!doc) { lsp_reply(a, id, json_null(a)); return; }
     LineIndex idx = line_index_build(a, doc->text, doc->text_len);
     FindCtx hit;
     /* type_ref_sym alone is enough to render: a module symbol carries no value
      * type, but its declaration-form header (`module io`) is the whole hover. */
-    if (!locate(S, doc, &idx, (int)line, (int)ch, &hit) ||
+    if (!locate(S, doc, &idx, line, ch, &hit) ||
         (!hit.type && !hit.builtin && !hit.decl_site && !hit.type_ref_sym)) {
         lsp_reply(a, id, json_null(a));
         return;
@@ -2358,18 +2371,14 @@ static void handle_hover(LspServer *S, JsonValue *id, JsonValue *params) {
 
 static void handle_definition(LspServer *S, JsonValue *id, JsonValue *params) {
     Arena *a = &S->msg_arena;
-    JsonValue *td = json_get(params, "textDocument");
-    const char *uri = json_get_str(td, "uri");
-    LspDoc *doc = uri ? store_find(&S->store, uri) : NULL;
-    long line = 0, ch = 0;
-    JsonValue *pos = json_get(params, "position");
-    json_get_int(pos, "line", &line);
-    json_get_int(pos, "character", &ch);
+    LspDoc *doc = request_doc(S, params);
+    int line, ch;
+    request_position(params, &line, &ch);
 
     if (!doc) { lsp_reply(a, id, json_null(a)); return; }
     LineIndex idx = line_index_build(a, doc->text, doc->text_len);
     FindCtx hit;
-    if (!locate(S, doc, &idx, (int)line, (int)ch, &hit)) {
+    if (!locate(S, doc, &idx, line, ch, &hit)) {
         lsp_reply(a, id, json_null(a));
         return;
     }
@@ -2520,9 +2529,7 @@ static void lens_decls(Decl **decls, int n, LensCtx *lc) {
 
 static void handle_codelens(LspServer *S, JsonValue *id, JsonValue *params) {
     Arena *a = &S->msg_arena;
-    JsonValue *td = json_get(params, "textDocument");
-    const char *uri = json_get_str(td, "uri");
-    LspDoc *doc = uri ? store_find(&S->store, uri) : NULL;
+    LspDoc *doc = request_doc(S, params);
     JsonValue *arr = json_array(a);
     AnalysisResult *r = doc ? query_result(S, doc) : NULL;
     if (r && r->program) {
@@ -2540,9 +2547,7 @@ static void handle_codelens(LspServer *S, JsonValue *id, JsonValue *params) {
  * setting; the server always offers both and lets the editor choose. */
 static void handle_inlayhint(LspServer *S, JsonValue *id, JsonValue *params) {
     Arena *a = &S->msg_arena;
-    JsonValue *td = json_get(params, "textDocument");
-    const char *uri = json_get_str(td, "uri");
-    LspDoc *doc = uri ? store_find(&S->store, uri) : NULL;
+    LspDoc *doc = request_doc(S, params);
     JsonValue *arr = json_array(a);
     AnalysisResult *r = doc ? query_result(S, doc) : NULL;
     if (r && r->program) {
@@ -2867,6 +2872,21 @@ static void emit_imports(Arena *a, JsonValue *items, NameSet *seen,
     }
 }
 
+/* The declaration of `file` that `line` is in, or NULL: the last one that starts
+ * at or before it (decls are in source order, so its span reaches the next
+ * sibling). It must have a matching filename and a real (1-based) line: the
+ * merged program mixes in other files' decls and synthetic, line-0 /
+ * NULL-filename decls (e.g. a stdlib `namespace std` wrapper) that must not win
+ * the line race. */
+static Decl *enclosing_decl(Decl **decls, int n, const char *file, int line) {
+    Decl *enc = NULL;
+    for (int i = 0; i < n; i++) {
+        Decl *d = decls[i];
+        if (d && decl_in_file(d, file) && d->loc.line > 0 && d->loc.line <= line) enc = d;
+    }
+    return enc;
+}
+
 /* Add the bare names in scope at `target_line`: walk the decl tree by line span
  * (open-file decls only), emitting each enclosing module's members + imports and
  * then, for the innermost enclosing function, its locals (params/lets/for-vars).
@@ -2876,19 +2896,7 @@ static void emit_imports(Arena *a, JsonValue *items, NameSet *seen,
 static void complete_scope(Arena *a, JsonValue *items, NameSet *seen,
                            Decl **decls, int n, SymbolTable *scope,
                            const char *file, int target_line) {
-    /* The container is the last decl from this file that starts at or before the
-     * cursor (decls are in source order, so its span reaches the next sibling).
-     * Require a matching filename and a real (1-based) line: the merged program
-     * mixes in other files' decls and synthetic, line-0 / NULL-filename decls
-     * (e.g. a stdlib `namespace std` wrapper) that must not win the line race. */
-    Decl *enc = NULL;
-    for (int i = 0; i < n; i++) {
-        Decl *d = decls[i];
-        if (!d) continue;
-        if (!decl_in_file(d, file)) continue;
-        if (d->loc.line <= 0 || d->loc.line > target_line) continue;
-        enc = d;
-    }
+    Decl *enc = enclosing_decl(decls, n, file, target_line);
     if (!enc) return;
 
     if (enc->kind == DECL_MODULE) {
@@ -3070,14 +3078,7 @@ static Symbol *resolve_from_text(SymbolTable *globals, ImportTable *scope_import
  * wants the module Symbol rather than its members. */
 static Symbol *enclosing_module_at(Decl **decls, int n, SymbolTable *scope,
                                    const char *file, int line) {
-    Decl *enc = NULL;
-    for (int i = 0; i < n; i++) {
-        Decl *d = decls[i];
-        if (!d) continue;
-        if (!decl_in_file(d, file)) continue;
-        if (d->loc.line <= 0 || d->loc.line > line) continue;
-        enc = d;
-    }
+    Decl *enc = enclosing_decl(decls, n, file, line);
     if (!enc || enc->kind != DECL_MODULE) return NULL;
     Symbol *ms = module_sym_for(scope, enc);
     if (!ms) return NULL;
@@ -3360,13 +3361,9 @@ static bool complete_import(LspServer *S, LspDoc *doc, const LineIndex *idx,
 
 static void handle_completion(LspServer *S, JsonValue *id, JsonValue *params) {
     Arena *a = &S->msg_arena;
-    JsonValue *td = json_get(params, "textDocument");
-    const char *uri = json_get_str(td, "uri");
-    LspDoc *doc = uri ? store_find(&S->store, uri) : NULL;
-    long line = 0, ch = 0;
-    JsonValue *pos = json_get(params, "position");
-    json_get_int(pos, "line", &line);
-    json_get_int(pos, "character", &ch);
+    LspDoc *doc = request_doc(S, params);
+    int line, ch;
+    request_position(params, &line, &ch);
 
     JsonValue *items = json_array(a);
     if (!doc) { lsp_reply(a, id, items); return; }
@@ -3384,7 +3381,7 @@ static void handle_completion(LspServer *S, JsonValue *id, JsonValue *params) {
 
     LineIndex idx = line_index_build(a, doc->text, doc->text_len);
     int line1, col1;
-    lsp_to_loc(&idx, doc->text, (int)line, (int)ch, &line1, &col1);
+    lsp_to_loc(&idx, doc->text, line, ch, &line1, &col1);
     int cur = loc_byte_offset(&idx, line1, col1);
 
     /* An import statement resolves against its `from` clause, not lexical scope,
@@ -3670,26 +3667,19 @@ static bool load_stdlib_from_dir(LspServer *S, const char *dir) {
     (void)S; (void)dir;
     return false;
 #else
-    DIR *d = opendir(dir);
-    if (!d) return false;
+    char **files = NULL;
+    int n = 0, cap = 0;
+    list_fc_files(dir, NULL, &files, &n, &cap);
     bool any = false;
-    struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
-        const char *nm = e->d_name;
-        size_t l = strlen(nm);
-        if (l < 4 || strcmp(nm + l - 3, ".fc") != 0) continue;
-        char *full = str_sprintf("%s/%s", dir, nm);   /* sized to fit */
-        struct stat st;
+    for (int i = 0; i < n; i++) {
         int len;
-        char *buf = NULL;
-        if (!(stat(full, &st) == 0 && S_ISDIR(st.st_mode)))
-            buf = read_file(full, &len);
-        if (!buf) { free(full); continue; }
-        AnalysisSource src = { full, buf, len };
+        char *buf = read_file(files[i], &len);
+        if (!buf) { free(files[i]); continue; }
+        AnalysisSource src = { files[i], buf, len };
         DA_APPEND(S->stdlib, S->stdlib_count, S->stdlib_cap, src);
         any = true;
     }
-    closedir(d);
+    free(files);
     return any;
 #endif
 }

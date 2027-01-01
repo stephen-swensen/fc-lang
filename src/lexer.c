@@ -1229,10 +1229,8 @@ static Token resolve_flag(Lexer *l, Token hash, Token name) {
 static Token resolve_embed(Lexer *l, Token hash, Token path) {
     const char *body = path.lit ? path.lit : path.start + 1;
     int body_len = path.lit ? path.lit_len : path.length - 2;
-    int n = decode_str_lit(body, body_len, NULL);
-    char *rel = xmalloc((size_t)n + 1);
-    decode_str_lit(body, body_len, (unsigned char *)rel);
-    rel[n] = '\0';
+    int n;
+    char *rel = (char *)str_lit_bytes(body, body_len, &n);
 
     int len = 0;
     const char *text = intern(l->intern, "", 0);

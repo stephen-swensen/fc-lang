@@ -1,7 +1,6 @@
 #include "builtin.h"
+#include "backend.h"
 #include "codegen.h"
-#include "monomorph.h"
-#include "pass1.h"
 #include "diag.h"
 #include "facts.h"
 #include <inttypes.h>
@@ -10,42 +9,10 @@
 #include <ctype.h>
 #include <assert.h>
 
-/* Substitution context for monomorphized emission */
-typedef struct {
-    const char **var_names;
-    Type **concrete;
-    int count;
-} SubstCtx;
-static SubstCtx *g_subst = NULL;
-
 /* Declared early: read by the result-unwrap emitter (named aborts) well before
  * the feature-detection block that owns the rest of the g_* flags. */
 static bool g_backtraces;
 static bool g_uses_error_name;   /* any error_name(...) in emitted code */
-/* Suffix appended to every lifted-lambda name while emitting a monomorphized
- * generic instance.  Lambdas inside generic bodies are emitted once per
- * instantiation (a capture/param/return may be typed by the enclosing type
- * variable), so the lifted function and its _ctx_ struct are mangled with the
- * instance's name.  NULL outside generic-instance emission. */
-static const char *g_lambda_suffix = NULL;
-
-/* Emit in the context of generic instance `inst`: its type arguments substitute
- * for the template's type variables, and its lambdas take its name as a
- * suffix. `subst` is caller storage that must live until leave_instance. */
-static void enter_instance(MonoInstance *inst, SubstCtx *subst) {
-    *subst = (SubstCtx){ inst->type_param_names, inst->type_args, inst->type_param_count };
-    g_subst = subst;
-    g_lambda_suffix = inst->mangled_name;
-}
-
-static void leave_instance(void) {
-    g_subst = NULL;
-    g_lambda_suffix = NULL;
-}
-static MonoTable *g_mono = NULL;
-static Arena *g_arena = NULL;
-static InternTable *g_intern = NULL;
-static SymbolTable *g_symtab = NULL;
 
 /* The C name of a function-local binding. pass2 mints a unique `_l_<name>_<id>`
  * for every binding form (see local_c_name there), which keeps source names out
@@ -78,9 +45,6 @@ static const char *path_cat(const char *base, const char *sep, const char *tail)
  * compilers copy a struct in wider pieces than it was written in, which stalls.
  * In the body, a parameter that is only matched on, tested or handed on is read
  * from the two (g_parts); any other is put together at the start. */
-
-static Type *subst_resolve(Type *t);
-static bool type_is_void(Type *t);
 
 /* The payload type of a parameter type passed as two, else NULL. */
 static Type *split_payload(Type *t) {
@@ -117,10 +81,10 @@ typedef struct {
     uint64_t mask;          /* w low bits */
 } BitsAccess;
 
-/* The C expression for field `name` of the struct value at C path `expr`.
- * A bit-layout struct's field is a shift and mask of the integer. */
 static bool bits_access(Type *st, const char *name, BitsAccess *ba);
 static void bits_read_affixes(const BitsAccess *ba, const char **pre, const char **post);
+/* The C expression for field `name` of the struct value at C path `expr`.
+ * A bit-layout struct's field is a shift and mask of the integer. */
 static const char *struct_field_path(const char *expr, Type *st, const char *name) {
     BitsAccess ba;
     if (bits_access(st, name, &ba)) {
@@ -181,19 +145,6 @@ static TypeSet *g_enum_of_set = NULL;   /* enum types needing an enum_of helper 
 
 static int g_indent_level = 0;
 static int g_temp_counter = 0;
-
-/* Report a compiler bug found during emission: a form the earlier passes
- * should have rejected or prepared. It goes through diag_error, so the build
- * fails (the driver checks the error count after codegen) instead of
- * succeeding with broken C. */
-static void internal_error(SrcLoc loc, const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    char *msg = str_vsprintf(fmt, ap);
-    va_end(ap);
-    diag_error(loc, "internal compiler error: %s", msg);
-    free(msg);
-}
 
 /* True while emitting a constant's initializer at C file scope, where
  * C allows only constant expressions. Slice literals and struct literals with
@@ -286,18 +237,6 @@ static int g_fn_backing_counter = 0;
 static const Expr *g_self_fn = NULL;
 static const char *g_self_name = NULL;
 
-/* Block-scoped defer tracking */
-typedef struct DeferScope DeferScope;
-struct DeferScope {
-    Expr **defers;      /* array of deferred expressions */
-    int count;
-    int cap;
-    bool is_loop;       /* true for loop/for body scopes */
-    int label;          /* of a block run once (EXPR_LOOP with a label) */
-    DeferScope *parent;
-};
-static DeferScope *g_defer_scope = NULL;
-
 /* Storage-class prefix for emitted FC functions, monomorphs, lambdas, and
  * trampolines.  The program is one translation unit, so functions are `static`
  * and the C compiler can inline freely and drop unused ones.  With --backtraces
@@ -317,17 +256,12 @@ static void emit_elem_type(Type *t, FILE *out);
 static void emit_indent(FILE *out);
 static void emit_expr(Expr *e, FILE *out);
 static void emit_asm(Expr *e, FILE *out);
-static Type *resolve_struct_stub(Type *t);
-static Type *instance_type(Type *t);
 static void emit_enum_variant_literal(Type *et, const char *vname, FILE *out);
-static bool type_is_void(Type *t);
 static void emit_branch_stmts(Expr *branch, FILE *out);
-static bool type_valueless(Type *t);
 static void emit_c_escaped(const char *text, int len, FILE *out);
 static const char *unsigned_counterpart(Type *t);
 static bool type_is_subint(Type *t);
 static void emit_loc_args(SrcLoc loc, FILE *out);
-static Type *subst_resolve(Type *t);
 static void emit_bits_lit(Expr *e, FILE *out);
 static void emit_loc_text(SrcLoc loc, FILE *out);
 static bool cast_makes_c_pointer(const Expr *e);
@@ -343,9 +277,6 @@ static const Expr *g_lvalue_field;
  * C do not agree on what an escape denotes (FC's `\x` takes two hex digits, C's
  * is greedy), and C reads sequences FC does not write at all (trigraphs).  So
  * the text is decoded to bytes once, and the bytes are re-encoded for C. */
-
-/* decode_str_lit lives in common.c: pass2's --len-repr capacity checks and
- * codegen's emission must agree on the decoded byte count. */
 
 /* Decoded byte length of string-literal source text. */
 static int str_lit_len(const char *s, int slen) {
@@ -380,9 +311,8 @@ static void emit_c_byte(unsigned char b, bool fmt, FILE *out) {
 /* Emit string-literal source text as a C string literal body, decoding FC's
  * escapes and re-encoding for C. */
 static void emit_str_lit_body(const char *s, int slen, FILE *out) {
-    int n = decode_str_lit(s, slen, NULL);
-    unsigned char *buf = xmalloc(n > 0 ? (size_t)n : 1);
-    decode_str_lit(s, slen, buf);
+    int n;
+    unsigned char *buf = str_lit_bytes(s, slen, &n);
     for (int i = 0; i < n; i++) emit_c_byte(buf[i], false, out);
     free(buf);
 }
@@ -469,65 +399,6 @@ static void emit_bits_guard(const BitsAccess *ba, const char *v, SrcLoc loc, FIL
             type_is_signed(ba->ft) ? "long long" : "unsigned long long", v);
 }
 
-/* C name of a lifted lambda: pass2's lifted_name, plus the active
- * generic-instance suffix (see g_lambda_suffix). */
-static const char *lambda_c_name(Expr *lam) {
-    if (!g_lambda_suffix) return lam->func.lifted_name;
-    return arena_sprintf(g_arena, "%s__%s", lam->func.lifted_name, g_lambda_suffix);
-}
-
-/* The extern a global name or module member declares, else NULL. */
-static const Decl *extern_decl_of(const Symbol *s) {
-    return s && s->decl && s->decl->kind == DECL_EXTERN ? s->decl : NULL;
-}
-
-/* The C name of the instance of generic function `sym` that `type_args` make
- * in the instance being emitted. Monomorphization registered every instance
- * before emission began, so this is a lookup. */
-static const char *instance_fn_name(const Symbol *sym, Type **type_args, int count, SrcLoc loc) {
-    const char *name = mono_fn_name(g_arena, g_intern, sym, type_args, count,
-                                    g_subst ? g_subst->var_names : NULL,
-                                    g_subst ? g_subst->concrete : NULL,
-                                    g_subst ? g_subst->count : 0);
-    if (!mono_find(g_mono, name))
-        internal_error(loc, "generic instance '%s' was not discovered", name);
-    return name;
-}
-
-/* The C name of the instance an EXPR_FN_INST names. */
-static const char *fn_inst_c_name(const Expr *e) {
-    return e->fn_inst.mangled_name ? e->fn_inst.mangled_name
-         : instance_fn_name(e->fn_inst.sym, e->fn_inst.type_args, e->fn_inst.type_arg_count, e->loc);
-}
-
-/* The C function behind a static function value (fn_static_target): a
- * lambda's or FC function's C name, whose signature ends in the context
- * argument, or an extern's C symbol, which has none (*is_extern). */
-static const char *static_fn_c_name(const Expr *e, bool *is_extern) {
-    const Expr *t = fn_static_target(e);
-    *is_extern = false;
-    const Decl *ext = NULL;
-    switch (t ? t->kind : EXPR_ERROR) {
-    case EXPR_FUNC:
-        return lambda_c_name((Expr *)t);
-    case EXPR_FN_INST:
-        return fn_inst_c_name(t);
-    case EXPR_IDENT:
-        ext = extern_decl_of(t->ident.resolved_sym);
-        if (!ext) return t->ident.codegen_name ? t->ident.codegen_name : t->ident.name;
-        break;
-    case EXPR_FIELD:
-        ext = extern_decl_of(t->field.resolved_member);
-        if (!ext) return t->field.codegen_name;
-        break;
-    default:
-        internal_error(e->loc, "not a static function");
-        return "";
-    }
-    *is_extern = true;
-    return ext->ext.name;
-}
-
 /* A static function as C sees it, a plain function pointer: an extern's own
  * symbol, or the trampoline that calls an FC function without its context. */
 static void emit_c_fn_pointer(const Expr *e, FILE *out) {
@@ -561,7 +432,7 @@ static void emit_fn_value(Type *ft, const char *code, FILE *out) {
 static const char *static_fn_code(const Expr *e) {
     bool is_extern;
     const char *name = static_fn_c_name(e, &is_extern);
-    return is_extern ? arena_sprintf(g_arena, "fc_cwrap_%s", name) : name;
+    return is_extern ? arena_sprintf(g_arena, EXTERN_WRAP_PREFIX "%s", name) : name;
 }
 
 static void emit_static_fn_value(Expr *e, FILE *out) {
@@ -574,7 +445,7 @@ static void emit_static_fn_value(Expr *e, FILE *out) {
 static const char *fn_const_name(const Expr *e) {
     bool is_extern;
     const char *name = static_fn_c_name(e, &is_extern);
-    return arena_sprintf(g_arena, is_extern ? FN_CONST_PREFIX "fc_cwrap_%s"
+    return arena_sprintf(g_arena, is_extern ? FN_CONST_PREFIX EXTERN_WRAP_PREFIX "%s"
                                             : FN_CONST_PREFIX "%s", name);
 }
 
@@ -590,36 +461,18 @@ static bool is_hoisted(const char *codegen_name) {
 
 /* ---- Defer scope helpers ---- */
 
-static void defer_scope_push(bool is_loop) {
-    DeferScope *ds = xcalloc(1, sizeof(DeferScope));
-    ds->is_loop = is_loop;
-    ds->parent = g_defer_scope;
-    g_defer_scope = ds;
-}
-
-static void defer_scope_pop(void) {
-    DeferScope *ds = g_defer_scope;
-    g_defer_scope = ds->parent;
-    free(ds->defers);
-    free(ds);
-}
-
-static void defer_scope_add(Expr *e) {
-    DeferScope *ds = g_defer_scope;
-    DA_APPEND(ds->defers, ds->count, ds->cap, e);
-}
-
-/* True if a deferred expression lowers to a C statement (bare `for`/`while`/
- * `if`) rather than an expression, so it must be emitted bare instead of wrapped
- * in `(void)(...)`. These are the kinds emit_block_stmts emits as statements.
+/* True if an expression lowers to a C statement (bare `for`/`while`/`if`)
+ * rather than an expression, so its value cannot be discarded by wrapping it
+ * in `(void)(...)`. These are the kinds emit_block_stmts emits as statements;
+ * in a generic instance an `if` or `loop` of type 'a is one when 'a is void.
  * Blocks and matches always emit as statement-expressions `({...})`, so they
  * are safe to wrap. */
-static bool defer_emits_statement(Expr *e) {
+static bool emits_statement(Expr *e) {
     switch (e->kind) {
     case EXPR_FOR:  return true;
     case EXPR_LOOP:
     case EXPR_IF:   return type_valueless(e->type);
-    case EXPR_GUARD: return defer_emits_statement(e->guard.body);
+    case EXPR_GUARD: return emits_statement(e->guard.body);
     default:        return false;
     }
 }
@@ -629,7 +482,7 @@ static void emit_scope_defers(DeferScope *ds, FILE *out) {
     for (int i = ds->count - 1; i >= 0; i--) {
         emit_indent(out);
         Expr *d = ds->defers[i];
-        if (defer_emits_statement(d)) {
+        if (emits_statement(d)) {
             /* Statement-emitting form: `(void)(while(1){...})` would be invalid C. */
             emit_expr(d, out);
             fprintf(out, "\n");
@@ -641,19 +494,12 @@ static void emit_scope_defers(DeferScope *ds, FILE *out) {
     }
 }
 
-/* Emit defers from current scope outward up to and including loop boundary.
- * Used for break and continue. */
-static void emit_defers_to_loop(FILE *out) {
-    for (DeferScope *ds = g_defer_scope; ds; ds = ds->parent) {
-        emit_scope_defers(ds, out);
-        if (ds->is_loop) break;
-    }
-}
-
+/* Emit the defers of every scope that a break or continue with `label` (0: with
+ * none) leaves, innermost first. */
 static void emit_defers_to_label(int label, FILE *out) {
     for (DeferScope *ds = g_defer_scope; ds; ds = ds->parent) {
         emit_scope_defers(ds, out);
-        if (ds->label == label) break;
+        if (defer_scope_ends_at(ds, label)) break;
     }
 }
 
@@ -663,14 +509,6 @@ static void emit_defers_to_func(FILE *out) {
     for (DeferScope *ds = g_defer_scope; ds; ds = ds->parent) {
         emit_scope_defers(ds, out);
     }
-}
-
-/* Check if any defer scope in the chain has pending defers */
-static bool has_pending_defers(void) {
-    for (DeferScope *ds = g_defer_scope; ds; ds = ds->parent) {
-        if (ds->count > 0) return true;
-    }
-    return false;
 }
 
 static void collect_hoisted_bindings(Expr *e);
@@ -685,24 +523,11 @@ static void add_fn_backing(Expr *e, const char **name) {
 
 static void collect_const_literals_child(Expr *e, void *ctx);
 
-/* The length of a slice literal in the instance being emitted. */
-static int64_t literal_len(const Expr *e) {
-    int64_t n;
-    if (slice_literal_len(e, g_subst ? g_subst->var_names : NULL,
-                          g_subst ? g_subst->concrete : NULL, g_subst ? g_subst->count : 0, &n))
-        return n;
-    diag_fatal(e->loc, "internal: a slice literal's length did not evaluate");
-}
-
 /* Is field `name` of struct literal `lit` a fixed array, which a slice literal
  * fills in place? */
 static bool fills_fixed_array(const Expr *lit, const char *name) {
-    Type *st = lit->type;
-    if (!st || st->kind != TYPE_STRUCT) return false;
-    for (int f = 0; f < st->struc.field_count; f++)
-        if (st->struc.fields[f].name == name)
-            return st->struc.fields[f].type->kind == TYPE_FIXED_ARRAY;
-    return false;
+    const StructField *f = type_struct_field(lit->type, name);
+    return f && f->type->kind == TYPE_FIXED_ARRAY;
 }
 
 static void collect_hoisted_child(Expr *child, void *ctx) {
@@ -821,31 +646,6 @@ static void collect_hoisted_bindings(Expr *e) {
         break;
     }
     expr_for_each_child(e, collect_hoisted_child, NULL);
-}
-
-/* The payload type of variant `variant` of union type `u`, or NULL when the
- * variant carries none (or `u` is not a union). A generic instance's variants
- * are read from its concrete type in the mono table, which holds them
- * resolved (the type an expression carries may still name a payload by
- * stub), and a type variable in the payload is substituted when an instance
- * body is being emitted. */
-static Type *union_variant_payload(Type *u, const char *variant) {
-    if (u) u = resolve_struct_stub(u);
-    if (!u || u->kind != TYPE_UNION) return NULL;
-    if (g_mono) {
-        MonoInstance *mi = mono_find(g_mono, u->unio.name);
-        if (mi && mi->concrete_type && mi->concrete_type->kind == TYPE_UNION)
-            u = mi->concrete_type;
-    }
-    for (int v = 0; v < u->unio.variant_count; v++) {
-        if (u->unio.variants[v].name != variant) continue;
-        Type *payload = u->unio.variants[v].payload;
-        if (payload && g_subst)
-            payload = type_substitute(g_arena, payload, g_subst->var_names,
-                                      g_subst->concrete, g_subst->count);
-        return payload;
-    }
-    return NULL;
 }
 
 /* Collect hoisted bindings from destructuring pattern */
@@ -978,7 +778,6 @@ static void end_hoisted_scope(void) {
  * in the fused unsigned compare preserve semantics (every stored len is in
  * [0, FC_LEN_MAX]). At --len-repr 64 this is always 64. With a narrow index
  * type at a narrow --len-repr, the compare is a single native-width op. */
-static Type *subst_resolve(Type *t);
 static int guard_bits(Type *idx_type) {
     if (g_len_repr >= 64) return 64;
     int b;
@@ -991,60 +790,6 @@ static int guard_bits(Type *idx_type) {
     default:                           b = 64; break; /* i64/u64/isize/usize */
     }
     return b > g_len_repr ? b : g_len_repr;
-}
-
-/* The concrete type the instance being emitted binds type variable `name` to;
- * NULL outside an instance, or for a variable it does not bind. */
-static Type *subst_lookup(const char *name) {
-    if (!g_subst) return NULL;
-    for (int i = 0; i < g_subst->count; i++)
-        if (g_subst->var_names[i] == name)
-            return g_subst->concrete[i];
-    return NULL;
-}
-
-/* `t` with a bare type variable replaced by its binding in the instance being
- * emitted. */
-static Type *subst_resolve(Type *t) {
-    Type *bound = (t && t->kind == TYPE_TYPE_VAR) ? subst_lookup(t->type_var.name) : NULL;
-    return bound ? bound : t;
-}
-
-/* `t` as the instance being emitted sees it: every type variable replaced by
- * its binding, and the instances it then names given their C names. */
-static Type *instance_type(Type *t) {
-    if (!g_subst || !t || !type_contains_type_var(t)) return t;
-    t = type_substitute(g_arena, t, g_subst->var_names, g_subst->concrete, g_subst->count);
-    if (!type_contains_type_var(t))
-        mono_resolve_type_names(g_mono, g_arena, g_intern, t);
-    return t;
-}
-
-/* pass2 widens a narrower numeric operand into a wider slot by wrapping it
- * in a cast, but it checks a generic body once, with type variables, so an
- * instance reaches the emitter without the casts its concrete types call
- * for. This supplies one for the instance being emitted, so that it compiles
- * as the same code written with those types would: when the operand
- * in `*slot` resolves to a different numeric type than `target`, the slot is
- * pointed at a cast to `target`. Returns the operand it replaced, which the
- * caller puts back after emitting (every instance shares the AST), or NULL
- * when nothing changed. */
-static Expr *widen_for_instance(Expr **slot, Type *target) {
-    if (!g_subst || !target) return NULL;
-    Expr *operand = *slot;
-    Type *from = subst_resolve(operand->type);
-    target = subst_resolve(target);
-    if (!from || type_eq(from, target) || !type_is_numeric(from) || !type_is_numeric(target))
-        return NULL;
-    Expr *cast = arena_alloc(g_arena, sizeof(Expr));
-    cast->kind = EXPR_CAST;
-    cast->loc = operand->loc;
-    cast->type = target;
-    cast->prov = operand->prov;
-    cast->cast.target = target;
-    cast->cast.operand = operand;
-    *slot = cast;
-    return operand;
 }
 
 /* True when `t` is a u8[] slice (the `str` alias), accounting for the active
@@ -1060,64 +805,17 @@ static bool slice_is_str_under_subst(Type *t) {
     return elem && elem->kind == TYPE_UINT8;
 }
 
-/* Whether an option type, under the active substitution, is a bare pointer
- * with NULL for none (option_inner_is_null_sentinel). */
-static bool is_null_sentinel(Type *opt_type) {
-    opt_type = subst_resolve(opt_type);
-    if (!opt_type || opt_type->kind != TYPE_OPTION) return false;
-    return option_inner_is_null_sentinel(subst_resolve(opt_type->option.inner));
-}
-
-/* type_needs_eq_func under the active substitution, where a generic option's
- * inner type decides whether it is a null-sentinel pointer (compared with C's
- * ==) or a struct with a generated eq function. */
-static bool needs_eq_func(Type *t) {
-    t = subst_resolve(t);
-    return !is_null_sentinel(t) && type_needs_eq_func(t);
-}
-
-static bool needs_cmp_func(Type *t) {
-    t = subst_resolve(t);
-    return !is_null_sentinel(t) && type_needs_cmp_func(t);
-}
-
 /* Whether memcmp gives the order of slices of `elem`, whose own order function
  * is then not needed. */
 static bool cmp_by_bytes(const Type *elem) {
     return elem->kind == TYPE_UINT8 || elem->kind == TYPE_BOOL;
 }
 
-/* Whether binary operator `op` on operands of type `t` calls the type's
- * generated order function. */
-static bool op_calls_cmp(int op, Type *t) {
-    switch (op) {
-    case TOK_LT: case TOK_GT: case TOK_LTEQ: case TOK_GTEQ: return needs_cmp_func(t);
-    case TOK_COMPARE: return true;
-    default: return false;
-    }
-}
-
-/* Concrete element count of a fixed array at emit time: the folded size, or
- * the symbolic size_ref evaluated under the active monomorphization
- * substitution (a generic body's template types keep 'n symbolic; g_subst
- * binds it per instance). */
-static int64_t fixarr_size(Type *t) {
-    if (!t || t->kind != TYPE_FIXED_ARRAY) return 0;
-    if (!t->fixed_array.size_ref) return t->fixed_array.size;
-    Type *r = subst_resolve(t->fixed_array.size_ref);
-    if (r && r->kind == TYPE_CONST_INT) return r->const_int.value;
-    if (g_subst && r) {
-        int64_t v;
-        if (const_type_eval(r, g_subst->var_names, g_subst->concrete,
-                            g_subst->count, &v))
-            return v;
-        /* pass2 validated every instance's sizes (check_inst_sizes). */
-        SrcLoc loc = {0};
-        const char *msg = const_eval_take_error(&loc);
-        internal_error(loc, "fixed array size did not evaluate in an instance (%s)",
-                       msg ? msg : "not a constant");
-    }
-    return t->fixed_array.size;
+/* Whether binary expression `e` calls its operand type's generated order
+ * function: `compare` does for every type, as C has no operator for it. */
+static bool calls_cmp_func(const Expr *e) {
+    Type *t = e->binary.left->type;
+    return t && (e->binary.op == TOK_COMPARE || op_calls_cmp(e->binary.op, t));
 }
 
 /* Number of aggregate levels along the first-member chain of `t`'s C
@@ -1172,42 +870,14 @@ static void emit_indent(FILE *out) {
     for (int i = 0; i < g_indent_level; i++) fprintf(out, "    ");
 }
 
-/* The C name of a fully-concrete generic struct/union instance.
- *
- * A type node can reach emission still carrying its template's base name
- * (nodes produced by substitution bypass pass2's at-creation renames), so the
- * name is spelled by mangle_type_name purely from the node's structure:
- * canonical base from the defining symbol, recursion over the type arguments.
- * Non-generic types (no type arguments) and template residue (an argument
- * still containing a type variable) keep their stored name. */
-static const char *generic_instance_c_name(Type *t) {
-    const char *stored; Type **targs; int tac;
-    if (t->kind == TYPE_STRUCT) {
-        stored = t->struc.name; targs = t->struc.type_args; tac = t->struc.type_arg_count;
-    } else if (t->kind == TYPE_UNION) {
-        stored = t->unio.name; targs = t->unio.type_args; tac = t->unio.type_arg_count;
-    } else return NULL;
-    if (tac <= 0 || !targs) return stored;
-    for (int i = 0; i < tac; i++)
-        if (!targs[i] || type_contains_type_var(targs[i])) return stored;
-    char *m = mangle_type_name(t);
-    const char *r = intern_cstr(g_intern, m);
-    free(m);
-    return r;
-}
-
 /* Compute mangled name for a generic struct/union type under g_subst */
 static const char *mangle_generic_with_subst(const char *base_name, Type *t) {
     /* When the type carries explicit type args, substitute those. This folds
      * const-generic expressions: wide<'n * 2> under 'n=128 must mangle as
      * wide<256>, not as the binding of 'n. The var-collect fallback below
      * covers arg-less template types, where args and vars coincide. */
-    Type **targs = (t->kind == TYPE_STRUCT) ? t->struc.type_args
-                 : (t->kind == TYPE_UNION)  ? t->unio.type_args
-                 : (t->kind == TYPE_STUB)   ? t->stub.type_args : NULL;
-    int tac = (t->kind == TYPE_STRUCT) ? t->struc.type_arg_count
-            : (t->kind == TYPE_UNION)  ? t->unio.type_arg_count
-            : (t->kind == TYPE_STUB)   ? t->stub.type_arg_count : 0;
+    int tac;
+    Type **targs = type_args_of(t, &tac);
     if (targs && tac > 0) {
         Type **conc = arena_alloc(g_arena, sizeof(Type*) * (size_t)tac);
         for (int i = 0; i < tac; i++)
@@ -1249,26 +919,10 @@ static const char *tuple_name_under_subst(Type *t) {
     return sub->struc.name;
 }
 
-/* Emit the identifier portion of a function type typedef name */
 static void emit_fn_type_suffix(Type *t, FILE *out);
 
 static void emit_type_ident(Type *t, FILE *out);
 
-/* Spell a slice's element type in C modulo its top-level `const`.
- *
- * The C slice struct is named after its element by emit_type_ident, which
- * never prints a qualifier, so `(const i32*)[]` (writable slots holding
- * read-only views) and `const i32*[]` (a read-only slice) share the one name
- * fc_slice_int32_t_ptr. Every position that spells the element must therefore
- * drop the qualifier too (the struct member, a literal's backing array, an
- * alloca'd one), or the two disagree on whether `ptr` is `const int32_t**` and
- * whichever definition is emitted first wins the other's storage.
- *
- * Dropping it loses nothing. FC enforces const itself, and the C projection
- * cannot model what FC means anyway: the read-only slice is the one whose
- * member would come out non-const, while the writable-slot form would be the
- * const one. Keeping the qualifier out of slice storage also keeps writes to a
- * slot free of qualified/unqualified aliasing. */
 static void emit_elem_type(Type *t, FILE *out);
 
 /* True when a cast only moves `const` around and the C conversion happens
@@ -1333,6 +987,21 @@ static bool emit_storage_ptr_cast_open(Type *ptr_type, FILE *out) {
     return true;
 }
 
+/* Spell a slice's element type in C modulo its top-level `const`.
+ *
+ * The C slice struct is named after its element by emit_type_ident, which
+ * never prints a qualifier, so `(const i32*)[]` (writable slots holding
+ * read-only views) and `const i32*[]` (a read-only slice) share the one name
+ * fc_slice_int32_t_ptr. Every position that spells the element must therefore
+ * drop the qualifier too (the struct member, a literal's backing array, an
+ * alloca'd one), or the two disagree on whether `ptr` is `const int32_t**` and
+ * whichever definition is emitted first wins the other's storage.
+ *
+ * Dropping it loses nothing. FC enforces const itself, and the C projection
+ * cannot model what FC means anyway: the read-only slice is the one whose
+ * member would come out non-const, while the writable-slot form would be the
+ * const one. Keeping the qualifier out of slice storage also keeps writes to a
+ * slot free of qualified/unqualified aliasing. */
 static void emit_elem_type(Type *t, FILE *out) {
     Type *r = subst_resolve(t);
     if (r && r->is_const) {
@@ -1424,8 +1093,7 @@ static void emit_type(Type *t, FILE *out) {
             emit_type(inner, out);   /* a plain pointer, NULL = none */
         } else {
             fprintf(out, "fc_option_");
-            if (inner) emit_type_ident(inner, out);
-            else fprintf(out, "void");
+            emit_type_ident(inner, out);
         }
         break;
     }
@@ -1433,8 +1101,7 @@ static void emit_type(Type *t, FILE *out) {
         /* Always the { err; value } struct; no null-sentinel form */
         Type *inner = subst_resolve(t->result.inner);
         fprintf(out, "fc_result_");
-        if (inner) emit_type_ident(inner, out);
-        else fprintf(out, "void");
+        emit_type_ident(inner, out);
         break;
     }
     case TYPE_STRUCT:
@@ -1524,8 +1191,7 @@ static void emit_type_ident(Type *t, FILE *out) {
     case TYPE_OPTION:
         /* Named as a struct option even when it is a null-sentinel pointer */
         fprintf(out, "fc_option_");
-        if (t->option.inner) emit_type_ident(t->option.inner, out);
-        else fprintf(out, "void");
+        emit_type_ident(t->option.inner, out);
         break;
     case TYPE_FIXED_ARRAY:
         fprintf(out, "fixarr%lld_", (long long)fixarr_size(t));
@@ -1561,6 +1227,7 @@ static void emit_type_ident(Type *t, FILE *out) {
 
 /* Emit the identifier suffix for function type typedef names.
    E.g., for (i32, i32) -> bool: "int32_t_int32_t__bool" */
+/* Emit the identifier portion of a function type typedef name */
 static void emit_fn_type_suffix(Type *t, FILE *out) {
     if (t->func.param_count == 0) {
         fprintf(out, "v");
@@ -1601,12 +1268,6 @@ static void emit_hash_of(Expr *x, FILE *out);
  * (no calls/assignments/allocations) need no ordering and are emitted in place.
  */
 
-/* Conservative "may abort" test: whether evaluating e may fail a check
- * (an index or sub-slice bound, an integer division by zero, a checked
- * operation, an unwrap, a length capacity). An abort is the one effect an
- * otherwise pure operand has, so two operands that may abort must be
- * evaluated in source order for the first failing check to be the one that
- * fires (spec "Evaluation order"). */
 static bool expr_may_abort(Expr *e);
 
 static bool may_abort_child(Expr *child, void *ctx) {
@@ -1614,6 +1275,12 @@ static bool may_abort_child(Expr *child, void *ctx) {
     return expr_may_abort(child);
 }
 
+/* Conservative "may abort" test: whether evaluating e may fail a check
+ * (an index or sub-slice bound, an integer division by zero, a checked
+ * operation, an unwrap, a length capacity). An abort is the one effect an
+ * otherwise pure operand has, so two operands that may abort must be
+ * evaluated in source order for the first failing check to be the one that
+ * fires (spec "Evaluation order"). */
 static bool expr_may_abort(Expr *e) {
     if (!e) return false;
     switch (e->kind) {
@@ -1840,12 +1507,6 @@ static Expr ***expr_slots(Expr **xs, int n) {
     return slots;
 }
 
-/* True when emitting `e` yields a plainly parenthesized `(...)` expression, so
- * a controlling-position `if ` may follow it without adding its own parens
- * (avoiding clang's -Wparentheses-equality on `if ((x == y))`).  A binary
- * operand list with side effects, a self-comparison, or a division/modulo
- * instead emits a statement-expression `({...})` and must be parenthesized
- * normally. */
 static bool emit_self_parens(Expr *e);
 
 /* `if (cond) {` (the caller has emitted any indent): a condition that emits
@@ -1890,6 +1551,12 @@ static bool binary_needs_seq(Expr *e) {
     return seq_needed(slots, 2) || binary_is_self_compare(e);
 }
 
+/* True when emitting `e` yields a plainly parenthesized `(...)` expression, so
+ * a controlling-position `if ` may follow it without adding its own parens
+ * (avoiding clang's -Wparentheses-equality on `if ((x == y))`).  A binary
+ * operand list with side effects, a self-comparison, or a division/modulo
+ * instead emits a statement-expression `({...})` and must be parenthesized
+ * normally. */
 static bool emit_self_parens(Expr *e) {
     if (e->kind == EXPR_FIELD && e->field.object->type &&
         e->field.object->type->kind == TYPE_RESULT) return true;    /* .is_ok, .is_err */
@@ -2117,31 +1784,6 @@ static void emit_protocol_extern_call(Expr *e, const char *fn_name,
         fprintf(out, "){ .err = _xe%d } : (", tid);
         emit_type(ret_type, out);
         fprintf(out, "){ .err = 0, .value = _xv%d }; })", tid);
-    }
-}
-
-/* Returns true if this pattern produces any condition predicate: false for
-   wildcard/binding patterns and for struct/tuple/or patterns whose subpatterns
-   are all wildcard-only. Used to decide whether an arm needs an `if` at all. */
-static bool pattern_has_predicate(Pattern *pat) {
-    switch (pat->kind) {
-    case PAT_WILDCARD:
-    case PAT_BINDING:
-        return false;
-    case PAT_STRUCT:
-        for (int i = 0; i < pat->struc.field_count; i++)
-            if (pattern_has_predicate(pat->struc.fields[i].pattern)) return true;
-        return false;
-    case PAT_TUPLE:
-        for (int i = 0; i < pat->tuple_pat.pattern_count; i++)
-            if (pattern_has_predicate(pat->tuple_pat.patterns[i])) return true;
-        return false;
-    case PAT_OR:
-        for (int i = 0; i < pat->or_pat.alt_count; i++)
-            if (pattern_has_predicate(pat->or_pat.alts[i])) return true;
-        return false;
-    default:
-        return true;
     }
 }
 
@@ -2451,18 +2093,6 @@ static void emit_pat_bindings(Pattern *pat, const char *expr, Type *type, bool d
     }
 }
 
-/* Whether `t` is void in the instance being emitted. */
-static bool type_is_void(Type *t) {
-    return t && subst_resolve(t)->kind == TYPE_VOID;
-}
-
-/* A type that materializes no C value: void, or never (return/break/continue).
-   Used to decide whether an if/match needs a result temp and whether a tail
-   expression should be wrapped in an implicit return. */
-static bool type_valueless(Type *t) {
-    return !t || type_is_void(t) || t->kind == TYPE_NEVER;
-}
-
 /* `let { a, b } = expr` in statement position: bind the RHS to a temp, then let
  * the pattern emitter declare each name off it. The caller has already emitted
  * the leading indent. */
@@ -2576,7 +2206,7 @@ static void emit_block_stmts(Expr **stmts, int count, FILE *out, TailMode tail,
             if (s->break_expr.value && type_is_void(s->break_expr.value->type)) {
                 /* No value for the loop: the expression is a statement of its own. */
                 emit_branch_stmts(s->break_expr.value, out);
-                if (has_pending_defers()) emit_defers_to_loop(out);
+                if (has_pending_defers()) emit_defers_to_label(0, out);
                 emit_indent(out);
                 fprintf(out, "break;\n");
             } else if (s->break_expr.value && has_pending_defers()) {
@@ -2586,11 +2216,11 @@ static void emit_block_stmts(Expr **stmts, int count, FILE *out, TailMode tail,
                 fprintf(out, " _brk%d = ", tid);
                 emit_expr(s->break_expr.value, out);
                 fprintf(out, ";\n");
-                emit_defers_to_loop(out);
+                emit_defers_to_label(0, out);
                 emit_indent(out);
                 fprintf(out, "_loop_result = _brk%d; break;\n", tid);
             } else {
-                if (has_pending_defers()) emit_defers_to_loop(out);
+                if (has_pending_defers()) emit_defers_to_label(0, out);
                 emit_indent(out);
                 if (s->break_expr.value) {
                     fprintf(out, "_loop_result = ");
@@ -2601,7 +2231,7 @@ static void emit_block_stmts(Expr **stmts, int count, FILE *out, TailMode tail,
                 }
             }
         } else if (s->kind == EXPR_CONTINUE) {
-            if (has_pending_defers()) emit_defers_to_loop(out);
+            if (has_pending_defers()) emit_defers_to_label(0, out);
             emit_indent(out);
             fprintf(out, "continue;\n");
         } else if (s->kind == EXPR_IF && type_valueless(s->type)) {
@@ -3041,25 +2671,15 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type, int al)
             k++;
             continue;
         }
-        int j = i;
-        bool formats = false;
-        int64_t share = 0;
-        for (; j < seg_count; j++) {
-            Type *tj = segs[j].is_literal ? NULL : instance_type(segs[j].expr->type);
-            if (interp_seg_is_string(&segs[j], tj)) break;
-            if (!segs[j].is_literal && segs[j].conversion != 'T') formats = true;
-            share += interp_seg_budget(&segs[j], tj).bytes;
-        }
+        InterpPiece piece = interp_piece(segs, seg_count, i, instance_type);
+        int j = piece.end;
+        int64_t share = piece.share;
         if (share == 0) { i = j; continue; }
-        if (!formats) {
+        if (!piece.formats) {
             fprintf(out, "memcpy(_fbuf%d + _fo%d, \"", tid, tid);
             for (int m = i; m < j; m++) {
                 if (segs[m].is_literal) {
-                    int n = interp_literal_len(&segs[m]);
-                    unsigned char *bytes = xmalloc(n > 0 ? (size_t)n : 1);
-                    decode_str_lit(segs[m].text, segs[m].text_length, bytes);
-                    for (int b = 0; b < n; b++) emit_c_byte(bytes[b], false, out);
-                    free(bytes);
+                    emit_str_lit_body(segs[m].text, segs[m].text_length, out);
                 } else {
                     for (const char *c = type_name(instance_type(segs[m].expr->type)); *c; c++)
                         emit_c_byte((unsigned char)*c, false, out);
@@ -3079,9 +2699,8 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type, int al)
                  * A NUL is written as a `%c` whose argument is 0, which
                  * snprintf copies into the buffer like any other byte and
                  * counts in its return. */
-                int n = interp_literal_len(&segs[m]);
-                unsigned char *bytes = xmalloc(n > 0 ? (size_t)n : 1);
-                decode_str_lit(segs[m].text, segs[m].text_length, bytes);
+                int n;
+                unsigned char *bytes = str_lit_bytes(segs[m].text, segs[m].text_length, &n);
                 for (int b = 0; b < n; b++) {
                     if (bytes[b] == 0) fputs("%c", out);
                     else emit_c_byte(bytes[b], true, out);
@@ -3090,29 +2709,9 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type, int al)
             } else if (segs[m].conversion == 'T') {
                 fputs(type_name(instance_type(segs[m].expr->type)), out);
             } else {
-                Type *tm = segs[m].expr->type;
-                char conv = segs[m].conversion;
-                /* Every integer-number conversion is passed as (unsigned) long
-                 * long (see the argument pass), so it always takes the `ll`
-                 * length modifier, independent of the target's `int` width.
-                 * %c (char/uint8) is passed as int and keeps no modifier. */
-                bool int_number = tm && type_is_integer(tm) &&
-                    (conv == 'd' || conv == 'i' || conv == 'u' ||
-                     conv == 'x' || conv == 'X' || conv == 'o');
-                const char *sp = segs[m].text;
-                int splen = segs[m].text_length;
-                fprintf(out, "%%");
-                if (int_number) {
-                    for (int c = 0; c < splen - 1; c++) fputc(sp[c], out);
-                    /* `%d`/`%i` on an unsigned operand emits as `%llu` (see
-                     * interp_conv_is_unsigned); the argument is cast to match. */
-                    char cc = sp[splen - 1];
-                    if ((cc == 'd' || cc == 'i') && interp_conv_is_unsigned(cc, tm))
-                        cc = 'u';
-                    fprintf(out, "ll%c", cc);
-                } else {
-                    fwrite(sp, 1, (size_t)splen, out);
-                }
+                char *conv = interp_printf_conversion(&segs[m], segs[m].expr->type);
+                fputs(conv, out);
+                free(conv);
             }
         }
         fprintf(out, "\"");
@@ -3121,9 +2720,8 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type, int al)
         for (int m = i; m < j; m++) {
             if (segs[m].is_literal) {
                 /* One `0` per NUL byte the format writes with `%c` (see above). */
-                int n = interp_literal_len(&segs[m]);
-                unsigned char *bytes = xmalloc(n > 0 ? (size_t)n : 1);
-                decode_str_lit(segs[m].text, segs[m].text_length, bytes);
+                int n;
+                unsigned char *bytes = str_lit_bytes(segs[m].text, segs[m].text_length, &n);
                 for (int b = 0; b < n; b++)
                     if (bytes[b] == 0) fprintf(out, ", 0");
                 free(bytes);
@@ -3564,7 +3162,7 @@ static void emit_binary_op(Expr *e, FILE *out) {
     int op = e->binary.op;
     /* The order function tells before (-1), equal (0), after (1) and, for a NaN
      * and a number, neither (2). */
-    if (e->binary.left->type && op_calls_cmp(op, e->binary.left->type)) {
+    if (calls_cmp_func(e)) {
         fputs(op == TOK_GTEQ ? "((unsigned)" : op == TOK_COMPARE ? "((int32_t)(" : "(", out);
         emit_cmp_func_name(subst_resolve(e->binary.left->type), out);
         fprintf(out, "(");
@@ -3743,11 +3341,8 @@ static void emit_alloc_from(Expr *e, int al, FILE *out) {
             /* alloca("interp %s{x}") / alloca(c"...") yields str/cstr on the
              * stack, not NULL's fixed slot: the size is known only here. */
             emit_interp_string(e->alloc_expr.init_expr, out, NULL, -1);
-        } else if (e->alloc_expr.init_expr &&
-                   e->alloc_expr.init_expr->kind == EXPR_ARRAY_LIT) {
-            /* alloca(T[] { elems }): the slice literal itself. */
-            emit_expr(e->alloc_expr.init_expr, out);
         } else {
+            /* alloca(T[] { elems }): the slice literal itself. */
             emit_expr(e->alloc_expr.init_expr, out);
         }
         return;
@@ -4237,36 +3832,26 @@ static void emit_struct_lit(Expr *e, const char *var, FILE *out) {
         bool first = true;
         for (int i = 0; i < e->struct_lit.field_count; i++) {
             const char *fname = e->struct_lit.fields[i].name;
-            Type *field_type = NULL;
-            for (int f = 0; f < st->struc.field_count; f++) {
-                if (st->struc.fields[f].name == fname) {
-                    field_type = st->struc.fields[f].type;
-                    break;
-                }
-            }
+            bool fixed = fills_fixed_array(e, fname);
             if (!first) fprintf(out, ", ");
             first = false;
             fprintf(out, ".%s = ", c_safe_ident(g_intern, fname));
             Expr *v = e->struct_lit.fields[i].value;
-            if (field_type && field_type->kind == TYPE_FIXED_ARRAY &&
-                v && v->kind == EXPR_DEFAULT) {
+            if (fixed && v && v->kind == EXPR_DEFAULT) {
                 /* The empty slice copies nothing: the array is all zero. */
                 fprintf(out, "{0}");
-            } else if (field_type && field_type->kind == TYPE_FIXED_ARRAY &&
-                       v && v->kind == EXPR_STRING_LIT) {
+            } else if (fixed && v && v->kind == EXPR_STRING_LIT) {
                 /* A string literal's bytes, as integers: a C string
                  * initializer would also try to store the terminating NUL. */
-                int n = decode_str_lit(v->string_lit.value, v->string_lit.length, NULL);
-                unsigned char *bytes = xmalloc(n > 0 ? (size_t)n : 1);
-                decode_str_lit(v->string_lit.value, v->string_lit.length, bytes);
+                int n;
+                unsigned char *bytes = str_lit_bytes(v->string_lit.value, v->string_lit.length, &n);
                 fprintf(out, "{");
                 if (n == 0) fprintf(out, "0");
                 for (int j = 0; j < n; j++)
                     fprintf(out, "%s%u", j > 0 ? ", " : "", (unsigned)bytes[j]);
                 fprintf(out, "}");
                 free(bytes);
-            } else if (field_type && field_type->kind == TYPE_FIXED_ARRAY &&
-                v && v->kind == EXPR_ARRAY_LIT) {
+            } else if (fixed && v && v->kind == EXPR_ARRAY_LIT) {
                 /* Bare aggregate: no slice header, no backing */
                 fprintf(out, "{");
                 if (v->array_lit.elem_count == 0) {
@@ -4298,14 +3883,8 @@ static void emit_struct_lit(Expr *e, const char *var, FILE *out) {
         fprintf(out, " _sl%d = {0}; ", tid);
         for (int i = 0; i < e->struct_lit.field_count; i++) {
             const char *fname = e->struct_lit.fields[i].name;
-            /* Find the field type in the struct */
-            Type *field_type = NULL;
-            for (int f = 0; f < st->struc.field_count; f++) {
-                if (st->struc.fields[f].name == fname) {
-                    field_type = st->struc.fields[f].type;
-                    break;
-                }
-            }
+            const StructField *field = type_struct_field(st, fname);
+            Type *field_type = field ? field->type : NULL;
             if (field_type && field_type->kind == TYPE_FIXED_ARRAY) {
                 int sid = g_temp_counter++;
                 SrcLoc vloc = e->struct_lit.fields[i].value->loc;
@@ -4590,14 +4169,7 @@ static void emit_call(Expr *e, FILE *out) {
             else
                 emit_raw_extern_call(e, fn_name, call_ft, ret_type, out);
         } else {
-            /* Fallback: emit normally */
-            emit_expr(e->call.func, out);
-            fprintf(out, "(");
-            for (int i = 0; i < e->call.arg_count; i++) {
-                if (i > 0) fprintf(out, ", ");
-                emit_expr(e->call.args[i], out);
-            }
-            fprintf(out, ")");
+            internal_error(e->loc, "a direct call of a function with no name");
         }
         if (aseq.active) {
             fprintf(out, "; })");
@@ -4859,8 +4431,6 @@ static void emit_unary_postfix(Expr *e, FILE *out) {
     }
 }
 
-/* A cast: numeric conversions (range-checked in a checked context), pointer
- * and enum conversions, and cstr to str. */
 static bool type_ident_eq(Type *a, Type *b);
 
 /* A widening inside an option, a result, a function type or a slice's elements
@@ -4909,6 +4479,8 @@ static bool emit_in_place_widen(Expr *e, FILE *out) {
     return true;
 }
 
+/* A cast: numeric conversions (range-checked in a checked context), pointer
+ * and enum conversions, and cstr to str. */
 static void emit_cast(Expr *e, FILE *out) {
     if (cast_makes_c_pointer(e)) {
         /* An extern's symbol has the header's type, which may spell the
@@ -4981,6 +4553,63 @@ static void emit_cast(Expr *e, FILE *out) {
         emit_expr(e->cast.operand, out);
         fprintf(out, ")");
     }
+}
+
+/* A loop's statements in braces, up to where `break` goes: the end of an
+ * endless C loop, or a label after a plain block for a loop that runs once. */
+static void emit_loop_body(Expr *e, FILE *out) {
+    int label = e->loop_expr.label;
+    int stack = emit_loop_stack(e->loop_expr.body, e->loop_expr.body_count, out);
+    fprintf(out, label ? "{\n" : "while (1) {\n");
+    g_indent_level++;
+    emit_iter_stack(stack, out);
+    defer_scope_push(!label);
+    g_defer_scope->label = label;
+    emit_block_stmts(e->loop_expr.body, e->loop_expr.body_count, out, TAIL_DISCARD, NULL);
+    defer_scope_pop();
+    g_indent_level--;
+    emit_indent(out);
+    fprintf(out, "}");
+    if (label) {
+        fprintf(out, "\n");
+        emit_indent(out);
+        fprintf(out, "_fc_out%d: __attribute__((unused));", label);
+    }
+    emit_loop_stack_end(stack, out);
+}
+
+/* A `loop`, whose value, if it has one, `break` stores in a variable declared
+ * around it. */
+static void emit_loop(Expr *e, FILE *out) {
+    int label = e->loop_expr.label;
+    bool valued = !type_valueless(e->type);
+    if (!valued && !label) {
+        /* In a block of its own when it declares something */
+        bool scoped = facts_loop_allocas(e->loop_expr.body, e->loop_expr.body_count);
+        if (scoped) fprintf(out, "{ ");
+        emit_loop_body(e, out);
+        if (scoped) fprintf(out, " }");
+        return;
+    }
+    char *result = label ? str_sprintf("_out%d", label) : str_sprintf("_loop_result");
+    fprintf(out, valued ? "({\n" : "{\n");
+    g_indent_level++;
+    if (valued) {
+        emit_indent(out);
+        emit_type(e->type, out);
+        fprintf(out, " %s;\n", result);
+    }
+    emit_indent(out);
+    emit_loop_body(e, out);
+    fprintf(out, "\n");
+    if (valued) {
+        emit_indent(out);
+        fprintf(out, "%s;\n", result);
+    }
+    g_indent_level--;
+    emit_indent(out);
+    fprintf(out, valued ? "})" : "}");
+    free(result);
 }
 
 /* A for loop over a range or a slice, with a fresh defer scope per
@@ -5092,8 +4721,6 @@ static void emit_for(Expr *e, FILE *out) {
     emit_loop_stack_end(stack, out);
 }
 
-/* An assignment, including a slice into a fixed-array field (copied with a
- * length check). */
 /* A store into a bit field: the value (checked to fit unless that is known
  * statically or `unguarded` drops it), then a read-modify-write of the
  * integer that holds the field, so the other fields and the uncovered bits
@@ -5196,6 +4823,8 @@ static void emit_bits_lit(Expr *e, FILE *out) {
     if (!all_lit && !g_const_context) fprintf(out, "; })");
 }
 
+/* An assignment, including a slice into a fixed-array field (copied with a
+ * length check). */
 static void emit_assign(Expr *e, FILE *out) {
     /* Assignment to a fixed-array field: length-checked memcpy. */
     Expr *target = e->assign.target;
@@ -5439,9 +5068,9 @@ static void emit_array_lit(Expr *e, FILE *out) {
     fprintf(out, " }; })");
 }
 
-/* A prefix operator: negation, not, bitwise not, dereference or address-of. */
 static void emit_const_place(const Expr *p, FILE *out);
 
+/* A prefix operator: negation, not, bitwise not, dereference or address-of. */
 static void emit_unary_prefix(Expr *e, FILE *out) {
     if (g_const_context && const_address(e, NULL, NULL)) {
         /* Spelled as slice storage spells a pointer, without const, since
@@ -5540,6 +5169,253 @@ static void emit_err_code(Expr *e, FILE *out) {
     else fprintf(out, "_ec%d; })", emit_checked_code(e, out));
 }
 
+/* `if`, as a statement when it has no value, else an expression. */
+static void emit_if(Expr *e, FILE *out) {
+    bool then_div = type_is_never(e->if_expr.then_body->type);
+    bool else_div = e->if_expr.else_body && type_is_never(e->if_expr.else_body->type);
+    if (type_valueless(e->type)) {
+        /* Void- or never-typed if: a C if statement. Any control-flow exits in
+           the branches fire inside; nothing is produced as a value. */
+        emit_if_stmt(e, out);
+    } else if (e->if_expr.else_body && !then_div && !else_div) {
+        /* Value if/then/else where both branches produce values: ternary */
+        fprintf(out, "(");
+        emit_expr(e->if_expr.cond, out);
+        fprintf(out, " ? ");
+        emit_expr(e->if_expr.then_body, out);
+        fprintf(out, " : ");
+        emit_expr(e->if_expr.else_body, out);
+        fprintf(out, ")");
+    } else {
+        /* Value if where one branch diverges (return/break/continue): a ternary
+           can't hold a statement, so use a statement-expression with a result
+           temp. The value branch assigns it; the diverging branch emits as
+           statements (its exit fires before the temp is read). */
+        int res_id = g_temp_counter++;
+        char res_var[32];
+        snprintf(res_var, sizeof(res_var), "_ifres%d", res_id);
+        fprintf(out, "({\n");
+        g_indent_level++;
+        emit_indent(out);
+        emit_type(e->type, out);
+        fprintf(out, " %s;\n", res_var);
+        emit_indent(out);
+        emit_if_open(e->if_expr.cond, out);
+        g_indent_level++;
+        emit_branch_into(e->if_expr.then_body, res_var, out);
+        g_indent_level--;
+        emit_indent(out);
+        fprintf(out, "} else {\n");
+        g_indent_level++;
+        emit_branch_into(e->if_expr.else_body, res_var, out);
+        g_indent_level--;
+        emit_indent(out);
+        fprintf(out, "}\n");
+        emit_indent(out);
+        fprintf(out, "%s;\n", res_var);
+        g_indent_level--;
+        emit_indent(out);
+        fprintf(out, "})");
+    }
+}
+
+/* Bounds-checked slice access, an lvalue via pointer dereference.
+ * Unsigned-compare fusion: a negative signed index cast to unsigned
+ * is a huge value that compares greater than any valid len (slice
+ * lengths are non-negative by invariant), so one compare covers both
+ * the negative-index and past-end checks. */
+static void emit_index(Expr *e, FILE *out) {
+    Type *obj_type = e->index.object->type;
+    /* Tuple element access: object.e<const>. The index was proven to be a
+     * literal in range during pass2, so no runtime bounds check is needed. */
+    if (obj_type && obj_type->kind == TYPE_STRUCT && obj_type->struc.is_tuple) {
+        emit_expr(e->index.object, out);
+        fprintf(out, ".e%llu", (unsigned long long)e->index.index->int_lit.value);
+        return;
+    }
+    if (obj_type && obj_type->kind == TYPE_SLICE) {
+        int tid = g_temp_counter++;
+        fprintf(out, "(*({ ");
+        emit_type(obj_type, out);
+        fprintf(out, " _s%d = ", tid);
+        emit_expr(e->index.object, out);
+        fprintf(out, "; int64_t _i%d = (int64_t)", tid);
+        emit_expr(e->index.index, out);
+        if (g_guards_suppressed && facts_guard_governs(e, subst_resolve)) {
+            /* unguarded: bare access, no bounds check (UB out of range). */
+            fprintf(out, "; _s%d.ptr + _i%d; }))", tid, tid);
+        } else {
+            /* Render the reported index with the source operand's own
+               signedness: a genuinely-negative signed index prints as -1,
+               while a huge usize (which int64_t would render as a bogus
+               negative) prints its true magnitude. The bounds compare is
+               unsigned either way. */
+            bool idx_unsigned = type_is_unsigned(e->index.index->type);
+            /* Compare at guard_bits width: for a narrow index at a narrow
+             * --len-repr this is one native compare (truncating _i%d's
+             * sign-extension preserves its value's bit pattern; the stored
+             * len is in [0, FC_LEN_MAX] by invariant). */
+            int gb = guard_bits(e->index.index->type);
+            fprintf(out, "; if (__builtin_expect((uint%d_t)_i%d >= (uint%d_t)_s%d.len, 0)) "
+                         "%s(", gb, tid, gb, tid, idx_unsigned ? "fc_oob_u" : "fc_oob");
+            emit_loc_args(e->loc, out);
+            fprintf(out, ", (%s)_i%d, (unsigned long long)_s%d.len); "
+                         "_s%d.ptr + _i%d; }))", idx_unsigned ? "unsigned long long" : "long long", tid, tid, tid, tid);
+        }
+    } else {
+        /* Pointer indexing: no bounds check. When an operand has
+         * effects, the pointer goes into a temp first, since C leaves
+         * the order of p[i]'s operands unspecified. */
+        Expr **ops[2] = { &e->index.object, &e->index.index };
+        if (!g_const_context && seq_needed(ops, 2) && !seq_is_atom(e->index.object)) {
+            int tid = g_temp_counter++;
+            fprintf(out, "(*({ ");
+            emit_type(obj_type, out);
+            fprintf(out, " _p%d = ", tid);
+            emit_expr(e->index.object, out);
+            fprintf(out, "; _p%d + (", tid);
+            emit_expr(e->index.index, out);
+            fprintf(out, "); }))");
+            return;
+        }
+        emit_expr(e->index.object, out);
+        fprintf(out, "[");
+        emit_expr(e->index.index, out);
+        fprintf(out, "]");
+    }
+}
+
+/* Subslice: s[lo..hi].  Unsigned-compare fusion covers negative lo/hi
+ * and reversed ranges in a single pair of compares:
+ *   (unsigned)lo > (unsigned)hi  catches lo>hi and (if both negative)
+ *     any case where |lo| < |hi|.
+ *   (unsigned)hi > (unsigned)s.len catches past-end and negative hi
+ *     (negative cast to unsigned is huge). */
+static void emit_subslice(Expr *e, FILE *out) {
+    int tid = g_temp_counter++;
+    Type *obj_type = e->slice.object->type;
+    fprintf(out, "({ ");
+    emit_type(obj_type, out);
+    fprintf(out, " _s%d = ", tid);
+    emit_expr(e->slice.object, out);
+    fprintf(out, "; int64_t _lo%d = ", tid);
+    if (e->slice.lo) {
+        fprintf(out, "(int64_t)");
+        emit_expr(e->slice.lo, out);
+    } else {
+        fprintf(out, "0");
+    }
+    fprintf(out, "; int64_t _hi%d = ", tid);
+    if (e->slice.hi) {
+        fprintf(out, "(int64_t)");
+        emit_expr(e->slice.hi, out);
+    } else {
+        fprintf(out, "_s%d.len", tid);
+    }
+    if (g_guards_suppressed && facts_guard_governs(e, subst_resolve)) {
+        /* unguarded: no bounds check (UB on reversed/past-end range). */
+        fprintf(out, "; ");
+    } else {
+        /* Width covers both bound expressions and the stored len. A NULL
+         * lo is the constant 0 and a NULL hi is the len itself; both fit
+         * the stored width, so they don't widen the compare. */
+        int lw = g_len_repr >= 64 ? 64 : g_len_repr;
+        int glo = e->slice.lo ? guard_bits(e->slice.lo->type) : lw;
+        int ghi = e->slice.hi ? guard_bits(e->slice.hi->type) : lw;
+        int gb = glo > ghi ? glo : ghi;
+        fprintf(out, "; if (__builtin_expect("
+                     "(uint%d_t)_lo%d > (uint%d_t)_hi%d || "
+                     "(uint%d_t)_hi%d > (uint%d_t)_s%d.len, 0)) "
+                     "fc_oob_sub(",
+            gb, tid, gb, tid, gb, tid, gb, tid);
+        emit_loc_args(e->loc, out);
+        fprintf(out, ", (long long)_lo%d, (long long)_hi%d, (long long)_s%d.len); ",
+                tid, tid, tid);
+    }
+    fprintf(out, "(");
+    emit_type(obj_type, out);
+    fprintf(out, "){ .ptr = _s%d.ptr + _lo%d, .len = _hi%d - _lo%d }; })",
+        tid, tid, tid, tid);
+}
+
+/* Slice construction from raw parts: (fc_slice_T){ .ptr = ptr, .len = len }
+ *
+ * A slice's length must be non-negative: the index/subslice bounds
+ * checks fuse the negative-index test into an unsigned compare
+ * ((unsigned)idx >= (unsigned)len), which a negative len defeats.
+ * When pass2 could not prove len >= 0, guard a runtime len so a
+ * negative value aborts at construction instead of corrupting every
+ * later access.  Skipped in const context (file-scope initializer: len
+ * is a pass2-verified constant, and a function call is not a constant
+ * expression) and when pass2 proved len non-negative. */
+static void emit_slice_lit(Expr *e, FILE *out) {
+    bool guard = !g_const_context && !e->slice_lit.len_nonneg;
+    /* Under a narrow --len-repr, every runtime len also needs the
+     * capacity check (a non-negative u32 can still exceed an i16 len);
+     * pass2 judges compile-time lens statically. */
+    Expr *len_e = e->slice_lit.len_expr;
+    bool len_is_lit = len_e->kind == EXPR_INT_LIT ||
+                      (len_e->kind == EXPR_CAST && len_e->cast.operand &&
+                       len_e->cast.operand->kind == EXPR_INT_LIT);
+    bool cap = !g_const_context && g_len_repr < 64 && !len_is_lit;
+    Type *ptr_type = e->slice_lit.ptr_expr->type;
+    bool const_ptr = ptr_type && ptr_type->kind == TYPE_POINTER && ptr_type->is_const;
+    /* The guard hoists len into a temp, so ptr is hoisted too, the two in
+     * their written order (left to right). Without the guard they are
+     * still hoisted when C's unspecified initializer order could show:
+     * one has side effects (which the other may observe), or both have
+     * checks that may fail. */
+    Expr **ops[2] = { &e->slice_lit.ptr_expr, &e->slice_lit.len_expr };
+    bool seq = guard || cap || (!g_const_context && seq_needed(ops, 2));
+    if (seq) {
+        int tid = g_temp_counter++;
+        fprintf(out, "({ ");
+        for (int k = 0; k < 2; k++) {
+            if ((k == 0) == e->slice_lit.len_first) {
+                fprintf(out, "int64_t _sll%d = (", tid);
+                emit_expr(e->slice_lit.len_expr, out);
+                fprintf(out, "); ");
+            } else {
+                emit_elem_type(e->slice_lit.elem_type, out);
+                fprintf(out, " *_sp%d = ", tid);
+                if (const_ptr) {
+                    fprintf(out, "(");
+                    emit_elem_type(e->slice_lit.elem_type, out);
+                    fprintf(out, "*)");
+                }
+                emit_expr(e->slice_lit.ptr_expr, out);
+                fprintf(out, "; ");
+            }
+        }
+        if (guard) {
+            fprintf(out, "if (__builtin_expect(_sll%d < 0, 0)) fc_neg_len(", tid);
+            emit_loc_args(e->loc, out);
+            fprintf(out, ", (long long)_sll%d); ", tid);
+        }
+        if (cap) {
+            fprintf(out, "if (__builtin_expect(_sll%d > FC_LEN_MAX, 0)) fc_len_cap(", tid);
+            emit_loc_args(e->loc, out);
+            fprintf(out, ", (long long)_sll%d); ", tid);
+        }
+        fprintf(out, "(");
+        emit_type(e->type, out);
+        fprintf(out, "){ .ptr = _sp%d, .len = _sll%d }; })", tid, tid);
+        return;
+    }
+    emit_literal_type(e->type, out);
+    fprintf(out, "{ .ptr = ");
+    /* Cast away const if source pointer is const (FC tracks constness at slice level) */
+    if (const_ptr) {
+        fprintf(out, "(");
+        emit_elem_type(e->slice_lit.elem_type, out);
+        fprintf(out, "*)");
+    }
+    emit_expr(e->slice_lit.ptr_expr, out);
+    fprintf(out, ", .len = ");
+    emit_expr(e->slice_lit.len_expr, out);
+    fprintf(out, " }");
+}
+
 static void emit_expr(Expr *e, FILE *out) {
     diag_stack_check(e->loc);
     switch (e->kind) {
@@ -5551,7 +5427,7 @@ static void emit_expr(Expr *e, FILE *out) {
     case EXPR_TYPE_VAR_REF: {
         /* A const generic param in expression position: emit the bound value
          * as a plain int literal (typed i32 in pass2; range-checked per
-         * instance in validate_generic_body). */
+         * instance in pass2: check_generic_const_param). */
         Type tv = {0};
         tv.kind = TYPE_TYPE_VAR;
         tv.type_var.name = e->type_var_ref.name;
@@ -5645,55 +5521,8 @@ static void emit_expr(Expr *e, FILE *out) {
     case EXPR_CALL:
         emit_call(e, out); break;
 
-    case EXPR_IF: {
-        bool then_div = type_is_never(e->if_expr.then_body->type);
-        bool else_div = e->if_expr.else_body && type_is_never(e->if_expr.else_body->type);
-        if (type_valueless(e->type)) {
-            /* Void- or never-typed if: a C if statement. Any control-flow exits in
-               the branches fire inside; nothing is produced as a value. */
-            emit_if_stmt(e, out);
-        } else if (e->if_expr.else_body && !then_div && !else_div) {
-            /* Value if/then/else where both branches produce values: ternary */
-            fprintf(out, "(");
-            emit_expr(e->if_expr.cond, out);
-            fprintf(out, " ? ");
-            emit_expr(e->if_expr.then_body, out);
-            fprintf(out, " : ");
-            emit_expr(e->if_expr.else_body, out);
-            fprintf(out, ")");
-        } else {
-            /* Value if where one branch diverges (return/break/continue): a ternary
-               can't hold a statement, so use a statement-expression with a result
-               temp. The value branch assigns it; the diverging branch emits as
-               statements (its exit fires before the temp is read). */
-            int res_id = g_temp_counter++;
-            char res_var[32];
-            snprintf(res_var, sizeof(res_var), "_ifres%d", res_id);
-            fprintf(out, "({\n");
-            g_indent_level++;
-            emit_indent(out);
-            emit_type(e->type, out);
-            fprintf(out, " %s;\n", res_var);
-            emit_indent(out);
-            emit_if_open(e->if_expr.cond, out);
-            g_indent_level++;
-            emit_branch_into(e->if_expr.then_body, res_var, out);
-            g_indent_level--;
-            emit_indent(out);
-            fprintf(out, "} else {\n");
-            g_indent_level++;
-            emit_branch_into(e->if_expr.else_body, res_var, out);
-            g_indent_level--;
-            emit_indent(out);
-            fprintf(out, "}\n");
-            emit_indent(out);
-            fprintf(out, "%s;\n", res_var);
-            g_indent_level--;
-            emit_indent(out);
-            fprintf(out, "})");
-        }
-        break;
-    }
+    case EXPR_IF:
+        emit_if(e, out); break;
 
     case EXPR_BLOCK: {
         /* Statement expression */
@@ -5751,16 +5580,6 @@ static void emit_expr(Expr *e, FILE *out) {
                 break;
             }
         }
-        /* Slice .len read through a pointer: same widening as the value form. */
-        if (e->field.object->type && e->field.object->type->kind == TYPE_POINTER &&
-            e->field.object->type->pointer.pointee &&
-            e->field.object->type->pointer.pointee->kind == TYPE_SLICE &&
-            strcmp(e->field.name, "len") == 0) {
-            fprintf(out, "((int64_t)");
-            emit_expr(e->field.object, out);
-            fprintf(out, "->len)");
-            break;
-        }
         bool ext = e != g_lvalue_field &&
                    emit_extern_field_read(e->field.object->type, e->type, out);
         emit_expr(e->field.object, out);
@@ -5768,126 +5587,11 @@ static void emit_expr(Expr *e, FILE *out) {
         break;
     }
 
-    case EXPR_INDEX: {
-        /* Bounds-checked slice access, an lvalue via pointer dereference.
-         * Unsigned-compare fusion: a negative signed index cast to unsigned
-         * is a huge value that compares greater than any valid len (slice
-         * lengths are non-negative by invariant), so one compare covers both
-         * the negative-index and past-end checks. */
-        Type *obj_type = e->index.object->type;
-        /* Tuple element access: object.e<const>. The index was proven to be a
-         * literal in range during pass2, so no runtime bounds check is needed. */
-        if (obj_type && obj_type->kind == TYPE_STRUCT && obj_type->struc.is_tuple) {
-            emit_expr(e->index.object, out);
-            fprintf(out, ".e%llu", (unsigned long long)e->index.index->int_lit.value);
-            break;
-        }
-        if (obj_type && obj_type->kind == TYPE_SLICE) {
-            int tid = g_temp_counter++;
-            fprintf(out, "(*({ ");
-            emit_type(obj_type, out);
-            fprintf(out, " _s%d = ", tid);
-            emit_expr(e->index.object, out);
-            fprintf(out, "; int64_t _i%d = (int64_t)", tid);
-            emit_expr(e->index.index, out);
-            if (g_guards_suppressed && facts_guard_governs(e, subst_resolve)) {
-                /* unguarded: bare access, no bounds check (UB out of range). */
-                fprintf(out, "; _s%d.ptr + _i%d; }))", tid, tid);
-            } else {
-                /* Render the reported index with the source operand's own
-                   signedness: a genuinely-negative signed index prints as -1,
-                   while a huge usize (which int64_t would render as a bogus
-                   negative) prints its true magnitude. The bounds compare is
-                   unsigned either way. */
-                bool idx_unsigned = type_is_unsigned(e->index.index->type);
-                /* Compare at guard_bits width: for a narrow index at a narrow
-                 * --len-repr this is one native compare (truncating _i%d's
-                 * sign-extension preserves its value's bit pattern; the stored
-                 * len is in [0, FC_LEN_MAX] by invariant). */
-                int gb = guard_bits(e->index.index->type);
-                fprintf(out, "; if (__builtin_expect((uint%d_t)_i%d >= (uint%d_t)_s%d.len, 0)) "
-                             "%s(", gb, tid, gb, tid, idx_unsigned ? "fc_oob_u" : "fc_oob");
-                emit_loc_args(e->loc, out);
-                fprintf(out, ", (%s)_i%d, (unsigned long long)_s%d.len); "
-                             "_s%d.ptr + _i%d; }))", idx_unsigned ? "unsigned long long" : "long long", tid, tid, tid, tid);
-            }
-        } else {
-            /* Pointer indexing: no bounds check. When an operand has
-             * effects, the pointer goes into a temp first, since C leaves
-             * the order of p[i]'s operands unspecified. */
-            Expr **ops[2] = { &e->index.object, &e->index.index };
-            if (!g_const_context && seq_needed(ops, 2) && !seq_is_atom(e->index.object)) {
-                int tid = g_temp_counter++;
-                fprintf(out, "(*({ ");
-                emit_type(obj_type, out);
-                fprintf(out, " _p%d = ", tid);
-                emit_expr(e->index.object, out);
-                fprintf(out, "; _p%d + (", tid);
-                emit_expr(e->index.index, out);
-                fprintf(out, "); }))");
-                break;
-            }
-            emit_expr(e->index.object, out);
-            fprintf(out, "[");
-            emit_expr(e->index.index, out);
-            fprintf(out, "]");
-        }
-        break;
-    }
+    case EXPR_INDEX:
+        emit_index(e, out); break;
 
-    case EXPR_SLICE: {
-        /* Subslice: s[lo..hi].  Unsigned-compare fusion covers negative lo/hi
-         * and reversed ranges in a single pair of compares:
-         *   (unsigned)lo > (unsigned)hi  catches lo>hi and (if both negative)
-         *     any case where |lo| < |hi|.
-         *   (unsigned)hi > (unsigned)s.len catches past-end and negative hi
-         *     (negative cast to unsigned is huge). */
-        int tid = g_temp_counter++;
-        Type *obj_type = e->slice.object->type;
-        fprintf(out, "({ ");
-        emit_type(obj_type, out);
-        fprintf(out, " _s%d = ", tid);
-        emit_expr(e->slice.object, out);
-        fprintf(out, "; int64_t _lo%d = ", tid);
-        if (e->slice.lo) {
-            fprintf(out, "(int64_t)");
-            emit_expr(e->slice.lo, out);
-        } else {
-            fprintf(out, "0");
-        }
-        fprintf(out, "; int64_t _hi%d = ", tid);
-        if (e->slice.hi) {
-            fprintf(out, "(int64_t)");
-            emit_expr(e->slice.hi, out);
-        } else {
-            fprintf(out, "_s%d.len", tid);
-        }
-        if (g_guards_suppressed && facts_guard_governs(e, subst_resolve)) {
-            /* unguarded: no bounds check (UB on reversed/past-end range). */
-            fprintf(out, "; ");
-        } else {
-            /* Width covers both bound expressions and the stored len. A NULL
-             * lo is the constant 0 and a NULL hi is the len itself; both fit
-             * the stored width, so they don't widen the compare. */
-            int lw = g_len_repr >= 64 ? 64 : g_len_repr;
-            int glo = e->slice.lo ? guard_bits(e->slice.lo->type) : lw;
-            int ghi = e->slice.hi ? guard_bits(e->slice.hi->type) : lw;
-            int gb = glo > ghi ? glo : ghi;
-            fprintf(out, "; if (__builtin_expect("
-                         "(uint%d_t)_lo%d > (uint%d_t)_hi%d || "
-                         "(uint%d_t)_hi%d > (uint%d_t)_s%d.len, 0)) "
-                         "fc_oob_sub(",
-                gb, tid, gb, tid, gb, tid, gb, tid);
-            emit_loc_args(e->loc, out);
-            fprintf(out, ", (long long)_lo%d, (long long)_hi%d, (long long)_s%d.len); ",
-                    tid, tid, tid);
-        }
-        fprintf(out, "(");
-        emit_type(obj_type, out);
-        fprintf(out, "){ .ptr = _s%d.ptr + _lo%d, .len = _hi%d - _lo%d }; })",
-            tid, tid, tid, tid);
-        break;
-    }
+    case EXPR_SLICE:
+        emit_subslice(e, out); break;
 
     case EXPR_SOME: {
         if (is_null_sentinel(e->type)) {
@@ -5972,84 +5676,8 @@ static void emit_expr(Expr *e, FILE *out) {
     case EXPR_ARRAY_LIT:
         emit_array_lit(e, out); break;
 
-    case EXPR_SLICE_LIT: {
-        /* Slice construction from raw parts: (fc_slice_T){ .ptr = ptr, .len = len }
-         *
-         * A slice's length must be non-negative: the index/subslice bounds
-         * checks fuse the negative-index test into an unsigned compare
-         * ((unsigned)idx >= (unsigned)len), which a negative len defeats.
-         * When pass2 could not prove len >= 0, guard a runtime len so a
-         * negative value aborts at construction instead of corrupting every
-         * later access.  Skipped in const context (file-scope initializer: len
-         * is a pass2-verified constant, and a function call is not a constant
-         * expression) and when pass2 proved len non-negative. */
-        bool guard = !g_const_context && !e->slice_lit.len_nonneg;
-        /* Under a narrow --len-repr, every runtime len also needs the
-         * capacity check (a non-negative u32 can still exceed an i16 len);
-         * pass2 judges compile-time lens statically. */
-        Expr *len_e = e->slice_lit.len_expr;
-        bool len_is_lit = len_e->kind == EXPR_INT_LIT ||
-                          (len_e->kind == EXPR_CAST && len_e->cast.operand &&
-                           len_e->cast.operand->kind == EXPR_INT_LIT);
-        bool cap = !g_const_context && g_len_repr < 64 && !len_is_lit;
-        Type *ptr_type = e->slice_lit.ptr_expr->type;
-        bool const_ptr = ptr_type && ptr_type->kind == TYPE_POINTER && ptr_type->is_const;
-        /* The guard hoists len into a temp, so ptr is hoisted too, the two in
-         * their written order (left to right). Without the guard they are
-         * still hoisted when C's unspecified initializer order could show:
-         * one has side effects (which the other may observe), or both have
-         * checks that may fail. */
-        Expr **ops[2] = { &e->slice_lit.ptr_expr, &e->slice_lit.len_expr };
-        bool seq = guard || cap || (!g_const_context && seq_needed(ops, 2));
-        if (seq) {
-            int tid = g_temp_counter++;
-            fprintf(out, "({ ");
-            for (int k = 0; k < 2; k++) {
-                if ((k == 0) == e->slice_lit.len_first) {
-                    fprintf(out, "int64_t _sll%d = (", tid);
-                    emit_expr(e->slice_lit.len_expr, out);
-                    fprintf(out, "); ");
-                } else {
-                    emit_elem_type(e->slice_lit.elem_type, out);
-                    fprintf(out, " *_sp%d = ", tid);
-                    if (const_ptr) {
-                        fprintf(out, "(");
-                        emit_elem_type(e->slice_lit.elem_type, out);
-                        fprintf(out, "*)");
-                    }
-                    emit_expr(e->slice_lit.ptr_expr, out);
-                    fprintf(out, "; ");
-                }
-            }
-            if (guard) {
-                fprintf(out, "if (__builtin_expect(_sll%d < 0, 0)) fc_neg_len(", tid);
-                emit_loc_args(e->loc, out);
-                fprintf(out, ", (long long)_sll%d); ", tid);
-            }
-            if (cap) {
-                fprintf(out, "if (__builtin_expect(_sll%d > FC_LEN_MAX, 0)) fc_len_cap(", tid);
-                emit_loc_args(e->loc, out);
-                fprintf(out, ", (long long)_sll%d); ", tid);
-            }
-            fprintf(out, "(");
-            emit_type(e->type, out);
-            fprintf(out, "){ .ptr = _sp%d, .len = _sll%d }; })", tid, tid);
-            break;
-        }
-        emit_literal_type(e->type, out);
-        fprintf(out, "{ .ptr = ");
-        /* Cast away const if source pointer is const (FC tracks constness at slice level) */
-        if (const_ptr) {
-            fprintf(out, "(");
-            emit_elem_type(e->slice_lit.elem_type, out);
-            fprintf(out, "*)");
-        }
-        emit_expr(e->slice_lit.ptr_expr, out);
-        fprintf(out, ", .len = ");
-        emit_expr(e->slice_lit.len_expr, out);
-        fprintf(out, " }");
-        break;
-    }
+    case EXPR_SLICE_LIT:
+        emit_slice_lit(e, out); break;
 
     case EXPR_STRUCT_LIT:
         emit_struct_lit(e, NULL, out); break;
@@ -6094,86 +5722,8 @@ static void emit_expr(Expr *e, FILE *out) {
         break;
     }
 
-    case EXPR_LOOP: {
-        if (e->loop_expr.label) {
-            int label = e->loop_expr.label;
-            bool valued = !type_valueless(e->type);
-            fprintf(out, valued ? "({\n" : "{\n");
-            g_indent_level++;
-            if (valued) {
-                emit_indent(out);
-                emit_type(e->type, out);
-                fprintf(out, " _out%d;\n", label);
-            }
-            emit_indent(out);
-            int stack = emit_loop_stack(e->loop_expr.body, e->loop_expr.body_count, out);
-            fprintf(out, "{\n");
-            g_indent_level++;
-            emit_iter_stack(stack, out);
-            defer_scope_push(false);
-            g_defer_scope->label = label;
-            emit_block_stmts(e->loop_expr.body, e->loop_expr.body_count, out, TAIL_DISCARD, NULL);
-            defer_scope_pop();
-            g_indent_level--;
-            emit_indent(out);
-            fprintf(out, "}\n");
-            emit_indent(out);
-            fprintf(out, "_fc_out%d: __attribute__((unused));", label);
-            emit_loop_stack_end(stack, out);
-            fprintf(out, "\n");
-            if (valued) {
-                emit_indent(out);
-                fprintf(out, "_out%d;\n", label);
-            }
-            g_indent_level--;
-            emit_indent(out);
-            fprintf(out, valued ? "})" : "}");
-            break;
-        }
-        if (e->type && !type_is_void(e->type)) {
-            /* Loop as expression: produces value via break */
-            fprintf(out, "({\n");
-            g_indent_level++;
-            emit_indent(out);
-            emit_type(e->type, out);
-            fprintf(out, " _loop_result;\n");
-            emit_indent(out);
-            int stack = emit_loop_stack(e->loop_expr.body, e->loop_expr.body_count, out);
-            fprintf(out, "while (1) {\n");
-            g_indent_level++;
-            emit_iter_stack(stack, out);
-            defer_scope_push(true);
-            emit_block_stmts(e->loop_expr.body, e->loop_expr.body_count, out, TAIL_DISCARD, NULL);
-            defer_scope_pop();
-            g_indent_level--;
-            emit_indent(out);
-            fprintf(out, "}");
-            emit_loop_stack_end(stack, out);
-            fprintf(out, "\n");
-            emit_indent(out);
-            fprintf(out, "_loop_result;\n");
-            g_indent_level--;
-            emit_indent(out);
-            fprintf(out, "})");
-        } else {
-            /* Void loop, in a block of its own when it declares something */
-            bool scoped = facts_loop_allocas(e->loop_expr.body, e->loop_expr.body_count);
-            if (scoped) fprintf(out, "{ ");
-            int stack = emit_loop_stack(e->loop_expr.body, e->loop_expr.body_count, out);
-            fprintf(out, "while (1) {\n");
-            g_indent_level++;
-            emit_iter_stack(stack, out);
-            defer_scope_push(true);
-            emit_block_stmts(e->loop_expr.body, e->loop_expr.body_count, out, TAIL_DISCARD, NULL);
-            defer_scope_pop();
-            g_indent_level--;
-            emit_indent(out);
-            fprintf(out, "}");
-            emit_loop_stack_end(stack, out);
-            if (scoped) fprintf(out, " }");
-        }
-        break;
-    }
+    case EXPR_LOOP:
+        emit_loop(e, out); break;
 
     case EXPR_FOR:
         emit_for(e, out); break;
@@ -6193,6 +5743,12 @@ static void emit_expr(Expr *e, FILE *out) {
     case EXPR_IGNORE:
         /* Evaluate the operand for its side effects, ignore the value, yield
          * void. Valid as a bare statement and as a (void-typed) block tail. */
+        if (emits_statement(e->ignore_expr.value)) {
+            fprintf(out, "({ ");
+            emit_expr(e->ignore_expr.value, out);
+            fprintf(out, " })");
+            break;
+        }
         fprintf(out, "(void)(");
         emit_expr(e->ignore_expr.value, out);
         fprintf(out, ")");
@@ -6645,30 +6201,6 @@ static void emit_asm(Expr *e, FILE *out) {
     fprintf(out, "})");
 }
 
-/* Check if a top-level decl is a function (its init expr is EXPR_FUNC) */
-static bool is_func_decl(Decl *d) {
-    return decl_is_function(d);
-}
-
-static bool is_generic_decl(Decl *d) {
-    switch (d->kind) {
-    case DECL_STRUCT: return d->struc.is_generic;
-    case DECL_UNION:  return d->unio.is_generic;
-    case DECL_LET:    return d->let.is_generic;
-    default:          return false;
-    }
-}
-
-/* The program entry point: a file-scope `let main`. A module member spelled
- * `main` is an ordinary function (pass2's entry-point signature check does not
- * apply to it either), so it is not emitted as `fc_main` with an
- * `int main(int, char**)` wrapper; that path also reads params[0]
- * unconditionally. */
-static bool is_entry_point(const Decl *d) {
-    return d->kind == DECL_LET && !d->let.is_module_member &&
-           strcmp(d->let.name, "main") == 0;
-}
-
 /* The C signature of an FC function, lambda or instance, through its closing
  * ')'. Every one takes a trailing context pointer, unused unless it captures. */
 static void emit_fn_signature(const char *c_name, Type *ret, Param *params, int n,
@@ -6756,7 +6288,7 @@ static void emit_func_decl(Decl *d, FILE *out) {
     Expr *fn = d->let.init;
     Type *ft = d->let.resolved_type;
     const char *cname = d->let.codegen_name ? d->let.codegen_name : d->let.name;
-    bool is_main = is_entry_point(d);
+    bool is_main = decl_is_entry_point(d);
 
     if (is_main) {
         /* Emit the FC main body as fc_main(str[] args).  Static: only the
@@ -6852,13 +6384,8 @@ static int64_t enum_bits_signed(uint64_t bits, Type *repr) {
  * the repr's signedness. INT64_MIN needs C's two-token spelling; 64-bit
  * magnitudes carry LL/ULL suffixes so the literal never exceeds `int`. */
 static void emit_enum_variant_literal(Type *et, const char *vname, FILE *out) {
-    uint64_t bits = 0;
-    for (int i = 0; i < et->enu.variant_count; i++) {
-        if (et->enu.variants[i].name == vname) {
-            bits = et->enu.variants[i].value_bits;
-            break;
-        }
-    }
+    const EnumVariant *v = type_enum_variant(et, vname);
+    uint64_t bits = v ? v->value_bits : 0;
     Type *repr = et->enu.repr ? et->enu.repr : type_int32();
     fprintf(out, "((%s)", et->enu.name);
     if (type_is_signed(repr)) {
@@ -6897,12 +6424,14 @@ static void emit_union_tag_enum(const char *name, UnionVariant *variants, int n,
     fprintf(out, " } %s;\n", union_tag_type(name));
 }
 
+static bool any_payload(const UnionVariant *variants, int n) {
+    for (int i = 0; i < n; i++)
+        if (variants[i].payload) return true;
+    return false;
+}
+
 static void emit_union_def(const char *name, UnionVariant *variants, int n, FILE *out) {
-    bool has_any_payload = false;
-    for (int i = 0; i < n; i++) {
-        if (variants[i].payload) { has_any_payload = true; break; }
-    }
-    if (has_any_payload) {
+    if (any_payload(variants, n)) {
         fprintf(out, "struct %s { %s tag; union {", name, union_tag_type(name));
         for (int i = 0; i < n; i++) {
             if (variants[i].payload) {
@@ -7093,39 +6622,6 @@ static void collect_types_in_type(Type *t, TypeSet *slices, TypeSet *options, Ty
     }
 }
 
-/* The instance name of a concrete generic stub (`box<i32>` spelled as a
- * TYPE_STUB with type arguments), whether or not monomorphization has already
- * renamed it in place (see Type.stub.base_name). */
-static const char *stub_instance_name(Type *t) {
-    return mangle_generic_name(g_intern, instance_base_name(t),
-        t->stub.type_args, t->stub.type_arg_count);
-}
-
-/* Resolve TYPE_STUB types (unresolved name-only references) to full definitions */
-static Type *resolve_struct_stub(Type *t) {
-    if (!g_symtab) return t;
-    if (t->kind == TYPE_STUB) {
-        /* A concrete generic instance (e.g. box<i32>) used as a by-value field
-         * resolves to its monomorphized instance, not the generic template (the
-         * template is never emitted as a complete type). */
-        if (t->stub.type_arg_count > 0 && !type_contains_type_var(t)) {
-            const char *mangled = stub_instance_name(t);
-            MonoInstance *mi = g_mono ? mono_find(g_mono, mangled) : NULL;
-            if (mi && mi->concrete_type) return mi->concrete_type;
-        }
-        Symbol *sym = symtab_lookup(g_symtab, t->stub.name);
-        if (sym && sym->type) {
-            if ((sym->type->kind == TYPE_STRUCT && sym->type->struc.field_count > 0) ||
-                (sym->type->kind == TYPE_UNION && sym->type->unio.variant_count > 0) ||
-                sym->type->kind == TYPE_ENUM)
-                return sym->type;
-        }
-        MonoInstance *mi = g_mono ? mono_find(g_mono, t->stub.name) : NULL;
-        if (mi && mi->concrete_type) return mi->concrete_type;
-    }
-    return t;
-}
-
 /* Recursively collect types that need generated eq functions. hash(x) walks a
  * value as == does, so the types it needs functions for are collected alike. */
 static void collect_eq_types(Type *t, TypeSet *eqs) {
@@ -7277,7 +6773,7 @@ static void collect_types_expr(Expr *e, void *sets) {
         if (g_eq_set && (e->binary.op == TOK_EQEQ || e->binary.op == TOK_BANGEQ) &&
             e->binary.left->type)
             collect_eq_types(e->binary.left->type, g_eq_set);
-        if (g_cmp_set && e->binary.left->type && op_calls_cmp(e->binary.op, e->binary.left->type))
+        if (g_cmp_set && calls_cmp_func(e))
             collect_cmp_types(e->binary.left->type, g_cmp_set);
         return;
     case EXPR_CALL:
@@ -7351,16 +6847,8 @@ static void collect_types_expr(Expr *e, void *sets) {
     expr_for_each_child(e, collect_types_expr, sets);
 }
 
-/* ---- Lambda collection ---- */
-
-typedef struct {
-    Expr **exprs;
-    int count;
-    int cap;
-} LambdaSet;
-
-/* ---- Trampoline set ---- */
-/* Tracks FC functions that need C-compatible trampolines for extern call boundaries.
+/* ---- Trampoline set ----
+ * The FC functions that need C-compatible trampolines for extern call boundaries.
  * A trampoline wraps an FC function (which has an extra void* _ctx param) into a
  * plain C function pointer compatible with the extern's expected signature. */
 
@@ -7451,23 +6939,12 @@ static void collect_const_backings(Expr *e, void *u) {
         return;
     }
     case EXPR_STRUCT_LIT: {
-        Type *st = e->type;
         for (int i = 0; i < e->struct_lit.field_count; i++) {
             /* Fixed-array fields take an inline aggregate: the inner
-             * array-lit is emitted raw, no backing needed.  Identify by
-             * looking up the field type in the resolved struct. */
-            bool is_fixed_field = false;
-            if (st && st->kind == TYPE_STRUCT) {
-                const char *fname = e->struct_lit.fields[i].name;
-                for (int f = 0; f < st->struc.field_count; f++) {
-                    if (st->struc.fields[f].name == fname) {
-                        is_fixed_field = st->struc.fields[f].type->kind == TYPE_FIXED_ARRAY;
-                        break;
-                    }
-                }
-            }
+             * array-lit is emitted raw, no backing needed. */
             Expr *v = e->struct_lit.fields[i].value;
-            if (is_fixed_field && v && v->kind == EXPR_ARRAY_LIT) {
+            if (v && v->kind == EXPR_ARRAY_LIT &&
+                fills_fixed_array(e, e->struct_lit.fields[i].name)) {
                 /* Recurse into elements but do not lift the outer array */
                 for (int j = 0; j < v->array_lit.elem_count; j++)
                     collect_const_backings(v->array_lit.elems[j], u);
@@ -7558,20 +7035,6 @@ static void collect_boundary_code(Expr *e, void *ctx) {
         break;
     }
     expr_for_each_child(e, collect_boundary_code, ctx);
-}
-
-/* Collect every lambda that is lifted to its own C function, in source order.
- * `set` is a LambdaSet. */
-static void collect_lambdas_expr(Expr *e, void *set) {
-    if (!e) return;
-    if (e->kind == EXPR_FUNC && e->func.lifted_name) {
-        LambdaSet *ls = set;
-        /* A module constant copied into another shares its lambdas. */
-        for (int i = 0; i < ls->count; i++)
-            if (ls->exprs[i] == e) return;
-        DA_APPEND(ls->exprs, ls->count, ls->cap, e);
-    }
-    expr_for_each_child(e, collect_lambdas_expr, set);
 }
 
 /* ---- Eq function generation ---- */
@@ -7723,10 +7186,7 @@ static void emit_hash_func(Type *t, FILE *out) {
         break;
     case TYPE_UNION: {
         fprintf(out, "    h = fc_hash_mix(h, (uint64_t)a.tag);\n");
-        bool has_payload = false;
-        for (int i = 0; i < t->unio.variant_count; i++)
-            if (t->unio.variants[i].payload) has_payload = true;
-        if (!has_payload) break;
+        if (!any_payload(t->unio.variants, t->unio.variant_count)) break;
         fprintf(out, "    switch (a.tag) {\n");
         for (int i = 0; i < t->unio.variant_count; i++) {
             const UnionVariant *v = &t->unio.variants[i];
@@ -7854,10 +7314,7 @@ static void emit_cmp_func(Type *t, FILE *out) {
         break;
     case TYPE_UNION: {
         fprintf(out, "    if (a.tag != b.tag) return a.tag < b.tag ? -1 : 1;\n");
-        bool has_payload = false;
-        for (int i = 0; i < t->unio.variant_count; i++)
-            if (t->unio.variants[i].payload) has_payload = true;
-        if (has_payload) {
+        if (any_payload(t->unio.variants, t->unio.variant_count)) {
             fprintf(out, "    int r;\n    switch (a.tag) {\n");
             for (int i = 0; i < t->unio.variant_count; i++) {
                 const UnionVariant *v = &t->unio.variants[i];
@@ -8013,12 +7470,7 @@ static void emit_eq_func(Type *t, FILE *out) {
         break;
     }
     case TYPE_UNION: {
-        /* Check if any variant has a payload */
-        bool has_payload = false;
-        for (int i = 0; i < t->unio.variant_count; i++)
-            if (t->unio.variants[i].payload) { has_payload = true; break; }
-
-        if (!has_payload) {
+        if (!any_payload(t->unio.variants, t->unio.variant_count)) {
             /* Tag-only union: just compare tags */
             fprintf(out, "    return a.tag == b.tag;\n");
         } else {
@@ -8194,19 +7646,6 @@ static void emit_wrapper_bodies(WrapEmit *we) {
     }
 }
 
-/* Flatten top-level decls and (recursively) module member decls into one
- * array. */
-static void flatten_decls(Decl **decls, int decl_count, Decl ***out, int *count, int *cap) {
-    for (int i = 0; i < decl_count; i++) {
-        Decl *d = decls[i];
-        if (d->kind == DECL_MODULE) {
-            flatten_decls(d->module.decls, d->module.decl_count, out, count, cap);
-        } else {
-            DA_APPEND(*out, *count, *cap, d);
-        }
-    }
-}
-
 /* The C name of the struct/union a type holds by value (type_byval_aggregate).
  * Works on decl-level types, which may still contain stubs; a concrete
  * generic instance names the instance. */
@@ -8329,15 +7768,15 @@ static void collect_defines(Decl *d, CDefine **defs, int *count, int *cap) {
         collect_defines(d->module.decls[i], defs, count, cap);
 }
 
-/* ---- Feature detection ---- */
-/* Lightweight AST scan to determine which feature-gated headers are needed */
+/* ---- Feature detection ----
+ * Which feature-gated headers and helpers the program needs: set by codegen_emit
+ * from the emitted body (scan_body_needs) before the preamble and runtime
+ * support are written. g_backtraces and g_uses_error_name are declared at the
+ * top of the file. */
 static bool g_needs_stdio;
 static bool g_needs_float;
 static bool g_needs_errno;
 static bool g_needs_loop_stack;    /* a loop whose body uses alloca */
-/* Set by codegen_emit from the emitted body (scan_body_needs) before the
- * preamble and runtime support are written. g_backtraces and
- * g_uses_error_name are declared at the top of the file. */
 
 /* Symbol map populated during codegen when g_backtraces is set; emitted as
  * _fc_symtab[] in the preamble so fc_dump_backtrace() can render FC-level names. */
@@ -8375,18 +7814,6 @@ static void symmap_add(const char *c_name, const char *fc_name,
     FcSymEntry e = { c_name, fc_name,
                      file ? file : "<unknown>", line };
     DA_APPEND(g_symmap, g_symmap_count, g_symmap_cap, e);
-}
-
-/* Build "template<T1, T2>" for a monomorphized instance into an arena
- * allocation. Returns a stable pointer suitable for storing in the symmap. */
-static const char *fmt_mono_display(Arena *arena, const char *template_name,
-                                    Type **type_args, int type_arg_count) {
-    const char *disp = arena_sprintf(arena, "%s<", template_name);
-    for (int i = 0; i < type_arg_count; i++) {
-        const char *tn = type_name(type_args[i]);
-        disp = arena_sprintf(arena, "%s%s%s", disp, i == 0 ? "" : ", ", tn ? tn : "?");
-    }
-    return arena_sprintf(arena, "%s>", disp);
 }
 
 /* The runtime failure helpers: each prints a diagnostic to stderr and aborts,
@@ -8612,23 +8039,24 @@ static BodyNeeds scan_body_needs(const char *text, size_t len) {
 
 
 
-static void collect_all_decls(Program *prog, Decl ***out_decls, int *out_count) {
-    Decl **all = NULL;
-    int count = 0, cap = 0;
-    flatten_decls(prog->decls, prog->decl_count, &all, &count, &cap);
-    *out_decls = all;
-    *out_count = count;
+/* ---- Lifted-lambda emission ----
+ * Each pass runs once over the lambdas of the non-generic declarations and once
+ * per generic instance over that instance's, in its context
+ * (for_each_lambda_list), so that captures, parameters and returns typed by a
+ * type variable resolve and the emitted names are the instance's. */
+
+/* Name the lambdas in backtraces. */
+static void symmap_add_lambdas(ExprList *ls, FILE *out) {
+    (void)out;
+    for (int i = 0; i < ls->count; i++) {
+        Expr *lam = ls->items[i];
+        symmap_add(lambda_c_name(lam), "<lambda>", lam->loc.filename, lam->loc.line);
+    }
 }
 
-/* ---- Lifted-lambda emission ----
- * Each pass runs once over the non-generic lambdas (no SubstCtx) and once per
- * monomorphized instance over that instance's lambdas, with g_subst /
- * g_lambda_suffix active so type-var-typed captures/params/returns resolve and
- * the emitted names are per-instance. */
-
-static void emit_lambda_ctx_structs(LambdaSet *ls, FILE *out) {
+static void emit_lambda_ctx_structs(ExprList *ls, FILE *out) {
     for (int i = 0; i < ls->count; i++) {
-        Expr *lam = ls->exprs[i];
+        Expr *lam = ls->items[i];
         if (lam->func.capture_count > 0) {
             fprintf(out, "typedef struct {");
             for (int j = 0; j < lam->func.capture_count; j++) {
@@ -8641,18 +8069,18 @@ static void emit_lambda_ctx_structs(LambdaSet *ls, FILE *out) {
     }
 }
 
-static void emit_lambda_fwd_decls(LambdaSet *ls, FILE *out) {
+static void emit_lambda_fwd_decls(ExprList *ls, FILE *out) {
     for (int i = 0; i < ls->count; i++) {
-        Expr *lam = ls->exprs[i];
+        Expr *lam = ls->items[i];
         emit_fn_signature(lambda_c_name(lam), lam->type->func.return_type,
                           lam->func.params, lam->func.param_count, out);
         fprintf(out, ";\n");
     }
 }
 
-static void emit_lambda_defs(LambdaSet *ls, FILE *out) {
+static void emit_lambda_defs(ExprList *ls, FILE *out) {
     for (int i = 0; i < ls->count; i++) {
-        Expr *lam = ls->exprs[i];
+        Expr *lam = ls->items[i];
         Type *ft = lam->type;
         const char *ln = lambda_c_name(lam);
         emit_fn_signature(ln, ft->func.return_type, lam->func.params,
@@ -8699,12 +8127,26 @@ static void emit_lambda_defs(LambdaSet *ls, FILE *out) {
 
 /* What collect_code gathers for emit_functions. */
 typedef struct {
-    LambdaSet lambdas;          /* lambdas of the non-generic declarations */
-    LambdaSet *inst_lambdas;    /* per generic instance, indexed like mono->entries */
+    ExprList lambdas;          /* lambdas of the non-generic declarations */
+    ExprList *inst_lambdas;    /* per generic instance, indexed like mono->entries */
     TrampolineSet trampolines;
     ExternWrapSet extern_wraps;
     TrampolineSet fn_consts;
 } EmittedCode;
+
+/* Run `emit` over the lambdas of the non-generic declarations, then over each
+ * generic instance's in that instance's context. */
+static void for_each_lambda_list(EmittedCode *code, MonoTable *mono,
+                                 void (*emit)(ExprList *, FILE *), FILE *out) {
+    emit(&code->lambdas, out);
+    for (int mi = 0; mi < mono->count; mi++) {
+        if (code->inst_lambdas[mi].count == 0) continue;
+        SubstCtx subst;
+        enter_instance(&mono->entries[mi], &subst);
+        emit(&code->inst_lambdas[mi], out);
+        leave_instance();
+    }
+}
 
 /* The #defines and #includes the program needs, then the settings every
  * later declaration assumes (GCC's block placement under --backtraces,
@@ -8934,7 +8376,7 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
 
     for (int i = 0; i < all_count; i++) {
         Decl *d = all_decls[i];
-        if (is_generic_decl(d)) continue;
+        if (decl_is_generic(d)) continue;
         if (d->kind == DECL_LET) {
             collect_types_in_type(d->let.resolved_type, &slices, &options, &fns);
             collect_types_expr(d->let.init, &sets);
@@ -8992,7 +8434,7 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
     /* Emit forward declarations for all structs and unions (skip generics) */
     for (int i = 0; i < all_count; i++) {
         Decl *d = all_decls[i];
-        if (is_generic_decl(d)) continue;
+        if (decl_is_generic(d)) continue;
         if (d->kind == DECL_STRUCT && !d->struc.is_extern) emit_struct_forward(d, out);
         else if (d->kind == DECL_UNION) emit_union_forward(d, out);
     }
@@ -9006,7 +8448,7 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
     /* Emit union tag enums (skip generics) */
     for (int i = 0; i < all_count; i++) {
         Decl *d = all_decls[i];
-        if (is_generic_decl(d)) continue;
+        if (decl_is_generic(d)) continue;
         if (d->kind == DECL_UNION)
             emit_union_tag_enum(d->unio.name, d->unio.variants, d->unio.variant_count, out);
     }
@@ -9024,11 +8466,9 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
     for (int i = 0; i < options.count; i++) {
         Type *o = options.types[i];
         fprintf(out, "typedef struct fc_option_");
-        if (o->option.inner) emit_type_ident(o->option.inner, out);
-        else fprintf(out, "void");
+        emit_type_ident(o->option.inner, out);
         fprintf(out, " fc_option_");
-        if (o->option.inner) emit_type_ident(o->option.inner, out);
-        else fprintf(out, "void");
+        emit_type_ident(o->option.inner, out);
         fprintf(out, ";\n");
     }
 
@@ -9036,11 +8476,9 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
     for (int i = 0; i < results.count; i++) {
         Type *r = results.types[i];
         fprintf(out, "typedef struct fc_result_");
-        if (r->result.inner) emit_type_ident(r->result.inner, out);
-        else fprintf(out, "void");
+        emit_type_ident(r->result.inner, out);
         fprintf(out, " fc_result_");
-        if (r->result.inner) emit_type_ident(r->result.inner, out);
-        else fprintf(out, "void");
+        emit_type_ident(r->result.inner, out);
         fprintf(out, ";\n");
     }
 
@@ -9134,7 +8572,7 @@ static void emit_types(FILE *out, Decl **all_decls, int all_count, MonoTable *mo
     int def_count = 0, def_cap = 0;
     for (int i = 0; i < all_count; i++) {
         Decl *d = all_decls[i];
-        if (is_generic_decl(d)) continue;
+        if (decl_is_generic(d)) continue;
         if (d->kind == DECL_STRUCT || d->kind == DECL_UNION) {
             SuDef s = { decl_su_name(d), d, NULL };
             DA_APPEND(defs, def_count, def_cap, s);
@@ -9236,17 +8674,15 @@ static void emit_prototypes(FILE *out, Decl **all_decls, int all_count, MonoTabl
      * main is emitted as fc_main with its str[] param (no _ctx). */
     for (int i = 0; i < all_count; i++) {
         Decl *d = all_decls[i];
-        if (is_func_decl(d) && is_entry_point(d) && !is_generic_decl(d)) {
-            Expr *fn = d->let.init;
+        if (!decl_is_function(d) || decl_is_generic(d)) continue;
+        Expr *fn = d->let.init;
+        if (decl_is_entry_point(d)) {
             fprintf(out, "%sint32_t fc_main(", g_fn_attr);
             emit_type(fn->func.params[0].type, out);
             fprintf(out, " %s);\n", param_c_name(&fn->func.params[0]));
             symmap_add("fc_main", "main", d->loc.filename, d->loc.line);
-            continue;
-        }
-        if (is_func_decl(d) && !is_entry_point(d) && !is_generic_decl(d)) {
+        } else {
             const char *cname = d->let.codegen_name ? d->let.codegen_name : d->let.name;
-            Expr *fn = d->let.init;
             emit_fn_signature(cname, d->let.resolved_type->func.return_type,
                               fn->func.params, fn->func.param_count, out);
             fprintf(out, ";\n");
@@ -9256,11 +8692,8 @@ static void emit_prototypes(FILE *out, Decl **all_decls, int all_count, MonoTabl
     /* Forward declarations for monomorphized functions */
     for (int mi = 0; mi < mono->count; mi++) {
         MonoInstance *inst = &mono->entries[mi];
-        if (inst->decl_kind != DECL_LET) continue;
-        Decl *tmpl = inst->template_decl;
-        if (!tmpl || !tmpl->let.init || tmpl->let.init->kind != EXPR_FUNC) continue;
-        Expr *fn = tmpl->let.init;
-        /* Set up substitution context */
+        Expr *fn = mono_instance_fn(inst);
+        if (!fn) continue;
         SubstCtx subst;
         enter_instance(inst, &subst);
         emit_fn_signature(inst->mangled_name, fn->type->func.return_type,
@@ -9268,9 +8701,8 @@ static void emit_prototypes(FILE *out, Decl **all_decls, int all_count, MonoTabl
         fprintf(out, ";\n");
         leave_instance();
         if (g_backtraces) {
-            const char *disp = fmt_mono_display(g_arena, tmpl->let.name,
-                                                inst->type_args, inst->type_param_count);
-            symmap_add(inst->mangled_name, disp, tmpl->loc.filename, tmpl->loc.line);
+            SrcLoc def = inst->template_decl->loc;
+            symmap_add(inst->mangled_name, instance_display_name(inst), def.filename, def.line);
         }
     }
     fprintf(out, "\n");
@@ -9288,38 +8720,17 @@ static void collect_code(EmittedCode *code, Decl **all_decls, int all_count,
      * type outside an instantiation). */
     for (int i = 0; i < all_count; i++) {
         if (all_decls[i]->kind == DECL_LET && all_decls[i]->let.init &&
-            !is_generic_decl(all_decls[i])) {
-            collect_lambdas_expr(all_decls[i]->let.init, &code->lambdas);
+            !decl_is_generic(all_decls[i])) {
+            collect_lambdas(all_decls[i]->let.init, &code->lambdas);
         }
     }
     code->inst_lambdas = mono->count > 0
-        ? xcalloc((size_t)mono->count, sizeof(LambdaSet)) : NULL;
+        ? xcalloc((size_t)mono->count, sizeof(ExprList)) : NULL;
     for (int mi = 0; mi < mono->count; mi++) {
-        MonoInstance *inst = &mono->entries[mi];
-        if (inst->decl_kind != DECL_LET || !inst->template_decl) continue;
-        if (!inst->template_decl->let.init ||
-            inst->template_decl->let.init->kind != EXPR_FUNC) continue;
-        collect_lambdas_expr(inst->template_decl->let.init, &code->inst_lambdas[mi]);
+        Expr *fn = mono_instance_fn(&mono->entries[mi]);
+        if (fn) collect_lambdas(fn, &code->inst_lambdas[mi]);
     }
-    /* Record code->lambdas in symmap (for --backtraces frames) */
-    if (g_backtraces) {
-        for (int i = 0; i < code->lambdas.count; i++) {
-            Expr *lam = code->lambdas.exprs[i];
-            if (!lam->func.lifted_name) continue;
-            /* The backtrace prints "defined at file:line" beside the name. */
-            symmap_add(lam->func.lifted_name, "<lambda>", lam->loc.filename, lam->loc.line);
-        }
-        for (int mi = 0; mi < mono->count; mi++) {
-            SubstCtx subst;
-            enter_instance(&mono->entries[mi], &subst);
-            for (int i = 0; i < code->inst_lambdas[mi].count; i++) {
-                Expr *lam = code->inst_lambdas[mi].exprs[i];
-                if (!lam->func.lifted_name) continue;
-                symmap_add(lambda_c_name(lam), "<lambda>", lam->loc.filename, lam->loc.line);
-            }
-            leave_instance();
-        }
-    }
+    if (g_backtraces) for_each_lambda_list(code, mono, symmap_add_lambdas, NULL);
 
     /* Collect the code crossing the C boundary: trampolines for FC functions
      * handed to C, and wrappers for externs used as values. Walk every
@@ -9328,73 +8739,36 @@ static void collect_code(EmittedCode *code, Decl **all_decls, int all_count,
     BoundaryCode bc = { &code->trampolines, &code->extern_wraps, &code->fn_consts };
     for (int i = 0; i < all_count; i++) {
         if (all_decls[i]->kind == DECL_LET && all_decls[i]->let.init &&
-            !is_generic_decl(all_decls[i])) {
+            !decl_is_generic(all_decls[i])) {
             collect_boundary_code(all_decls[i]->let.init, &bc);
         }
     }
     /* Also walk monomorphized function bodies */
     for (int mi = 0; mi < mono->count; mi++) {
-        MonoInstance *inst = &mono->entries[mi];
-        if (inst->decl_kind != DECL_LET || !inst->template_decl) continue;
-        Decl *tmpl = inst->template_decl;
-        if (!tmpl->let.init || tmpl->let.init->kind != EXPR_FUNC) continue;
-        Expr *fn = tmpl->let.init;
+        Expr *fn = mono_instance_fn(&mono->entries[mi]);
+        if (!fn) continue;
         SubstCtx subst;
-        enter_instance(inst, &subst);
+        enter_instance(&mono->entries[mi], &subst);
         for (int j = 0; j < fn->func.body_count; j++)
             collect_boundary_code(fn->func.body[j], &bc);
         leave_instance();
     }
 }
 
-/* Global data: the static backing arrays of slice literals in module
- * constants, then every non-function global. */
-/* An extern used as an FC value: `fc_cwrap_<C name>`, which takes the
- * context argument every FC function value's code takes and calls the extern
- * exactly as a direct call does (boundary casts, error protocol), by emitting
- * that call. Only the prototype when !body. */
+/* The wrapper of an extern used as an FC value (extern_wrapper_call). Only the
+ * prototype when !body. */
 static void emit_extern_wrapper(const Symbol *sym, bool body, FILE *out) {
-    const Decl *d = sym->decl;
-    Type *ft = d->ext.type;
-    int n = ft->func.param_count;
-    Param *params = arena_alloc(g_arena, sizeof(Param) * (size_t)(n > 0 ? n : 1));
-    for (int i = 0; i < n; i++) {
-        params[i].name = params[i].codegen_name = arena_sprintf(g_arena, "_p%d", i);
-        params[i].type = ft->func.param_types[i];
-    }
-    const char *c_name = arena_sprintf(g_arena, "fc_cwrap_%s", d->ext.name);
-    emit_fn_signature(c_name, ft->func.return_type, params, n, out);
+    Type *ret = sym->decl->ext.type->func.return_type;
+    const char *c_name = extern_wrapper_c_name(sym->decl);
+    Param *params;
+    Expr *call = extern_wrapper_call(sym, &params);
+    emit_fn_signature(c_name, ret, params, call->call.arg_count, out);
     if (!body) {
         fprintf(out, ";\n");
         return;
     }
     symmap_add(c_name, NULL, "<runtime>", 0);
-    Expr *callee = arena_alloc(g_arena, sizeof(Expr));
-    callee->kind = EXPR_IDENT;
-    callee->loc = d->loc;
-    callee->type = ft;
-    callee->ident.name = callee->ident.codegen_name = d->ext.name;
-    callee->ident.resolved_sym = (Symbol *)sym;
-    Expr **args = arena_alloc(g_arena, sizeof(Expr *) * (size_t)(n > 0 ? n : 1));
-    for (int i = 0; i < n; i++) {
-        Expr *a = arena_alloc(g_arena, sizeof(Expr));
-        a->kind = EXPR_IDENT;
-        a->loc = d->loc;
-        a->type = params[i].type;
-        a->ident.name = a->ident.codegen_name = params[i].codegen_name;
-        a->ident.is_local = true;
-        args[i] = a;
-    }
-    Expr *call = arena_alloc(g_arena, sizeof(Expr));
-    call->kind = EXPR_CALL;
-    call->loc = d->loc;
-    call->type = ft->func.return_type;
-    call->call.func = callee;
-    call->call.args = args;
-    call->call.arg_count = n;
-    call->call.is_extern_call = true;
-    call->call.resolved_callee = (Symbol *)sym;
-    fprintf(out, " {\n    %s", ft->func.return_type->kind == TYPE_VOID ? "" : "return ");
+    fprintf(out, " {\n    %s", ret->kind == TYPE_VOID ? "" : "return ");
     emit_expr(call, out);
     fprintf(out, ";\n}\n");
 }
@@ -9469,6 +8843,8 @@ static void emit_const_place(const Expr *p, FILE *out) {
     }
 }
 
+/* Global data: the static backing arrays of slice literals in module
+ * constants, then every non-function global. */
 static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode *code) {
     /* A constant's initializer may name a lambda, an extern used as a value
      * (a function variable's initial value, a table of functions), a C
@@ -9487,7 +8863,7 @@ static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode
         emit_extern_wrapper(code->extern_wraps.syms[i], false, out);
     for (int i = 0; i < all_count; i++) {
         Decl *d = all_decls[i];
-        if (decl_is_static(d) && !is_func_decl(d))
+        if (decl_is_static(d) && !decl_is_function(d))
             emit_init_lambda_protos(d->let.init, out);
     }
 
@@ -9497,7 +8873,7 @@ static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode
     Addressed addressed = {0};
     for (int i = 0; i < all_count; i++) {
         Decl *d = all_decls[i];
-        if (decl_is_static(d) && !is_func_decl(d))
+        if (decl_is_static(d) && !decl_is_function(d))
             collect_addressed(d->let.init, &addressed);
     }
     for (int i = 0; i < addressed.globals.count; i++) {
@@ -9515,7 +8891,7 @@ static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode
      * referencing these backings. */
     for (int i = 0; i < all_count; i++) {
         Decl *d = all_decls[i];
-        if (decl_is_static(d) && !is_func_decl(d) &&
+        if (decl_is_static(d) && !decl_is_function(d) &&
             d->let.init && d->let.init->kind != EXPR_FUNC)
             collect_const_backings(d->let.init, NULL);
     }
@@ -9547,7 +8923,7 @@ static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode
      * the one `let` outside a function that is not static.) */
     for (int i = 0; i < all_count; i++) {
         Decl *d = all_decls[i];
-        if (d->kind == DECL_LET && !is_func_decl(d)) {
+        if (d->kind == DECL_LET && !decl_is_function(d)) {
             const char *cname = d->let.codegen_name ? d->let.codegen_name : d->let.name;
             emit_type(d->let.resolved_type, out);
             /* Flip const context so array/struct-with-fixed-array/etc. take
@@ -9575,27 +8951,8 @@ static void emit_globals(FILE *out, Decl **all_decls, int all_count, EmittedCode
  * function and generic instance, and the trampolines. Frees `code`. */
 static void emit_functions(FILE *out, Decl **all_decls, int all_count,
                            MonoTable *mono, EmittedCode *code) {
-    /* Emit context structs for capturing code->lambdas */
-    emit_lambda_ctx_structs(&code->lambdas, out);
-    for (int mi = 0; mi < mono->count; mi++) {
-        if (!code->inst_lambdas || code->inst_lambdas[mi].count == 0) continue;
-        MonoInstance *inst = &mono->entries[mi];
-        SubstCtx subst;
-        enter_instance(inst, &subst);
-        emit_lambda_ctx_structs(&code->inst_lambdas[mi], out);
-        leave_instance();
-    }
-
-    /* Emit forward declarations for lifted code->lambdas */
-    emit_lambda_fwd_decls(&code->lambdas, out);
-    for (int mi = 0; mi < mono->count; mi++) {
-        if (!code->inst_lambdas || code->inst_lambdas[mi].count == 0) continue;
-        MonoInstance *inst = &mono->entries[mi];
-        SubstCtx subst;
-        enter_instance(inst, &subst);
-        emit_lambda_fwd_decls(&code->inst_lambdas[mi], out);
-        leave_instance();
-    }
+    for_each_lambda_list(code, mono, emit_lambda_ctx_structs, out);
+    for_each_lambda_list(code, mono, emit_lambda_fwd_decls, out);
     /* The constants behind the addresses of static functions */
     for (int i = 0; i < code->fn_consts.count; i++) {
         TrampolineEntry *fc = &code->fn_consts.entries[i];
@@ -9606,25 +8963,14 @@ static void emit_functions(FILE *out, Decl **all_decls, int all_count,
     free(code->fn_consts.entries);
     fprintf(out, "\n");
 
-    /* Emit lifted lambda function definitions */
-    emit_lambda_defs(&code->lambdas, out);
-    for (int mi = 0; mi < mono->count; mi++) {
-        if (!code->inst_lambdas || code->inst_lambdas[mi].count == 0) continue;
-        MonoInstance *inst = &mono->entries[mi];
-        SubstCtx subst;
-        enter_instance(inst, &subst);
-        emit_lambda_defs(&code->inst_lambdas[mi], out);
-        leave_instance();
-    }
-    free(code->lambdas.exprs);
-    if (code->inst_lambdas) {
-        for (int mi = 0; mi < mono->count; mi++) free(code->inst_lambdas[mi].exprs);
-        free(code->inst_lambdas);
-    }
+    for_each_lambda_list(code, mono, emit_lambda_defs, out);
+    free(code->lambdas.items);
+    for (int mi = 0; mi < mono->count; mi++) free(code->inst_lambdas[mi].items);
+    free(code->inst_lambdas);
 
     /* Emit function definitions (skip generics) */
     for (int i = 0; i < all_count; i++) {
-        if (is_func_decl(all_decls[i]) && !is_generic_decl(all_decls[i])) {
+        if (decl_is_function(all_decls[i]) && !decl_is_generic(all_decls[i])) {
             emit_func_decl(all_decls[i], out);
         }
     }
@@ -9632,10 +8978,8 @@ static void emit_functions(FILE *out, Decl **all_decls, int all_count,
     /* Emit monomorphized function definitions */
     for (int mi = 0; mi < mono->count; mi++) {
         MonoInstance *inst = &mono->entries[mi];
-        if (inst->decl_kind != DECL_LET) continue;
-        Decl *tmpl = inst->template_decl;
-        if (!tmpl || !tmpl->let.init || tmpl->let.init->kind != EXPR_FUNC) continue;
-        Expr *fn = tmpl->let.init;
+        Expr *fn = mono_instance_fn(inst);
+        if (!fn) continue;
         SubstCtx subst;
         enter_instance(inst, &subst);
         emit_fn_signature(inst->mangled_name, fn->type->func.return_type,
@@ -9789,10 +9133,7 @@ static void emit_backtrace_table(FILE *out) {
 void codegen_emit(Program *prog, FILE *out, MonoTable *mono,
                   Arena *arena, InternTable *intern_tbl, SymbolTable *symtab,
                   const CodegenOptions *opts) {
-    g_mono = mono;
-    g_arena = arena;
-    g_intern = intern_tbl;
-    g_symtab = symtab;
+    backend_begin(mono, arena, intern_tbl, symtab, "internal compiler error");
     g_backtraces = opts && opts->backtraces;
     /* Under --backtraces every non-tail-eliminated FC call must leave a real,
      * in-place frame so the execinfo walk can name it: `noinline` prevents frame
@@ -9814,9 +9155,9 @@ void codegen_emit(Program *prog, FILE *out, MonoTable *mono,
     }
 
     /* Flatten module decls into a single array */
-    Decl **all_decls;
-    int all_count;
-    collect_all_decls(prog, &all_decls, &all_count);
+    Decl **all_decls = NULL;
+    int all_count = 0, all_cap = 0;
+    flatten_decls(prog->decls, prog->decl_count, &all_decls, &all_count, &all_cap);
 
     /* The body (types, prototypes, globals, functions) is written first, into
      * the output file itself, and read back: the preamble's headers and the

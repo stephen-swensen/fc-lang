@@ -277,12 +277,8 @@ static void check_type_def_recursion(Decl *d) {
     FlowCtx flow = { reaches, pc, 0 };
     ParamUseWalk fw = { params, pc, note_flow, &flow };
     for (int r = 0; r < nrefs; r++) {
-        Type **args = refs[r]->kind == TYPE_STUB ? refs[r]->stub.type_args
-                    : refs[r]->kind == TYPE_STRUCT ? refs[r]->struc.type_args
-                    : refs[r]->unio.type_args;
-        int argc = refs[r]->kind == TYPE_STUB ? refs[r]->stub.type_arg_count
-                 : refs[r]->kind == TYPE_STRUCT ? refs[r]->struc.type_arg_count
-                 : refs[r]->unio.type_arg_count;
+        int argc;
+        Type **args = type_args_of(refs[r], &argc);
         if (argc != pc) continue;
         for (flow.pos = 0; flow.pos < pc; flow.pos++)
             walk_param_uses(args[flow.pos], false, &fw);
@@ -298,12 +294,8 @@ static void check_type_def_recursion(Decl *d) {
     GrowCtx grow = { reaches, pc, 0, -1 };
     ParamUseWalk gw = { params, pc, note_growth, &grow };
     for (int r = 0; r < nrefs && !bad; r++) {
-        Type **args = refs[r]->kind == TYPE_STUB ? refs[r]->stub.type_args
-                    : refs[r]->kind == TYPE_STRUCT ? refs[r]->struc.type_args
-                    : refs[r]->unio.type_args;
-        int argc = refs[r]->kind == TYPE_STUB ? refs[r]->stub.type_arg_count
-                 : refs[r]->kind == TYPE_STRUCT ? refs[r]->struc.type_arg_count
-                 : refs[r]->unio.type_arg_count;
+        int argc;
+        Type **args = type_args_of(refs[r], &argc);
         if (argc != pc) continue;
         for (grow.pos = 0; grow.pos < pc && grow.grows < 0; grow.pos++)
             walk_param_uses(args[grow.pos], false, &gw);
@@ -623,7 +615,9 @@ Symbol *symtab_lookup_ns(SymbolTable *t, const char *name, const char *ns_prefix
     return symtab_lookup_kind_ns(t, name, ANY_KIND, ns_prefix);
 }
 
-Symbol *symtab_add(SymbolTable *t, const char *name, DeclKind kind, Decl *decl) {
+/* Add a symbol and return it. The pointer is valid until the next symtab_add
+ * on the same table, which may move the array. */
+static Symbol *symtab_add(SymbolTable *t, const char *name, DeclKind kind, Decl *decl) {
     if (t->count == t->capacity) {
         t->capacity = t->capacity ? t->capacity * 2 : 8;
         t->symbols = xrealloc(t->symbols, sizeof *t->symbols * (size_t)t->capacity);
@@ -978,23 +972,7 @@ static void canonicalize_stub_names(Type *t, SymbolTable *members) {
                 sym = symtab_lookup_kind(members, t->stub.name, DECL_UNION);
             if (!sym && t->stub.type_arg_count == 0)
                 sym = symtab_lookup_kind(members, t->stub.name, DECL_ENUM);
-            if (sym && sym->type) {
-                const char *canon, *qname;
-                if (sym->type->kind == TYPE_STRUCT) {
-                    canon = sym->type->struc.name;
-                    qname = sym->type->struc.qualified_name;
-                } else if (sym->type->kind == TYPE_UNION) {
-                    canon = sym->type->unio.name;
-                    qname = sym->type->unio.qualified_name;
-                } else {
-                    canon = sym->type->enu.name;
-                    qname = sym->type->enu.qualified_name;
-                }
-                if (canon != t->stub.name) {
-                    t->stub.name = canon;
-                    if (qname) t->stub.qualified_name = qname;
-                }
-            }
+            if (sym && sym->type) type_stub_take_name(t, sym->type);
         }
         return;
     case TYPE_STRUCT:
@@ -1106,14 +1084,6 @@ static void enum_val_str(char *buf, size_t cap, uint64_t bits, Type *repr) {
     }
 }
 
-/* Resolve and validate an enum's variant values in place: C-style
- * auto-numbering (first = 0, otherwise previous + 1), normalization to
- * two's-complement bits truncated to the repr width, repr-fit checks,
- * duplicate-value/name checks, and the mandatory zero variant (zero-filled
- * memory must be a valid value, so default(E) exists). Errors are reported
- * with diag_error, and a malformed enum still ends up with well-formed values
- * so later passes never see garbage. Must run before the decl name is mangled
- * so messages show the source name. */
 /* The layout rules of a bit-layout struct (`struct x of R`, each field `at` a
  * bit range of R) and of `at` anywhere else. Field types here are as written:
  * a primitive is its singleton, any named type is still a stub. */
@@ -1186,6 +1156,14 @@ static void validate_struct_layout(Decl *d) {
     }
 }
 
+/* Resolve and validate an enum's variant values in place: C-style
+ * auto-numbering (first = 0, otherwise previous + 1), normalization to
+ * two's-complement bits truncated to the repr width, repr-fit checks,
+ * duplicate-value/name checks, and the mandatory zero variant (zero-filled
+ * memory must be a valid value, so default(E) exists). Errors are reported
+ * with diag_error, and a malformed enum still ends up with well-formed values
+ * so later passes never see garbage. Must run before the decl name is mangled
+ * so messages show the source name. */
 static void resolve_enum_values(Decl *d) {
     if (d->enu.values_resolved) return;
     d->enu.values_resolved = true;

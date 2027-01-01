@@ -1103,7 +1103,6 @@ static void write_var(int is, DbgVar *v) {
     obj_put(g_obj, is, loc, (uint64_t)n);
 }
 
-/* Whether an inner scope is written: it has code, and in it a variable. */
 static bool scope_written(int s, const Kids *scopes, const Kids *vars);
 
 /* Whether a scope's entry has children. */
@@ -1115,6 +1114,7 @@ static bool scope_has_kids(int s, const Kids *scopes, const Kids *vars) {
     return false;
 }
 
+/* Whether an inner scope is written: it has code, and in it a variable. */
 static bool scope_written(int s, const Kids *scopes, const Kids *vars) {
     int64_t lo = label_addr(g_dscopes[s].lo), hi = label_addr(g_dscopes[s].hi);
     return lo >= 0 && hi > lo && scope_has_kids(s, scopes, vars);

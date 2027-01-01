@@ -77,6 +77,10 @@ const char *mono_fn_name(Arena *a, InternTable *intern, const Symbol *sym,
 /* Find an instance by mangled name */
 MonoInstance *mono_find(MonoTable *t, const char *mangled_name);
 
+/* The function (an EXPR_FUNC) a function instance is made from, or NULL for an
+ * instance of a struct or union. */
+Expr *mono_instance_fn(const MonoInstance *inst);
+
 /* Report a chain of instantiations still making new instances past
  * MONO_MAX_CHAIN_DEPTH, at `loc`, the declaration of the generic `name`: `at`
  * is its instance past the limit, and `from` and `to` its first two instances

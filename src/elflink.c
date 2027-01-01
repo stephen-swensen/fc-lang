@@ -38,6 +38,7 @@
 #define _DEFAULT_SOURCE
 
 #include "elflink.h"
+#include "elfbytes.h"
 #include "diag.h"
 
 #if !defined(__linux__) || !defined(__x86_64__)
@@ -95,47 +96,13 @@ static const char *const SYSTEM_DIRS[] = {
  * Bytes
  * ================================================================ */
 
-static uint64_t rd(const unsigned char *p, int w) {
-    uint64_t v = 0;
-    for (int i = w - 1; i >= 0; i--) v = (v << 8) | p[i];
-    return v;
-}
-
 static uint64_t rd_be(const unsigned char *p, int w) {
     uint64_t v = 0;
     for (int i = 0; i < w; i++) v = (v << 8) | p[i];
     return v;
 }
 
-static void wr(unsigned char *p, uint64_t v, int w) {
-    for (int i = 0; i < w; i++) p[i] = (unsigned char)(v >> (8 * i));
-}
-
 static uint64_t align_up(uint64_t v, uint64_t a) { return a > 1 ? (v + a - 1) / a * a : v; }
-
-typedef struct { unsigned char *p; size_t len, cap; } Bytes;
-
-static size_t by_put(Bytes *b, const void *p, size_t n) {
-    size_t at = b->len;
-    if (b->len + n > b->cap) {
-        size_t nc = b->cap ? b->cap * 2 : 256;
-        while (nc < b->len + n) nc *= 2;
-        b->p = xrealloc(b->p, nc);
-        b->cap = nc;
-    }
-    if (p) memcpy(b->p + b->len, p, n);
-    else memset(b->p + b->len, 0, n);
-    b->len += n;
-    return at;
-}
-
-static size_t by_str(Bytes *b, const char *s) { return by_put(b, s, strlen(s) + 1); }
-
-static void by_le(Bytes *b, uint64_t v, int w) {
-    unsigned char t[8];
-    wr(t, v, w);
-    by_put(b, t, (size_t)w);
-}
 
 /* ================================================================
  * The link's state

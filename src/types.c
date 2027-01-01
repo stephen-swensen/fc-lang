@@ -338,6 +338,49 @@ bool type_is_integer(Type *t) {
     return t->kind >= TYPE_INT8 && t->kind <= TYPE_USIZE;
 }
 
+StructField *type_struct_field(const Type *t, const char *name) {
+    if (!t || t->kind != TYPE_STRUCT) return NULL;
+    for (int i = 0; i < t->struc.field_count; i++)
+        if (t->struc.fields[i].name == name) return &t->struc.fields[i];
+    return NULL;
+}
+
+UnionVariant *type_union_variant(const Type *t, const char *name) {
+    if (!t || t->kind != TYPE_UNION) return NULL;
+    for (int i = 0; i < t->unio.variant_count; i++)
+        if (t->unio.variants[i].name == name) return &t->unio.variants[i];
+    return NULL;
+}
+
+EnumVariant *type_enum_variant(const Type *t, const char *name) {
+    if (!t || t->kind != TYPE_ENUM) return NULL;
+    for (int i = 0; i < t->enu.variant_count; i++)
+        if (t->enu.variants[i].name == name) return &t->enu.variants[i];
+    return NULL;
+}
+
+Type **type_args_of(const Type *t, int *count) {
+    switch ((int)t->kind) {
+    case TYPE_STRUCT: *count = t->struc.type_arg_count; return t->struc.type_args;
+    case TYPE_UNION:  *count = t->unio.type_arg_count;  return t->unio.type_args;
+    case TYPE_STUB:   *count = t->stub.type_arg_count;  return t->stub.type_args;
+    default:          *count = 0;                       return NULL;
+    }
+}
+
+void type_stub_take_name(Type *stub, const Type *named) {
+    const char *name, *qualified;
+    switch ((int)named->kind) {
+    case TYPE_STRUCT: name = named->struc.name; qualified = named->struc.qualified_name; break;
+    case TYPE_UNION:  name = named->unio.name;  qualified = named->unio.qualified_name;  break;
+    case TYPE_ENUM:   name = named->enu.name;   qualified = named->enu.qualified_name;   break;
+    default: return;
+    }
+    if (!name || name == stub->stub.name) return;
+    stub->stub.name = name;
+    if (qualified) stub->stub.qualified_name = qualified;
+}
+
 bool type_is_bits_struct(Type *t) {
     return t && t->kind == TYPE_STRUCT && t->struc.bits_repr != NULL;
 }

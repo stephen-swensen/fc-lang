@@ -141,9 +141,6 @@ Symbol *symtab_lookup_ns(SymbolTable *t, const char *name, const char *ns_prefix
 /* The struct, union or enum named `name`, ignoring namespaces. */
 Symbol *symtab_lookup_type(SymbolTable *t, const char *name);
 Symbol *symtab_lookup_module(SymbolTable *t, const char *name, const char *ns_prefix);
-/* Add a symbol and return it. The pointer is valid until the next symtab_add
- * on the same table, which may move the array. */
-Symbol *symtab_add(SymbolTable *t, const char *name, DeclKind kind, Decl *decl);
 /* Drop every symbol after the first `count`. */
 void symtab_truncate(SymbolTable *t, int count);
 

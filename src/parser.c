@@ -1082,10 +1082,9 @@ static Expr *parse_bracketed_expr(Parser *p, Prec min_prec) {
     return e;
 }
 
-/* Call arguments after a consumed '(', stopping before the ')'. */
-/* The arguments of the call `e`, up to its ')'. `name = value` names the
- * parameter an argument is for; an assignment has no value to pass, so the
- * form means nothing else here. */
+/* The arguments of the call `e`, from after its '(' up to its ')'.
+ * `name = value` names the parameter an argument is for; an assignment has no
+ * value to pass, so the form means nothing else here. */
 static void parse_call_args(Parser *p, Expr *e) {
     Expr **args = NULL;
     ArgName *names = NULL;
@@ -3532,19 +3531,8 @@ static Expr *parse_infix(Parser *p, Expr *left, Token *op_tok) {
     }
 
     case TOK_LBRACKET: {
-        if (check(p, TOK_DOTDOT)) {
-            /* s[..hi] */
-            advance_p(p);
-            Expr *hi = NULL;
-            if (!check(p, TOK_RBRACKET)) hi = parse_bracketed_expr(p, PREC_NONE + 1);
-            expect(p, TOK_RBRACKET);
-            Expr *e = alloc_expr(p, EXPR_SLICE, loc);
-            e->slice.object = left;
-            e->slice.lo = NULL;
-            e->slice.hi = hi;
-            return e;
-        }
-        Expr *index = parse_bracketed_expr(p, PREC_NONE + 1);
+        /* x[i], x[lo..hi], x[lo..], x[..hi] or x[..] */
+        Expr *index = check(p, TOK_DOTDOT) ? NULL : parse_bracketed_expr(p, PREC_NONE + 1);
         if (check(p, TOK_DOTDOT)) {
             advance_p(p);
             Expr *hi = NULL;

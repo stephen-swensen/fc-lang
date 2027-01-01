@@ -124,7 +124,15 @@ int decode_str_lit(const char *s, int slen, unsigned char *out) {
     return n;
 }
 
-_Noreturn void out_of_memory(void) {
+unsigned char *str_lit_bytes(const char *s, int slen, int *n) {
+    *n = decode_str_lit(s, slen, NULL);
+    unsigned char *buf = xmalloc((size_t)*n + 1);
+    decode_str_lit(s, slen, buf);
+    buf[*n] = '\0';
+    return buf;
+}
+
+static _Noreturn void out_of_memory(void) {
     fprintf(stderr, "fcc: out of memory\n");
     exit(1);
 }
@@ -469,7 +477,7 @@ static const char *const C_RESERVED[] = {
     "volatile", "while",
 };
 
-bool is_c_reserved(const char *name) {
+static bool is_c_reserved(const char *name) {
     if (!name) return false;
     for (size_t i = 0; i < sizeof(C_RESERVED) / sizeof(C_RESERVED[0]); i++) {
         if (strcmp(name, C_RESERVED[i]) == 0) return true;

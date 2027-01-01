@@ -117,10 +117,9 @@ bool length_literal_value(const Expr *len, int64_t *out);
 typedef enum { COUNT_OK, COUNT_SIGNED, COUNT_UNSIGNED } CountRisk;
 CountRisk alloc_count_risk(const Expr *count);
 
-/* The helpers the interpolation facts are built from, which codegen's buffer
- * emitter also uses. */
+/* The helpers the interpolation facts are built from, which the backends'
+ * buffer emitters also use. */
 bool interp_conv_is_unsigned(char conv, Type *t);
-int interp_literal_len(InterpSegment *seg);
 
 /* One segment's share of an interpolated string's byte budget: `bytes` when
  * constant; when `runtime` (a %s of str or cstr with no precision), the
@@ -137,6 +136,26 @@ InterpSegBudget interp_seg_budget(InterpSegment *seg, Type *t);
  * to snprintf: a str's length is the only authority on where it ends, and C's
  * %s would stop at a NUL byte inside it. */
 bool interp_seg_is_string(const InterpSegment *seg, Type *t);
+
+/* The segments a backend writes as one piece: from `from` up to the next string
+ * segment (interp_seg_is_string), which is not among them. A piece is one
+ * snprintf when a segment in it formats a value, else a copy of its literal
+ * text and %T names. `share` is its part of the byte budget, which is the
+ * number of bytes of a piece that does not format. */
+typedef struct {
+    int end;            /* the index past its last segment */
+    bool formats;
+    int64_t share;
+} InterpPiece;
+InterpPiece interp_piece(InterpSegment *segs, int count, int from, Type *(*resolve)(Type *));
+
+/* The printf conversion a segment that formats an operand of type `t` is
+ * written with, which the caller frees: the source's own, except an integer's
+ * number conversion. That is always passed as a (unsigned) long long, so it
+ * takes the `ll` length modifier, whatever the width of the target's `int`,
+ * and a `%d` or `%i` of an unsigned operand is a `%u` (see
+ * interp_conv_is_unsigned). A `%c` is passed as an int. */
+char *interp_printf_conversion(const InterpSegment *seg, Type *t);
 bool interp_const_buffer_size(Expr *e, Type *(*resolve)(Type *), int64_t *out_size);
 
 /* Conservative "may produce an observable side effect" test: a call,
@@ -151,8 +170,6 @@ bool expr_has_side_effects(Expr *e);
  * iteration, so the loop gives it back when the iteration ends. */
 bool facts_loop_allocas(Expr **body, int count);
 
-/* The allocator an alloc or free names, or NULL for the heap: no operand, or
- * the name `heap` itself, which pass2 turned into the type's zero value. */
 /* The state hash(x) starts from and the multiplier that mixes each 64-bit word
  * w into it: h = (h ^ w) * HASH_MUL, then h ^= h >> 32. A last word of 0 ends
  * the hash: one step alone does not carry a word's high bits down to the low
@@ -160,6 +177,8 @@ bool facts_loop_allocas(Expr **body, int count);
 #define HASH_SEED 0x243f6a8885a308d3ULL
 #define HASH_MUL  0x9e3779b97f4a7c15ULL
 
+/* The allocator an alloc or free names, or NULL for the heap: no operand, or
+ * the name `heap` itself, which pass2 turned into the type's zero value. */
 Expr *custom_allocator(Expr *operand);
 
 /* Whether `e` is an address fixed when the program is built, and so itself a

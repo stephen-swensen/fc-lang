@@ -469,10 +469,8 @@ static bool field_init_prov(Type *field_type, const Expr *value, ProvPair *out,
 
 /* The declared type of field `name` of struct type `st`, or NULL. */
 static Type *struct_field_type(Type *st, const char *name) {
-    if (!st || st->kind != TYPE_STRUCT) return NULL;
-    for (int j = 0; j < st->struc.field_count; j++)
-        if (st->struc.fields[j].name == name) return st->struc.fields[j].type;
-    return NULL;
+    const StructField *f = type_struct_field(st, name);
+    return f ? f->type : NULL;
 }
 
 static Type *seq_elem(const Type *t);
@@ -1921,12 +1919,12 @@ static bool bind_companion_type(Expr *e, Symbol *mod_sym, Symbol *companion_type
     return true;
 }
 
+static bool check_let_on_demand(CheckCtx *ctx, Symbol *sym);
+
 /* Type-check the module-or-global let `sym` now, because a use needs its type
  * before the top-level walk has reached it. Returns false, checking nothing,
  * when `sym` is already being checked further up: the use is part of a
  * cycle, which the caller reports. */
-static bool check_let_on_demand(CheckCtx *ctx, Symbol *sym);
-
 static bool check_let_on_demand(CheckCtx *ctx, Symbol *sym) {
     for (OnDemandVisited *v = ctx->on_demand_visited; v; v = v->next)
         if (v->decl == sym->decl) {
@@ -2302,25 +2300,7 @@ static void canonicalize_field_stubs(CheckCtx *ctx, Type *t) {
                     reject_args_on_plain_type(sym, disp, t->stub.type_arg_count,
                                               ctx->type_loc))
                     return;
-                const char *canon = NULL, *qname = NULL;
-                if (sym->type->kind == TYPE_STRUCT) {
-                    canon = sym->type->struc.name;
-                    qname = sym->type->struc.qualified_name;
-                } else if (sym->type->kind == TYPE_UNION) {
-                    canon = sym->type->unio.name;
-                    qname = sym->type->unio.qualified_name;
-                } else if (sym->type->kind == TYPE_ENUM) {
-                    canon = sym->type->enu.name;
-                    qname = sym->type->enu.qualified_name;
-                }
-                /* Rewrite the parser's source name to the mangled C name for
-                 * codegen, but keep the source spelling as qualified_name so
-                 * diagnostics and LSP hover/completion never show `fc__weapon`.
-                 * pass1's canonicalize_stub_names does the same. */
-                if (canon && canon != t->stub.name) {
-                    t->stub.name = canon;
-                    if (qname) t->stub.qualified_name = qname;
-                }
+                type_stub_take_name(t, sym->type);
             } else if (!type_contains_type_var(t)) {
                 /* A concrete (non-generic) stub that resolves to no struct or
                  * union is an unknown type. Left alone, the raw name would leak
@@ -2409,10 +2389,10 @@ static void register_concrete_tuple(CheckCtx *ctx, Type *tup) {
     }
 }
 
-/* Does this (already-checked) expression reference a const generic param,
- * anywhere in it? */
 static bool refs_const_param_child(Expr *e, void *unused);
 
+/* Does this (already-checked) expression reference a const generic param,
+ * anywhere in it? */
 static bool expr_refs_const_param(Expr *e) {
     if (!e) return false;
     if (e->kind == EXPR_TYPE_VAR_REF) return e->type_var_ref.is_const_param;
@@ -2426,10 +2406,10 @@ static bool refs_const_param_child(Expr *e, void *unused) {
 
 static Type *resolve_type(CheckCtx *ctx, Type *t);
 
-/* Does this (possibly unchecked) expression tree mention a 'x variable,
- * anywhere in it? */
 static bool mentions_type_var_child(Expr *e, void *unused);
 
+/* Does this (possibly unchecked) expression tree mention a 'x variable,
+ * anywhere in it? */
 static bool expr_mentions_type_var(Expr *e) {
     if (!e) return false;
     if (e->kind == EXPR_TYPE_VAR_REF) return true;
@@ -3308,6 +3288,28 @@ static void instantiate_field_type(CheckCtx *ctx, Type *t) {
     }
 }
 
+/* Tuple type `t` with each element resolved by `resolve`. A concrete one is
+ * registered as a synthesized struct, for codegen; one that still holds type
+ * variables is left for monomorphization. */
+static Type *resolve_tuple(CheckCtx *ctx, Type *t, Type *(*resolve)(CheckCtx *, Type *)) {
+    int n = t->struc.field_count;
+    bool changed = false, generic = false;
+    Type **elems = arena_alloc(ctx->arena, sizeof(Type*) * (size_t)(n > 0 ? n : 1));
+    for (int i = 0; i < n; i++) {
+        elems[i] = resolve(ctx, t->struc.fields[i].type);
+        if (elems[i] != t->struc.fields[i].type) changed = true;
+        if (type_contains_type_var(elems[i])) generic = true;
+    }
+    Type *tup = changed ? type_tuple(ctx->arena, elems, n) : t;
+    if (generic) {
+        tup->struc.name = tuple_canonical_name(ctx->intern, tup->struc.fields, n);
+        tup->struc.qualified_name = tup->struc.name;
+    } else {
+        register_concrete_tuple(ctx, tup);
+    }
+    return tup;
+}
+
 static Type *resolve_type(CheckCtx *ctx, Type *t) {
     diag_stack_check_here();
     if (!t || t->kind == TYPE_ERROR) return t;
@@ -3321,29 +3323,9 @@ static Type *resolve_type(CheckCtx *ctx, Type *t) {
         return t;
     }
 
-    /* Tuple type: resolve each element, then either register it as a concrete
-     * synthesized struct (for codegen) or, if any element is a type variable,
-     * leave it for monomorphization. type_eq compares tuples structurally, so a
-     * not-yet-named generic tuple still unifies correctly. */
-    if (t->kind == TYPE_STRUCT && t->struc.is_tuple) {
-        int n = t->struc.field_count;
-        bool changed = false, generic = false;
-        Type **elems = arena_alloc(ctx->arena, sizeof(Type*) * (size_t)(n > 0 ? n : 1));
-        for (int i = 0; i < n; i++) {
-            elems[i] = resolve_type(ctx, t->struc.fields[i].type);
-            if (elems[i] != t->struc.fields[i].type) changed = true;
-            if (type_contains_type_var(elems[i])) generic = true;
-        }
-        Type *tup = changed ? type_tuple(ctx->arena, elems, n) : t;
-        if (generic) {
-            tup->struc.name = tuple_canonical_name(ctx->intern,
-                                                   tup->struc.fields, n);
-            tup->struc.qualified_name = tup->struc.name;
-            return tup;
-        }
-        register_concrete_tuple(ctx, tup);
-        return tup;
-    }
+    /* type_eq compares tuples structurally, so one that is still generic
+     * unifies correctly. */
+    if (t->kind == TYPE_STRUCT && t->struc.is_tuple) return resolve_tuple(ctx, t, resolve_type);
 
     /* Recurse into compound types */
     if (t->kind == TYPE_POINTER) {
@@ -3592,9 +3574,6 @@ static void report_no_c_pointer(SrcLoc loc, Expr *e) {
     free(what);
 }
 
-/* An option of a function as one of its C function pointer: `some(f)` with
- * its function converted, or `none`. Any other option is known only at run
- * time. */
 static Expr *widen_c_func_option(CheckCtx *ctx, Expr *e, Type *target);
 
 /* Wrap an expression in an implicit widening cast.
@@ -3635,6 +3614,9 @@ static Expr *wrap_widen(CheckCtx *ctx, Expr *e, Type *target) {
     return cast;
 }
 
+/* An option of a function as one of its C function pointer: `some(f)` with
+ * its function converted, or `none`. Any other option is known only at run
+ * time. */
 static Expr *widen_c_func_option(CheckCtx *ctx, Expr *e, Type *target) {
     if (e->kind == EXPR_SOME) {
         e->some_expr.value = wrap_widen(ctx, e->some_expr.value, target->option.inner);
@@ -3748,13 +3730,13 @@ static void taint_stored_binding(CheckCtx *ctx, Expr *lv, ProvPair v) {
         scope_taint_elem_prov(ctx->scope, root->ident.name, v.elem_prov);
 }
 
-/* An atomic write of v into the cell p points at escapes as `*p = v` does: a
- * stack address may not land in heap or static memory, and a local cell, `&lv`,
- * holds it from then on. */
 static void note_store(CheckCtx *ctx, Provenance dest, ProvPair v);
 static bool lends_local(CheckCtx *ctx, const Expr *value);
 static const char *lend_advice(Expr *value, Type *vt);
 
+/* An atomic write of v into the cell p points at escapes as `*p = v` does: a
+ * stack address may not land in heap or static memory, and a local cell, `&lv`,
+ * holds it from then on. */
 static void atomic_store_escape(CheckCtx *ctx, Expr *p, Expr *v, const char *op, SrcLoc loc) {
     if (!type_has_provenance(v->type)) return;
     note_store(ctx, p->prov, prov_of(v));
@@ -4136,20 +4118,8 @@ static Type *resolve_generic_types_in_ret(CheckCtx *ctx, Type *t) {
     case TYPE_UNION: {
         /* A tuple in the return type carries its instantiation in fields, not in a
          * symtab template, so re-canonicalize and register it directly. */
-        if (t->kind == TYPE_STRUCT && t->struc.is_tuple) {
-            int n = t->struc.field_count;
-            bool changed = false, generic = false;
-            Type **elems = arena_alloc(ctx->arena, sizeof(Type*) * (size_t)(n > 0 ? n : 1));
-            for (int i = 0; i < n; i++) {
-                elems[i] = resolve_generic_types_in_ret(ctx, t->struc.fields[i].type);
-                if (elems[i] != t->struc.fields[i].type) changed = true;
-                if (type_contains_type_var(elems[i])) generic = true;
-            }
-            Type *tup = changed ? type_tuple(ctx->arena, elems, n) : t;
-            if (generic) return tup;
-            register_concrete_tuple(ctx, tup);
-            return tup;
-        }
+        if (t->kind == TYPE_STRUCT && t->struc.is_tuple)
+            return resolve_tuple(ctx, t, resolve_generic_types_in_ret);
         const char *type_base_name = (t->kind == TYPE_STRUCT) ? t->struc.name : t->unio.name;
         /* Look up the original type symbol */
         Symbol *type_sym = symtab_lookup_kind(ctx->symtab, type_base_name,
@@ -4321,14 +4291,7 @@ static void check_destruct_pattern(CheckCtx *ctx, Pattern *pat, Type *struct_typ
         const char *fname = pat->struc.fields[i].name;
         Pattern *inner = pat->struc.fields[i].pattern;
 
-        /* Find the field type */
-        Type *field_type = NULL;
-        for (int j = 0; j < struct_type->struc.field_count; j++) {
-            if (struct_type->struc.fields[j].name == fname) {
-                field_type = struct_type->struc.fields[j].type;
-                break;
-            }
-        }
+        Type *field_type = struct_field_type(struct_type, fname);
         if (!field_type) {
             diag_error(loc, "struct '%s' has no field '%s'", type_name(struct_type), fname);
             continue;
@@ -4792,7 +4755,7 @@ typedef struct GenGraph {
     int runs;               /* the stamp of the last run */
     int queued;             /* nodes some run has queued: the instances pass2 checks */
     bool too_many;          /* MONO_MAX_INSTANCES reported; nothing more is checked */
-    SymbolTable *symtab;    /* for per-instance type queries (writable_ref_path, sizes) */
+    SymbolTable *symtab;    /* for per-instance type queries (operands, sizes) */
     InternTable *intern;    /* for instance names */
     Arena *arena;           /* for descriptions */
 } GenGraph;
@@ -5943,28 +5906,26 @@ static Type *check_pointer_field(CheckCtx *ctx, Expr *e, Type *ptr_type) {
             type_name(pointee));
         return poison(e);
     }
-    for (int i = 0; i < pointee->struc.field_count; i++) {
-        if (pointee->struc.fields[i].name == e->field.name) {
-            Type *ft = resolve_type(ctx, pointee->struc.fields[i].type);
-            if (ft->kind == TYPE_FIXED_ARRAY) {
-                e->field.fixed_array_type = ft;
-                e->type = type_slice(ctx->arena, ft->fixed_array.elem);
-                if (through_const) e->type = type_make_const(ctx->arena, e->type);
-                inherit_prov(e, e->field.object);
-            } else {
-                e->type = ft;
-                /* Propagate provenance from the pointed-to struct. */
-                if (type_has_provenance(ft)) {
-                    inherit_prov(e, e->field.object);
-                    e->prov = prov_through(e->prov);
-                }
-            }
-            return e->type;
+    Type *ft = resolve_type(ctx, struct_field_type(pointee, e->field.name));
+    if (!ft) {
+        diag_error(e->loc, "struct '%s' has no field '%s'",
+            type_name(pointee), e->field.name);
+        return poison(e);
+    }
+    if (ft->kind == TYPE_FIXED_ARRAY) {
+        e->field.fixed_array_type = ft;
+        e->type = type_slice(ctx->arena, ft->fixed_array.elem);
+        if (through_const) e->type = type_make_const(ctx->arena, e->type);
+        inherit_prov(e, e->field.object);
+    } else {
+        e->type = ft;
+        /* Propagate provenance from the pointed-to struct. */
+        if (type_has_provenance(ft)) {
+            inherit_prov(e, e->field.object);
+            e->prov = prov_through(e->prov);
         }
     }
-    diag_error(e->loc, "struct '%s' has no field '%s'",
-        type_name(pointee), e->field.name);
-    return poison(e);
+    return e->type;
 }
 
 /* If `e` reads an extern function as a value (rather than calling it), return
@@ -6097,10 +6058,6 @@ static char *fn_inst_example(const Symbol *sym, const char *name) {
     return str_appendf(s, ">");
 }
 
-/* Wrapper around the per-kind type checker. Consumes the one-shot
- * `in_callee_position` / `in_reflection_position` flags and rejects a generic
- * or extern function used as a value (anywhere other than directly in call
- * position or a `%T` reflection slot). */
 static Type *type_despite_unknown(CheckCtx *ctx, Expr *e);
 
 /* Whether `e` names a sequence function. */
@@ -6111,6 +6068,10 @@ static bool names_seq_fn(Expr *e) {
     return fn && fn->func.is_seq;
 }
 
+/* Wrapper around the per-kind type checker. Consumes the one-shot
+ * `in_callee_position` / `in_reflection_position` flags and rejects a generic
+ * or extern function used as a value (anywhere other than directly in call
+ * position or a `%T` reflection slot). */
 static Type *check_expr(CheckCtx *ctx, Expr *e) {
     diag_stack_check(e->loc);
     if (e->checked) {
@@ -6190,16 +6151,9 @@ static Type *check_expr(CheckCtx *ctx, Expr *e) {
  * and must be payload-less. These are the non-call counterparts of the checks
  * on `u.<name>(payload)`; without them `u.zzz` would emit an undeclared tag
  * enumerator, and `u.a` naming a payload variant would build it with a
- * zero-filled payload. Variant names are interned, so pointer equality
- * compares them. Returns true when it reported (the caller poisons). */
+ * zero-filled payload. Returns true when it reported (the caller poisons). */
 static bool reject_bad_no_payload_variant(CheckCtx *ctx, Type *ut, Expr *e) {
-    const UnionVariant *found = NULL;
-    for (int v = 0; v < ut->unio.variant_count; v++) {
-        if (ut->unio.variants[v].name == e->field.name) {
-            found = &ut->unio.variants[v];
-            break;
-        }
-    }
+    const UnionVariant *found = type_union_variant(ut, e->field.name);
     if (!found) {
         diag_error(e->loc, "union '%s' has no variant '%s'",
                    type_name(ut), e->field.name);
@@ -6240,18 +6194,10 @@ static Type *check_union_variant_ref(CheckCtx *ctx, Expr *e, Symbol *usym, Type 
     return e->type;
 }
 
-static bool union_has_variant(const Type *ut, const char *name) {
-    for (int v = 0; v < ut->unio.variant_count; v++)
-        if (ut->unio.variants[v].name == name) return true;
-    return false;
-}
-
 /* Whether `name` is a member `E.name` of the enum `et` can name: a variant, or
  * the variant-count property `count`. */
 static bool enum_has_member(Type *et, const char *name) {
-    for (int v = 0; v < et->enu.variant_count; v++)
-        if (et->enu.variants[v].name == name) return true;
-    return type_enum_count_is(et, name);
+    return type_enum_variant(et, name) || type_enum_count_is(et, name);
 }
 
 /* `E.name` where E names the enum type `et`: a variant, or the variant-count
@@ -6262,12 +6208,10 @@ static Type *check_enum_member(CheckCtx *ctx, Expr *e, Type *et) {
         diag_error(e->loc, "enum types take no type arguments");
         return poison(e);
     }
-    for (int v = 0; v < et->enu.variant_count; v++) {
-        if (et->enu.variants[v].name == e->field.name) {
-            e->field.is_variant_constructor = true;
-            e->type = et;
-            return e->type;
-        }
+    if (type_enum_variant(et, e->field.name)) {
+        e->field.is_variant_constructor = true;
+        e->type = et;
+        return e->type;
     }
     if (type_enum_count_is(et, e->field.name)) {
         e->field.codegen_name = arena_sprintf(ctx->arena, "%d", et->enu.variant_count);
@@ -6304,45 +6248,43 @@ static Type *check_variant_call(CheckCtx *ctx, Expr *e, Type *ft) {
         if (type_is_error(union_type)) return poison(e);
     }
 
-    /* Find the variant */
-    for (int v = 0; v < union_type->unio.variant_count; v++) {
-        if (union_type->unio.variants[v].name == variant_name) {
-            Type *payload_type = resolve_type(ctx, union_type->unio.variants[v].payload);
-            if (!payload_type) {
-                diag_error(e->loc, "variant '%s' takes no payload", variant_name);
-                return poison(e);
-            }
-            if (e->call.arg_count != 1) {
-                diag_error(e->loc, "variant constructor takes exactly 1 argument");
-                return poison(e);
-            }
-            if (!check_arg_names(e, NULL)) return poison(e);
-            Type *arg_type = check_expr(ctx, e->call.args[0]);
-            if (type_is_error(arg_type)) { return poison(e); }
+    const UnionVariant *variant = type_union_variant(union_type, variant_name);
+    if (!variant) {
+        diag_error(e->loc, "union '%s' has no variant '%s'",
+            type_name(union_type), variant_name);
+        return poison(e);
+    }
+    Type *payload_type = resolve_type(ctx, variant->payload);
+    if (!payload_type) {
+        diag_error(e->loc, "variant '%s' takes no payload", variant_name);
+        return poison(e);
+    }
+    if (e->call.arg_count != 1) {
+        diag_error(e->loc, "variant constructor takes exactly 1 argument");
+        return poison(e);
+    }
+    if (!check_arg_names(e, NULL)) return poison(e);
+    Type *arg_type = check_expr(ctx, e->call.args[0]);
+    if (type_is_error(arg_type)) { return poison(e); }
 
-            if (!type_eq(arg_type, payload_type) && !type_contains_type_var(payload_type)) {
-                if (type_can_widen(arg_type, payload_type)) {
-                    e->call.args[0] = wrap_widen(ctx, e->call.args[0], payload_type);
-                } else {
-                    diag_error(e->call.args[0]->loc,
-                        "variant '%s': expected %s, got %s",
-                        variant_name, type_name(payload_type), type_name(arg_type));
-                    return poison(e);
-                }
-            }
-            e->type = union_type;
-            /* Propagate stack provenance so a variant carrying a stack
-               pointer taints the union value. */
-            if (prov_is_followed(e->call.args[0]->prov) &&
-                type_has_provenance(e->call.args[0]->type))
-                e->prov = e->call.args[0]->prov;
-            e->elem_prov = e->call.args[0]->elem_prov;
-            return e->type;
+    if (!type_eq(arg_type, payload_type) && !type_contains_type_var(payload_type)) {
+        if (type_can_widen(arg_type, payload_type)) {
+            e->call.args[0] = wrap_widen(ctx, e->call.args[0], payload_type);
+        } else {
+            diag_error(e->call.args[0]->loc,
+                "variant '%s': expected %s, got %s",
+                variant_name, type_name(payload_type), type_name(arg_type));
+            return poison(e);
         }
     }
-    diag_error(e->loc, "union '%s' has no variant '%s'",
-        type_name(union_type), variant_name);
-    return poison(e);
+    e->type = union_type;
+    /* Propagate stack provenance so a variant carrying a stack
+       pointer taints the union value. */
+    if (prov_is_followed(e->call.args[0]->prov) &&
+        type_has_provenance(e->call.args[0]->type))
+        e->prov = e->call.args[0]->prov;
+    e->elem_prov = e->call.args[0]->elem_prov;
+    return e->type;
 }
 
 static const Expr *static_fn_of(CheckCtx *ctx, Expr *e);
@@ -6585,6 +6527,9 @@ static bool complete_args(CheckCtx *ctx, Expr *e, Expr *fn, Symbol *sym, Type **
     return true;
 }
 
+static Type *with_bindings_so_far(CheckCtx *ctx, Type *t, const char **names,
+                                  Type **bindings, int count);
+
 /* Where a generic call's parameters or a generic struct's fields give types to
  * values, the ones typed 'a alone are matched after the rest. A variable that
  * another one's type fixes (the array_list<'a>* of add) is `anchored`, and a
@@ -6592,9 +6537,6 @@ static bool complete_args(CheckCtx *ctx, Expr *e, Expr *fn, Symbol *sym, Type **
  * type is `t`, and returns true. A variable that only slots typed 'a mention
  * has no anchor, and their values must agree exactly. Which it is depends on
  * the declaration, never on the order the values are written in. */
-static Type *with_bindings_so_far(CheckCtx *ctx, Type *t, const char **names,
-                                  Type **bindings, int count);
-
 static bool widen_to_anchor(CheckCtx *ctx, Expr **slot, const Type *t, const char **names,
                             Type **bindings, const bool *anchored, int count) {
     Type *from = (*slot)->type;
@@ -7016,9 +6958,6 @@ static const Expr *static_fn_of(CheckCtx *ctx, Expr *e) {
     return fn_static_target(e);
 }
 
-/* A call: a variant constructor, a generic call (inferring its type
- * arguments and checking the instance), or a plain call of a function,
- * function value or extern. */
 /* A call of the built-in hash or compare: `e` becomes an EXPR_HASH, or an
  * EXPR_BINARY of TOK_COMPARE, whose operands are those of a comparison. */
 static Type *check_builtin_fn_call(CheckCtx *ctx, Expr *e) {
@@ -7663,6 +7602,9 @@ static void check_call_flow(CheckCtx *ctx, Expr *e, const Expr *fn) {
     }
 }
 
+/* A call: a variant constructor, a generic call (inferring its type
+ * arguments and checking the instance), or a plain call of a function,
+ * function value or extern. */
 static Type *check_call(CheckCtx *ctx, Expr *e) {
     if (e->type) return e->type;
     bool direct = ctx->seq_direct;
@@ -7717,7 +7659,7 @@ static Type *check_module_member(CheckCtx *ctx, Expr *e, Symbol *mod_sym,
         if (!companion && mod_owner)
             companion = symtab_lookup_type(mod_owner, mod_sym->name);
         Type *ct = companion ? companion->type : NULL;
-        bool of_union = ct && ct->kind == TYPE_UNION && union_has_variant(ct, e->field.name);
+        bool of_union = ct && ct->kind == TYPE_UNION && type_union_variant(ct, e->field.name);
         bool of_enum = ct && ct->kind == TYPE_ENUM && enum_has_member(ct, e->field.name);
         if ((of_union || of_enum) && !member_visible(ctx, companion)) {
             report_private_member(e->loc, companion);
@@ -7890,48 +7832,46 @@ static Type *check_value_field(CheckCtx *ctx, Expr *e, Type *obj_type) {
             "not by field name");
         return poison(e);
     }
-    for (int i = 0; i < obj_type->struc.field_count; i++) {
-        if (obj_type->struc.fields[i].name == e->field.name) {
-            Type *ft = resolve_type(ctx, obj_type->struc.fields[i].type);
-            if (ft->kind == TYPE_FIXED_ARRAY) {
-                /* Lvalue check: object must have stable storage */
-                if (!is_lvalue_expr(e->field.object)) {
-                    diag_error(e->loc,
-                        "cannot access inline array field '%s' on a temporary; "
-                        "bind the struct to a variable first",
-                        e->field.name);
-                    return poison(e);
-                }
-                e->field.fixed_array_type = ft;
-                e->type = type_slice(ctx->arena, ft->fixed_array.elem);
-                /* A view of an inline array lies in the struct's own memory,
-                 * so it is read-only where that is: in an immutable binding,
-                 * or behind a read-only reference. */
-                if (readonly_storage_root(e->field.object) ||
-                    is_write_through_const_type(e->field.object))
-                    e->type = type_make_const(ctx->arena, e->type);
-                /* The view points into the struct's own storage: stack
-                 * for a local (or by-value parameter), static for a
-                 * global, the pointee's for a path through a pointer. */
-                e->prov = lvalue_storage_prov(e->field.object);
-                /* Its elements are the struct's own, so they carry the
-                 * struct's tag, as a pointer field read out of it does. */
-                e->elem_prov = prov_loaded(e->field.object->prov);
-            } else {
-                e->type = ft;
-                /* Propagate provenance from the struct so reading a pointer
-                   field out of a stack-provenance struct stays tainted. */
-                if (type_has_provenance(ft)) {
-                    inherit_prov(e, e->field.object);
-                    e->prov = prov_loaded(e->prov);
-                }
-            }
-            return e->type;
+    Type *ft = resolve_type(ctx, struct_field_type(obj_type, e->field.name));
+    if (!ft) {
+        diag_error(e->loc, "struct '%s' has no field '%s'",
+            type_name(obj_type), e->field.name);
+        return poison(e);
+    }
+    if (ft->kind == TYPE_FIXED_ARRAY) {
+        /* Lvalue check: object must have stable storage */
+        if (!is_lvalue_expr(e->field.object)) {
+            diag_error(e->loc,
+                "cannot access inline array field '%s' on a temporary; "
+                "bind the struct to a variable first",
+                e->field.name);
+            return poison(e);
+        }
+        e->field.fixed_array_type = ft;
+        e->type = type_slice(ctx->arena, ft->fixed_array.elem);
+        /* A view of an inline array lies in the struct's own memory,
+         * so it is read-only where that is: in an immutable binding,
+         * or behind a read-only reference. */
+        if (readonly_storage_root(e->field.object) ||
+            is_write_through_const_type(e->field.object))
+            e->type = type_make_const(ctx->arena, e->type);
+        /* The view points into the struct's own storage: stack
+         * for a local (or by-value parameter), static for a
+         * global, the pointee's for a path through a pointer. */
+        e->prov = lvalue_storage_prov(e->field.object);
+        /* Its elements are the struct's own, so they carry the
+         * struct's tag, as a pointer field read out of it does. */
+        e->elem_prov = prov_loaded(e->field.object->prov);
+    } else {
+        e->type = ft;
+        /* Propagate provenance from the struct so reading a pointer
+           field out of a stack-provenance struct stays tainted. */
+        if (type_has_provenance(ft)) {
+            inherit_prov(e, e->field.object);
+            e->prov = prov_loaded(e->prov);
         }
     }
-    diag_error(e->loc, "struct '%s' has no field '%s'",
-        type_name(obj_type), e->field.name);
-    return poison(e);
+    return e->type;
 }
 
 /* Does a value of type `t` have member `name`: a slice's, option's or
@@ -7941,9 +7881,7 @@ static bool value_has_member(CheckCtx *ctx, Type *t, const char *name) {
     if (type_builtin_member_type(ctx->arena, t, name)) return true;
     if (t->kind == TYPE_POINTER) t = resolve_type(ctx, t->pointer.pointee);
     if (t->kind != TYPE_STRUCT || t->struc.is_tuple) return false;
-    for (int i = 0; i < t->struc.field_count; i++)
-        if (t->struc.fields[i].name == name) return true;
-    return false;
+    return type_struct_field(t, name) != NULL;
 }
 
 /* `x.m` where `x` names a value with no member `m`, while a module, union
@@ -7959,15 +7897,11 @@ static bool report_value_hides_name(CheckCtx *ctx, Expr *e, Type *obj_type) {
     Symbol *s = resolve_symbol_kind(ctx, name, DECL_MODULE);
     if (s && s->members && symtab_lookup(s->members, m)) what = "module";
     if (!what && (s = resolve_symbol_kind(ctx, name, DECL_UNION)) &&
-        s->type && s->type->kind == TYPE_UNION)
-        for (int i = 0; i < s->type->unio.variant_count; i++)
-            if (s->type->unio.variants[i].name == m) what = "union";
+        type_union_variant(s->type, m))
+        what = "union";
     if (!what && (s = resolve_symbol_kind(ctx, name, DECL_ENUM)) &&
-        s->type && s->type->kind == TYPE_ENUM) {
-        for (int i = 0; i < s->type->enu.variant_count; i++)
-            if (s->type->enu.variants[i].name == m) what = "enum";
-        if (type_enum_count_is(s->type, m)) what = "enum";
-    }
+        s->type && s->type->kind == TYPE_ENUM && enum_has_member(s->type, m))
+        what = "enum";
     if (!what) return false;
     diag_error(e->loc, "'%s' here is a value, which hides %s '%s' of the "
         "same name; rename the value to reach '%s.%s'", name, what, name,
@@ -8561,13 +8495,6 @@ static void check_propagations(LambdaCtx *lc, Type *ret) {
     }
 }
 
-/* Validate every explicit `return [value]` against the inferred return type.
- * A bare `return` requires a void-returning function; `return value` requires
- * strict type equality with the inferred return type. There is no widening:
- * `return` joins the body's tail expression as a symmetric contributor to the
- * inferred return type, the rule used for `if`/`else` branches, `match` arms
- * and `loop break` values (spec: Implicit Widening). Widening takes an
- * explicit cast: `return (i64) x`. */
 /* A valued `return` against its function's return type `ret`. */
 static void check_return_value(Expr *re, Type *ret) {
     Type *vt = re->return_expr.value->type;
@@ -8584,7 +8511,13 @@ static void check_bare_return(Expr *re, Type *ret) {
                    type_name(ret));
 }
 
-/* Each `return` against the function's return type. */
+/* Validate every explicit `return [value]` against the inferred return type.
+ * A bare `return` requires a void-returning function; `return value` requires
+ * strict type equality with the inferred return type. There is no widening:
+ * `return` joins the body's tail expression as a symmetric contributor to the
+ * inferred return type, the rule used for `if`/`else` branches, `match` arms
+ * and `loop break` values (spec: Implicit Widening). Widening takes an
+ * explicit cast: `return (i64) x`. */
 static void check_returns(LambdaCtx *lc, Type *ret) {
     for (int i = 0; i < lc->return_count; i++) {
         Expr *re = lc->returns[i];
@@ -9926,28 +9859,6 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     return ft;
 }
 
-/* Address-of `&x`.
- *
- * The produced pointer's const-ness tracks the writability of the
- * thing addressed, and its provenance tracks the storage class:
- *
- *   - immutable binding (let local/param, immutable global or
- *     module member)  -> const T*   (a read-only view: *pp = v would
- *     be reassignment, which the binding forbids, so the const
- *     pointer forecloses it)
- *   - mutable binding (let mut, anywhere)                -> T*
- *   - content address through a non-const path (p.field,
- *     t[i])                                              -> F*
- *   - content address through a const path (cp.field)   -> const F*
- *   - function binding (&f): its own C-fn-pointer rule (below)
- *
- * A whole binding's address is PROV_STATIC for a global or module
- * member and PROV_STACK for a local. A content address (&p.field,
- * &s[i], &(*p).f) points into whatever storage its lvalue path is
- * rooted in (the pointee of a pointer, the buffer of a slice, or
- * the binding itself), so it takes that storage's provenance
- * (lvalue_storage_prov): returnable through a pointer parameter
- * or into heap/static memory, rejected when rooted on the stack. */
 /* The struct a field access reads from: the object's type, or for a field
  * through a pointer the pointee. */
 static Type *field_container_type(Expr *f) {
@@ -9980,6 +9891,28 @@ static bool type_align_one(CheckCtx *ctx, Type *t) {
     }
 }
 
+/* Address-of `&x`.
+ *
+ * The produced pointer's const-ness tracks the writability of the
+ * thing addressed, and its provenance tracks the storage class:
+ *
+ *   - immutable binding (let local/param, immutable global or
+ *     module member)  -> const T*   (a read-only view: *pp = v would
+ *     be reassignment, which the binding forbids, so the const
+ *     pointer forecloses it)
+ *   - mutable binding (let mut, anywhere)                -> T*
+ *   - content address through a non-const path (p.field,
+ *     t[i])                                              -> F*
+ *   - content address through a const path (cp.field)   -> const F*
+ *   - function binding (&f): its own C-fn-pointer rule (below)
+ *
+ * A whole binding's address is PROV_STATIC for a global or module
+ * member and PROV_STACK for a local. A content address (&p.field,
+ * &s[i], &(*p).f) points into whatever storage its lvalue path is
+ * rooted in (the pointee of a pointer, the buffer of a slice, or
+ * the binding itself), so it takes that storage's provenance
+ * (lvalue_storage_prov): returnable through a pointer parameter
+ * or into heap/static memory, rejected when rooted on the stack. */
 static Type *check_address_of(CheckCtx *ctx, Expr *e, Type *ot) {
     Expr *operand = e->unary_prefix.operand;
     if ((operand->kind == EXPR_FIELD || operand->kind == EXPR_DEREF_FIELD) &&
@@ -10459,8 +10392,6 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
     return bind_resolved_symbol(ctx, e, sym, companion_of(ctx, sym, e->ident.name), false);
 }
 
-/* A struct literal: every field named once, each value checked against its
- * field type, and a generic struct instantiated from the values. */
 /* The type a struct literal names: a module-qualified name ("module.type",
  * "a.b.type") through its route, setting *hidden to the part of it that is
  * private here, if any, else a struct in scope, else any symbol of that name
@@ -10505,6 +10436,8 @@ static void bits_check_constant(CheckCtx *ctx, const StructField *f, Expr **slot
             (unsigned long long)cs.val, w, f->name, (long long)lo, (unsigned long long)hi);
 }
 
+/* A struct literal: every field named once, each value checked against its
+ * field type, and a generic struct instantiated from the values. */
 static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
     if (e->type) return e->type;
     Symbol *hidden;
@@ -10540,42 +10473,31 @@ static Type *check_struct_lit(CheckCtx *ctx, Expr *e) {
     bool field_error = false;
     for (int i = 0; i < e->struct_lit.field_count; i++) {
         FieldInit *fi = &e->struct_lit.fields[i];
-        bool found = false;
-        for (int j = 0; j < st->struc.field_count; j++) {
-            if (st->struc.fields[j].name == fi->name) {
-                Type *fval = check_operand(ctx, fi->value);
-                if (type_is_error(fval)) { field_error = true; found = true; break; }
-                Type *expected = resolve_type(ctx, st->struc.fields[j].type);
-                if (expected->kind == TYPE_FIXED_ARRAY) {
-                    if (!type_contains_type_var(expected) &&
-                        !fixed_array_copy_ok(fval, expected)) {
-                        report_fixed_array_copy(ctx->arena, fi->value->loc, fi->name,
-                                                fval, expected);
-                        field_error = true;
-                    }
-                    found = true;
-                    break;
-                }
-                Type *check_type = expected;
-                if (!type_eq(fval, check_type) && !type_contains_type_var(check_type)) {
-                    if (type_can_widen(fval, check_type)) {
-                        fi->value = wrap_widen(ctx, fi->value, check_type);
-                    } else {
-                        char *hint = c_pointer_hint(fval, check_type);
-                        diag_error(fi->value->loc, "field '%s': expected %s, got %s%s",
-                            fi->name, type_name(check_type), type_name(fval),
-                            hint ? hint : "");
-                        free(hint);
-                        field_error = true;
-                    }
-                }
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
+        Type *declared = struct_field_type(st, fi->name);
+        if (!declared) {
             diag_error(e->loc, "struct '%s' has no field '%s'",
                 e->struct_lit.type_name, fi->name);
+            field_error = true;
+            continue;
+        }
+        Type *fval = check_operand(ctx, fi->value);
+        if (type_is_error(fval)) { field_error = true; continue; }
+        Type *expected = resolve_type(ctx, declared);
+        if (type_contains_type_var(expected)) continue;
+        if (expected->kind == TYPE_FIXED_ARRAY) {
+            if (!fixed_array_copy_ok(fval, expected)) {
+                report_fixed_array_copy(ctx->arena, fi->value->loc, fi->name, fval, expected);
+                field_error = true;
+            }
+        } else if (type_eq(fval, expected)) {
+            continue;
+        } else if (type_can_widen(fval, expected)) {
+            fi->value = wrap_widen(ctx, fi->value, expected);
+        } else {
+            char *hint = c_pointer_hint(fval, expected);
+            diag_error(fi->value->loc, "field '%s': expected %s, got %s%s",
+                fi->name, type_name(expected), type_name(fval), hint ? hint : "");
+            free(hint);
             field_error = true;
         }
     }
@@ -11360,8 +11282,6 @@ static bool break_keeps_iteration(CheckCtx *ctx, const Expr *value) {
             !prov_is_fresh(value->elem_prov));
 }
 
-/* An assignment: the target must be writable through its whole path, and
- * the value may not escape a stack address into longer-lived storage. */
 /* A use of a captured `let mut` as the variable it is, not the `*ref` it became. */
 static const Expr *captured_variable(const Expr *e) {
     return e->kind == EXPR_UNARY_PREFIX && e->unary_prefix.op == TOK_STAR &&
@@ -11369,6 +11289,8 @@ static const Expr *captured_variable(const Expr *e) {
            e->unary_prefix.operand->ident.is_by_ref_capture ? e->unary_prefix.operand : e;
 }
 
+/* An assignment: the target must be writable through its whole path, and
+ * the value may not escape a stack address into longer-lived storage. */
 static Type *check_assign(CheckCtx *ctx, Expr *e) {
     Type *lt = check_expr(ctx, e->assign.target);
     Type *vt = check_operand(ctx, e->assign.value);
@@ -11632,6 +11554,295 @@ static Type *check_interp_string(CheckCtx *ctx, Expr *e) {
     return e->type;
 }
 
+/* A binary operator: arithmetic, comparison, logic, or pointer arithmetic. */
+static Type *check_binary(CheckCtx *ctx, Expr *e) {
+    Type *lt = check_expr(ctx, e->binary.left);
+    Type *rt = check_expr(ctx, e->binary.right);
+    if (reject_unknown_value(ctx, e->binary.left) ||
+        reject_unknown_value(ctx, e->binary.right)) {
+        return poison(e);
+    }
+    if (type_is_error(lt) || type_is_error(rt)) { return poison(e); }
+    TokenKind op = e->binary.op;
+    /* The type the operator gives whatever its operands are, if it has one. */
+    bool yields_bool = op == TOK_EQEQ || op == TOK_BANGEQ || op == TOK_LT ||
+                       op == TOK_GT || op == TOK_LTEQ || op == TOK_GTEQ ||
+                       op == TOK_AMPAMP || op == TOK_PIPEPIPE;
+    Type *fixed = yields_bool ? type_bool() : op == TOK_COMPARE ? type_int32() : NULL;
+
+    /* An operand of type-variable type is validated per instance
+     * (validate_generic_expr). 'a op 'b is rejected: with widening, the
+     * result type can't be determined. 'a op 'a and concrete op 'a are
+     * fine. */
+    if (lt->kind == TYPE_TYPE_VAR || rt->kind == TYPE_TYPE_VAR) {
+        if (lt->kind == TYPE_TYPE_VAR && rt->kind == TYPE_TYPE_VAR &&
+            lt->type_var.name != rt->type_var.name) {
+            diag_error(e->loc,
+                "binary operator on different type variables %s and %s",
+                type_name(lt), type_name(rt));
+            return poison(e);
+        }
+        /* Arithmetic and bitwise operators give the type variable's type */
+        e->type = fixed ? fixed : lt->kind == TYPE_TYPE_VAR ? lt : rt;
+        return e->type;
+    }
+
+    if (op == TOK_PLUS || op == TOK_MINUS) {
+        /* ptr + int and ptr - int: same pointer type, offset by N elements. */
+        if (lt->kind == TYPE_POINTER && type_is_integer(rt)) {
+            e->type = lt;
+            inherit_prov(e, e->binary.left);   /* the same buffer */
+            return e->type;
+        }
+        /* int + ptr (addition only): the pointer type. */
+        if (op == TOK_PLUS && type_is_integer(lt) && rt->kind == TYPE_POINTER) {
+            e->type = rt;
+            inherit_prov(e, e->binary.right);
+            return e->type;
+        }
+        /* ptr - ptr of matching types: an isize element count (C ptrdiff_t).
+         * Whether both point into the same buffer is not checked. */
+        if (op == TOK_MINUS && lt->kind == TYPE_POINTER && rt->kind == TYPE_POINTER) {
+            if (!type_eq(lt, rt)) {
+                diag_error(e->loc, "pointer difference requires matching pointer types, got %s and %s",
+                    type_name(lt), type_name(rt));
+                return poison(e);
+            }
+            e->type = type_isize();
+            return e->type;
+        }
+    }
+
+    char *err = binary_operand_error(ctx->symtab, ctx->arena, op, lt, rt);
+    if (err) {
+        diag_error(e->loc, "%s", err);
+        free(err);
+        return poison(e);
+    }
+    /* Numeric operands of different types widen to their common type. A
+     * shift keeps its operands as they are: the result has the left
+     * operand's type. */
+    if (!type_eq(lt, rt) && op != TOK_LTLT && op != TOK_GTGT) {
+        Type *common = type_common_numeric(lt, rt);
+        if (!type_eq(lt, common)) e->binary.left = wrap_widen(ctx, e->binary.left, common);
+        if (!type_eq(rt, common)) e->binary.right = wrap_widen(ctx, e->binary.right, common);
+        lt = rt = common;
+    }
+    e->type = fixed ? fixed : lt;
+    return e->type;
+}
+
+/* `x[i]`, of a slice, a pointer or a tuple. */
+static Type *check_index(CheckCtx *ctx, Expr *e) {
+    Type *obj_type = check_expr(ctx, e->index.object);
+    Type *idx_type = check_expr(ctx, e->index.index);
+    if (reject_unknown_value(ctx, e->index.object) ||
+        reject_unknown_value(ctx, e->index.index)) { return poison(e); }
+    if (type_is_error(obj_type) || type_is_error(idx_type)) { return poison(e); }
+
+    /* Tuple indexing: the index must be an integer literal in [0, N),
+     * because with heterogeneous elements a runtime index has no single
+     * type. The bound is proven here, so no bounds check is emitted. */
+    if (obj_type->kind == TYPE_STRUCT && obj_type->struc.is_tuple) {
+        Expr *ix = e->index.index;
+        if (ix->kind != EXPR_INT_LIT) {
+            diag_error(e->loc, "tuple index must be an integer literal");
+            return poison(e);
+        }
+        /* A negated literal (e.g. -1) folds to a large unsigned value; report
+         * it as negative rather than as a huge out-of-range index. */
+        if (ix->int_lit.lit_type && type_is_signed(ix->int_lit.lit_type) &&
+            (int64_t)ix->int_lit.value < 0) {
+            diag_error(e->loc, "tuple index cannot be negative");
+            return poison(e);
+        }
+        uint64_t idx = ix->int_lit.value;
+        if (ix->int_lit.out_of_range ||
+            idx >= (uint64_t)obj_type->struc.field_count) {
+            diag_error(e->loc, "tuple index %llu is out of range for %s (has %d elements)",
+                (unsigned long long)idx, type_name(obj_type), obj_type->struc.field_count);
+            return poison(e);
+        }
+        e->type = obj_type->struc.fields[(int)idx].type;
+        if (type_has_provenance(e->type))
+            inherit_prov(e, e->index.object);
+        return e->type;
+    }
+
+    /* An enum value indexes directly by its underlying value (dir.dx[d]).
+     * This is the one implicit use of the underlying value: an index has
+     * no second operand and no literal to compare the enum against, so
+     * the reading is unambiguous. */
+    if (!type_is_integer(idx_type) && idx_type->kind != TYPE_ENUM) {
+        diag_error(e->loc, "index must be integer, got %s", type_name(idx_type));
+        return poison(e);
+    }
+
+    if (obj_type->kind == TYPE_SLICE) {
+        e->type = obj_type->slice.elem;
+        /* A load yields the stored value, whose provenance is the
+         * container's element provenance, not the backing store's. A heap
+         * slice kept in a stack slice stays freeable; a stack pointer kept
+         * in one stays un-returnable. */
+        if (type_has_provenance(e->type)) {
+            e->prov = prov_loaded(e->index.object->elem_prov);
+            /* Contents are tracked one level deep, so a container loaded
+             * out of another takes its holder's element tag as its own;
+             * otherwise `outer[0][0]` would lose what `outer[0]` reports. */
+            e->elem_prov = e->index.object->elem_prov;
+        }
+        return e->type;
+    }
+    if (obj_type->kind == TYPE_POINTER) {
+        e->type = obj_type->pointer.pointee;
+        if (type_has_provenance(e->type))
+            e->prov = prov_through(e->index.object->prov);
+        return e->type;
+    }
+    diag_error(e->loc, "indexing requires slice or pointer, got %s", type_name(obj_type));
+    return poison(e);
+}
+
+/* A slice over raw parts: `T[] { ptr = expr, len = expr }`. */
+static Type *check_slice_lit(CheckCtx *ctx, Expr *e) {
+    Type *elem_type = resolve_type(ctx, e->slice_lit.elem_type);
+    e->slice_lit.elem_type = elem_type;
+    Type *pt = check_operand(ctx, e->slice_lit.ptr_expr);
+    Type *lt = check_operand(ctx, e->slice_lit.len_expr);
+    if (type_is_error(pt) || type_is_error(lt)) {
+        return poison(e);
+    }
+    /* ptr must be a T*. The head is the slice type the literal yields, so
+     * a read-only view is written `const T[] { ... }` and takes a T* or a
+     * const T*, while a writable T[] cannot be built over a const T*. */
+    Type *want_pt = type_pointer(ctx->arena, elem_type);
+    if (pt->is_const) want_pt = type_make_const(ctx->arena, want_pt);
+    if (pt->kind != TYPE_POINTER || !type_eq(pt, want_pt)) {
+        diag_error(e->slice_lit.ptr_expr->loc,
+            "slice ptr field: expected %s*, got %s",
+            type_name(elem_type), type_name(pt));
+    } else if (pt->is_const && !e->slice_lit.is_const) {
+        diag_error(e->slice_lit.ptr_expr->loc,
+            "slice ptr field is read-only (%s), so the view must be the "
+            "read-only slice: write 'const %s[] { ptr = ..., len = ... }'",
+            type_name(pt),
+            type_name(type_make_const(ctx->arena, type_slice(ctx->arena, elem_type))
+                          ->slice.elem));
+    }
+    /* len must be i64 (or widen to i64) */
+    Type *len_type = type_int64();
+    Expr *orig_len = e->slice_lit.len_expr;  /* before any widening wrap */
+    bool len_type_ok = true;
+    if (!type_eq(lt, len_type)) {
+        if (type_can_widen(lt, len_type)) {
+            e->slice_lit.len_expr = wrap_widen(ctx, e->slice_lit.len_expr, len_type);
+        } else {
+            diag_error(e->slice_lit.len_expr->loc,
+                "slice len field: expected i64, got %s", type_name(lt));
+            len_type_ok = false;
+        }
+    }
+    /* A slice's length must be non-negative: bounds checks fold the
+     * negative-index test into an unsigned compare
+     * ((uint64_t)idx >= (uint64_t)len), which a negative len defeats.
+     * Reject a negative literal here and mark a provably non-negative len
+     * (len_nonneg) so codegen can skip the runtime guard. An unsigned len
+     * is always >= 0; any other signed len is guarded at construction by
+     * codegen, except in a const context, where const_fold_expr rejects a
+     * negative value because no runtime guard is emitted there. */
+    int64_t lit_len;
+    bool len_is_lit = length_literal_value(orig_len, &lit_len);
+    if (len_type_ok && type_is_integer(lt)) {
+        /* A literal len is judged here; any other is guarded at
+         * construction (codegen fc_chk_len). */
+        if (len_is_lit) {
+            char *msg = static_length_error("slice literal length", lit_len, false);
+            if (msg) {
+                diag_error(orig_len->loc, "%s", msg);
+                free(msg);
+            } else {
+                e->slice_lit.len_nonneg = true;
+            }
+        } else if (!type_is_signed(lt)) {
+            e->slice_lit.len_nonneg = true;
+        }
+    }
+    Type *slice_type = type_slice(ctx->arena, elem_type);
+    if (e->slice_lit.is_const)
+        slice_type = type_make_const(ctx->arena, slice_type);
+    e->type = slice_type;
+    inherit_prov(e, e->slice_lit.ptr_expr);   /* a view of ptr's elements */
+    return e->type;
+}
+
+/* A static_assert in a function: evaluated here, or for each instance when its
+ * condition uses a const parameter. */
+static Type *check_static_assert(CheckCtx *ctx, Expr *e) {
+    /* A static_assert can be checked twice (on demand, then in order);
+     * the type stamp marks it as already collected. */
+    if (e->type) return e->type;
+    if (ctx->in_conditional) {
+        diag_error(e->loc,
+            "static_assert is unconditional (FC evaluates no branches at "
+            "compile time), so it may not appear inside if/match/loop/for/"
+            "defer or a lambda body; move it to the top of the enclosing function body");
+        e->type = type_void();
+        return e->type;
+    }
+    Expr *cond = e->static_assert_expr.condition;
+    Type *ct = check_expr(ctx, cond);
+    if (!type_is_error(ct) && ct->kind != TYPE_BOOL) {
+        diag_error(cond->loc, "static_assert condition must be bool, got %s",
+                   type_name(ct));
+    } else if (!type_is_error(ct)) {
+        if (expr_refs_const_param(cond)) {
+            /* Over const generic params: normalize to the context-free
+             * node set and register it on the enclosing function's decl,
+             * where mono_register checks it per instantiation. */
+            Expr *norm = normalize_const_tree(ctx, cond, CONST_SLOT_ARG);
+            if (norm) {
+                e->static_assert_expr.condition = norm;
+                Symbol *fs = ctx->active_fn_sym;
+                if (!ctx->inferring && fs && fs->decl && fs->decl->kind == DECL_LET) {
+                    /* Arena-backed append: the lists are tiny, and the
+                     * arena is freed with the AST. */
+                    Decl *fd = fs->decl;
+                    int n = fd->let.static_assert_count;
+                    StaticAssert *na = arena_alloc(ctx->arena,
+                        sizeof(StaticAssert) * (size_t)(n + 1));
+                    if (n > 0)
+                        memcpy(na, fd->let.static_asserts,
+                               sizeof(StaticAssert) * (size_t)n);
+                    na[n].cond = norm;
+                    na[n].msg = e->static_assert_expr.msg;
+                    na[n].loc = e->loc;
+                    na[n].owner = fd->let.name;
+                    na[n].typed = true;
+                    fd->let.static_asserts = na;
+                    fd->let.static_assert_count = n + 1;
+                }
+            }
+        } else {
+            /* Fully concrete: fold and evaluate it here. */
+            bool reported;
+            Expr *folded = fold_to_literal(ctx, cond, true, &reported);
+            if (!folded) {
+                if (!reported)
+                    diag_error(cond->loc,
+                        "static_assert condition must be a compile-time constant expression");
+            } else {
+                bool val = folded->kind == EXPR_BOOL_LIT
+                    ? folded->bool_lit.value : folded->int_lit.value != 0;
+                if (!val)
+                    diag_error(e->loc, "static assertion failed: %s",
+                               e->static_assert_expr.msg);
+            }
+        }
+    }
+    e->type = type_void();
+    return e->type;
+}
+
 static const char *loop_around_lambda(const CheckCtx *ctx) {
     return ctx->lambda_ctx && ctx->lambda_ctx->in_loop
          ? ": the loop is around this function, which cannot leave it for its caller" : "";
@@ -11683,89 +11894,8 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
     case EXPR_IDENT:
         return check_ident(ctx, e);
 
-    case EXPR_BINARY: {
-        Type *lt = check_expr(ctx, e->binary.left);
-        Type *rt = check_expr(ctx, e->binary.right);
-        if (reject_unknown_value(ctx, e->binary.left) ||
-            reject_unknown_value(ctx, e->binary.right)) {
-            return poison(e);
-        }
-        if (type_is_error(lt) || type_is_error(rt)) { return poison(e); }
-        TokenKind op = e->binary.op;
-
-        /* An operand of type-variable type is validated per instance
-         * (validate_generic_expr). 'a op 'b is rejected: with widening, the
-         * result type can't be determined. 'a op 'a and concrete op 'a are
-         * fine. */
-        if (lt->kind == TYPE_TYPE_VAR || rt->kind == TYPE_TYPE_VAR) {
-            if (lt->kind == TYPE_TYPE_VAR && rt->kind == TYPE_TYPE_VAR &&
-                lt->type_var.name != rt->type_var.name) {
-                diag_error(e->loc,
-                    "binary operator on different type variables %s and %s",
-                    type_name(lt), type_name(rt));
-                return poison(e);
-            }
-            /* Comparison/logical always returns bool */
-            if (op == TOK_COMPARE) {
-                e->type = type_int32();
-            } else if (op == TOK_EQEQ || op == TOK_BANGEQ || op == TOK_LT ||
-                op == TOK_GT || op == TOK_LTEQ || op == TOK_GTEQ ||
-                op == TOK_AMPAMP || op == TOK_PIPEPIPE) {
-                e->type = type_bool();
-            } else {
-                /* Arithmetic/bitwise: result is the type var type */
-                e->type = (lt->kind == TYPE_TYPE_VAR) ? lt : rt;
-            }
-            return e->type;
-        }
-
-        if (op == TOK_PLUS || op == TOK_MINUS) {
-            /* ptr + int and ptr - int: same pointer type, offset by N elements. */
-            if (lt->kind == TYPE_POINTER && type_is_integer(rt)) {
-                e->type = lt;
-                inherit_prov(e, e->binary.left);   /* the same buffer */
-                return e->type;
-            }
-            /* int + ptr (addition only): the pointer type. */
-            if (op == TOK_PLUS && type_is_integer(lt) && rt->kind == TYPE_POINTER) {
-                e->type = rt;
-                inherit_prov(e, e->binary.right);
-                return e->type;
-            }
-            /* ptr - ptr of matching types: an isize element count (C ptrdiff_t).
-             * Whether both point into the same buffer is not checked. */
-            if (op == TOK_MINUS && lt->kind == TYPE_POINTER && rt->kind == TYPE_POINTER) {
-                if (!type_eq(lt, rt)) {
-                    diag_error(e->loc, "pointer difference requires matching pointer types, got %s and %s",
-                        type_name(lt), type_name(rt));
-                    return poison(e);
-                }
-                e->type = type_isize();
-                return e->type;
-            }
-        }
-
-        char *err = binary_operand_error(ctx->symtab, ctx->arena, op, lt, rt);
-        if (err) {
-            diag_error(e->loc, "%s", err);
-            free(err);
-            return poison(e);
-        }
-        /* Numeric operands of different types widen to their common type. A
-         * shift keeps its operands as they are: the result has the left
-         * operand's type. */
-        if (!type_eq(lt, rt) && op != TOK_LTLT && op != TOK_GTGT) {
-            Type *common = type_common_numeric(lt, rt);
-            if (!type_eq(lt, common)) e->binary.left = wrap_widen(ctx, e->binary.left, common);
-            if (!type_eq(rt, common)) e->binary.right = wrap_widen(ctx, e->binary.right, common);
-            lt = rt = common;
-        }
-        bool yields_bool = op == TOK_EQEQ || op == TOK_BANGEQ || op == TOK_LT ||
-                           op == TOK_GT || op == TOK_LTEQ || op == TOK_GTEQ ||
-                           op == TOK_AMPAMP || op == TOK_PIPEPIPE;
-        e->type = yields_bool ? type_bool() : op == TOK_COMPARE ? type_int32() : lt;
-        return e->type;
-    }
+    case EXPR_BINARY:
+        return check_binary(ctx, e);
 
     case EXPR_UNARY_PREFIX:
         return check_unary_prefix(ctx, e);
@@ -12138,75 +12268,8 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         return check_pointer_field(ctx, e, obj_type);
     }
 
-    case EXPR_INDEX: {
-        Type *obj_type = check_expr(ctx, e->index.object);
-        Type *idx_type = check_expr(ctx, e->index.index);
-        if (reject_unknown_value(ctx, e->index.object) ||
-            reject_unknown_value(ctx, e->index.index)) { return poison(e); }
-        if (type_is_error(obj_type) || type_is_error(idx_type)) { return poison(e); }
-
-        /* Tuple indexing: the index must be an integer literal in [0, N),
-         * because with heterogeneous elements a runtime index has no single
-         * type. The bound is proven here, so no bounds check is emitted. */
-        if (obj_type->kind == TYPE_STRUCT && obj_type->struc.is_tuple) {
-            Expr *ix = e->index.index;
-            if (ix->kind != EXPR_INT_LIT) {
-                diag_error(e->loc, "tuple index must be an integer literal");
-                return poison(e);
-            }
-            /* A negated literal (e.g. -1) folds to a large unsigned value; report
-             * it as negative rather than as a huge out-of-range index. */
-            if (ix->int_lit.lit_type && type_is_signed(ix->int_lit.lit_type) &&
-                (int64_t)ix->int_lit.value < 0) {
-                diag_error(e->loc, "tuple index cannot be negative");
-                return poison(e);
-            }
-            uint64_t idx = ix->int_lit.value;
-            if (ix->int_lit.out_of_range ||
-                idx >= (uint64_t)obj_type->struc.field_count) {
-                diag_error(e->loc, "tuple index %llu is out of range for %s (has %d elements)",
-                    (unsigned long long)idx, type_name(obj_type), obj_type->struc.field_count);
-                return poison(e);
-            }
-            e->type = obj_type->struc.fields[(int)idx].type;
-            if (type_has_provenance(e->type))
-                inherit_prov(e, e->index.object);
-            return e->type;
-        }
-
-        /* An enum value indexes directly by its underlying value (dir.dx[d]).
-         * This is the one implicit use of the underlying value: an index has
-         * no second operand and no literal to compare the enum against, so
-         * the reading is unambiguous. */
-        if (!type_is_integer(idx_type) && idx_type->kind != TYPE_ENUM) {
-            diag_error(e->loc, "index must be integer, got %s", type_name(idx_type));
-            return poison(e);
-        }
-
-        if (obj_type->kind == TYPE_SLICE) {
-            e->type = obj_type->slice.elem;
-            /* A load yields the stored value, whose provenance is the
-             * container's element provenance, not the backing store's. A heap
-             * slice kept in a stack slice stays freeable; a stack pointer kept
-             * in one stays un-returnable. */
-            if (type_has_provenance(e->type)) {
-                e->prov = prov_loaded(e->index.object->elem_prov);
-                /* Contents are tracked one level deep, so a container loaded
-                 * out of another takes its holder's element tag as its own;
-                 * otherwise `outer[0][0]` would lose what `outer[0]` reports. */
-                e->elem_prov = e->index.object->elem_prov;
-            }
-            return e->type;
-        }
-        if (obj_type->kind == TYPE_POINTER) {
-            e->type = obj_type->pointer.pointee;
-            if (type_has_provenance(e->type))
-                e->prov = prov_through(e->index.object->prov);
-            return e->type;
-        }
-        diag_error(e->loc, "indexing requires slice or pointer, got %s", type_name(obj_type));
-        return poison(e);
-    }
+    case EXPR_INDEX:
+        return check_index(ctx, e);
 
     case EXPR_SLICE: {
         Type *obj_type = check_operand(ctx, e->slice.object);
@@ -12237,77 +12300,8 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
     case EXPR_ARRAY_LIT:
         return check_array_lit(ctx, e);
 
-    case EXPR_SLICE_LIT: {
-        /* Slice literal: T[] { ptr = expr, len = expr } */
-        Type *elem_type = resolve_type(ctx, e->slice_lit.elem_type);
-        e->slice_lit.elem_type = elem_type;
-        Type *pt = check_operand(ctx, e->slice_lit.ptr_expr);
-        Type *lt = check_operand(ctx, e->slice_lit.len_expr);
-        if (type_is_error(pt) || type_is_error(lt)) {
-            return poison(e);
-        }
-        /* ptr must be a T*. The head is the slice type the literal yields, so
-         * a read-only view is written `const T[] { ... }` and takes a T* or a
-         * const T*, while a writable T[] cannot be built over a const T*. */
-        Type *want_pt = type_pointer(ctx->arena, elem_type);
-        if (pt->is_const) want_pt = type_make_const(ctx->arena, want_pt);
-        if (pt->kind != TYPE_POINTER || !type_eq(pt, want_pt)) {
-            diag_error(e->slice_lit.ptr_expr->loc,
-                "slice ptr field: expected %s*, got %s",
-                type_name(elem_type), type_name(pt));
-        } else if (pt->is_const && !e->slice_lit.is_const) {
-            diag_error(e->slice_lit.ptr_expr->loc,
-                "slice ptr field is read-only (%s), so the view must be the "
-                "read-only slice: write 'const %s[] { ptr = ..., len = ... }'",
-                type_name(pt),
-                type_name(type_make_const(ctx->arena, type_slice(ctx->arena, elem_type))
-                              ->slice.elem));
-        }
-        /* len must be i64 (or widen to i64) */
-        Type *len_type = type_int64();
-        Expr *orig_len = e->slice_lit.len_expr;  /* before any widening wrap */
-        bool len_type_ok = true;
-        if (!type_eq(lt, len_type)) {
-            if (type_can_widen(lt, len_type)) {
-                e->slice_lit.len_expr = wrap_widen(ctx, e->slice_lit.len_expr, len_type);
-            } else {
-                diag_error(e->slice_lit.len_expr->loc,
-                    "slice len field: expected i64, got %s", type_name(lt));
-                len_type_ok = false;
-            }
-        }
-        /* A slice's length must be non-negative: bounds checks fold the
-         * negative-index test into an unsigned compare
-         * ((uint64_t)idx >= (uint64_t)len), which a negative len defeats.
-         * Reject a negative literal here and mark a provably non-negative len
-         * (len_nonneg) so codegen can skip the runtime guard. An unsigned len
-         * is always >= 0; any other signed len is guarded at construction by
-         * codegen, except in a const context, where const_fold_expr rejects a
-         * negative value because no runtime guard is emitted there. */
-        int64_t lit_len;
-        bool len_is_lit = length_literal_value(orig_len, &lit_len);
-        if (len_type_ok && type_is_integer(lt)) {
-            /* A literal len is judged here; any other is guarded at
-             * construction (codegen fc_chk_len). */
-            if (len_is_lit) {
-                char *msg = static_length_error("slice literal length", lit_len, false);
-                if (msg) {
-                    diag_error(orig_len->loc, "%s", msg);
-                    free(msg);
-                } else {
-                    e->slice_lit.len_nonneg = true;
-                }
-            } else if (!type_is_signed(lt)) {
-                e->slice_lit.len_nonneg = true;
-            }
-        }
-        Type *slice_type = type_slice(ctx->arena, elem_type);
-        if (e->slice_lit.is_const)
-            slice_type = type_make_const(ctx->arena, slice_type);
-        e->type = slice_type;
-        inherit_prov(e, e->slice_lit.ptr_expr);   /* a view of ptr's elements */
-        return e->type;
-    }
+    case EXPR_SLICE_LIT:
+        return check_slice_lit(ctx, e);
 
     case EXPR_SOME: {
         Type *inner = check_expr(ctx, e->some_expr.value);
@@ -12564,71 +12558,8 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         return e->type;
     }
 
-    case EXPR_STATIC_ASSERT: {
-        /* A static_assert can be checked twice (on demand, then in order);
-         * the type stamp marks it as already collected. */
-        if (e->type) return e->type;
-        if (ctx->in_conditional) {
-            diag_error(e->loc,
-                "static_assert is unconditional (FC evaluates no branches at "
-                "compile time), so it may not appear inside if/match/loop/for/"
-                "defer or a lambda body; move it to the top of the enclosing function body");
-            e->type = type_void();
-            return e->type;
-        }
-        Expr *cond = e->static_assert_expr.condition;
-        Type *ct = check_expr(ctx, cond);
-        if (!type_is_error(ct) && ct->kind != TYPE_BOOL) {
-            diag_error(cond->loc, "static_assert condition must be bool, got %s",
-                       type_name(ct));
-        } else if (!type_is_error(ct)) {
-            if (expr_refs_const_param(cond)) {
-                /* Over const generic params: normalize to the context-free
-                 * node set and register it on the enclosing function's decl,
-                 * where mono_register checks it per instantiation. */
-                Expr *norm = normalize_const_tree(ctx, cond, CONST_SLOT_ARG);
-                if (norm) {
-                    e->static_assert_expr.condition = norm;
-                    Symbol *fs = ctx->active_fn_sym;
-                    if (!ctx->inferring && fs && fs->decl && fs->decl->kind == DECL_LET) {
-                        /* Arena-backed append: the lists are tiny, and the
-                         * arena is freed with the AST. */
-                        Decl *fd = fs->decl;
-                        int n = fd->let.static_assert_count;
-                        StaticAssert *na = arena_alloc(ctx->arena,
-                            sizeof(StaticAssert) * (size_t)(n + 1));
-                        if (n > 0)
-                            memcpy(na, fd->let.static_asserts,
-                                   sizeof(StaticAssert) * (size_t)n);
-                        na[n].cond = norm;
-                        na[n].msg = e->static_assert_expr.msg;
-                        na[n].loc = e->loc;
-                        na[n].owner = fd->let.name;
-                        na[n].typed = true;
-                        fd->let.static_asserts = na;
-                        fd->let.static_assert_count = n + 1;
-                    }
-                }
-            } else {
-                /* Fully concrete: fold and evaluate it here. */
-                bool reported;
-                Expr *folded = fold_to_literal(ctx, cond, true, &reported);
-                if (!folded) {
-                    if (!reported)
-                        diag_error(cond->loc,
-                            "static_assert condition must be a compile-time constant expression");
-                } else {
-                    bool val = folded->kind == EXPR_BOOL_LIT
-                        ? folded->bool_lit.value : folded->int_lit.value != 0;
-                    if (!val)
-                        diag_error(e->loc, "static assertion failed: %s",
-                                   e->static_assert_expr.msg);
-                }
-            }
-        }
-        e->type = type_void();
-        return e->type;
-    }
+    case EXPR_STATIC_ASSERT:
+        return check_static_assert(ctx, e);
 
     case EXPR_ASSERT: {
         Type *ct = check_expr(ctx, e->assert_expr.condition);
@@ -12870,15 +12801,11 @@ static void check_match_pattern(CheckCtx *ctx, Pattern *pat, Type *type) {
             }
         }
         /* Enum subjects: a bare name matching a variant is that variant. */
-        if (type->kind == TYPE_ENUM) {
-            for (int v = 0; v < type->enu.variant_count; v++) {
-                if (type->enu.variants[v].name == pat->binding.name) {
-                    pat->kind = PAT_VARIANT;
-                    pat->variant.variant = pat->binding.name;
-                    pat->variant.payload = NULL;
-                    return;
-                }
-            }
+        if (type_enum_variant(type, pat->binding.name)) {
+            pat->kind = PAT_VARIANT;
+            pat->variant.variant = pat->binding.name;
+            pat->variant.payload = NULL;
+            return;
         }
         if (!pat->binding.codegen_name)
             pat->binding.codegen_name = local_c_name(ctx->arena, pat->binding.name);
@@ -12994,17 +12921,9 @@ static void check_match_pattern(CheckCtx *ctx, Pattern *pat, Type *type) {
                     pat->variant.variant);
                 return;
             }
-            bool efound = false;
-            for (int v = 0; v < type->enu.variant_count; v++) {
-                if (type->enu.variants[v].name == pat->variant.variant) {
-                    efound = true;
-                    break;
-                }
-            }
-            if (!efound) {
+            if (!type_enum_variant(type, pat->variant.variant))
                 diag_error(pat->loc, "enum '%s' has no variant '%s'",
                     type_name(type), pat->variant.variant);
-            }
             return;
         }
         if (type->kind != TYPE_UNION) {
@@ -13071,13 +12990,7 @@ static void check_match_pattern(CheckCtx *ctx, Pattern *pat, Type *type) {
         }
         for (int fi = 0; fi < pat->struc.field_count; fi++) {
             const char *fname = pat->struc.fields[fi].name;
-            Type *field_type = NULL;
-            for (int fj = 0; fj < type->struc.field_count; fj++) {
-                if (type->struc.fields[fj].name == fname) {
-                    field_type = resolve_type(ctx, type->struc.fields[fj].type);
-                    break;
-                }
-            }
+            Type *field_type = resolve_type(ctx, struct_field_type(type, fname));
             if (!field_type) {
                 diag_error(pat->loc, "struct '%s' has no field '%s'", type_name(type), fname);
                 continue;
@@ -13137,6 +13050,16 @@ static bool ctor_eq(Ctor *a, Ctor *b) {
                memcmp(a->str_val, b->str_val, (size_t)a->str_len) == 0;
     default: return true;
     }
+}
+
+/* The first of `all` that is not among `heads`, or NULL. */
+static Ctor *first_missing_ctor(Ctor *all, int all_count, Ctor *heads, int head_count) {
+    for (int i = 0; i < all_count; i++) {
+        bool found = false;
+        for (int j = 0; j < head_count && !found; j++) found = ctor_eq(&all[i], &heads[j]);
+        if (!found) return &all[i];
+    }
+    return NULL;
 }
 
 static MatPat matpat_wild(void) {
@@ -13203,17 +13126,8 @@ static MatPat pat_to_matpat(CheckCtx *ctx, Pattern *pat, Type *type) {
         if (pat->variant.payload) {
             m.ctor.arity = 1;
             m.sub = arena_alloc(a, sizeof(MatPat));
-            /* Find payload type from union */
-            Type *pay_type = NULL;
-            if (type && type->kind == TYPE_UNION) {
-                for (int i = 0; i < type->unio.variant_count; i++) {
-                    if (type->unio.variants[i].name == pat->variant.variant) {
-                        pay_type = type->unio.variants[i].payload;
-                        break;
-                    }
-                }
-            }
-            m.sub[0] = pat_to_matpat(ctx, pat->variant.payload, pay_type);
+            const UnionVariant *uv = type_union_variant(type, pat->variant.variant);
+            m.sub[0] = pat_to_matpat(ctx, pat->variant.payload, uv ? uv->payload : NULL);
         } else {
             m.ctor.arity = 0;
         }
@@ -13236,13 +13150,8 @@ static MatPat pat_to_matpat(CheckCtx *ctx, Pattern *pat, Type *type) {
             m.sub[i] = matpat_wild();
         /* Fill in explicitly mentioned fields */
         for (int pi = 0; pi < pat->struc.field_count; pi++) {
-            for (int fi = 0; fi < nfields; fi++) {
-                if (fields[fi].name == pat->struc.fields[pi].name) {
-                    m.sub[fi] = pat_to_matpat(ctx, pat->struc.fields[pi].pattern,
-                                              fields[fi].type);
-                    break;
-                }
-            }
+            const StructField *f = type_struct_field(type, pat->struc.fields[pi].name);
+            if (f) m.sub[f - fields] = pat_to_matpat(ctx, pat->struc.fields[pi].pattern, f->type);
         }
         return m;
     }
@@ -13614,20 +13523,15 @@ static TypeRow ctor_sub_types(CheckCtx *ctx, Ctor *ctor, Type *type) {
     case CTOR_CHAR_LIT:
     case CTOR_STRING_LIT:
         break;
-    case CTOR_VARIANT:
-        if (type && type->kind == TYPE_UNION) {
-            for (int i = 0; i < type->unio.variant_count; i++) {
-                if (type->unio.variants[i].name == ctor->name) {
-                    if (type->unio.variants[i].payload) {
-                        r.len = 1;
-                        r.elems = arena_alloc(ctx->arena, sizeof(Type*));
-                        r.elems[0] = resolve_type(ctx, type->unio.variants[i].payload);
-                    }
-                    break;
-                }
-            }
+    case CTOR_VARIANT: {
+        const UnionVariant *v = type_union_variant(type, ctor->name);
+        if (v && v->payload) {
+            r.len = 1;
+            r.elems = arena_alloc(ctx->arena, sizeof(Type*));
+            r.elems[0] = resolve_type(ctx, v->payload);
         }
         break;
+    }
     case CTOR_STRUCT:
         if (type && type->kind == TYPE_STRUCT) {
             r.len = type->struc.field_count;
@@ -13654,13 +13558,13 @@ static TypeRow types_specialize(CheckCtx *ctx, TypeRow *types, Ctor *ctor, Type 
     return r;
 }
 
-/* Specialize the matrix by constructor c */
 /* Whether a row's head is matched by constructor c (a wildcard always is). */
 static bool row_head_admits(PatRow *row, Ctor *c) {
     MatPat *first = &row->elems[0];
     return first->is_wildcard || ctor_eq(&first->ctor, c);
 }
 
+/* Specialize the matrix by constructor c */
 static PatMatrix specialize(Arena *a, PatMatrix *mat, Ctor *c) {
     /* Each input row yields at most one output row; count them first so a
        selective specialization allocates only what it keeps. */
@@ -13758,18 +13662,9 @@ static PatRow *find_witness(CheckCtx *ctx, PatMatrix *mat, TypeRow *types) {
     Ctor *all_ctors = NULL;
     int all_count = type_ctors_list(ctx, col_type, &all_ctors);
 
-    /* Check if head constructors form a complete signature */
-    bool complete = false;
-    if (all_count >= 0) {
-        complete = true;
-        for (int i = 0; i < all_count; i++) {
-            bool found = false;
-            for (int j = 0; j < head_count; j++) {
-                if (ctor_eq(&all_ctors[i], &head_ctors[j])) { found = true; break; }
-            }
-            if (!found) { complete = false; break; }
-        }
-    }
+    /* Whether the head constructors form a complete signature */
+    Ctor *missing = first_missing_ctor(all_ctors, all_count, head_ctors, head_count);
+    bool complete = all_count >= 0 && !missing;
 
     if (complete) {
         /* Complete signature: check each constructor */
@@ -13820,15 +13715,6 @@ static PatRow *find_witness(CheckCtx *ctx, PatMatrix *mat, TypeRow *types) {
                 /* Infinite type: wildcard */
                 result->elems[0] = matpat_wild();
             } else {
-                /* Find a missing constructor */
-                Ctor *missing = &all_ctors[0]; /* default */
-                for (int i = 0; i < all_count; i++) {
-                    bool found = false;
-                    for (int j = 0; j < head_count; j++) {
-                        if (ctor_eq(&all_ctors[i], &head_ctors[j])) { found = true; break; }
-                    }
-                    if (!found) { missing = &all_ctors[i]; break; }
-                }
                 result->elems[0].is_wildcard = false;
                 result->elems[0].ctor = *missing;
                 if (missing->arity > 0) {
@@ -13874,16 +13760,8 @@ static MatPat *find_interesting_witness(CheckCtx *ctx, MatPat *w, Type *type, Ty
         return find_interesting_witness(ctx, &w->sub[0], type_int32(), out_type);
     /* Dig through variant(payload) likewise */
     if (w->ctor.kind == CTOR_VARIANT && w->ctor.arity == 1 && !w->sub[0].is_wildcard) {
-        Type *pay = NULL;
-        if (type && type->kind == TYPE_UNION) {
-            for (int i = 0; i < type->unio.variant_count; i++) {
-                if (type->unio.variants[i].name == w->ctor.name) {
-                    pay = type->unio.variants[i].payload;
-                    break;
-                }
-            }
-        }
-        return find_interesting_witness(ctx, &w->sub[0], pay, out_type);
+        const UnionVariant *v = type_union_variant(type, w->ctor.name);
+        return find_interesting_witness(ctx, &w->sub[0], v ? v->payload : NULL, out_type);
     }
     *out_type = type;
     return w;
@@ -13992,13 +13870,8 @@ static void mark_reached_rows(CheckCtx *ctx, ReachState *rs, PatMatrix *mat, Typ
     int head_count = collect_head_ctors(a, mat, &head_ctors);
     Ctor *all_ctors = NULL;
     int all_count = type_ctors_list(ctx, col_type, &all_ctors);
-    bool complete = all_count >= 0;
-    for (int i = 0; complete && i < all_count; i++) {
-        bool found = false;
-        for (int j = 0; j < head_count && !found; j++)
-            found = ctor_eq(&all_ctors[i], &head_ctors[j]);
-        complete = found;
-    }
+    bool complete = all_count >= 0 &&
+                    !first_missing_ctor(all_ctors, all_count, head_ctors, head_count);
     Ctor *split = complete ? all_ctors : head_ctors;
     int split_count = complete ? all_count : head_count;
     for (int i = 0; i < split_count; i++) {
@@ -15063,9 +14936,7 @@ static Expr **fold_list(CheckCtx *ctx, Expr **xs, int n, bool *failed) {
 static bool const_fixed_array_init_ok(Expr *lit, const FieldInit *fi, Expr *v) {
     Type *st = lit->type;
     if (!st || st->kind != TYPE_STRUCT) return true;
-    Type *ft = NULL;
-    for (int j = 0; j < st->struc.field_count; j++)
-        if (st->struc.fields[j].name == fi->name) { ft = st->struc.fields[j].type; break; }
+    Type *ft = struct_field_type(st, fi->name);
     if (!ft || ft->kind != TYPE_FIXED_ARRAY || ft->fixed_array.size_ref) return true;
     if (v->kind == EXPR_DEFAULT) return true;   /* the empty slice */
     int64_t len;
@@ -15090,13 +14961,6 @@ static bool const_fixed_array_init_ok(Expr *lit, const FieldInit *fi, Expr *v) {
     return true;
 }
 
-/* Recursively fold an Expr in const-expr position. Returns the folded tree
- * (same pointer if no substitution) or NULL on failure. NULL is silent for
- * most kinds (the caller reports the generic "must be a constant
- * expression"); a specific diagnostic is emitted for a reference to a mutable
- * binding, division by zero, a negative or over-capacity slice-literal len, a
- * fixed-array field initializer that overflows or is not a slice literal, and a
- * some()/err() payload that would need a runtime guard. */
 /* A literal index's value, or false when `ix` does not fold to one. */
 static bool fold_const_index(CheckCtx *ctx, Expr *ix, Expr **lit, int64_t *value) {
     Expr *v = const_fold_expr(ctx, ix);
@@ -15218,6 +15082,13 @@ static Expr *retype_const_wrapper(CheckCtx *ctx, Expr *e, Type *target) {
     return n;
 }
 
+/* Recursively fold an Expr in const-expr position. Returns the folded tree
+ * (same pointer if no substitution) or NULL on failure. NULL is silent for
+ * most kinds (the caller reports the generic "must be a constant
+ * expression"); a specific diagnostic is emitted for a reference to a mutable
+ * binding, division by zero, a negative or over-capacity slice-literal len, a
+ * fixed-array field initializer that overflows or is not a slice literal, and a
+ * some()/err() payload that would need a runtime guard. */
 static Expr *const_fold_expr(CheckCtx *ctx, Expr *e) {
     if (!e) return e;
     switch (e->kind) {
@@ -15905,34 +15776,6 @@ static void normalize_type_sizes(CheckCtx *ctx, Type *t) {
     }
 }
 
-/* Fold the fixed-array size expressions and constant generic arguments of
- * one type decl's fields, under the decl's own generic-parameter kinds. */
-static void normalize_decl_field_sizes(CheckCtx *ctx, Decl *d) {
-    const char **saved_params = ctx->td_params;
-    uint8_t *saved_kinds = ctx->td_kinds;
-    int saved_ntp = ctx->td_ntp;
-    if (d->kind == DECL_STRUCT) {
-        ctx->td_params = d->struc.type_params;
-        ctx->td_kinds = d->struc.param_kinds;
-        ctx->td_ntp = d->struc.type_param_count;
-        for (int i = 0; i < d->struc.field_count; i++) {
-            ctx->type_loc = d->struc.fields[i].loc;
-            normalize_type_sizes(ctx, d->struc.fields[i].type);
-        }
-    } else if (d->kind == DECL_UNION) {
-        ctx->td_params = d->unio.type_params;
-        ctx->td_kinds = d->unio.param_kinds;
-        ctx->td_ntp = d->unio.type_param_count;
-        for (int i = 0; i < d->unio.variant_count; i++) {
-            ctx->type_loc = d->unio.variants[i].loc;
-            normalize_type_sizes(ctx, d->unio.variants[i].payload);
-        }
-    }
-    ctx->td_params = saved_params;
-    ctx->td_kinds = saved_kinds;
-    ctx->td_ntp = saved_ntp;
-}
-
 /* Fold a type decl's fixed-array size expressions and canonicalize its
  * struct and union field types. This runs as its own pass before any body
  * checking: instantiation (resolve_type, type_substitute) reads a template's
@@ -15941,7 +15784,7 @@ static void normalize_decl_field_sizes(CheckCtx *ctx, Decl *d) {
  * the first body names the template, and that body may be in a module
  * checked before the template's own. */
 static void canonicalize_type_decl(CheckCtx *ctx, Decl *d) {
-    normalize_decl_field_sizes(ctx, d);
+    for_each_member_type(ctx, d, normalize_type_sizes);
     canonicalize_decl_field_stubs(ctx, d);
 }
 
@@ -16806,7 +16649,7 @@ static Symbol *fn_graph_member(FnGraph *g, SymbolTable *t, const char *name) {
     return sym;
 }
 
-/* The module a module path names, as static_module_ref does, cached. */
+/* The module the module path `e` names, or NULL. Lookups are cached. */
 static Symbol *fn_graph_module(FnGraph *g, Expr *e) {
     if (e->kind == EXPR_IDENT) {
         Symbol *s = fn_graph_resolve(g, e->ident.name);

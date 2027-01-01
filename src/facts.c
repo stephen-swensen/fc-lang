@@ -151,7 +151,7 @@ bool interp_conv_is_unsigned(char conv, Type *t) {
 
 /* Bytes a literal segment contributes to the formatted output: a backslash
  * escape (`\%` included) counts as the single byte it denotes. */
-int interp_literal_len(InterpSegment *seg) {
+static int interp_literal_len(const InterpSegment *seg) {
     return decode_str_lit(seg->text, seg->text_length, NULL);
 }
 
@@ -267,6 +267,27 @@ bool interp_seg_is_string(const InterpSegment *seg, Type *t) {
            (is_str_type(t) || is_cstr_type(t));
 }
 
+InterpPiece interp_piece(InterpSegment *segs, int count, int from, Type *(*resolve)(Type *)) {
+    InterpPiece p = { .end = from };
+    for (; p.end < count; p.end++) {
+        InterpSegment *seg = &segs[p.end];
+        Type *t = seg->is_literal ? NULL : resolve(seg->expr->type);
+        if (interp_seg_is_string(seg, t)) break;
+        if (!seg->is_literal && seg->conversion != 'T') p.formats = true;
+        p.share += interp_seg_budget(seg, t).bytes;
+    }
+    return p;
+}
+
+char *interp_printf_conversion(const InterpSegment *seg, Type *t) {
+    InterpConvClass cls;
+    if (!interp_conv_class(seg->conversion, &cls) || cls != CONV_INTEGER)
+        return str_sprintf("%%%.*s", seg->text_length, seg->text);
+    char conv = seg->conversion;
+    if ((conv == 'd' || conv == 'i') && interp_conv_is_unsigned(conv, t)) conv = 'u';
+    return str_sprintf("%%%.*sll%c", seg->text_length - 1, seg->text, conv);
+}
+
 /* If the interpolation's byte budget is a compile-time constant (no segment
  * contributes a runtime string length), store it in *out_size and return true.
  * It is the sum the emitted _flen computes, since both take each segment's
@@ -332,10 +353,7 @@ static bool is_slice(Type *t) {
 }
 
 const StructField *facts_bits_field(Type *st, const char *name) {
-    if (!type_is_bits_struct(st)) return NULL;
-    for (int i = 0; i < st->struc.field_count; i++)
-        if (st->struc.fields[i].name == name) return &st->struc.fields[i];
-    return NULL;
+    return type_is_bits_struct(st) ? type_struct_field(st, name) : NULL;
 }
 
 bool facts_bits_store_checked(const StructField *f, const Expr *value) {
