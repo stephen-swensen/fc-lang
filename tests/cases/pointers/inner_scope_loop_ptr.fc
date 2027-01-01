@@ -1,6 +1,7 @@
 let main = (args: str[]) ->
+    let mut found = 7
     let p = loop
-        let mut found = 77
+        found = found * 11
         break &found
     assert(*p == 77)
     0

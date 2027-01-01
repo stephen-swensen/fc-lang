@@ -503,7 +503,7 @@ The *Transpilation* notes in this document show the shape of the emitted C, with
 The generated C uses the following extensions beyond the C11 standard:
 
 - **GNU statement expressions** (`({ ... })`) — used pervasively for bounds-checked slice access, option unwrap, `alloc` expressions, match-as-expression, loop-as-expression, and other constructs that must evaluate a sequence of statements and produce a value. This is the primary GNU dependency.
-- **`__builtin_alloca`** — used only for *runtime-sized* stack temporaries the programmer asked for explicitly with the `alloca` operator (an unbounded interpolation, a runtime str→cstr copy, or a runtime-sized buffer), plus the `argc`/`argv` conversion in the generated `main` wrapper. Constant-size temporaries — slice literals (whose length is always a compile-time literal) and interpolation buffers whose every segment is compile-time-bounded — instead use a plain fixed C array hoisted to the top of the enclosing function, so a single stack slot is reused across loop iterations rather than the frame growing on every pass. There is no *implicit* `alloca`. An `alloca` in a loop body keeps the memory it got, in a pointer and a capacity declared at the top of the function, and each iteration uses it again; only a request larger than the capacity takes more stack, exactly as much as it asks for. Avoids any `<alloca.h>` dependency.
+- **`__builtin_alloca`** — used only for *runtime-sized* stack temporaries the programmer asked for explicitly with the `alloca` operator (an unbounded interpolation, a runtime str→cstr copy, or a runtime-sized buffer), plus the `argc`/`argv` conversion in the generated `main` wrapper. Constant-size temporaries — slice literals (whose length is always a compile-time literal) and interpolation buffers whose every segment is compile-time-bounded — instead use a plain fixed C array hoisted to the top of the enclosing function, so a single stack slot is reused across loop iterations rather than the frame growing on every pass. There is no *implicit* `alloca`. In a loop body its memory is given back when the iteration ends, with `__builtin_stack_save` and `__builtin_stack_restore` in gcc and the scope of a variable-length array in clang. Avoids any `<alloca.h>` dependency.
 - **`__attribute__`** — every emitted function and helper is marked `static __attribute__((unused))` (so unreferenced ones stay warning-clean), and the out-of-line failure helpers are also `((cold))` and `((noreturn))`. `--backtraces` adds `((noinline))` to FC functions and a `((constructor))` that sorts its symbol table, and on Windows a `((constructor))` turns off the C runtime's abort dialog.
 - **`__builtin_expect`** — emitted in slice/option bounds checks to hint the failure branch as cold.
 - **`__builtin_add_overflow`, `__builtin_sub_overflow`, `__builtin_mul_overflow`** — emitted for arithmetic inside a `checked` region, which must detect overflow (a checked negation is `0 - x`); see §Checked arithmetic.
@@ -2726,7 +2726,7 @@ for i in 0..readings.len do
 
 #### Closures in `for` bodies
 
-A closure made in a loop body may use the loop's variables and the body's own, and sees the values of the iteration that made it. Like everything a loop body makes on the stack, its context is made in storage the next iteration reuses, so the closure is valid until its iteration ends: it can be called and passed within the iteration, or leave the loop as a `break` value, but keeping it past the iteration is a compile error (§Stack frames and lifetime). To keep one closure per iteration, build each on the heap:
+A closure made in a loop body may use the loop's variables and the body's own, and sees the values of the iteration that made it. Like everything a loop body makes on the stack, its context is made in storage the next iteration reuses, so the closure is valid until its iteration ends: it can be called and passed within the iteration, but keeping it longer, as the value of a `break` included, is a compile error (§Stack frames and lifetime). To keep one closure per iteration, build each on the heap:
 
 ```fc
 let mut fs = (() -> i32)[] { len = 3 }
@@ -3137,7 +3137,7 @@ let f = () ->
 
 A pointer to a local binding is valid for the entire function call. It must not escape the function — storing it in a heap-allocated struct, returning it, or passing it to something that outlives the call will result in a dangling pointer. Use heap allocation for data that must outlive a function call.
 
-**A loop body's storage lasts one iteration.** What a loop body makes on the stack — a variable declared in the body whose address is taken, the elements of a slice literal (unless it is `const`, §Read-only slice literals), an interpolated string or bounded C-string copy, a capturing closure's context, a buffer from `alloca` — is made in storage that every iteration reuses, as C reuses a block's storage. A pointer, slice or closure made from it is valid until the iteration that made it ends: it can be used and passed within the iteration, stored in variables declared in the same loop body (at any depth), and leave the loop as a `break` value, but storing it in a variable declared outside the loop body is a compile error, since the next iteration would overwrite what it refers to. Copy it to the heap with `alloc_copy` to keep it.
+**A loop body's storage lasts one iteration.** What a loop body makes on the stack — a variable declared in the body whose address is taken, the elements of a slice literal (unless it is `const`, §Read-only slice literals), an interpolated string or bounded C-string copy, a capturing closure's context, a buffer from `alloca` — is made in storage that every iteration reuses, as C reuses a block's storage. A pointer, slice or closure made from it is valid until the iteration that made it ends: it can be used and passed within the iteration, and stored in variables declared in the same loop body (at any depth). Storing it in a variable declared outside the loop body, or leaving the loop with it as the `break` value, is a compile error. This is the same in every loop, whatever it is over. To keep what it refers to, copy it to the heap with `alloc_copy`, or make the storage before the loop.
 
 ```fc
 let mut rows = (i32[])[] { len = 3 }
@@ -3146,6 +3146,15 @@ for i in 0..3 do
     total = total + sum(row)       // ok: used within the iteration
     rows[i] = row                  // compile error: cannot keep i32[] past the loop iteration that made it
     rows[i] = alloc_copy(row)!     // ok: a heap copy
+
+let label = loop
+    n = n + 1
+    if ready(n) then break "#%d{n}"    // compile error: cannot keep str past the loop iteration that made it
+
+let found = loop
+    n = n + 1
+    if ready(n) then break n
+let label = "#%d{found}"           // ok: made outside the loop
 ```
 
 The compiler performs **escape analysis** on pointer and slice expressions, tracking whether they refer to stack, heap, or static memory. Returning a stack-derived pointer from a function, freeing a stack pointer, storing a stack pointer in heap or static memory (including through an assignment such as `h.field = &x`), and keeping a loop body's storage past its iteration are all compile errors, also where a function called with it does so. See §Stack Allocation for details.
@@ -6619,7 +6628,7 @@ let cs  = alloca(c"%s{path}")        // cstr — runtime str→cstr copy on the 
 
 **Lifetime** — an `alloca` result is stack memory like any other: it lasts until the function returns or, made in a loop body, until the iteration ends (§Stack frames and lifetime), whatever the loop is over. The same escape analysis governs it: returning it, storing it in heap or static memory, or keeping it past its iteration is a compile error.
 
-**Cost** — an `alloca` in a loop uses the memory of earlier iterations again. An iteration takes more stack only if it asks for more than any before it, and then it takes exactly what it asks for. So one whose size does not change takes that size once, however often the loop runs, and one that asks for more each time takes the sum of its requests: sizes from 1 to 100 bytes take about 5 KB, and sizes from 1 to 20000 about 200 MB, more than a stack has. For a size that keeps growing, allocate the largest before the loop, or use `alloc`. This holds in every kind of loop, including one left with a value that points into the memory (`break buf`), and for a function that starts over by a tail call of itself (§Blocks). The stack a loop took may be held until the function returns. For memory that is to be kept from one iteration to the next, allocate it once before the loop, `alloca(T[n])`, or use `alloc`.
+**Cost** — a loop gives back what an iteration allocated when that iteration ends, by reaching its end or by `continue`, `break` or `return`. So a loop needs the stack its largest iteration does, however often it runs and however the sizes change. This holds in every kind of loop, and for a function that starts over by a tail call of itself (§Blocks). For memory that is to be kept from one iteration to the next, or to be the value a loop is left with, allocate it once before the loop, `alloca(T[n])`, or use `alloc`.
 
 #### Lifetime of stack memory
 

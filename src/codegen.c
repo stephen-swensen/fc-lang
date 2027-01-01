@@ -276,16 +276,11 @@ static bool name_addressed(const char *codegen_name) {
  * codegen_backing_name, or codegen_ctx_backing_name for a closure).  Unlike a per-evaluation alloca, the
  * slot is reused across loop iterations, so stack use stays bounded.  The
  * backing has function lifetime, which is the lifetime escape analysis assumes
- * for a stack slice or str.  Collected fresh per function body.
- *
- * An alloca in a loop, whose size is known only when it runs, has a slot too: a
- * pointer to memory it got from the stack and how much that is, used again by
- * each iteration and replaced when one asks for more (FC_STACK_SLOT). */
+ * for a stack slice or str.  Collected fresh per function body. */
 static Expr **g_fn_backings = NULL;
 static int g_fn_backing_count = 0;
 static int g_fn_backing_cap = 0;
 static int g_fn_backing_counter = 0;
-static int g_hoist_loops = 0;       /* loops around the node being collected */
 
 /* The function whose body is being emitted, and its C name (NULL: a lambda). */
 static const Expr *g_self_fn = NULL;
@@ -802,39 +797,16 @@ static void collect_hoisted_bindings(Expr *e) {
          * may still need theirs. */
         collect_hoisted_bindings(e->alloc_expr.allocator);
         collect_hoisted_bindings(e->alloc_expr.size_expr);
-        if (e->alloc_expr.is_stack) {
-            Expr *init = e->alloc_expr.init_expr;
-            if (init && init->kind == EXPR_ARRAY_LIT) {     /* its size is known */
-                collect_hoisted_bindings(init);
-                return;
-            }
-            const char **slot = init && init->kind == EXPR_INTERP_STRING
-                ? &init->interp_string.codegen_slot_name : &e->alloc_expr.codegen_slot_name;
-            if (g_hoist_loops > 0) add_fn_backing(e, slot);
-        }
         if (e->alloc_expr.init_expr) {
             Expr *init = e->alloc_expr.init_expr;
-            if (init->kind == EXPR_ARRAY_LIT || init->kind == EXPR_INTERP_STRING)
+            if (e->alloc_expr.is_stack && init->kind == EXPR_ARRAY_LIT)
+                collect_hoisted_bindings(init);     /* its size is known */
+            else if (init->kind == EXPR_ARRAY_LIT || init->kind == EXPR_INTERP_STRING)
                 expr_for_each_child(init, collect_hoisted_child, NULL);
             else
                 collect_hoisted_bindings(init);
         }
         return;
-    case EXPR_FOR:
-        collect_hoisted_bindings(e->for_expr.iter);
-        collect_hoisted_bindings(e->for_expr.range_end);
-        g_hoist_loops++;
-        for (int i = 0; i < e->for_expr.body_count; i++)
-            collect_hoisted_bindings(e->for_expr.body[i]);
-        g_hoist_loops--;
-        return;
-    case EXPR_LOOP: {
-        int loops = e->loop_expr.label ? 0 : 1;     /* one with a label runs once */
-        g_hoist_loops += loops;
-        expr_for_each_child(e, collect_hoisted_child, NULL);
-        g_hoist_loops -= loops;
-        return;
-    }
     case EXPR_FUNC:
         /* A capturing lambda's context struct is created in this function's
          * frame and must live as long as the frame (spec: "Stack frames and
@@ -969,11 +941,6 @@ static void emit_fn_backing_decls(FILE *out) {
             uint64_t n = e->array_lit.size_expr->int_lit.value;
             fprintf(out, " %s[%" PRIu64 "];\n",     /* C has no empty arrays */
                     e->array_lit.codegen_backing_name, n ? n : 1);
-        } else if (e->kind == EXPR_ALLOC) { /* an alloca in a loop */
-            const Expr *init = e->alloc_expr.init_expr;
-            const char *slot = init ? init->interp_string.codegen_slot_name
-                                    : e->alloc_expr.codegen_slot_name;
-            fprintf(out, "void *%s = 0; size_t %s_cap = 0;\n", slot, slot);
         } else if (e->kind == EXPR_FUNC) { /* capturing-lambda context struct */
             fprintf(out, "_ctx_%s %s;\n",
                     lambda_c_name(e), e->func.codegen_ctx_backing_name);
@@ -2735,6 +2702,30 @@ static void emit_block_stmts(Expr **stmts, int count, FILE *out, TailMode tail,
     }
 }
 
+/* What a loop's body gets from alloca lasts one iteration, by a macro before the
+ * loop, one at the start of its body and one after it (see emit_runtime_support).
+ * Returns the number they take, or -1 when the body uses no alloca. */
+static int emit_loop_stack(Expr **body, int count, FILE *out) {
+    if (!facts_loop_allocas(body, count)) return -1;
+    int t = g_temp_counter++;
+    fprintf(out, "FC_LOOP_STACK(%d)\n", t);
+    emit_indent(out);
+    return t;
+}
+
+static void emit_iter_stack(int t, FILE *out) {
+    if (t < 0) return;
+    emit_indent(out);
+    fprintf(out, "FC_ITER_STACK(%d)\n", t);
+}
+
+static void emit_loop_stack_end(int t, FILE *out) {
+    if (t < 0) return;
+    fprintf(out, "\n");
+    emit_indent(out);
+    fprintf(out, "FC_END_STACK(%d)", t);
+}
+
 /* Emit a function body after its opening brace: its statements at indent 1,
  * hoisted declarations first, the last statement's value returned. Guards are
  * on and overflow is unchecked at every function boundary: an `unguarded` or
@@ -2747,13 +2738,19 @@ static void emit_fn_body(const Expr *fn, const char *c_name, FILE *out) {
     g_indent_level = 1;
     g_guards_suppressed = false;
     g_overflow_checked = false;
-    g_hoist_loops = fn->func.has_self_tail;     /* its body may run many times */
     begin_hoisted_scope(body, count, out);
-    g_hoist_loops = 0;
-    if (fn->func.has_self_tail) fprintf(out, "    _fc_again: __attribute__((unused));\n");
+    int stack = -1;
+    if (fn->func.has_self_tail) {       /* its body may run many times, as a loop's does */
+        if (facts_loop_allocas(body, count)) emit_indent(out);
+        stack = emit_loop_stack(body, count, out);
+        fprintf(out, "_fc_again: __attribute__((unused));\n");
+        if (stack >= 0) fprintf(out, "    {\n");
+        emit_iter_stack(stack, out);
+    }
     defer_scope_push(false);
     emit_block_stmts(body, count, out, TAIL_RETURN, NULL);
     defer_scope_pop();
+    if (stack >= 0) fprintf(out, "    }\n");
     end_hoisted_scope();
     g_indent_level = 0;
 }
@@ -2884,13 +2881,6 @@ static void emit_heap_elem_bytes_end(int al, Type *elem, void (*emit)(Type *, FI
     fprintf(out, "), false, NULL)");
 }
 
-/* `size` bytes of stack, from `slot` in a loop. The size is evaluated more than
- * once, so it is a name or an expression of names. */
-static void emit_stack_bytes(const char *slot, const char *size, FILE *out) {
-    if (slot) fprintf(out, "FC_STACK_SLOT(%s, %s)", slot, size);
-    else fprintf(out, "__builtin_alloca(%s)", size);
-}
-
 /* Emit interpolated string code.
  * alloc_opt_type: NULL for a stack buffer, non-NULL inside alloc(), whose
  * allocator is `al` (see emit_heap_bytes).
@@ -3004,8 +2994,8 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type, int al)
     /* Allocate the buffer.  A constant-size buffer points at the fixed array
      * hoisted to function entry (codegen_backing_name), whose slot is reused on
      * every loop iteration, so stack use stays bounded.  A runtime-sized buffer
-     * (a %s/cstr without an explicit precision) is alloca'd, from its slot in a
-     * loop, or malloc'd under alloc(s)!. */
+     * (a %s/cstr without an explicit precision) is alloca'd, or malloc'd under
+     * alloc(s)!. */
     if (g_len_repr < 64 && !is_cstr) {
         /* The result's len is bounded by _flen; cap _flen once, before the
          * buffer exists, so the stores below fit fc_len_t. A cstr result
@@ -3023,10 +3013,7 @@ static void emit_interp_string(Expr *e, FILE *out, Type *alloc_opt_type, int al)
     } else if (e->interp_string.codegen_backing_name)
         fprintf(out, "uint8_t *_fbuf%d = %s; ", tid, e->interp_string.codegen_backing_name);
     else {
-        fprintf(out, "size_t _fsz%d = fc_to_size(_flen%d + 1); uint8_t *_fbuf%d = (uint8_t*)", tid, tid, tid);
-        emit_stack_bytes(e->interp_string.codegen_slot_name,
-                         arena_sprintf(g_arena, "_fsz%d", tid), out);
-        fprintf(out, "; ");
+        fprintf(out, "uint8_t *_fbuf%d = (uint8_t*)__builtin_alloca(fc_to_size(_flen%d + 1)); ", tid, tid);
     }
 
     /* Fill the buffer piece by piece, at offset _fo<tid>. A string segment is
@@ -3732,10 +3719,7 @@ static void emit_alloc_from(Expr *e, int al, FILE *out) {
             emit_type(e->alloc_expr.alloc_type, out);
             fprintf(out, ")); (");
             emit_type(e->alloc_expr.alloc_type, out);
-            fprintf(out, "*)memset(");
-            emit_stack_bytes(e->alloc_expr.codegen_slot_name,
-                             arena_sprintf(g_arena, "_asb%d", tid), out);
-            fprintf(out, ", 0, _asb%d); })", tid);
+            fprintf(out, "*)memset(__builtin_alloca(_asb%d), 0, _asb%d); })", tid, tid);
         } else if (e->alloc_expr.alloc_type && e->alloc_expr.size_expr) {
             /* alloca(T[] { len = n }) yields T[] (zero-initialized runtime-sized slice) */
             int tid = g_temp_counter++;
@@ -3757,10 +3741,8 @@ static void emit_alloc_from(Expr *e, int al, FILE *out) {
             emit_elem_type(e->alloc_expr.alloc_type, out);
             fprintf(out, "* _aptr%d = (", tid);
             emit_elem_type(e->alloc_expr.alloc_type, out);
-            fprintf(out, "*)");
-            emit_stack_bytes(e->alloc_expr.codegen_slot_name,
-                             arena_sprintf(g_arena, "_asb%d", tid), out);
-            fprintf(out, "; memset(_aptr%d, 0, _asb%d); (", tid, tid);
+            fprintf(out, "*)__builtin_alloca(_asb%d); memset(_aptr%d, 0, _asb%d); (",
+                    tid, tid, tid);
             emit_type(e->type, out);
             fprintf(out, "){ .ptr = _aptr%d, .len = _asz%d }; })", tid, tid);
         } else if (e->alloc_expr.init_expr &&
@@ -5007,6 +4989,7 @@ static void emit_cast(Expr *e, FILE *out) {
 /* A for loop over a range or a slice, with a fresh defer scope per
  * iteration. */
 static void emit_for(Expr *e, FILE *out) {
+    int stack;
     if (e->for_expr.range_end) {
         /* Range iteration: for i in lo..hi. The end bound goes into a temp
          * so a side-effecting end expression (`for i in 0..get_end()`) runs
@@ -5030,6 +5013,7 @@ static void emit_for(Expr *e, FILE *out) {
         emit_expr(e->for_expr.range_end, out);
         fprintf(out, ";\n");
         emit_indent(out);
+        stack = emit_loop_stack(e->for_expr.body, e->for_expr.body_count, out);
         fprintf(out, "for (");
         emit_type(var_type, out);
         const char *rvar = e->for_expr.var_codegen_name
@@ -5050,11 +5034,13 @@ static void emit_for(Expr *e, FILE *out) {
         emit_expr(e->for_expr.iter, out);
         fprintf(out, ";\n");
         emit_indent(out);
+        stack = emit_loop_stack(e->for_expr.body, e->for_expr.body_count, out);
         /* The element-iteration counter is internal (the index binding below
          * is a separate i64), so it runs at the stored length width. */
         fprintf(out, "for (fc_len_t _fi%d = 0; _fi%d < _fs%d.len; _fi%d++) {\n",
             tid, tid, tid, tid);
         g_indent_level++;
+        emit_iter_stack(stack, out);
 
         /* Element binding, into a temp first when destructuring. The
          * (void) cast suppresses -Wunused-variable when the binding is
@@ -5093,17 +5079,20 @@ static void emit_for(Expr *e, FILE *out) {
         g_indent_level--;
         emit_indent(out);
         fprintf(out, "}");
+        emit_loop_stack_end(stack, out);
         return;
     }
 
     /* Body for range iteration */
     g_indent_level++;
+    emit_iter_stack(stack, out);
     defer_scope_push(true);
     emit_block_stmts(e->for_expr.body, e->for_expr.body_count, out, TAIL_DISCARD, NULL);
     defer_scope_pop();
     g_indent_level--;
     emit_indent(out);
     fprintf(out, "}");
+    emit_loop_stack_end(stack, out);
 }
 
 /* An assignment, including a slice into a fixed-array field (copied with a
@@ -6148,29 +6137,39 @@ static void emit_expr(Expr *e, FILE *out) {
             emit_type(e->type, out);
             fprintf(out, " _loop_result;\n");
             emit_indent(out);
+            int stack = emit_loop_stack(e->loop_expr.body, e->loop_expr.body_count, out);
             fprintf(out, "while (1) {\n");
             g_indent_level++;
-            defer_scope_push(true);
-            emit_block_stmts(e->loop_expr.body, e->loop_expr.body_count, out, TAIL_DISCARD, NULL);
-            defer_scope_pop();
-            g_indent_level--;
-            emit_indent(out);
-            fprintf(out, "}\n");
-            emit_indent(out);
-            fprintf(out, "_loop_result;\n");
-            g_indent_level--;
-            emit_indent(out);
-            fprintf(out, "})");
-        } else {
-            /* Void loop */
-            fprintf(out, "while (1) {\n");
-            g_indent_level++;
+            emit_iter_stack(stack, out);
             defer_scope_push(true);
             emit_block_stmts(e->loop_expr.body, e->loop_expr.body_count, out, TAIL_DISCARD, NULL);
             defer_scope_pop();
             g_indent_level--;
             emit_indent(out);
             fprintf(out, "}");
+            emit_loop_stack_end(stack, out);
+            fprintf(out, "\n");
+            emit_indent(out);
+            fprintf(out, "_loop_result;\n");
+            g_indent_level--;
+            emit_indent(out);
+            fprintf(out, "})");
+        } else {
+            /* Void loop, in a block of its own when it declares something */
+            bool scoped = facts_loop_allocas(e->loop_expr.body, e->loop_expr.body_count);
+            if (scoped) fprintf(out, "{ ");
+            int stack = emit_loop_stack(e->loop_expr.body, e->loop_expr.body_count, out);
+            fprintf(out, "while (1) {\n");
+            g_indent_level++;
+            emit_iter_stack(stack, out);
+            defer_scope_push(true);
+            emit_block_stmts(e->loop_expr.body, e->loop_expr.body_count, out, TAIL_DISCARD, NULL);
+            defer_scope_pop();
+            g_indent_level--;
+            emit_indent(out);
+            fprintf(out, "}");
+            emit_loop_stack_end(stack, out);
+            if (scoped) fprintf(out, " }");
         }
         break;
     }
@@ -8328,7 +8327,7 @@ static void collect_defines(Decl *d, CDefine **defs, int *count, int *cap) {
 static bool g_needs_stdio;
 static bool g_needs_float;
 static bool g_needs_errno;
-static bool g_needs_stack_slot;    /* a loop whose body uses alloca */
+static bool g_needs_loop_stack;    /* a loop whose body uses alloca */
 /* Set by codegen_emit from the emitted body (scan_body_needs) before the
  * preamble and runtime support are written. g_backtraces and
  * g_uses_error_name are declared at the top of the file. */
@@ -8549,7 +8548,7 @@ static const struct { const char *name; const char *text; } STDIO_HELPERS[] = {
  * what it wrote. A name that matches by coincidence (an extern of the same
  * name) only adds a header. */
 typedef struct {
-    bool stdio, flt, err_no, error_names, stack_slot;
+    bool stdio, flt, err_no, error_names, loop_stack;
 } BodyNeeds;
 
 static bool ident_is(const char *s, int n, const char *word) {
@@ -8570,7 +8569,7 @@ static void note_ident_need(BodyNeeds *needs, const char *s, int n) {
     if (n > 4 && (memcmp(s, "FLT_", 4) == 0 || memcmp(s, "DBL_", 4) == 0)) needs->flt = true;
     else if (ident_is(s, n, "errno")) needs->err_no = true;
     else if (ident_is(s, n, "fc_error_lookup")) needs->error_names = true;
-    else if (ident_is(s, n, "FC_STACK_SLOT")) needs->stack_slot = true;
+    else if (ident_is(s, n, "FC_LOOP_STACK")) needs->loop_stack = true;
 }
 
 static BodyNeeds scan_body_needs(const char *text, size_t len) {
@@ -8804,14 +8803,21 @@ static void emit_runtime_support(FILE *out) {
     fprintf(out, "typedef int%d_t fc_len_t;\n", g_len_repr);
     fprintf(out, "#define FC_LEN_MAX INT%d_MAX\n", g_len_repr);
 
-    /* The memory of an alloca in a loop, `n` bytes from its slot: a pointer and
-     * how much it has (see g_fn_backings). A request that fits what an earlier
-     * iteration got uses that again. One that does not takes what it asks for
-     * and no more, so a loop never takes more than its requests add up to. */
-    if (g_needs_stack_slot)
+    /* alloca's memory given back when an iteration of a loop ends. gcc can keep and
+     * put back the stack pointer; clang has no builtin for that, but frees what was
+     * allocated after a variable-length array when its scope ends (gcc does not in
+     * a function that uses alloca). */
+    if (g_needs_loop_stack)
         fprintf(out,
-            "#define FC_STACK_SLOT(s, n) \\\n"
-            "    (!s || (n) > s##_cap ? (s = __builtin_alloca(s##_cap = (n))) : s)\n");
+            "#if defined(__clang__)\n"
+            "#define FC_LOOP_STACK(n) int _sp##n = 1;\n"
+            "#define FC_ITER_STACK(n) char _sv##n[_sp##n]; (void)_sv##n;\n"
+            "#define FC_END_STACK(n)\n"
+            "#else\n"
+            "#define FC_LOOP_STACK(n) void *_sp##n = __builtin_stack_save();\n"
+            "#define FC_ITER_STACK(n) __builtin_stack_restore(_sp##n);\n"
+            "#define FC_END_STACK(n) __builtin_stack_restore(_sp##n);\n"
+            "#endif\n");
 
     /* Always emit fc_str (alias for uint8 slice) */
     fprintf(out, "typedef struct { uint8_t* ptr; fc_len_t len; } fc_str;\n");
@@ -9829,7 +9835,7 @@ void codegen_emit(Program *prog, FILE *out, MonoTable *mono,
     g_needs_float = needs.flt;
     g_needs_errno = needs.err_no;
     g_uses_error_name = needs.error_names;
-    g_needs_stack_slot = needs.stack_slot;
+    g_needs_loop_stack = needs.loop_stack;
 
     emit_preamble(out, defines, define_count, from_libs, from_lib_count);
     free(from_libs);

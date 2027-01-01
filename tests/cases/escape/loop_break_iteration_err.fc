@@ -1,0 +1,29 @@
+// What a loop's body makes on the stack lasts one iteration, so the loop cannot be left
+// with it as its value, however it was made and whatever holds it.
+struct holder =
+    s: str
+    n: i32
+
+let main = (args: str[]) ->
+    let n = (i32) args.len
+    let a = loop break alloca("%s{args[0]}")
+    let b = loop break "%d{n}"
+    let c = loop
+        let mut x = 1
+        break &x
+    let d = loop break i32[] { n, 2 }
+    let e = loop
+        let k = n
+        break () -> k
+    let f = loop break holder { s = "%d{n}", n = 1 }
+    let g = loop break some(alloca(i32[n]))
+    let h = loop
+        // an inner loop's, and the outer body's through the inner loop
+        let i = loop break "%d{n}"
+        let t = "%d{n}"
+        break loop break t
+    let j = loop
+        let s = alloca(u8[] { len = n })
+        if n > 3 then break s[1..2]
+        break s
+    0

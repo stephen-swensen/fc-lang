@@ -1,6 +1,6 @@
 // Storage a loop body makes is fine to use within its iteration, to keep in
-// a variable of the same iteration (at any inner depth), to yield as a
-// loop's break value, or to copy to the heap.
+// a variable of the same iteration (at any inner depth), or to copy to the
+// heap. A loop's break value may be a copy, or storage made outside the loop.
 let main = (args: str[]) ->
     let mut total = 0
     for i in 0..3 do
@@ -10,10 +10,30 @@ let main = (args: str[]) ->
         total = total + f() + xs[1]
     assert(total == 9)
 
-    // a loop's break value outlives the loop
+    // a loop's break value, where the storage is not that loop's own
     let s = loop
-        break "%d{total}"
+        break alloc("%d{total}")!
     assert(s == "9")
+    free(s)
+    let mut digits = u8[] { '1', '2', '3' }
+    let ds = loop
+        digits[0] = '9'
+        break digits[0..2]
+    assert(ds == "92")
+    for i in 0..2 do
+        let label = "%d{i}!"
+        let same = loop
+            break label
+        assert(same.len == 2)
+    // a value read from the iteration's storage, which points nowhere
+    let n = loop
+        let xs = i32[] { 1, total }
+        break xs[1]
+    assert(n == 9)
+    // an element of read-only data, which is static
+    let t = loop
+        break const i32[] { 4, 5 }
+    assert(t[1] == 5)
 
     // a closure yielded by a block outside any loop
     let g =

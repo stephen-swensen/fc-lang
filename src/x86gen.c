@@ -5812,20 +5812,11 @@ static void gen_match(Expr *e, bool tail) {
     label(lend);
 }
 
-static bool uses_alloca(Expr *e, void *unused) {
-    if (e->kind == EXPR_FUNC) return false;     /* its own frame */
-    if (e->kind == EXPR_ALLOC && e->alloc_expr.is_stack) return true;
-    return expr_any_child(e, uses_alloca, unused);
-}
-
 /* What a loop's body gets from alloca lasts one iteration: %rsp is kept before
- * the loop and put back at the start of each. The last iteration's stays until
- * the loop is entered again, so a `break` may hand it out. Returns the slot, or
- * 0 when the body uses no alloca. */
+ * the loop and put back at the start of each and after the loop. Returns the
+ * slot, or 0 when the body uses no alloca. */
 static int32_t stack_save(Expr **body, int count) {
-    bool any = false;
-    for (int i = 0; i < count && !any; i++) any = uses_alloca(body[i], NULL);
-    if (!any) return 0;
+    if (!facts_loop_allocas(body, count)) return 0;
     int32_t sp = slot_alloc(8, 8);
     movq(R(RSP), fp(sp));
     return sp;
@@ -5844,8 +5835,9 @@ static void gen_loop(Expr *e) {
     }
     lc.label = e->loop_expr.label;
     g_loop = &lc;
+    int32_t sp = 0;
     if (!lc.label) {
-        int32_t sp = stack_save(e->loop_expr.body, e->loop_expr.body_count);
+        sp = stack_save(e->loop_expr.body, e->loop_expr.body_count);
         label(lc.cont);
         stack_restore(sp);
     }
@@ -5856,6 +5848,7 @@ static void gen_loop(Expr *e) {
     defer_pop();
     if (!lc.label) jmp(lc.cont);
     label(lc.brk);
+    stack_restore(sp);
     g_loop = lc.parent;
     if (valued) {
         if (val_kind(lc.res_type) == VK_AGG) leaq(fp(lc.res), R(RAX));
@@ -5942,6 +5935,7 @@ static void gen_for(Expr *e) {
         }
         jmp(ltop);
         label(lc.brk);
+        stack_restore(sp);
         return;
     }
     Type *it = conc(e->for_expr.iter->type);
@@ -5987,6 +5981,7 @@ static void gen_for(Expr *e) {
     incq(fp(cnt));
     jmp(ltop);
     label(lc.brk);
+    stack_restore(sp);
 }
 
 /* ================================================================

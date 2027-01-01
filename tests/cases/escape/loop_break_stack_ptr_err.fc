@@ -3,8 +3,8 @@
 // Regression: the break value used to lose its stack provenance, so the
 // pointer escaped the frame (ASan: stack-use-after-return).
 let bad = () ->
+    let mut x = 41
     let p = loop
-        let mut x = 41
         x = x + 1
         break &x
     p

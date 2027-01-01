@@ -567,8 +567,6 @@ struct Expr {
             Expr *closure_src;    /* set by pass2 for alloc_copy(f) where f is a local let bound
                                      to a capturing lambda: the lambda whose context layout
                                      the heap copy uses (init_expr stays the EXPR_IDENT) */
-            const char *codegen_slot_name;  /* an alloca in a loop: the memory each
-                                               iteration uses again (codegen) */
         } alloc_expr;
 
         /* EXPR_FREE */
@@ -610,7 +608,6 @@ struct Expr {
                                                  instead of alloca'd each evaluation */
             int64_t backing_size;             /* byte budget N (excludes the NUL slot);
                                                  the hoisted array is uint8_t[N + 1] */
-            const char *codegen_slot_name;    /* as alloc_expr's, of an alloca of this */
             bool wrapped;                     /* true when this interp is the direct init of
                                                  alloc(...)/alloca(...), which allows an
                                                  otherwise illegal unbounded (runtime-sized)

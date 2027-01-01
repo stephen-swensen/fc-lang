@@ -1,0 +1,5 @@
+let main = (args: str[]) ->
+    let n = args.len
+    let s = loop
+        if n > 0 then break "%d{n} arguments"
+    0

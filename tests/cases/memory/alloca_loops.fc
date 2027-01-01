@@ -1,8 +1,14 @@
 let count_down = (n: i32) ->
     for i in 0..n do yield n - i
 
+let recurse = (i: i64, sum: i64) ->
+    if i > 20000 then return sum
+    let buf = alloca(u8[] { len = i })
+    buf[i - 1] = 1u8
+    recurse(i + 1, sum + (i64) buf[i - 1])
+
 // What a loop's body gets from alloca lasts one iteration, in every kind of loop:
-// each of these but the growing one asks for far more stack in total than there is.
+// each of these asks for far more stack in total than there is.
 let main = (args: str[]) ->
     let n = 20000i64
     let word = "word"
@@ -26,22 +32,24 @@ let main = (args: str[]) ->
         for j in 0..3 do
             let t = alloca(u8[] { len = n / 20 })
             t[0] = 1u8
-        if k == 200 then break inner
+        if k == 200 then break alloc_copy(inner)!
         let big = alloca(u8[] { len = n / 7 })
         big[1] = 2u8
-    // The value a loop is left with lasts as long as the loop around it.
     assert(last == "word 200")
-    // It is also given back when each iteration's memory might have been that value,
+    free(last)
+    // What was there before the loop stays, and may leave it.
     let mut m = 0i64
+    let before = alloca(u8[] { len = n / 5 })
     let kept = loop
         m = m + 1
         let buf = alloca(u8[] { len = n / 5 })
         buf[9] = (u8) (m % 100)
-        if m == 20000 then break buf
+        before[9] = buf[9] + 1u8
+        if m == 20000 then break before
     let after = alloca(u8[] { len = n / 5 })
     after[9] = 77u8
-    assert(m == 20000 && kept.len == 4000 && kept[9] == 0u8)
-    // when they ask for different sizes, of which only a new largest takes more,
+    assert(m == 20000 && kept.len == 4000 && kept[9] == 1u8)
+    // The memory is given back when the sizes differ,
     sum = 0
     for i in 0i64..20000i64 do
         let buf = alloca(u8[] { len = i * 7919 % 4000 + 1 })
@@ -49,16 +57,33 @@ let main = (args: str[]) ->
         buf[buf.len - 1] = 1u8
         sum = sum + (i64) buf[buf.len - 1]
     assert(sum == 20000)
-    // (one that asks for more each time takes the sum)
-    for i in 1i64..301i64 do
+    // when each is larger than the last,
+    for i in 1i64..20001i64 do
         let buf = alloca(u8[] { len = i })
         assert(buf[i - 1] == 0u8)
         buf[i - 1] = 1u8
         sum = sum + (i64) buf[i - 1]
-    assert(sum == 20300)
+    assert(sum == 40000)
     // and when a slice has no elements.
     for i in 0..2000000 do sum = sum + (i32[] {}).len
-    assert(sum == 20300)
+    assert(sum == 40000)
+    // An iteration left early, by any way out, gives it back too.
+    sum = 0
+    for i in 0i64..20000i64 do
+        for j in 0i64..3i64 do
+            let buf = alloca(u8[] { len = n / 5 + i })
+            buf[j] = 1u8
+            if j == i % 3 then break
+            sum = sum + (i64) buf[j]
+        if i % 2 == 0 then continue
+        let got = loop
+            let buf = alloca(u8[] { len = n / 5 })
+            buf[3] = 4u8
+            break (i64) buf[3]
+        sum = sum + got
+    assert(sum == 59999)
+    // So does a function that calls itself last, which starts over in its frame.
+    assert(recurse(1, 0) == 20000)
     k = 0
     loop
         k = k + 1

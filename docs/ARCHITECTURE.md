@@ -272,9 +272,9 @@ Besides typing, pass2 does:
   loop body makes (a slice literal, an interpolated string, a closure
   context, an `alloca`, the address of a body variable), reused by every iteration of the
   function's n-th enclosing loop, since codegen gives each such site one
-  function-level slot. Storing it in a variable declared at a lower level is
-  rejected; a `loop`'s break value is demoted to the level outside it. Always
-  test with `prov_is_stack`, never `== PROV_STACK`.
+  function-level slot, or gives the memory back (an `alloca`). Storing it in a
+  variable declared at a lower level, or leaving the loop with it as the `break`
+  value (`break_keeps_iteration`), is rejected. Always test with `prov_is_stack`, never `== PROV_STACK`.
   `PROV_ENCLOSING` is the stack of a function around a closure, which outlives
   the closure's call.
 - An element that points into its sequence's frame lasts one iteration of the
@@ -684,8 +684,8 @@ emitted C apart:
   `_<temp><n>` for codegen temporaries. Compiler-made helpers share the `_`
   prefix: a lifted lambda `_fn_<n>` (suffixed `__<instance>` inside a
   generic instance) and its context struct `_ctx_<lambda>`, a function-entry
-  backing slot `_fc_back_<n>` (for a slice literal, an interpolation buffer,
-  a closure's context, or what an `alloca` in a loop got from the stack), and a constant's backing array
+  backing slot `_fc_back_<n>` (for a slice literal, an interpolation buffer
+  or a closure's context), and a constant's backing array
   `_fc_const_backing_<n>`. Source names never reach C directly, so a local
   can be named after a libc function or a C keyword.
 

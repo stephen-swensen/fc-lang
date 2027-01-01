@@ -335,15 +335,6 @@ static bool prov_is_callers(Provenance p) {
 /* Whether a value so tagged is followed: into the frame, or a parameter's. */
 static bool prov_is_followed(Provenance p) { return prov_is_stack(p) || prov_is_params(p); }
 
-/* A value leaving a loop whose surrounding scope is at `outer_level`: stack
- * storage reused per iteration of that loop (or a deeper one) now lives until
- * the loop is entered again, one pass of the surrounding scope. */
-static Provenance prov_leave_loop(Provenance p, int outer_level) {
-    if (prov_is_stack(p) && prov_loop_level(p) > outer_level &&
-        prov_loop_level(p) != PROV_FRESH_LEVEL) return prov_stack_at(outer_level);
-    return p;
-}
-
 /* A node that passes a value through unchanged (an unwrap, a cast, a block, a
  * view of the same buffer) takes both of its provenance tags: where the value
  * lives and what it holds. Copying only `prov` loses the taint on the held
@@ -11319,6 +11310,15 @@ static void report_iteration_escape(SrcLoc loc, Expr *value, Type *vt) {
                 : type_name(vt), heap_advice(value, vt));
 }
 
+/* Whether `value`, which a `break` leaves the loop around it with, points into
+ * what an iteration of that loop made, which lasts no longer than the iteration. */
+static bool break_keeps_iteration(CheckCtx *ctx, const Expr *value) {
+    int body = ctx->scope->loop_level;
+    return (type_has_provenance(value->type) && prov_loop_level(value->prov) >= body) ||
+           (type_holds_provenance(value->type) && prov_loop_level(value->elem_prov) >= body &&
+            !prov_is_fresh(value->elem_prov));
+}
+
 /* An assignment: the target must be writable through its whole path, and
  * the value may not escape a stack address into longer-lived storage. */
 /* A use of a captured `let mut` as the variable it is, not the `*ref` it became. */
@@ -12396,13 +12396,10 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
 
         /* Loop type comes from break values; void if no break-with-value */
         e->type = break_type ? break_type : type_void();
-        /* ...and so does its provenance: `loop ... break &x` produces a
-         * value, so it joins provenance the way if/match do. Storage the body
-         * reuses on each iteration is next overwritten only when the loop
-         * runs again, so the value it yields lives as long as one pass of
-         * the scope around the loop. */
-        e->prov = prov_leave_loop(break_prov.prov, saved->loop_level);
-        e->elem_prov = prov_leave_loop(break_prov.elem_prov, saved->loop_level);
+        /* ...and so does its provenance, joined the way if/match do. What the
+         * body itself makes is not in it: a break with that is an error. */
+        e->prov = break_prov.prov;
+        e->elem_prov = break_prov.elem_prov;
         return e->type;
     }
 
@@ -12430,7 +12427,9 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
          * bare path would leave the emitted `_loop_result` unassigned. */
         Type *vt = e->break_expr.value ? check_expr(ctx, e->break_expr.value)
                                        : type_void();
-        if (e->break_expr.value && ctx->loop_break_prov)
+        if (e->break_expr.value && break_keeps_iteration(ctx, e->break_expr.value))
+            report_iteration_escape(e->loc, e->break_expr.value, vt);
+        else if (e->break_expr.value && ctx->loop_break_prov)
             prov_pair_join(ctx->loop_break_prov, e->break_expr.value);
         if (ctx->inferring && *ctx->loop_break_type && type_is_unknown(*ctx->loop_break_type)) {
             if (!type_is_unknown(vt) || type_is_error(vt)) *ctx->loop_break_type = vt;
