@@ -90,7 +90,7 @@ make clean        # remove build artifacts
 
 This produces the `fcc` binary at `./build/<os>/fcc` (where `<os>` is `linux`, `windows`, or `macos`; `fcc.exe` on Windows). `make print-bin` echoes the path for scripts.
 
-`make` defaults to `-O2`; override with `OPT=` (e.g. `make OPT=-O0` or `make OPT="-O0 -fsanitize=address,undefined"`). `make clean` is required when switching `OPT` values since Make doesn't track CFLAGS changes.
+`make` defaults to `-O2`; override with `OPT=` (e.g. `make OPT=-O0` or `make OPT="-O0 -fsanitize=address,undefined"`). `make clean` is required when switching `OPT` values since Make doesn't track CFLAGS changes. Builds use every core; pass `-j` to choose the number of jobs (`make -j1` for one at a time).
 
 ## Installing
 

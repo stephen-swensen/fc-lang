@@ -74,6 +74,17 @@ GEN_VERSION_H := $(BUILD_DIR)/fcc_version.h
 
 # === Build ===
 
+# Compile in parallel by default, one job per core; a -j given to make, or in
+# the environment's MAKEFLAGS, wins. Only for a lone goal that builds: `make
+# clean all` needs its goals in order, and the test targets run their own jobs.
+ifeq ($(MAKELEVEL)$(word 2,$(MAKECMDGOALS)),0)
+ifneq ($(filter all dev asan install install-vscode,$(or $(MAKECMDGOALS),all)),)
+ifeq ($(filter -j% --jobs%,$(MAKEFLAGS) $(shell echo "$$MAKEFLAGS")),)
+    MAKEFLAGS += -j$(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)
+endif
+endif
+endif
+
 all: $(BIN)
 
 # Echo the binary path, build/<os>/fcc[.exe]. run.sh, demos/*/run.sh and
@@ -388,7 +399,7 @@ test-asan: asan
 
 help:
 	@echo "Build:"
-	@echo "  make              Build $(BIN) (release, OPT=-O2)"
+	@echo "  make              Build $(BIN) (release, OPT=-O2; one job per core, or -jN)"
 	@echo "  make dev          Clean rebuild at -O0 for clearer diagnostics"
 	@echo "  make OPT=-O3      Build at a specific opt level (also: -O0, -O1, etc.)"
 	@echo "  make print-bin    Echo the per-OS binary path (for run.sh / scripts)"

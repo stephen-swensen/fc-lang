@@ -9,7 +9,7 @@ conventions the code follows, and the principles behind design decisions.
 
 | Command | What it does |
 |---------|--------------|
-| `make` | Release build (`-O2`) of `build/<os>/fcc`. |
+| `make` | Release build (`-O2`) of `build/<os>/fcc`, one job per core unless `-j` says otherwise. |
 | `make dev` | Clean rebuild at `-O0`, for debugging and readable sanitizer output. |
 | `make OPT=-O3` | Any other flags. Run `make clean` first when changing `OPT`; Make does not track flag changes. |
 | `make asan` | `fcc` built with AddressSanitizer and UBSan, in its own directory (`build/<os>-asan`), so it does not disturb the normal build. |
