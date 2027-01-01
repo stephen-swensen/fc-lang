@@ -15,10 +15,12 @@
  *
  * Every copy gets names of its own. A copy is left out where it is not known to
  * be the same program: a recursive function, a body given to several yields
- * unless it is small, and alloca, which lasts until its function returns. */
+ * unless it is small. What a copy gets from alloca is given back when it is done,
+ * as its function gave it back by returning: such a copy is a labelled block too. */
 
 #include "expand.h"
 #include "diag.h"
+#include "facts.h"
 #include "pass1.h"
 
 #include <stdlib.h>
@@ -61,7 +63,6 @@ static int tree_size(Expr *e) { int n = 0; count_node(e, &n); return n; }
 /* What keeps a function's body from being copied. */
 static bool uncopyable(Expr *e, void *fn) {
     switch (e->kind) {
-    case EXPR_ALLOC: if (e->alloc_expr.is_stack) return true; break;
     case EXPR_TYPE_VAR_REF: return true;
     case EXPR_LET:
         if (!e->let_expr.made_up && e->let_expr.let_init &&
@@ -404,7 +405,7 @@ static void expand_call(Ex *x, Expr *e, Expr *fn, Symbol *sym) {
     body->block.count = fn->func.body_count;
     body = expr_clone(a, body);
     expr_for_each_child(body, settle, &c);
-    if (c.left) {
+    if (c.left || facts_loop_allocas(body->block.stmts, body->block.count)) {
         Expr **last = &body->block.stmts[body->block.count - 1];
         if ((*last)->type && !type_is_never((*last)->type) && (*last)->type->kind != TYPE_VOID) {
             Expr *out = node(x, EXPR_BREAK, loc, type_never());

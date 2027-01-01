@@ -242,9 +242,11 @@ runs once: a `goto` in C. What a `let` or parameter is bound to is known when it
 is a lambda or a `seq` literal, so `seq.take(seq.map(...))` expands all the way
 down. An ordinary function given a known sequence, such as `seq.fold_left`, is
 expanded too, and what a `let` of a sequence binds is moved out to the statements
-around it (`lift_list`) so that loops over it see it. Recursive functions, bodies that use `alloca`, and larger bodies given to
-several yields stay calls. gcc does not see through a sequence over a sequence by
-itself, and the native backend inlines nothing.
+around it (`lift_list`) so that loops over it see it. Recursive functions and
+larger bodies given to several yields stay calls. A copy that uses `alloca` is a
+labelled block, which gives the memory back when it is left, as the call would
+have. gcc does not see through a sequence over a sequence by itself, and the
+native backend inlines nothing.
 
 Besides typing, pass2 does:
 

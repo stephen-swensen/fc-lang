@@ -893,14 +893,7 @@ static void emit_hoisted_decls(FILE *out) {
     for (int i = 0; i < g_hoisted_count; i++) {
         emit_indent(out);
         emit_type(g_hoisted[i].type, out);
-        Type *t = g_hoisted[i].type;
-        /* Use appropriate zero initializer for the type */
-        bool is_scalar = type_is_numeric(t) || t->kind == TYPE_BOOL ||
-            t->kind == TYPE_POINTER || t->kind == TYPE_ANY_PTR;
-        if (is_scalar)
-            fprintf(out, " %s = 0;\n", g_hoisted[i].codegen_name);
-        else
-            fprintf(out, " %s = {0};\n", g_hoisted[i].codegen_name);
+        fprintf(out, " %s;\n", g_hoisted[i].codegen_name);
     }
 }
 
@@ -6109,8 +6102,10 @@ static void emit_expr(Expr *e, FILE *out) {
                 fprintf(out, " _out%d;\n", label);
             }
             emit_indent(out);
+            int stack = emit_loop_stack(e->loop_expr.body, e->loop_expr.body_count, out);
             fprintf(out, "{\n");
             g_indent_level++;
+            emit_iter_stack(stack, out);
             defer_scope_push(false);
             g_defer_scope->label = label;
             emit_block_stmts(e->loop_expr.body, e->loop_expr.body_count, out, TAIL_DISCARD, NULL);
@@ -6119,7 +6114,9 @@ static void emit_expr(Expr *e, FILE *out) {
             emit_indent(out);
             fprintf(out, "}\n");
             emit_indent(out);
-            fprintf(out, "_fc_out%d:;\n", label);
+            fprintf(out, "_fc_out%d: __attribute__((unused));", label);
+            emit_loop_stack_end(stack, out);
+            fprintf(out, "\n");
             if (valued) {
                 emit_indent(out);
                 fprintf(out, "_out%d;\n", label);
@@ -8177,9 +8174,11 @@ static void emit_wrapper_bodies(WrapEmit *we) {
                 /* void!: the payload-less result is the tag alone */
                 fprintf(we->out, " { int32_t err; };\n");
             } else {
-                fprintf(we->out, " { int32_t err; ");
+                /* The payload first: one copied in blocks then has the same ones in
+                 * the result as on its own, so a load finds what was just stored. */
+                fprintf(we->out, " { ");
                 emit_type(r->result.inner, we->out);
-                fprintf(we->out, " value; };\n");
+                fprintf(we->out, " value; int32_t err; };\n");
             }
             we->res_done[i] = true;
             progress = true;

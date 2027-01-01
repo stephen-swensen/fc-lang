@@ -237,7 +237,7 @@ def lookup(v):
             return SlicePrinter(v)
     if name.endswith('?') and 'is_some' in names:
         return OptionPrinter(v)
-    if name.endswith('!') and names[:1] == ['err']:
+    if name.endswith('!') and 'err' in names:
         return ResultPrinter(v)
     if names == ['fn', 'ctx'] and '->' in name:
         return FunPrinter(v)

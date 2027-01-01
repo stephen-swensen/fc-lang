@@ -713,11 +713,11 @@ static void show(Desc *d, const unsigned char *v) {
         uint64_t off = desc_num(d, 4);
         bool has = desc_num(d, 1) != 0;
         int32_t tag = 0;
-        if (v) memcpy(&tag, v, 4);
+        if (v) memcpy(&tag, v + off, 4);
         bool ok = v && tag == 0;
         if (v && !ok) printf("err(%" PRId32 ")", tag);
         if (ok) fputs(has ? "ok(" : "ok(void())", stdout);
-        if (has) show(d, ok ? v + off : NULL);
+        if (has) show(d, ok ? v : NULL);
         if (ok && has) fputs(")", stdout);
         return;
     }

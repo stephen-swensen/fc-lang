@@ -769,7 +769,7 @@ static void ty_layout(Type *t, int64_t *size, int64_t *align) {
         int64_t s, a;
         ty_layout(in, &s, &a);
         int64_t al = a > 4 ? a : 4;
-        *size = align_up(align_up(4, a) + s, al);
+        *size = align_up(align_up(s, 4) + 4, al);
         *align = al;
         return;
     }
@@ -793,12 +793,10 @@ static void ty_layout(Type *t, int64_t *size, int64_t *align) {
     *size = 8; *align = 8;
 }
 
-/* The offset of a result's payload. */
-static int64_t result_value_off(Type *t) {
-    t = conc(t);
-    Type *in = conc(t->result.inner);
-    if (!in || in->kind == TYPE_VOID) return 4;
-    return align_up(4, ty_align(in));
+/* The offset of a result's code, which follows the payload. */
+static int32_t result_err_off(Type *t) {
+    Type *in = conc(conc(t)->result.inner);
+    return !in || in->kind == TYPE_VOID ? 0 : (int32_t)align_up(ty_size(in), 4);
 }
 
 /* A struct or tuple field: its offset and type, and for an extern struct
@@ -877,9 +875,9 @@ static void classify_leaves(Type *t, int64_t off, char cls[2]) {
         mark_leaf(off + ty_size(t->option.inner), 'I', cls);
         return;
     case TYPE_RESULT:
-        mark_leaf(off, 'I', cls);
         if (conc(t->result.inner) && conc(t->result.inner)->kind != TYPE_VOID)
-            classify_leaves(t->result.inner, off + result_value_off(t), cls);
+            classify_leaves(t->result.inner, off, cls);
+        mark_leaf(off + result_err_off(t), 'I', cls);
         return;
     case TYPE_FIXED_ARRAY: {
         int64_t es = ty_size(t->fixed_array.elem);
@@ -1671,9 +1669,9 @@ static int dbg_make(Type *t, const char *key) {
     }
     case TYPE_RESULT: {
         int st = dbg_named(t, key, ty_size(t), false);
-        dbg_member(st, "err", dbg_type_of(type_int32()), 0, 0);
         int in = dbg_type_of(t->result.inner);
-        if (in) dbg_member(st, "value", in, result_value_off(t), 0);
+        if (in) dbg_member(st, "value", in, 0, 0);
+        dbg_member(st, "err", dbg_type_of(type_int32()), result_err_off(t), 0);
         return st;
     }
     case TYPE_FUNC: {
@@ -2694,7 +2692,7 @@ static void gen_field(Expr *e) {
     if (ot->kind == TYPE_RESULT) {
         bool okf = strcmp(e->field.name, "is_ok") == 0;
         gen_expr(e->field.object);
-        cmpl(IMM(0), M(RAX, 0));
+        cmpl(IMM(0), M(RAX, result_err_off(ot)));
         (okf ? setcc(CC_E, R(RAX)) : setcc(CC_NE, R(RAX)));
         movzbl(R(RAX), R(RAX));
         return;
@@ -3357,7 +3355,7 @@ static void gen_failure_value(Type *ret) {
         movq(R(RCX), fp(code));      /* a large zero fill clobbers %rcx */
         zero_mem(RBP, t, ty_size(ret));
         movq(fp(code), R(RCX));
-        movl(R(RCX), fp(t));
+        movl(R(RCX), fp(t + result_err_off(ret)));
         leaq(fp(t), R(RAX));
     } else if (is_null_sentinel(ret)) {
         xorl(R(RAX), R(RAX));
@@ -3382,7 +3380,7 @@ static void gen_unary_postfix(Expr *e) {
             int m = msg_label(e->loc, rest);
             free(rest);
             int l = fail_begin();
-            movslq(M(RAX, 0), R(RDX));
+            movslq(M(RAX, result_err_off(ot)), R(RDX));
             if (named) {
                 /* %rcx, %r8: ": " and the name, or "" and "" for a code with none */
                 int lnone = new_label();
@@ -3399,11 +3397,11 @@ static void gen_unary_postfix(Expr *e) {
                 label(lnone);
             }
             fail_end(m);
-            cmpl(IMM(0), M(RAX, 0));
+            cmpl(IMM(0), M(RAX, result_err_off(ot)));
             jcc(CC_NE, l);
             Type *in = conc(ot->result.inner);
             if (in && in->kind != TYPE_VOID) {
-                load_val(in, M(RAX, result_value_off(ot)));
+                load_val(in, M(RAX, 0));
             }
         } else {
             char *rest = str_sprintf("unwrap failed: %s\n", text);
@@ -3426,7 +3424,7 @@ static void gen_unary_postfix(Expr *e) {
     gen_expr(e->unary_postfix.operand);
     int lok = new_label();
     if (ot->kind == TYPE_RESULT) {
-        movl(M(RAX, 0), R(RCX));
+        movl(M(RAX, result_err_off(ot)), R(RCX));
         testl(R(RCX), R(RCX));
         jcc(CC_E, lok);
     } else if (is_null_sentinel(ot)) {
@@ -3451,7 +3449,7 @@ static void gen_unary_postfix(Expr *e) {
     if (ot->kind == TYPE_RESULT) {
         Type *in = conc(ot->result.inner);
         if (in && in->kind != TYPE_VOID) {
-            load_val(in, M(RAX, result_value_off(ot)));
+            load_val(in, M(RAX, 0));
         }
     } else if (!is_null_sentinel(ot)) {
         load_val(ot->option.inner, M(RAX, 0));
@@ -3738,13 +3736,13 @@ static void gen_protocol_wrap(Expr *e, ExternProtocol proto, Type *ret) {
     Type *pay = conc(ret->result.inner);
     bool pay_void = !pay || pay->kind == TYPE_VOID;
     int32_t t = temp_alloc(ret);
-    int64_t voff = result_value_off(ret);
+    int32_t code = t + result_err_off(ret);
     int32_t raw = slot_alloc(8, 8);
     movq(R(RAX), fp(raw));         /* a large zero fill clobbers %rax */
     zero_mem(RBP, t, ty_size(ret));
     movq(fp(raw), R(RAX));
     if (proto == EXT_PROTO_STATUS) {
-        movl(R(RAX), fp(t));
+        movl(R(RAX), fp(code));
         leaq(fp(t), R(RAX));
         return;
     }
@@ -3752,10 +3750,10 @@ static void gen_protocol_wrap(Expr *e, ExternProtocol proto, Type *ret) {
         int lok = new_label(), ld = new_label();
         testq(R(RAX), R(RAX));
         jcc(CC_NS, lok);
-        movl(R(RAX), fp(t));
+        movl(R(RAX), fp(code));
         jmp(ld);
         label(lok);
-        if (!pay_void) store_val(pay, RBP, t + voff);
+        if (!pay_void) store_val(pay, RBP, t);
         label(ld);
         leaq(fp(t), R(RAX));
         return;
@@ -3770,10 +3768,10 @@ static void gen_protocol_wrap(Expr *e, ExternProtocol proto, Type *ret) {
         int l = fail_simple(e->loc, "err() with code 0 (0 is the ok tag; error codes must be non-zero)\n");
         testl(R(RAX), R(RAX));
         jcc(CC_E, l);
-        movl(R(RAX), fp(t));
+        movl(R(RAX), fp(code));
         jmp(ld);
         label(lok);
-        if (!pay_void) store_val(pay, RBP, t + voff);
+        if (!pay_void) store_val(pay, RBP, t);
         label(ld);
         leaq(fp(t), R(RAX));
         return;
@@ -4440,9 +4438,13 @@ static void gen_ok(Expr *e) {
     int32_t t = temp_alloc(rt);
     if (e->ok_expr.value) {
         gen_expr(e->ok_expr.value);
-        store_val(rt->result.inner, RBP, t + result_value_off(rt));
+        store_val(rt->result.inner, RBP, t);
     }
-    movl(IMM(0), fp(t));
+    /* The whole word when the code has one to itself: a copy reads it as one, and
+     * would wait for a narrower store. */
+    int32_t code = result_err_off(rt);
+    if (code % 8 == 0 && ty_size(rt) == code + 8) movq(IMM(0), fp(t + code));
+    else movl(IMM(0), fp(t + code));
     leaq(fp(t), R(RAX));
 }
 
@@ -4460,7 +4462,7 @@ static void gen_err(Expr *e) {
     zero_mem(RBP, t, ty_size(rt));
     movq(fp(cs), R(RAX));
     spill_pop();
-    movl(R(RAX), fp(t));
+    movl(R(RAX), fp(t + result_err_off(rt)));
     leaq(fp(t), R(RAX));
 }
 
@@ -5449,15 +5451,15 @@ static void gen_pat_test(Pattern *pat, int32_t off, Type *t, int fail) {
         jcc(CC_NE, fail);
         return;
     case PAT_OK:
-        cmpl(IMM(0), fp(off));
+        cmpl(IMM(0), fp(off + result_err_off(t)));
         jcc(CC_NE, fail);
-        if (pat->some_pat.inner)
-            gen_pat_test(pat->some_pat.inner, off + (int32_t)result_value_off(t), t->result.inner, fail);
+        if (pat->some_pat.inner) gen_pat_test(pat->some_pat.inner, off, t->result.inner, fail);
         return;
     case PAT_ERR:
-        cmpl(IMM(0), fp(off));
+        cmpl(IMM(0), fp(off + result_err_off(t)));
         jcc(CC_E, fail);
-        if (pat->some_pat.inner) gen_pat_test(pat->some_pat.inner, off, type_int32(), fail);
+        if (pat->some_pat.inner)
+            gen_pat_test(pat->some_pat.inner, off + result_err_off(t), type_int32(), fail);
         return;
     case PAT_VARIANT:
         if (t->kind == TYPE_ENUM) {
@@ -5567,11 +5569,11 @@ static void gen_pat_bind(Pattern *pat, int32_t off, Type *t) {
         if (pat->some_pat.inner) gen_pat_bind(pat->some_pat.inner, off, t->option.inner);
         return;
     case PAT_OK:
-        if (pat->some_pat.inner)
-            gen_pat_bind(pat->some_pat.inner, off + (int32_t)result_value_off(t), t->result.inner);
+        if (pat->some_pat.inner) gen_pat_bind(pat->some_pat.inner, off, t->result.inner);
         return;
     case PAT_ERR:
-        if (pat->some_pat.inner) gen_pat_bind(pat->some_pat.inner, off, type_int32());
+        if (pat->some_pat.inner)
+            gen_pat_bind(pat->some_pat.inner, off + result_err_off(t), type_int32());
         return;
     case PAT_VARIANT:
         if (pat->variant.payload && t->kind == TYPE_UNION) {
@@ -5835,9 +5837,8 @@ static void gen_loop(Expr *e) {
     }
     lc.label = e->loop_expr.label;
     g_loop = &lc;
-    int32_t sp = 0;
+    int32_t sp = stack_save(e->loop_expr.body, e->loop_expr.body_count);
     if (!lc.label) {
-        sp = stack_save(e->loop_expr.body, e->loop_expr.body_count);
         label(lc.cont);
         stack_restore(sp);
     }
@@ -7892,14 +7893,15 @@ static void emit_eq_helper(EqHelper *h) {
     case TYPE_RESULT: {
         movq(M(RBP, -8), R(RAX));
         movq(M(RBP, -16), R(RCX));
-        movl(M(RAX, 0), R(RDX));
-        cmpl(M(RCX, 0), R(RDX));
+        int32_t code = result_err_off(t);
+        movl(M(RAX, code), R(RDX));
+        cmpl(M(RCX, code), R(RDX));
         jcc(CC_NE, lfalse);
         Type *in = conc(t->result.inner);
         if (in && in->kind != TYPE_VOID) {
             testl(R(RDX), R(RDX));
             jcc(CC_NE, ltrue);
-            eq_cmp(in, result_value_off(t), lfalse);
+            eq_cmp(in, 0, lfalse);
         }
         break;
     }
@@ -8092,10 +8094,11 @@ static void emit_cmp_helper(EqHelper *h) {
         /* ok, the zero value, is before every err; those go by their codes. */
         Type *in = conc(t->result.inner);
         int lsame = new_label();
+        int32_t code = result_err_off(t);
         movq(M(RBP, -8), R(RAX));
         movq(M(RBP, -16), R(RCX));
-        movslq(M(RAX, 0), R(RDX));
-        movslq(M(RCX, 0), R(RCX));
+        movslq(M(RAX, code), R(RDX));
+        movslq(M(RCX, code), R(RCX));
         cmpq(R(RCX), R(RDX));
         jcc(CC_E, lsame);
         movq(IMM(-1), R(RAX));
@@ -8109,7 +8112,7 @@ static void emit_cmp_helper(EqHelper *h) {
         label(lsame);
         testq(R(RDX), R(RDX));
         jcc(CC_NE, lequal);
-        if (in->kind != TYPE_VOID) cmp_part(in, result_value_off(t), lret);
+        if (in->kind != TYPE_VOID) cmp_part(in, 0, lret);
         break;
     }
     default:
@@ -8287,14 +8290,15 @@ static void emit_hash_helper(EqHelper *h) {
     }
     case TYPE_RESULT: {
         int lerr = new_label();
+        int32_t code = result_err_off(t);
         movq(M(RBP, -8), R(RAX));
-        movslq(M(RAX, 0), R(RAX));
+        movslq(M(RAX, code), R(RAX));
         hash_mix_state();
         movq(M(RBP, -8), R(RAX));
-        cmpl(IMM(0), M(RAX, 0));
+        cmpl(IMM(0), M(RAX, code));
         jcc(CC_NE, lerr);
         Type *in = conc(t->result.inner);
-        if (in && in->kind != TYPE_VOID) hash_part(in, result_value_off(t));
+        if (in && in->kind != TYPE_VOID) hash_part(in, 0);
         label(lerr);
         break;
     }
@@ -8785,13 +8789,11 @@ static bool ser(Expr *e, Type *t, DataImg *img, int64_t off, Backings *sec) {
         return true;
     }
     case EXPR_OK:
-        if (e->ok_expr.value && !ser(e->ok_expr.value, t->result.inner, img, off + result_value_off(t), sec))
-            return false;
-        return true;
+        return !e->ok_expr.value || ser(e->ok_expr.value, t->result.inner, img, off, sec);
     case EXPR_ERR: {
         bool isf; int64_t iv; double fv;
         if (!const_num(e->err_expr.code, &isf, &iv, &fv) || isf) return false;
-        img_put(img, off, (uint64_t)iv, 4);
+        img_put(img, off + result_err_off(t), (uint64_t)iv, 4);
         return true;
     }
     case EXPR_FIELD:
@@ -9155,7 +9157,7 @@ static void desc_type(Buf *b, Type *t, int depth) {
         Type *in = conc(t->result.inner);
         bool has = in && in->kind != TYPE_VOID;
         desc_byte(b, XD_RESULT);
-        desc_num(b, (uint64_t)result_value_off(t), 4);
+        desc_num(b, (uint64_t)result_err_off(t), 4);
         desc_byte(b, has);
         if (has) desc_type(b, in, depth + 1);
         return;

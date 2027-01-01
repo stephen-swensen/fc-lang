@@ -468,6 +468,7 @@ struct Expr {
                                               appends the consumer to params */
             Type *seq_type;                /* a sequence function's type as calls see it, which
                                               returns seq<T>; `type` is the function emitted */
+            bool for_breaks;              /* set by pass2, with for_body: a `break` leaves that loop */
             bool for_body;                 /* made by pass2: the body of a for over a sequence */
             Provenance yields, yields_held; /* a sequence function: what an element points into,
                                               and what it holds. The function's own frame is

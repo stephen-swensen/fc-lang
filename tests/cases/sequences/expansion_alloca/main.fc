@@ -1,0 +1,57 @@
+import seq from std::data
+
+// A sequence that uses alloca, and a loop's body that does, are put in the loops that run
+// them too, and give back what they took as the calls would: each loop here asks for far
+// more stack in total than there is.
+let blocks = (count: i64, size: i64) ->
+    let scratch = alloca(u8[] { len = size })       // outside a loop: the sequence's own
+    for i in 0i64..count do
+        let b = alloca(u8[] { len = size + i % 7 })
+        b[i % size] = (u8) (i & 1)
+        scratch[0] = b[i % size]
+        yield (const u8[]) b
+
+let once = (size: i64) ->
+    let b = alloca(u8[] { len = size })
+    b[size - 1] = 3u8
+    yield (i64) b[size - 1]
+
+let names = (xs: const (const str)[]) ->
+    for x in xs do yield alloca("<%s{x}>")
+
+let first_over = (n: i64, limit: i64) ->
+    for b in blocks(n, 5000) do
+        let copy = alloca(u8[] { len = b.len })
+        copy[0] = b[0]
+        if b.len > limit then return b.len + (i64) copy[0]
+    -1i64
+
+let main = (args: str[]) ->
+    let mut sum = 0i64
+    for b at i in blocks(20000, 5000) do
+        let mine = alloca(u8[] { len = b.len + 10 })
+        mine[i % 5000] = 1u8
+        if i % 3 == 0 then continue
+        sum = sum + (i64) mine[i % 5000]
+    assert(sum == 13333)
+    // a sequence with one yield, run many times from a loop
+    sum = 0
+    for _ in 0..20000 do
+        for v in once(5000) do sum = sum + v
+    assert(sum == 60000)
+    // left early, by break and by return
+    sum = 0
+    for _ in 0..20000 do
+        for b in blocks(9, 5000) do
+            if b.len == 5002 then break
+            sum = sum + 1
+    assert(sum == 40000)
+    for _ in 0..20000 do sum = sum + first_over(9, 5005)
+    assert(sum == 40000 + 20000 * 5006)
+    // through functions on sequences, and given to one
+    let mut len = 0i64
+    for s in seq.filter(names((const str)[] { "a", "bcd", "" }), (s: str) -> s.len > 2) do len = len + s.len
+    assert(len == 8)
+    let total = seq.fold_left(seq.map(blocks(20000, 5000), (b: const u8[]) -> b.len), 0i64, (a: i64, n: i64) -> a + n)
+    assert(total == 100000000 + 59997)
+    0

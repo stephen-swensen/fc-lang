@@ -4161,7 +4161,7 @@ Assignment is deterministic: fully-qualified declared names are sorted and numbe
 > **Transpilation**
 > Every result — including pointer payloads — transpiles to the same C struct; there is no sentinel specialization:
 > ```c
-> typedef struct { int32_t err; T value; } fc_result_T;   /* err == 0 ⇔ ok */
+> typedef struct { T value; int32_t err; } fc_result_T;   /* err == 0 ⇔ ok */
 > ```
 > The tag *is* the error code: one `i32` of overhead, debugger-readable, zero on success. `T*!` stores the pointer in `value` with `err` as the tag, so a null pointer success value is representable (unlike `T*?`, which reserves null for `none`). `T*?!` composes — the `value` field holds the null-sentinel option.
 
@@ -5361,7 +5361,7 @@ union result =
 
 The syntax for result types is `T!` — there is no `result<T>` type syntax. Only the success side is generic: the error payload is permanently `i32` (see §Result Types). `default(T!)` is `ok(default(T))` — forced by the `err == 0 ⇔ ok` representation, where all-zeros reads as success. `| ok(v) ->` / `| err(e) ->` work as match patterns with exhaustiveness checking; the built-in `ok(expr)` operator wraps a value and infers the result type, `err(T, code)` anchors the payload type explicitly, and `x!` unwraps (aborting with the code if err).
 
-Unlike `option`, `result` has **no pointer specialization**: every instantiation — pointer payloads included — is the same `{ int32_t err; T value; }` struct, because the code field is the tag. `'a!` in generic code monomorphizes per concrete payload type like any other type form.
+Unlike `option`, `result` has **no pointer specialization**: every instantiation — pointer payloads included — is the same `{ T value; int32_t err; }` struct, because the code field is the tag. `'a!` in generic code monomorphizes per concrete payload type like any other type form.
 
 ---
 

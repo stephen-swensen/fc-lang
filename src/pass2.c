@@ -91,6 +91,7 @@ struct LambdaCtx {
     struct SeqPatch { struct SeqPatch *next; struct Expr *node, *ret; }
         *seq_exits,              /* the `result` let and the return of each such loop */
         *seq_fails;              /* the failure each x? in one returns */
+    bool left_used, result_used; /* what the loop being checked needs of `left` and `result` */
 };
 
 static Scope *scope_new(Arena *a, Scope *parent) {
@@ -8615,6 +8616,10 @@ static void check_returns(LambdaCtx *lc, Type *ret) {
  *                                     body; true)
  *                                 if left then return result
  *
+ * `left` tells a `return` from a `break`. A loop with no `break` of its own needs
+ * no such question: it is `if !f(a, ...) then return result`. And `result` is left
+ * out of a sequence function whose loops only ever return false, for a stop.
+ *
  * So a seq holds its arguments in the frame that made the call, and has the
  * lifetime of a closure made there. A loop or yield_all directly over a call of
  * a sequence function makes no seq: it calls the function (CheckCtx.seq_direct).
@@ -8777,9 +8782,20 @@ static Type *become_leave(CheckCtx *ctx, Expr *e, Expr *v) {
     }
     Expr *stmts[3];
     int n = 0;
-    if (v && v->type->kind == TYPE_VOID) stmts[n++] = v;
-    else if (v) stmts[n++] = seq_assign(ctx, seq_use(ctx, SEQ_RESULT, loc), v);
-    stmts[n++] = seq_assign(ctx, seq_use(ctx, SEQ_LEFT, loc), seq_bool(ctx, true, loc));
+    LambdaCtx *owner = owner_fn(ctx->lambda_ctx);
+    bool breaks = false;
+    for (LambdaCtx *lc = ctx->lambda_ctx; lc != owner; lc = lc->parent)
+        breaks = breaks || lc->fn->func.for_breaks;
+    if (v && v->type->kind == TYPE_VOID) {
+        stmts[n++] = v;
+    } else if (v && !(owner->is_seq && v->kind == EXPR_BOOL_LIT && !v->bool_lit.value)) {
+        stmts[n++] = seq_assign(ctx, seq_use(ctx, SEQ_RESULT, loc), v);
+        owner->result_used = true;
+    }
+    if (breaks) {
+        stmts[n++] = seq_assign(ctx, seq_use(ctx, SEQ_LEFT, loc), seq_bool(ctx, true, loc));
+        owner->left_used = true;
+    }
     stmts[n] = seq_node(ctx, EXPR_RETURN, loc);
     become_return(ctx, stmts[n++], false);
     return become_block(ctx, e, stmts, n, type_never());
@@ -8820,15 +8836,20 @@ static Type *check_seq_return(CheckCtx *ctx, Expr *e) {
     return become_leave(ctx, e, v);
 }
 
+static Expr *seq_not(CheckCtx *ctx, Expr *v) {
+    Expr *e = seq_typed(ctx, EXPR_UNARY_PREFIX, v->loc, type_bool());
+    e->unary_prefix.op = TOK_BANG;
+    e->unary_prefix.operand = v;
+    return e;
+}
+
 /* Make `e` run `run`, which yields false when the consumer has had enough, and
  * then leave the sequence function. */
 static Type *become_step(CheckCtx *ctx, Expr *e, Expr *run) {
     SrcLoc loc = e->loc;
     Expr *stop = seq_node(ctx, EXPR_RETURN, loc);
     become_leave(ctx, stop, seq_bool(ctx, false, loc));
-    Expr *no = seq_typed(ctx, EXPR_UNARY_PREFIX, loc, type_bool());
-    no->unary_prefix.op = TOK_BANG;
-    no->unary_prefix.operand = run;
+    Expr *no = seq_not(ctx, run);
     memset(&e->if_expr, 0, sizeof e->if_expr);
     e->kind = EXPR_IF;
     e->if_expr.cond = no;
@@ -9093,6 +9114,12 @@ static bool leaves_function(Expr *e, void *unused) {
     return expr_any_child(e, leaves_function, unused);
 }
 
+/* Whether a `break` in a loop body, not yet checked, leaves that loop. */
+static bool breaks_loop(Expr *e, void *unused) {
+    if (e->kind == EXPR_FUNC || e->kind == EXPR_LOOP || e->kind == EXPR_FOR) return false;
+    return e->kind == EXPR_BREAK || expr_any_child(e, breaks_loop, unused);
+}
+
 /* x? where a plain early return will not do: in a loop body over a sequence it
  * leaves the function around the loop, and in a sequence function it hands the
  * failure over as the last element. */
@@ -9169,9 +9196,12 @@ static Type *check_seq_for(CheckCtx *ctx, Expr *e, Type *elem) {
     Expr **user = e->for_expr.body;
     int count = e->for_expr.body_count;
     LambdaCtx *lc = ctx->lambda_ctx, *owner = owner_fn(lc);
-    bool nested = lc && lc->for_body, leaves = false;
+    bool nested = lc && lc->for_body, leaves = false, breaks = false;
     note_seq_use(ctx);
-    for (int i = 0; i < count; i++) leaves = leaves || leaves_function(user[i], NULL);
+    for (int i = 0; i < count; i++) {
+        leaves = leaves || leaves_function(user[i], NULL);
+        breaks = breaks || breaks_loop(user[i], NULL);
+    }
     leaves = leaves && owner;
 
     Scope *saved = ctx->scope;
@@ -9184,6 +9214,7 @@ static Type *check_seq_for(CheckCtx *ctx, Expr *e, Type *elem) {
             owner->exit_type = arena_alloc(ctx->arena, sizeof(Type));
             *owner->exit_type = owner->is_seq ? *type_bool() : *type_unresolved();
         }
+        owner->left_used = owner->result_used = false;
         stmts[n++] = seq_let(ctx, SEQ_LEFT, seq_bool(ctx, false, loc), true);
         Expr *none = seq_typed(ctx, EXPR_DEFAULT, loc, owner->exit_type);
         none->default_expr.target = owner->exit_type;
@@ -9238,6 +9269,7 @@ static Type *check_seq_for(CheckCtx *ctx, Expr *e, Type *elem) {
     lam->func.body = arena_dup(ctx->arena, steps, k, sizeof(Expr *));
     lam->func.body_count = k;
     lam->func.for_body = true;
+    lam->func.for_breaks = breaks;
     ProvPair ep = seq_element_prov(ctx, e->for_expr.iter);
     if (type_has_provenance(elem)) {
         lam->func.yields = ep.prov;
@@ -9249,7 +9281,6 @@ static Type *check_seq_for(CheckCtx *ctx, Expr *e, Type *elem) {
     ctx->pending = (LetToFunc){0};
     check_expr(ctx, run);
     ctx->pending = handoff;
-    stmts[n++] = run;
 
     /* `checked` and `unguarded` reach a loop's body, and do not reach a function's. */
     Expr *inner = body;
@@ -9264,12 +9295,16 @@ static Type *check_seq_for(CheckCtx *ctx, Expr *e, Type *elem) {
         body->guard.inherited = true;
     }
 
+    /* The body stops the sequence to leave the function, or to `break`. Only a
+     * loop with both has to ask which it was. */
+    if (!leaves || breaks) stmts[n++] = run;
     if (leaves) {
         Expr *out = seq_typed(ctx, EXPR_RETURN, loc, type_never());
         Expr *test = seq_typed(ctx, EXPR_IF, loc, type_void());
-        test->if_expr.cond = seq_use(ctx, SEQ_LEFT, loc);
+        if (breaks) owner->left_used = true;
+        test->if_expr.cond = breaks ? seq_use(ctx, SEQ_LEFT, loc) : seq_not(ctx, run);
         test->if_expr.then_body = out;
-        if (nested) {
+        if (nested || (owner->is_seq && !owner->result_used)) {
             become_return(ctx, out, false);
         } else {
             out->return_expr.value = seq_use(ctx, SEQ_RESULT, loc);
@@ -9278,6 +9313,12 @@ static Type *check_seq_for(CheckCtx *ctx, Expr *e, Type *elem) {
             owner->seq_exits = x;
         }
         stmts[n++] = test;
+    }
+    if (leaves && !nested) {        /* stmts[0] and [1]: `left` and `result` */
+        if (!owner->left_used) memmove(stmts, stmts + 1, sizeof *stmts * (size_t)--n);
+        int at = owner->left_used;
+        if (owner->is_seq && !owner->result_used)
+            memmove(stmts + at, stmts + at + 1, sizeof *stmts * (size_t)(--n - at));
     }
     ctx->scope = saved;
     return become_block(ctx, e, stmts, n, type_void());
