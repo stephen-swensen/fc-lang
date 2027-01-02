@@ -313,10 +313,6 @@ Besides typing, pass2 does:
   compares the value with its destination and `check_store` reports.
   A named callee is always checked before a call of it is judged, except a
   recursive one, which says nothing, so the order of declarations never shows.
-  Stack memory stored in memory from before the call is an error unless the
-  address is written there (`is_lent_address`), which sets `func.lends_frame`
-  (`lend_frame`). The address of a captured `let` does not count as written: it is
-  that of the closure's copy.
   A function that was given, as an argument or by capture, is followed through its
   calls: `func.flow` records what each is given (`Applied`), and two more bits stand
   for what it returned. At the call, if it is a lambda or names a function, that
@@ -511,8 +507,8 @@ stack slice literal, interpolation buffer, `alloca` or capturing closure in
 the function, all arguments in registers).
 
 A tail call a function makes of itself is a jump in both backends, with no such
-conditions. pass2 decides it, from the provenance of the arguments and
-`func.lends_frame` (`mark_self_tail`), and sets `call.is_self_tail`. A backend gives the
+conditions. pass2 decides it, from the provenance of the arguments
+(`mark_self_tail`), and sets `call.is_self_tail`. A backend gives the
 parameters the arguments, once all are evaluated, and jumps to the start of the
 body: `goto _fc_again` in C, `gen_self_tail` in the native backend. A generic
 function's call is one only when it names the instance being emitted, which is

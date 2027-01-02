@@ -767,7 +767,6 @@ static Type *seq_elem(const Type *t);
 static LambdaCtx *owner_fn(LambdaCtx *lc);
 static Expr *seq_typed(CheckCtx *ctx, ExprKind kind, SrcLoc loc, Type *type);
 static const char *heap_advice(Expr *value, Type *vt);
-static const char *lend_advice(Expr *value, Type *vt);
 static void report_iteration_escape(SrcLoc loc, Expr *value, Type *vt);
 static Type *check_seq_run(CheckCtx *ctx, Expr *e);
 static Type *make_seq(CheckCtx *ctx, Expr *e);
@@ -3375,15 +3374,12 @@ typedef struct {
         BY_ARGUMENT,    /* the function that is the argument `from` stores what it is given */
     } by;
     ProvPair v;
-    bool whole, lent;   /* as in FlowStore */
+    bool whole;         /* as in FlowStore */
 } Stored;
 
 static bool check_store(CheckCtx *ctx, SrcLoc loc, const char *op, const Stored *s, Type *t,
                         Provenance dest, const char *place);
 static void note_store(CheckCtx *ctx, SrcLoc loc, Provenance dest, const Stored *s);
-static bool is_lent_address(const Expr *e);
-static const Expr *written_address(const Expr *e);
-static bool in_captured_copy(const Expr *lv);
 static void note_frame_link(CheckCtx *ctx);
 static void taint_variable(CheckCtx *ctx, Variable v, ProvPair p, bool whole);
 static void taint_contents(CheckCtx *ctx, Variable v, Provenance p);
@@ -3435,7 +3431,7 @@ static void atomic_store_escape(CheckCtx *ctx, Expr *p, Expr *v, const char *op,
     if (!type_has_provenance(v->type)) return;
     Expr *cell = p->kind == EXPR_UNARY_PREFIX && p->unary_prefix.op == TOK_AMP
                ? p->unary_prefix.operand : NULL;
-    Stored s = { .from = v, .v = prov_of(v), .lent = is_lent_address(v),
+    Stored s = { .from = v, .v = prov_of(v),
                  .whole = cell && captured_variable(cell) != cell };
     if (!check_store(ctx, loc, op, &s, v->type, p->prov, "memory")) return;
     note_store(ctx, loc, p->prov, &s);
@@ -7182,51 +7178,17 @@ static void note_store(CheckCtx *ctx, SrcLoc loc, Provenance dest, const Stored 
     if (st) {
         st->what = merge_prov(st->what, what);
         st->held = merge_prov(st->held, held);
-        st->lent = st->lent && s->lent;
         return;
     }
     st = *end = arena_alloc(ctx->arena, sizeof *st);
     *st = (FlowStore){ .loc = loc, .into = into, .what = what, .held = held,
-                       .whole = s->whole, .lent = s->lent };
+                       .whole = s->whole };
 }
 
 /* Note a pointer into the frame of the function being checked stored through a
  * pointer into it: which binding holds it now is not known. */
 static void note_frame_link(CheckCtx *ctx) {
     for (LambdaCtx *lc = ctx->lambda_ctx; lc; lc = lc->parent) lc->fn->func.links_frame = true;
-}
-
-/* What `e` is the address of, as written: x in `&x` or `some(&x)`. NULL if it is no such. */
-static const Expr *written_address(const Expr *e) {
-    while (e->kind == EXPR_SOME || (e->kind == EXPR_CAST && e->cast.implicit))
-        e = e->kind == EXPR_SOME ? e->some_expr.value : e->cast.operand;
-    return e->kind == EXPR_UNARY_PREFIX && e->unary_prefix.op == TOK_AMP
-         ? e->unary_prefix.operand : NULL;
-}
-
-/* Whether lvalue `lv` lies in the copy a closure has of a `let` it captured. */
-static bool in_captured_copy(const Expr *lv) {
-    while (lv->kind == EXPR_FIELD || lv->kind == EXPR_GUARD ||
-           (lv->kind == EXPR_INDEX && lv->index.object->type &&
-            lv->index.object->type->kind == TYPE_STRUCT))
-        lv = lv->kind == EXPR_FIELD ? lv->field.object
-           : lv->kind == EXPR_GUARD ? lv->guard.body : lv->index.object;
-    return lv->kind == EXPR_IDENT && lv->ident.is_capture;
-}
-
-/* The address of a local, written where it is stored in memory that was there before the
- * call, says that the function answers for how long it is kept. That of a closure's copy
- * does not: it reads as the address of the variable, which lasts longer. */
-static bool is_lent_address(const Expr *e) {
-    const Expr *lv = written_address(e);
-    return lv && !in_captured_copy(lv);
-}
-
-/* Note that the function lends memory of its frame, which then has to stay for the calls
- * it makes. */
-static bool lend_frame(CheckCtx *ctx) {
-    for (LambdaCtx *lc = ctx->lambda_ctx; lc; lc = lc->parent) lc->fn->func.lends_frame = true;
-    return true;
 }
 
 /* ---- Where a stack value may be stored ---- */
@@ -7240,13 +7202,13 @@ typedef enum {
 } Outlives;
 
 /* Whether memory tagged `dest` outlives the value tagged `p` stored in it, and how. */
-static Outlives outlives(CheckCtx *ctx, Provenance p, bool lent, Provenance dest) {
+static Outlives outlives(Provenance p, Provenance dest) {
     if (!prov_is_stack(p)) return LASTS;
     if (prov_known(dest) == PROV_STATIC) return IN_STATIC;
     if (prov_is_alloc(dest)) return IN_ALLOC;
     if (prov_is_own_stack(p)) {
         if (prov_is_enclosing(dest)) return IN_ENCLOSING;
-        if (prov_is_older(dest) && !(lent && lend_frame(ctx))) return IN_OLDER;
+        if (prov_is_older(dest)) return IN_OLDER;
     }
     if (prov_rank(p) <= prov_rank(dest)) return LASTS;
     return prov_same_frame(p, dest) ? PAST_ITERATION : IN_ENCLOSING;
@@ -7277,7 +7239,7 @@ static bool check_store(CheckCtx *ctx, SrcLoc loc, const char *op, const Stored 
         report_kept_element(loc);
         return false;
     }
-    Outlives how = outlives(ctx, p, s->lent, dest);
+    Outlives how = outlives(p, dest);
     if (how == LASTS) return true;
     if ((s->by == BY_CALLEE || s->by == BY_CLOSURE) && t->kind == TYPE_FUNC &&
         !prov_is_stack(s->from->prov)) {
@@ -7299,10 +7261,9 @@ static bool check_store(CheckCtx *ctx, SrcLoc loc, const char *op, const Stored 
                       : "a place that outlives the loop iteration";
     const char *memory = how == IN_STATIC || how == IN_ALLOC ? " memory" : "";
     const char *dies = gone ? ", and it dies when the call returns" : "";
-    /* The address of a captured variable is not one written at the store: s->lent is. */
     Expr *named = s->by == BY_CLOSURE && s->from->kind == EXPR_UNARY_PREFIX
                 ? s->from->unary_prefix.operand : s->from;
-    const char *advice = how == IN_OLDER ? lend_advice(named, t) : heap_advice(named, t);
+    const char *advice = heap_advice(named, t);
     switch (s->by) {
     case BY_ASSIGNMENT: {
         const char *sep = op ? " " : "";
@@ -7440,7 +7401,7 @@ static void mark_self_tail(Expr *e, TailWalk w) {
     case EXPR_CALL:
         if (w.tail && !w.pending && sr_is_self_call(e, &w.self)) {
             Expr *fn = (Expr *)w.self.fn;
-            bool needs = fn->func.lends_frame || e->call.arg_count != fn->func.param_count;
+            bool needs = e->call.arg_count != fn->func.param_count;
             for (int i = 0; i < e->call.arg_count && !needs; i++)
                 needs = argument_needs_frame(e->call.args[i], fn);
             if (!needs) e->call.is_self_tail = fn->func.has_self_tail = true;
@@ -7476,11 +7437,8 @@ static bool stored_from(CheckCtx *ctx, const Expr *call, const Expr *fn, int ite
     s->v.elem_prov = prov_at_item(ctx, call, fn, item, what.elem_prov);
     if (s->v.prov == PROV_UNKNOWN && s->v.elem_prov == PROV_UNKNOWN) return false;
     if (item < flow->param_count) {
-        Expr *arg = argument_for(call, fn, item);
-        bool reached = prov_has(what.prov, 4 * item + 1) || prov_has(what.elem_prov, 4 * item + 1);
         s->by = BY_CALLEE;
-        s->from = arg;
-        s->lent = is_lent_address(arg) && !(reached && prov_is_stack(arg->elem_prov));
+        s->from = argument_for(call, fn, item);
     } else {
         s->by = BY_CLOSURE;
         s->from = variable_use(ctx, captured_by(ctx, flow, item), is_captured_address(flow, item),
@@ -7558,7 +7516,7 @@ static void judge_stores(CheckCtx *ctx, const Expr *call, const Expr *fn) {
         }
         for (int i = 0; i < given_count(flow); i++) {
             bool captured = i >= flow->param_count;
-            Stored s = { .whole = st->whole, .lent = st->lent };
+            Stored s = { .whole = st->whole };
             SrcLoc loc = call ? call->loc : st->loc;
             if ((captured && st->reported) ||
                 !stored_from(ctx, call, fn, i, (ProvPair){ st->what, st->held }, loc, &s) ||
@@ -7623,11 +7581,10 @@ static bool judge_applied(CheckCtx *ctx, const Expr *call, const Expr *fn, const
             if (!stored_from(ctx, call, fn, i, passed, arg->loc, &s)) continue;
             s.by = BY_ARGUMENT;
             s.from = arg;
-            s.lent = false;
             if (!store_applied(ctx, call, fn, a, arg, given, st->into, i, fn, &s)) return false;
         }
         for (int i = flow->param_count; i < given_count(flow) && !st->reported; i++) {
-            Stored s = { .whole = st->whole, .lent = st->lent };
+            Stored s = { .whole = st->whole };
             if (!stored_from(ctx, NULL, given, i, (ProvPair){ st->what, st->held }, arg->loc, &s) ||
                 store_applied(ctx, call, fn, a, arg, given, st->into, i, given, &s)) continue;
             st->reported = true;
@@ -11311,17 +11268,6 @@ static const char *heap_advice(Expr *value, Type *vt) {
         : "copy what it refers to to the heap with alloc_copy(...)";
 }
 
-/* The same for one stored in memory the caller passed in (lend_frame). */
-static const char *lend_advice(Expr *value, Type *vt) {
-    const Expr *lv = written_address(value);
-    if (lv && in_captured_copy(lv))
-        return "a closure has a copy of a 'let' it captured; declare it with 'let mut' to take "
-               "the address of the variable itself";
-    if (!is_pointer_value(vt) || is_cstr_type(vt) || lv) return heap_advice(value, vt);
-    return "if this function takes it out again before it returns, write the address here, as "
-           "&x; if not, copy what it points at to the heap with alloc_copy(...)";
-}
-
 /* A value whose storage lives for one loop iteration, stored where it would
  * outlive it. */
 static void report_iteration_escape(SrcLoc loc, Expr *value, Type *vt) {
@@ -11437,8 +11383,7 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
                          : type_has_provenance(vt);
     if (carries) {
         Stored v = { .from = e->assign.value, .v = stored,
-                     .whole = target->kind != EXPR_IDENT && captured_variable(target) != target,
-                     .lent = is_lent_address(e->assign.value) };
+                     .whole = target->kind != EXPR_IDENT && captured_variable(target) != target };
         Provenance dest = lvalue_storage_prov(target);
         bool global = target->kind == EXPR_IDENT && !target->ident.is_local, ok = true;
         if (global && prov_is_stack(stored.prov)) {

@@ -3,8 +3,6 @@
 import * from std::data
 struct holder =
     s: const str
-struct ptr =
-    p: const i32*
 let labels = (n: i32) ->
     for i in 0..n do yield "item %d{i}"
 let set = (h: holder*, s: const str) -> h.s = s
@@ -57,7 +55,7 @@ let swapped = () ->
     swap()
     a == "b" && b == "a1"
 
-// of the caller's: what the caller gave, and a lent address
+// of the caller's: what the caller gave
 let keep_given = (h: holder*, s: const str) ->
     let put = (q: const str) -> h.s = q
     let put_s = () -> h.s = s
@@ -74,43 +72,12 @@ let only_second = (a: const str, b: const str) ->
     keep(b)
     if a.len > 0 then h else b
 let passes_local = (n: i32) -> only_second("gone %d{n}", "kept")
-let lent = (h: ptr*) ->
-    let mut x = 3
-    let was = h.p
-    let put = () -> h.p = &x
-    put()
-    let n = *h.p
-    h.p = was
-    n
 let scratch = (h: holder*) ->
     let show = () ->
         let mut mine = *h
         mine.s = "mine %d{1}"
         mine.s.len
     show()
-
-// Each call's node has to last for the calls after it, though a closure links it.
-struct node =
-    id: i32
-    next: node*
-struct list =
-    head: node*
-let sum = (l: list*) ->
-    let mut n = 0
-    let mut at = l.head
-    loop
-        if at == default(node*) then break n
-        n = n + at.id
-        at = at.next
-let linked = (l: list*, id: i32) ->
-    let mut me = node { id = id, next = l.head }
-    let link = () -> l.head = &me
-    link()
-    if id == 0 then
-        let n = sum(l)
-        l.head = default(node*)
-        n
-    else linked(l, id - 1)
 
 // heap memory and literals may go anywhere
 let collect = (l: array_list<str>*, n: i32) ->
@@ -164,11 +131,7 @@ let main = (args: str[]) ->
     let mut h = holder { s = "" }
     keep_given(&h, "abc")
     assert(h.s == "abc" && back("xyz") == "xyz" && passes_local(1) == "kept")
-    let y = 1
-    let mut p = ptr { p = &y }
-    assert(lent(&p) == 3 && *p.p == 1 && scratch(&h) == 6)
-    let mut l = list { head = default(node*) }
-    assert(linked(&l, 10) == 55)
+    assert(scratch(&h) == 6)
     let names = array_list.make<str>()
     collect(names, 3)
     assert(names.len == 3 && names.data[2] == "item 2")

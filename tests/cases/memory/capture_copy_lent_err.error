@@ -1,1 +1,0 @@
-cannot store stack-allocated const i32* made in this call in memory that a captured variable points at: it dies when the call returns; a closure has a copy of a 'let' it captured; declare it with 'let mut' to take the address of the variable itself

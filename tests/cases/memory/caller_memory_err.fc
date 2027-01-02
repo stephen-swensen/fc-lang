@@ -1,5 +1,5 @@
-// Stack memory of a call may not stay in memory the caller passed in, unless its
-// address is written where it is stored.
+// Stack memory of a call may not stay in memory the caller passed in, however it is
+// written.
 struct holder =
     p: i32*
 struct note =
@@ -34,15 +34,26 @@ let atomic_by_name = (pp: i32**) ->
     let mut c = 1
     let p = &c
     ignore atomic_exchange(pp, p)
+let address = (h: holder*) ->
+    let mut c = 1
+    h.p = &c
+let address_through_call = (h: holder*) ->
+    let mut c = 1
+    put(h, &c)
+let address_atomic = (pp: i32**) ->
+    let mut c = 1
+    ignore atomic_exchange(pp, &c)
+let in_an_option = (o: i32*?*) ->
+    let mut c = 1
+    *o = some(&c)
 let in_a_struct = (h: holder*) ->
     let mut c = 1
     *h = holder { p = &c }
-// The address is written, but what is kept is a string behind it.
+// What is kept is a string behind the address.
 let behind = (m: note*, n: i32) ->
     let mut mine = *m
     mine.text = "item %d{n}"
     copy_text(m, &mine)
-// One iteration is too short, however it is written.
 let in_loop = (ps: i32*[]) ->
     for i in 0..2 do
         let mut c = (i32) i

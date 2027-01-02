@@ -1,0 +1,13 @@
+// A closure that writes the address of what it captured in the caller's memory: an error
+// for a `let mut`, which it shares, as for a `let`, which it has a copy of.
+struct holder =
+    p: const i32*
+let shared = (h: holder*, n: i32) ->
+    let mut x = n
+    let put = () -> h.p = &x
+    put()
+let copied = (h: holder*, n: i32) ->
+    let x = n
+    let put = () -> h.p = &x
+    put()
+let main = (args: str[]) -> 0

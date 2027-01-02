@@ -30,11 +30,19 @@ let wake = (q: queue*) ->
         w = w.next
     n
 
-// A node on the stack linked into the caller's queue, and out of it again: the
-// address written there says that this function answers for it.
+// A node and the list it goes in, both in this frame.
+let together = () ->
+    let mut q = queue { head = default(waiter*) }
+    let mut a = waiter { id = 1, next = default(waiter*) }
+    let mut b = waiter { id = 2, next = &a }
+    q.head = &b
+    wake(&q)
+
+// A node on the stack linked into the caller's queue, and out of it again: a cast
+// through an integer says that this function answers for it.
 let wait_on = (q: queue*, id: i32) ->
     let mut me = waiter { id = id, next = q.head }
-    q.head = &me
+    q.head = (waiter*) (usize) &me
     defer q.head = me.next
     if id == 0 then wake(q) else wait_on(q, id - 1)
 
@@ -44,31 +52,13 @@ let push = (q: queue*, w: waiter*) ->
     q.head = w
 let pushed = (q: queue*) ->
     let mut me = waiter { id = 4, next = default(waiter*) }
-    push(q, &me)
+    push(q, (waiter*) (usize) &me)
     let n = wake(q)
     q.head = me.next
     n
 
-// Each call's node has to last for the calls after it, so this tail call keeps
-// a frame of its own. The last of them lets go of all the nodes.
-let linked = (q: queue*, id: i32) ->
-    let mut me = waiter { id = id, next = q.head }
-    q.head = &me
-    if id == 0 then
-        let n = wake(q)
-        q.head = default(waiter*)
-        n
-    else linked(q, id - 1)
-let pushed_all = (q: queue*, id: i32) ->
-    let mut me = waiter { id = id, next = default(waiter*) }
-    push(q, &me)
-    if id == 0 then
-        let n = wake(q)
-        q.head = default(waiter*)
-        n
-    else pushed_all(q, id - 1)
-
-// Through an option, and with an atomic.
+// Through an option. Each call's node has to last for the calls after it, so the
+// result is used before it is returned.
 struct link =
     id: i32
     next: link*?
@@ -85,15 +75,13 @@ let total = (c: chain*) ->
             at = l.next
 let chained = (c: chain*, id: i32) ->
     let mut me = link { id = id, next = c.head }
-    c.head = some(&me)
-    if id == 0 then
-        let n = total(c)
-        c.head = none(link*)
-        n
-    else chained(c, id - 1)
+    c.head = some((link*) (usize) &me)
+    let n = if id == 0 then total(c) else chained(c, id - 1)
+    c.head = me.next
+    n
 let swapped = (pp: i32**) ->
     let mut c = 9
-    let was = atomic_exchange(pp, &c)
+    let was = atomic_exchange(pp, (i32*) (usize) &c)
     let n = **pp
     *pp = was
     n
@@ -107,10 +95,7 @@ let main = (args: str[]) ->
     assert(q.head == default(waiter*))
     assert(pushed(&q) == 4)
     assert(q.head == default(waiter*))
-    assert(linked(&q, 10) == 55)
-    assert(q.head == default(waiter*))
-    assert(pushed_all(&q, 10) == 55)
-    assert(q.head == default(waiter*))
+    assert(together() == 3)
     let mut c = chain { head = none(link*) }
     assert(chained(&c, 10) == 55)
     assert(c.head == none(link*))

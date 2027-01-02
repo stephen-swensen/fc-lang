@@ -2832,7 +2832,6 @@ let digits = (n: i32, total: i64) ->
 The call is the last act when the function returns its value as it is: the last expression of the body, of a branch or of a match arm there, or the operand of `return`. The previous call's locals end where the new one starts, as a loop's do from one iteration to the next (§Stack frames and lifetime). The call is therefore an ordinary one, with a frame of its own, when the old frame is still needed:
 
 - an argument may point into it, as in `f("%d{n}")` or `f(&local)`;
-- the function stored the address of a local in memory the caller passed in, as in `q.head = &me` (§Stack Allocation);
 - a `defer` is still to run;
 - the call is a `return f(x)` in the body of a loop over a sequence.
 
@@ -6006,7 +6005,7 @@ let h = alloc(node { data = default(i32*) })!
 h.data = &x                        // compile error: cannot store stack-allocated i32* in heap-allocated struct field
 ```
 
-The destination is judged by where its path starts, so a local may hold stack pointers, being in the same frame. Memory the caller passed in outlives the call, so a function may not leave its own stack memory there, unless it writes `&x`, or `some(&x)`, right where it is stored or passed. Then it answers for how long it is kept:
+The destination is judged by where its path starts, so a local may hold stack pointers, being in the same frame. Memory the caller passed in outlives the call, so a function may not leave its own stack memory there, however the store is written:
 
 ```fc
 let label = (m: message*, n: i32) ->
@@ -6015,17 +6014,9 @@ let label = (m: message*, n: i32) ->
 let add = (names: array_list<const str>*, n: i32) ->
     array_list.add(names, "item %d{n}")     // compile error: the same, through a call
 
-// Links a node on its stack into the caller's queue, and out of it again.
-let wait_on = (q: queue*) ->
-    let mut me = waiter { next = q.head }
-    q.head = &me                    // ok: written here
-    defer q.head = me.next          // taken out on every way out
-    sleep(q)
-
 let bad = (h: holder*) ->
     let mut x = 42
-    let p = &x
-    h.p = p                         // compile error: write &x here
+    h.p = &x                        // compile error: x dies when the call returns
 
 let ok_copy = (h: holder*) ->
     let mut x = 42
@@ -6034,13 +6025,21 @@ let ok_copy = (h: holder*) ->
     use(&inner)
 ```
 
-Taking it out again is up to the function: the compiler does not check that it does. The address covers the variable and nothing it points to: a call that stores a string held by `x` is an error when it is given `&x`. It is for the caller's memory only: storing `&x` in heap or static memory, or past the loop iteration `x` belongs to, is an error however it is written.
-
 A write through a pointer whose origin is not known (an extern's result, a function value's) is not rejected.
 
-An integer has no provenance, so a cast through one, `(T*) (usize) p`, gives a pointer the compiler does not follow, for a store it would reject. The frame is then not kept for it when the function calls itself last (§Tail calls). A cast to another pointer type, `any*` included, keeps the provenance.
+**An integer has no provenance**, so a cast through one, `(T*) (usize) p`, gives a pointer the compiler does not follow. It is the way to write a store that the compiler would reject and the program knows to be sound, such as linking a node on the stack into the caller's queue, and taking it out before returning:
 
-Whatever `alloc` and `alloc_copy` put on the heap is such a store, since they copy one level and what the copy holds still points where it did: a union's payload (`alloc(carrier.held(&x))`), the members of a copied value, the elements of a slice (`alloc(i32*[] { &x })`), and what a closure captured (`alloc(() -> buf[0])` where `buf` is on the stack, or a captured closure whose own context is).
+```fc
+let wait_on = (q: queue*) ->
+    let mut me = waiter { next = q.head }
+    q.head = (waiter*) (usize) &me  // the program answers for this one
+    defer q.head = me.next          // taken out on every way out
+    sleep(q)
+```
+
+The frame is not kept for such a pointer when the function calls itself last (§Tail calls). A cast to another pointer type, `any*` included, keeps the provenance.
+
+Whatever `alloc` and `alloc_copy` put on the heap is stored there in the same sense, since they copy one level and what the copy holds still points where it did: a union's payload (`alloc(carrier.held(&x))`), the members of a copied value, the elements of a slice (`alloc(i32*[] { &x })`), and what a closure captured (`alloc(() -> buf[0])` where `buf` is on the stack, or a captured closure whose own context is).
 
 ##### Containers and their contents
 
@@ -6179,10 +6178,8 @@ for i in 0..3 do
     keep(alloc_copy(t)!)                        // ok: on the heap
 
 let fill = (h: holder*) ->
-    let x = 1
-    let mut y = 2
-    let put_x = () -> h.p = &x                  // compile error: the address of the closure's copy of x
-    let put_y = () -> h.p = &y                  // ok: y itself, and written here
+    let mut x = 1
+    let put = () -> h.p = &x                    // compile error: x dies when fill returns
 ```
 
 These are not followed, and the caller is responsible for them:

@@ -48,7 +48,6 @@ typedef struct FlowStore {
     Provenance into;                    /* a set, PROV_STATIC or PROV_ALLOC */
     Provenance what, held;              /* what is stored, and what that holds */
     bool whole;                         /* it replaces all that a captured variable has */
-    bool lent;                          /* it is the address of a variable, written there */
     bool reported;
 } FlowStore;
 
@@ -469,8 +468,6 @@ struct Expr {
             bool has_self_tail;            /* set by pass2: a call in it has is_self_tail */
             bool links_frame;              /* set by pass2: it stores a pointer into its frame
                                               through a pointer, which its locals do not show */
-            bool lends_frame;              /* set by pass2: it stores a pointer into its frame
-                                              in memory the caller passed in */
             bool uses_seq;                 /* set by pass2 on an outermost function: it makes or
                                               loops over a sequence, for expand.c */
             struct Symbol *default_fn;     /* set by pass2 on a lambda in a parameter's default
