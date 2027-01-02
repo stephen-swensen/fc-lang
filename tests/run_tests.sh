@@ -8,7 +8,8 @@
 # pattern over category/test_name), JOBS (parallel jobs, default nproc),
 # KEEP=1 (keep the work directory with every test's C file and output), FCC
 # (the compiler to test, default the one `make` builds), FC_TEST_MEM_CAP_KB
-# (the memory cap on fcc in KB, default 3 GB; 0 lifts it), WINE=1 (test the
+# (the memory cap on fcc in KB, default 3 GB; 0 lifts it), TEST_TIMEOUT (the
+# seconds each compile and each test may run, see tests/limit.sh), WINE=1 (test the
 # Windows build from Linux: fcc targets Windows, CC defaults to the mingw-w64
 # cross compiler, and each test runs under Wine). Run it from the repository
 # root.
@@ -31,6 +32,8 @@ prlimit --core=1 --pid $$ 2>/dev/null || ulimit -c 0
 # whatever the machine's is (CI runners allow more), so a test of a depth limit,
 # such as expressions/native_nested_too_deep, means the same everywhere.
 ulimit -s 8192 2>/dev/null || true
+
+source tests/limit.sh
 
 LIST_ONLY=""
 [ "${1:-}" = "--list" ] && LIST_ONLY=1
@@ -164,17 +167,33 @@ run_one_test() {
         ulimit -v "${FC_TEST_MEM_CAP_KB:-3145728}" 2>/dev/null || true
     fi
 
+    # A step that hung fails the test, whatever it was expected to do.
+    hung() {
+        timed_out "$1" || return 1
+        {
+            echo "FAIL  $test_display ($2 was stopped after $TEST_TIMEOUT seconds)"
+            rerun "$3"
+        } > "$out"
+    }
+
     # Compile FC -> C.
-    if ! $fcc_cmd 2>"$TMPDIR/${slug}.stderr"; then
+    local status=0
+    limited $fcc_cmd 2>"$TMPDIR/${slug}.stderr" || status=$?
+    hung $status fcc fcc && return
+    if [ "$status" != 0 ]; then
         if [ -f "$error_file" ]; then
-            local expected_error
-            expected_error=$(cat "$error_file")
-            if grep -qF -- "$expected_error" "$TMPDIR/${slug}.stderr"; then
+            # Every line of the error file must appear.
+            local got line missing=""
+            got=$(<"$TMPDIR/${slug}.stderr")
+            while IFS= read -r line || [ -n "$line" ]; do
+                [[ "$got" == *"$line"* ]] || missing="${missing}    expected: ${line}"$'\n'
+            done < "$error_file"
+            if [ -z "$missing" ]; then
                 echo "PASS  $test_display (expected error)" > "$out"
             else
                 {
                     echo "FAIL  $test_display (wrong error)"
-                    echo "    expected: $expected_error"
+                    printf '%s' "$missing"
                     sed 's/^/    got: /' "$TMPDIR/${slug}.stderr"
                     rerun fcc
                 } > "$out"
@@ -198,7 +217,9 @@ run_one_test() {
         return
     fi
 
-    if ! $cc_cmd 2>"$TMPDIR/${slug}.cc_stderr"; then
+    limited $cc_cmd 2>"$TMPDIR/${slug}.cc_stderr" || status=$?
+    hung $status "the C compiler" cc && return
+    if [ "$status" != 0 ]; then
         {
             echo "FAIL  $test_display (C compilation failed)"
             sed 's/^/    /' "$TMPDIR/${slug}.cc_stderr"
@@ -213,8 +234,9 @@ run_one_test() {
     local stderr_file="$TMPDIR/${slug}.run_stderr"
     local actual_exit expected_exit=0
     set +e
-    { $RUNNER "$bin_file" > /dev/null 2>"$stderr_file"; actual_exit=$?; } 2>/dev/null
+    { limited $RUNNER "$bin_file" > /dev/null 2>"$stderr_file"; actual_exit=$?; } 2>/dev/null
     set -e
+    hung $actual_exit "the test" cc && return
     [ -f "$expected_exit_file" ] && expected_exit=$(tr -d '[:space:]' < "$expected_exit_file")
     if ! exit_matches "$expected_exit" "$actual_exit"; then
         {

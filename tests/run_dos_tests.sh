@@ -19,6 +19,7 @@
 # true. tests/dos/cases holds tests that only mean something here; they are
 # built with -DNDEBUG. Run from the repository root.
 set -e
+source tests/limit.sh
 GCC_NAME=i586-pc-msdosdjgpp-gcc
 if [ -n "${DJGPP:-}" ]; then
     GCC="$DJGPP/bin/$GCC_NAME"
@@ -88,8 +89,8 @@ build_one() {
     local id name args ex se cflags
     IFS='|' read -r id name args ex se cflags <<< "$1"
     local first="${args%% *}"
-    if $FCC $args $FCC_EXTRA_ARGS -o "$WORK/c/$id.c" > "$WORK/log/$id" 2>&1 &&
-       $GCC -std=gnu11 -Wall -Werror $CC_OPT $cflags -I "$(dirname "$first")" \
+    if limited $FCC $args $FCC_EXTRA_ARGS -o "$WORK/c/$id.c" > "$WORK/log/$id" 2>&1 &&
+       limited $GCC -std=gnu11 -Wall -Werror $CC_OPT $cflags -I "$(dirname "$first")" \
             -include tests/dos/shim.h -o "$WORK/dos/$id.exe" "$WORK/c/$id.c" -lm >> "$WORK/log/$id" 2>&1
     then echo "$id"; fi
 }

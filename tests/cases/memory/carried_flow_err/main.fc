@@ -1,0 +1,107 @@
+// What one run of a loop's body or of a closure leaves in a variable, the next one
+// reads, also where that is written above the store. Each function below keeps memory
+// that is gone in this way.
+struct holder =
+    s: const str
+struct cell =
+    p: i32*?
+let mut saved = holder { s = "" }
+let set = (h: holder*, s: const str) -> h.s = s
+let twice = (f: () -> void) ->
+    f()
+    f()
+let thrice = (f: (const str) -> void, s: const str) -> for i in 0..3 do f(s)
+let labels = (n: i32) ->
+    for i in 0..n do yield i
+
+// stored by a call
+let c1 = (n: i32) ->
+    let t = "local %d{n}"
+    let mut h = holder { s = "" }
+    for i in 0..2 do
+        saved.s = h.s
+        set(&h, t)
+let c2 = (n: i32) ->
+    let t = "local %d{n}"
+    let mut h = holder { s = "" }
+    for x in labels(2) do
+        saved.s = h.s
+        set(&h, t)
+let c3 = (n: i32) ->
+    let t = "local %d{n}"
+    let mut h = (const str) ""
+    let keep = (s: const str) -> h = s
+    loop
+        if h.len > 0 then break h
+        keep(t)
+
+// an argument, stored by assignments: judged where the function is called
+let keep_second = (a: const str, b: const str) ->
+    let mut h = a
+    for i in 0..2 do
+        saved.s = h
+        h = b
+let p1 = (n: i32) -> keep_second("", "local %d{n}")
+
+// one variable on at each iteration, and out of nested loops
+let m1 = (n: i32) ->
+    let t = "local %d{n}"
+    let mut a = (const str) ""
+    let mut b = (const str) ""
+    let mut c = (const str) ""
+    for i in 0..4 do
+        saved.s = c
+        c = b
+        b = a
+        a = t
+let m2 = (n: i32) ->
+    let t = "local %d{n}"
+    let mut h = holder { s = "" }
+    for i in 0..2 do
+        let was = h.s
+        for j in 0..2 do
+            saved.s = was
+            set(&h, t)
+
+// by a closure, at each call a function makes of it
+let f1 = (n: i32) ->
+    let t = "local %d{n}"
+    let mut a = (const str) ""
+    let mut b = (const str) ""
+    let mut c = (const str) ""
+    let step = () ->
+        saved.s = c
+        c = b
+        b = a
+        a = t
+    twice(step)
+let f2 = (n: i32) ->
+    let t = "local %d{n}"
+    let mut a = (const str) ""
+    let mut b = (const str) ""
+    thrice((s: const str) ->
+        saved.s = b
+        b = a
+        a = s, t)
+
+// what is read through a pointer to a local is what the local holds
+let r1 = (n: i32) ->
+    let mut x = n
+    let mut at = some(&x)
+    let p = &at
+    *p
+let r2 = (n: i32) ->
+    let mut x = n
+    let mut at = some(&x)
+    atomic_load_acquire(&at)
+let r3 = (n: i32) ->
+    let mut x = n
+    let mut at = none(i32*)
+    ignore atomic_exchange(&at, some(&x))
+    atomic_exchange(&at, none(i32*))
+let r4 = (c: cell*, n: i32) ->
+    let mut x = n
+    let mut at = some(&x)
+    for i in 0..2 do c.p = atomic_load_acquire(&at)
+
+let main = (args: str[]) -> 0

@@ -2647,22 +2647,24 @@ static Type *peel_to_aggregate(Type *t) {
     return t;
 }
 
-/* The identifiers a function mentions or binds, deduplicated by interned
- * pointer. Completion offers them as the function's locals. */
+/* The names a function binds before the cursor, each once. Completion offers them as
+ * its locals. */
 typedef struct {
     const char **names;
     int count;
     int cap;
+    int line, col;      /* the cursor, 1-based */
 } NameList;
 
-static void harvest_add(NameList *l, const char *name) {
+static void harvest_add(NameList *l, const char *name, SrcLoc at) {
     if (!name || name[0] == ' ') return;
+    if (at.line > l->line || (at.line == l->line && at.col >= l->col)) return;
     for (int i = 0; i < l->count; i++) if (l->names[i] == name) return;
     DA_APPEND(l->names, l->count, l->cap, name);
 }
 
 static void harvest_pattern(Pattern *p, void *list) {
-    if (p->kind == PAT_BINDING) harvest_add(list, p->binding.name);
+    if (p->kind == PAT_BINDING) harvest_add(list, p->binding.name, p->loc);
     pattern_for_each_child(p, harvest_pattern, list);
 }
 
@@ -2670,22 +2672,19 @@ static void harvest_expr(Expr *e, void *list) {
     if (!e) return;
     NameList *l = list;
     switch (e->kind) {
-    case EXPR_IDENT:
-        harvest_add(l, e->ident.name);
-        break;
     case EXPR_LET:
-        harvest_add(l, e->let_expr.let_name);
+        harvest_add(l, e->let_expr.let_name, e->let_expr.let_name_loc);
         break;
     case EXPR_LET_DESTRUCT:
         if (e->let_destruct.pattern) harvest_pattern(e->let_destruct.pattern, l);
         break;
     case EXPR_FUNC:
         for (int i = 0; i < e->func.param_count; i++)
-            harvest_add(l, e->func.params[i].name);
+            harvest_add(l, e->func.params[i].name, e->func.params[i].loc);
         break;
     case EXPR_FOR:
-        harvest_add(l, e->for_expr.var);
-        harvest_add(l, e->for_expr.index_var);
+        harvest_add(l, e->for_expr.var, e->for_expr.var_loc);
+        harvest_add(l, e->for_expr.index_var, e->for_expr.index_var_loc);
         if (e->for_expr.var_pattern) harvest_pattern(e->for_expr.var_pattern, l);
         break;
     case EXPR_MATCH:
@@ -2887,7 +2886,7 @@ static Decl *enclosing_decl(Decl **decls, int n, const char *file, int line) {
     return enc;
 }
 
-/* Add the bare names in scope at `target_line`: walk the decl tree by line span
+/* Add the bare names in scope at the cursor: walk the decl tree by line span
  * (open-file decls only), emitting each enclosing module's members + imports and
  * then, for the innermost enclosing function, its locals (params/lets/for-vars).
  * `scope` is the symbol table whose module decls in `decls` resolve through.
@@ -2895,8 +2894,8 @@ static Decl *enclosing_decl(Decl **decls, int n, const char *file, int line) {
  * within it, and a function's bindings within its body. */
 static void complete_scope(Arena *a, JsonValue *items, NameSet *seen,
                            Decl **decls, int n, SymbolTable *scope,
-                           const char *file, int target_line) {
-    Decl *enc = enclosing_decl(decls, n, file, target_line);
+                           const char *file, int line, int col) {
+    Decl *enc = enclosing_decl(decls, n, file, line);
     if (!enc) return;
 
     if (enc->kind == DECL_MODULE) {
@@ -2905,7 +2904,6 @@ static void complete_scope(Arena *a, JsonValue *items, NameSet *seen,
         if (ms->members) {
             SymbolTable *m = ms->members;
             for (int i = 0; i < m->count; i++) {
-                if (m->symbols[i].is_private) continue;
                 if (symbol_is_mangled_type_twin(&m->symbols[i])) continue;
                 if (!nameset_add(seen, m->symbols[i].name)) continue;
                 add_item(a, items, m->symbols[i].name,
@@ -2918,10 +2916,9 @@ static void complete_scope(Arena *a, JsonValue *items, NameSet *seen,
         emit_imports(a, items, seen, ms->imports);
         /* Descend: a nested module/function may further narrow the scope. */
         complete_scope(a, items, seen, enc->module.decls, enc->module.decl_count,
-                       ms->members, file, target_line);
+                       ms->members, file, line, col);
     } else if (enc->kind == DECL_LET) {
-        /* The enclosing function: harvest its bindings (and referenced names). */
-        NameList locals = {0};
+        NameList locals = { .line = line, .col = col };
         harvest_expr(enc->let.init, &locals);
         for (int i = 0; i < locals.count; i++)
             if (nameset_add(seen, locals.names[i]))
@@ -3440,7 +3437,7 @@ static void handle_completion(LspServer *S, JsonValue *id, JsonValue *params) {
         /* In-scope module members / imports / function locals (innermost-first). */
         if (r->program)
             complete_scope(a, items, &seen, r->program->decls,
-                           r->program->decl_count, globals, doc->path, line1);
+                           r->program->decl_count, globals, doc->path, line1, col1);
 
         /* File-level imports visible to this file. */
         for (int i = 0; i < r->file_scopes.count; i++) {

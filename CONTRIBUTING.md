@@ -63,10 +63,20 @@ the useful ones besides `FILTER` and `JOBS`:
 
 - `FCC=path` tests another build of the compiler, such as an old one to
   confirm a new test fails on it.
+- `TEST_TIMEOUT=seconds` is how long each `fcc`, C compiler and test process
+  may run (120 by default, 0 for no limit). One that hangs is stopped and is
+  one failed test. The limit is per process (`tests/limit.sh`, which the
+  other test scripts use too), never on a whole run: that would stop a slow
+  run as it does a hung one.
 - `KEEP=1` keeps the work directory, with every test's C file and output.
 - `FC_TEST_MEM_CAP_KB=0` lifts the memory cap on `fcc` (3 GB by default, so a
   runaway instantiation fails instead of swapping). A sanitizer build needs
   it; `make test-asan` sets it.
+
+To run something long unattended, put `tools/watched.py` in front of it:
+`tools/watched.py make check-full`. It stops the command when it has shown no
+sign of life (output, or a process started or finished) for three minutes, and
+says which process hung.
 
 A failing test prints the `fcc` or C compiler command that failed, rewritten
 to write under `/tmp`, so it can be rerun by hand.
@@ -79,7 +89,8 @@ test belongs; standard library tests are under `stdlib/`.
 A **single-file test** is `name.fc`, optionally with:
 
 - `name.error`: the test must fail to compile, and this text must appear in
-  the compiler's output (a fixed-string match). Keep it to one line.
+  the compiler's output (a fixed-string match). A file of several lines lists
+  several errors, and each line must appear.
 - `name.expected_exit`: the expected exit code. Without it the program must
   exit 0. Most tests use `assert` instead, which aborts (exit 134) on failure.
   A test that expects an abort (134) ends with a value that is not 134, such

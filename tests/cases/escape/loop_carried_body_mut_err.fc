@@ -2,9 +2,9 @@
 let bad = () ->
     let mut p = default(i32*)
     let mut saved = default(i32*)
+    let mut x = 5
     for i in 0..2 do
         saved = p
-        let mut x = 5
         let mut q = default(i32*)
         q = &x
         p = q

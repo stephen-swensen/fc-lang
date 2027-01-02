@@ -2315,6 +2315,25 @@ static bool name_suffix_only(Type *target, bool name_led) {
     return t != target && t && t->kind == TYPE_STUB && t->stub.type_arg_count == 0;
 }
 
+/* At `(name!) x`, `(mod.name?) x` and the like, which can only be meant as a cast: what
+ * the parentheses hold is an unwrap or a propagation, and no operand follows one. */
+static bool at_option_cast(Parser *p) {
+    int i = 1;
+    while (peek_at(p, i)->kind == TOK_IDENT && peek_at(p, i + 1)->kind == TOK_DOT) i += 2;
+    if (peek_at(p, i++)->kind != TOK_IDENT) return false;
+    int suffix = i;
+    while (peek_at(p, i)->kind == TOK_BANG || peek_at(p, i)->kind == TOK_QUESTION) i++;
+    if (i == suffix || peek_at(p, i)->kind != TOK_RPAREN) return false;
+    switch (peek_at(p, i + 1)->kind) {
+    case TOK_IDENT: case TOK_INT_LIT: case TOK_FLOAT_LIT: case TOK_CHAR_LIT:
+    case TOK_STRING_LIT: case TOK_CSTRING_LIT: case TOK_INTERP_START: case TOK_CINTERP_START:
+    case TOK_TRUE: case TOK_FALSE:
+        return true;
+    default:
+        return false;
+    }
+}
+
 /* Whether the parentheses at the current token hold a `->` or an `extern`, as
  * the ones around a function type do: `(((i32) -> i32)*) p`. */
 static bool group_may_hold_fn_type(Parser *p) {
@@ -2330,6 +2349,15 @@ static bool group_may_hold_fn_type(Parser *p) {
  * element type, a lambda, a cast, or a parenthesized expression or
  * sequence. */
 static Expr *parse_paren_prefix(Parser *p, SrcLoc loc) {
+    if (at_option_cast(p)) {
+        int close = skip_group(p, 0, TOK_LPAREN, TOK_RPAREN) - 1;
+        bool result = peek_at(p, close - 1)->kind == TOK_BANG;
+        diag_error(loc, "no cast gives %s type; cast to the type inside it and wrap the value: %s",
+                   result ? "a result" : "an option", result ? "ok((T) x)" : "some((T) x)");
+        while (close-- >= 0) advance_p(p);
+        parse_expr(p, PREC_PREFIX);
+        return alloc_expr_error(p, loc);
+    }
     /* Slice literal with a parenthesized (grouped or function) element type:
      * `((A) -> B)[] { e0, ... }` or `(const str)[] { len = n }`.
      * Detected by the shape "( ... ) [ ... ] {": the { after ] distinguishes

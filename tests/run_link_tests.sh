@@ -12,6 +12,7 @@
 # Environment: CC (default cc), FCC (default the one `make` builds). Run it
 # from the repository root; `make test-native` runs it after the suite.
 set -u
+source tests/limit.sh
 
 FCC="${FCC:-$(make -s print-bin)}"
 CC="${CC:-cc}"
@@ -36,15 +37,15 @@ cobj() { "$CC" -fPIE -O1 -c "$@"; }
 same() {
     local name=$1 fc=$2 link=$3
     local log="$W/$name.log"
-    if ! $FCC --native $fc $link -o "$W/$name.fcc" 2>"$log"; then
+    if ! limited $FCC --native $fc $link -o "$W/$name.fcc" 2>"$log"; then
         fail "$name" "fcc did not link it" "$log"; return
     fi
-    if ! $FCC --native -c $fc -o "$W/$name.o" 2>"$log" ||
+    if ! limited $FCC --native -c $fc -o "$W/$name.o" 2>"$log" ||
        ! "$CC" -o "$W/$name.cc" "$W/$name.o" $link -lm 2>"$log"; then
         fail "$name" "the cc link failed" "$log"; return
     fi
     for how in fcc cc; do
-        "$W/$name.$how" >"$W/$name.$how.out" 2>&1
+        limited "$W/$name.$how" >"$W/$name.$how.out" 2>&1
         if ! diff "$LINK/$name/expected" "$W/$name.$how.out" >"$log"; then
             fail "$name" "linked by $how, it printed something else" "$log"; return
         fi
@@ -57,7 +58,7 @@ refuses() {
     local name=$1 msg=$2
     local log="$W/$name.log"
     shift 2
-    if $FCC --native "$@" -o "$W/$name" 2>"$log"; then
+    if limited $FCC --native "$@" -o "$W/$name" 2>"$log"; then
         fail "$name" "fcc linked it"; return
     fi
     if ! grep -qF -- "$msg" "$log"; then
@@ -108,7 +109,7 @@ fi
 mkfifo "$W/fifo_out" "$W/fifo_failed"
 timeout 10 cat "$W/fifo_out" >"$W/fifo_out.got" &
 reader=$!
-if ! $FCC --native $LINK/objects/main.fc $IO "$W/clib.o" "$W/strong.o" -o "$W/fifo_out" \
+if ! limited $FCC --native $LINK/objects/main.fc $IO "$W/clib.o" "$W/strong.o" -o "$W/fifo_out" \
         2>"$W/fifo_out.log"; then
     fail fifo_out "fcc did not link it" "$W/fifo_out.log"
 elif ! wait $reader || [ ! -p "$W/fifo_out" ]; then
@@ -118,7 +119,7 @@ elif ! cmp -s "$W/fifo_out.got" "$W/objects.fcc"; then
 else
     pass fifo_out
 fi
-if $FCC --native $LINK/objects/main.fc $IO -o "$W/fifo_failed" 2>"$W/fifo_failed.log"; then
+if limited $FCC --native $LINK/objects/main.fc $IO -o "$W/fifo_failed" 2>"$W/fifo_failed.log"; then
     fail fifo_failed "fcc linked it"
 elif [ ! -p "$W/fifo_failed" ]; then
     fail fifo_failed "the failed build removed the FIFO it was to write"
@@ -135,12 +136,12 @@ reads() {
     local name=$1 want=$2 how=$3
     local log="$W/$name.log"
     shift 3
-    if ! env -u CPATH -u C_INCLUDE_PATH XDG_CACHE_HOME="$W/cache" $how \
+    if ! limited env -u CPATH -u C_INCLUDE_PATH XDG_CACHE_HOME="$W/cache" $how \
             $FCC --native "$@" -o "$W/$name" 2>"$log"; then
         fail "$name" "fcc did not build it" "$log"; return
     fi
     local got
-    got=$("$W/$name")
+    got=$(limited "$W/$name")
     [ "$got" = "$want" ] || { fail "$name" "it printed '$got', not '$want'"; return; }
     pass "$name"
 }
@@ -175,7 +176,7 @@ mkdir "$W/early"
 shadowed shadow_in_dir "$W/early"
 shadowed shadow_new_dir "$W/later"
 # The C backend leaves the header search to the C compiler.
-if $FCC -I $H/a $H/main.fc $IO -o "$W/include_c.c" 2>"$W/include_c.log"; then
+if limited $FCC -I $H/a $H/main.fc $IO -o "$W/include_c.c" 2>"$W/include_c.log"; then
     fail include_c "fcc took -I without --native"
 elif ! grep -qF -- "-I applies only to --native" "$W/include_c.log"; then
     fail include_c "wrong error" "$W/include_c.log"

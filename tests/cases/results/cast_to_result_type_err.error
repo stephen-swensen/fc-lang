@@ -1,1 +1,5 @@
-invalid cast from i32 to i32!
+err.fc:7:9: error: no cast gives a result type; cast to the type inside it and wrap the value: ok((T) x)
+err.fc:8:22: error: no cast gives a result type; cast to the type inside it and wrap the value: ok((T) x)
+err.fc:9:22: error: no cast gives an option type; cast to the type inside it and wrap the value: some((T) x)
+err.fc:10:22: error: no cast gives a result type; cast to the type inside it and wrap the value: ok((T) x)
+4 error(s)

@@ -1,5 +1,15 @@
-// A built-in type name under `!` in parentheses is a cast, and no cast
-// targets a result type.
-let main = (args: str[]) ->
-    let a = (i32!) 5
-    0
+// No cast gives a result or an option type, whatever names the type in the parentheses.
+struct pt =
+    x: i32
+module m =
+    struct q =
+        x: i32
+let a = (i32!) 5
+let b = (p: any*) -> (pt!) p
+let c = (p: any*) -> (pt?) p
+let d = (p: any*) -> (m.q!) p
+// An unwrap in parentheses is no cast, whatever follows on the next line.
+let e = (x: i32?) ->
+    let y = (x!)
+    y + (x!) - 1
+let main = (args: str[]) -> 0

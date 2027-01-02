@@ -1,11 +1,12 @@
-// Loop-carried taint through alloca: each iteration's alloca is released when
-// the next one reuses the frame, and the saved copy is returned after the loop.
+// Loop-carried taint through alloca: the second
+// iteration saves what the first one stored in p, and it is returned after the loop.
 let bad = (name: const str) ->
     let mut p = default(cstr)
     let mut saved = default(cstr)
+    let c = alloca(c"%s{name}")
     for i in 0..2 do
         saved = p
-        p = alloca(c"%s{name}")
+        p = c
     return saved
 
 let main = (args: str[]) ->

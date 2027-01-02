@@ -1,0 +1,13 @@
+main.fc:22:17: error: cannot store stack-allocated const str in static struct field
+main.fc:28:17: error: cannot store stack-allocated const str in static struct field
+main.fc:34:5: error: cannot return stack-allocated const str from function
+main.fc:44:38: error: cannot pass stack-allocated const str here: this function stores it in static memory
+main.fc:53:17: error: cannot store stack-allocated const str in static struct field
+main.fc:63:21: error: cannot store stack-allocated const str in static struct field
+main.fc:73:17: error: this closure stores 'c', stack-allocated const str, in static memory
+main.fc:82:12: error: this closure stores 'b', stack-allocated const str, in static memory
+main.fc:92:5: error: cannot return stack-allocated i32*? from function
+main.fc:96:5: error: cannot return stack-allocated i32*? from function
+main.fc:101:5: error: cannot return stack-allocated i32*? from function
+main.fc:105:26: error: cannot store stack-allocated i32*? made in this call in memory the caller passed in: it dies when the call returns
+12 error(s)

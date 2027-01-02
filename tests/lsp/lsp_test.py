@@ -1876,6 +1876,31 @@ check("completion: float type name '.' adds nan/inf/neg_inf/epsilon typed f64",
       set(fl) == {"min", "max", "bits", "epsilon", "nan", "inf", "neg_inf"}
       and fl.get("nan") == "f64", str(fl))
 
+# --- completion inside a function: the locals bound before the cursor, and the other
+# names as what they are, also those the function already uses -----
+LOC = (
+    "module m =\n"                              # 0
+    "    private let hidden = (n: i32) -> n\n"  # 1
+    "    let f = (early: i32) ->\n"             # 2
+    "        let first = hidden(early)\n"       # 3
+    "        \n"                                # 4  the cursor
+    "        let later = missing + first\n"     # 5
+    "        for item at pos in 0..later do ignore item\n"   # 6
+    "        later\n")                          # 7
+locr, _, _, _, _ = run_session([req(1, "initialize", {"capabilities": {}}), note("initialized", {}),
+    open_doc(1, LOC), synreq(2, 4, 8), synreq(3, 7, 8),
+    req(9, "shutdown", None), note("exit", None)])
+def loc_kinds(rid):
+    return {it["label"]: it.get("kind") for it in ((locr.get(rid) or {}).get("result") or {}).get("items") or []}
+lk, lk7 = loc_kinds(2), loc_kinds(3)
+check("completion: a function's parameters and the lets above the cursor are offered",
+      "early" in lk and "first" in lk, str(sorted(lk)))
+check("completion: what a function binds below the cursor is not",
+      not any(x in lk for x in ("later", "item", "pos")) and "later" in lk7, str(sorted(lk)))
+check("completion: a name that is used but declared nowhere is not", "missing" not in lk, str(sorted(lk)))
+check("completion: a private function of the module is offered in it, as a function",
+      lk.get("hidden") == 3, str(lk.get("hidden")))
+
 # --- completion: a member operator never falls through to the global list -----
 # `->` is overloaded (lambda body, fn-type, match arm — the deref role was
 # retired in favor of `.`). At a NON-member `->` — e.g. a lambda's `(params) ->`
@@ -3230,6 +3255,20 @@ check("script: completion offers only the items entered before the cursor",
 sc_hints = sorted((h["position"]["line"], h["label"]) for h in sc_result(sr, 8) or [])
 check("script: inlay hints for the bindings, none for a statement",
       sc_hints == [(1, ": i32"), (3, ": const str"), (5, ": -> i32")], str(sc_hints))
+
+# A script that begins with `#line`, as an input copied from a file may: the session
+# takes the line off, so here it is no error, and the lines after it keep their places.
+run_session([req(1, "initialize", {"capabilities": {}}), note("initialized", {}),
+    sc_open(sc_uri, '#line 40 "other.fc"\nlet n = 1\nlet m = nope\n'),
+    req(9, "shutdown", None), note("exit", None)])
+sc_line_msgs = last_pubs().get(sc_uri, [])
+check("script: a #line at its head is no error", len(sc_line_msgs) == 1 and "nope" in sc_line_msgs[0],
+      str(sc_line_msgs))
+run_session([req(1, "initialize", {"capabilities": {}}), note("initialized", {}),
+    sc_open(sc_uri, "#line forty\nlet n = 1\n"), req(9, "shutdown", None), note("exit", None)])
+check("script: a #line of another form is an error, as in the session",
+      any("a #line directive is written" in m for m in last_pubs().get(sc_uri, [])),
+      str(last_pubs().get(sc_uri)))
 
 # A type and its companion declared again further down: a type annotation's
 # hover shows the companion visible where the annotation is, not the newest.

@@ -42,6 +42,12 @@ typedef struct {
  * can refer to it. */
 #define SESSION_DESTRUCTURED "destructured__value"
 
+/* An input may begin with a line `#line N "file"`, as an editor sends a
+ * selection: its lines are then the file's, from line N on. Takes the line
+ * off *src and sets *file (interned) and *line. False after reporting a
+ * `#line` that is not of that form. */
+bool session_line_directive(InternTable *intern, const char **src, const char **file, int *line);
+
 /* The indentation every line of an input has, its blank lines aside: an input
  * copied from inside a function is read as if it were at the left margin. */
 int session_common_indent(const char *s);

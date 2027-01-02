@@ -222,8 +222,6 @@ A call is judged by what the function does with its arguments, inferred from its
 Allocation), with no lifetimes to write. These still leave a dangling pointer and are accepted:
 
 - A store through a pointer to a local (`let q = &h`, then `q.p = &x`), then returning `h`.
-- A value carried from one iteration to the next by a call: `for i in 0..2 do (gs.s = h.s; set(&h, t))`,
-  where `gs` is global and `t` is a string of this call. Written out, `h.s = t` is caught.
 - What an `extern` or a function value does with its arguments, unless the function value is a
   parameter or a captured variable and the call gives a lambda or a function's name for it; and
   what a recursive call does.
@@ -237,26 +235,6 @@ Reopen this if such a bug costs real time in a program.
 
 Not decided. `(==)` as a value, as in F#, with its type written as a generic function's is:
 `(==)<i32>`, or some better spelling. `hash<i32>` and `compare<i32>` are values already.
-
-## Diagnostics: known cascades and gaps
-
-Pre-existing, found while working on other things (2026-09-30). Each is one mistake that
-gets more than one error, or an error that reads worse than it should. None miscompiles.
-
-- **A failed `?` check cascades into callers.** In
-  `let g = (n: i32) -> let m = next(n)? in m`, `?` needs `g` to return a result, and that
-  error is right, but `g`'s return type stays `i32`, so a caller's
-  `match g(3) with | ok(v) -> v | err(c) -> 0` adds three more: "ok pattern on non-result
-  type i32", "err pattern on non-result type i32" and "non-exhaustive match". The gap is
-  that `check_propagations` (`pass2.c`) reports without poisoning the return type. (A
-  rejected `ok`/`err` pattern already binds its inner names as poison, so `v` raises no
-  "undefined name".)
-- **`(pt!) p` gets a generic syntax error.** Since parentheses holding a name under `!` or
-  `?` are always an expression (§Casting), `(pt!) p`, meant as a cast to a result type,
-  reports "expected a newline or ';' between statements, got identifier" at `p`. A message
-  that says no cast targets a result or option type would name the actual mistake.
-
----
 
 ## Deeply nested expressions: clang's bracket limit
 
@@ -414,20 +392,6 @@ Built 2026-11-03 (spec §Interactive sessions; design in `docs/ARCHITECTURE.md` 
 The server's architecture is described in `docs/ARCHITECTURE.md` → "Language server";
 this section is the open-item backlog. None of these block release.
 
-- **Completion ignores source order inside a function.** `complete_scope` (`src/lsp.c`)
-  offers the enclosing module's members and imports, the enclosing function's locals, file
-  imports and top-level names. Inside a function body, `harvest_expr` collects every local
-  regardless of source order, so a `let` declared textually *after* the cursor is still
-  offered. A line filter on the harvest closes it. Low value (a name you're about to type
-  showing up a few lines early is mild).
-- **Harvested names hide an import's completion kind.** The same harvest also collects
-  every name the function body *references*, and `complete_scope` adds those as
-  Variables before the imports are offered; the name set keeps the first entry, so an
-  imported function the body already calls completes as a Variable rather than a
-  Function. Offering harvested names only for true locals (or adding them after imports)
-  fixes it. The module-body case already reports the right kind
-  (`tests/lsp/lsp_test.py`, "a module-body import completes as the kind of what it
-  imports").
 - **Variant-constructor go-to-definition granularity** — lands on the union declaration,
   not the specific variant. Deliberate today, but `UnionVariant.loc` is recorded (hover
   already reads it for the variant's doc comment via `variant_decl_loc`), so refining it
@@ -441,9 +405,6 @@ this section is the open-item backlog. None of these block release.
   the nearest `lsp.rsp`, else the `.fc` files beside it (`analyze_unit`), which is a
   guess at the `fcc --interactive` command line that runs it. A comment at the head of
   the script naming its files (or an `lsp.rsp` entry for scripts) would make it exact.
-- **A script whose first line is `#line`.** A session takes `#line N "file"` off the
-  head of any input, an `.fcx` file's too; `analyze_script` does not, so such a script
-  stops at a lexical error in the editor.
 - **`install-vscode` is Linux-only** — it packages the extension as a `.vsix` and installs
   it through the editor's CLI (unpacking into `~/.vscode/extensions` when there is none),
   tested on Linux only. `make install` itself is the generic GNU layout; packaging for

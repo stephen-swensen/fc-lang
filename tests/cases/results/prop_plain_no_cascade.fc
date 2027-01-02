@@ -1,0 +1,10 @@
+// A function whose `?` is an error has no known return type, so what its callers do
+// with the result they expected is no error.
+let next = (n: i32) -> if n < 0 then err(i32, 1) else ok(n)
+let g = (n: i32) ->
+    let m = next(n)?
+    m
+let main = (args: str[]) ->
+    match g(3) with
+    | ok(v) -> v
+    | err(_) -> 0

@@ -49,6 +49,15 @@ assistant.
   for Windows). Changes only to `demos/` or `spec/` (other
   than `spec/examples.fc`) don't need the suite. `FILTER=regex` narrows any
   suite target to the tests whose category/name matches.
+- Long jobs are judged by signs of life, not by a guess at how long they take.
+  Run a suite, a corpus or a fuzz batch in the background under
+  `tools/watched.py` (it stops a command that hangs and names the process),
+  with no `timeout` around the whole. In a loop of your own, give each item its
+  own short limit (`timeout 10 fcc ...`) and print progress as it goes. Write
+  output to a file and read that, never through `| tail`, which shows nothing
+  until the end and loses everything when the job is stopped. Run one heavy job
+  at a time: every suite already uses all the cores, so two at once only make
+  both slower.
 - Notable feature work updates `FEATURES.md` in the same change: a language
   feature, a stdlib module or function family, a compiler option or tool,
   a supported platform or test target, or a change that makes an existing

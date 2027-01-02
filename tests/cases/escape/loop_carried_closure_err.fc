@@ -3,10 +3,11 @@
 let bad = () ->
     let mut f = () -> 0
     let mut saved = () -> 0
+    let n = 7
+    let get = () -> n
     for i in 0..2 do
         saved = f
-        let n = i
-        f = () -> n
+        f = get
     return saved
 
 let main = (args: str[]) ->

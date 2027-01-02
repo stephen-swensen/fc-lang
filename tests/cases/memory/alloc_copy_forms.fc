@@ -23,7 +23,8 @@ let main = (args: str[]) ->
     let called = alloc_copy(tail_of(xs))!
     let words = (const str)[] { "ab", "cde" }
     let elem = alloc_copy(words[1])!
-    let bp = &b
+    let kept = bag { items = field }
+    let bp = &kept
     let through = alloc_copy(*bp)!
     assert(field.len == 4 && called[2] == 4 && elem.len == 3 && through.items.len == 4)
 

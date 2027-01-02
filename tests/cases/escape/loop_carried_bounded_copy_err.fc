@@ -3,9 +3,10 @@
 let bad = (name: const str) ->
     let mut p = default(cstr)
     let mut saved = default(cstr)
+    let c = c"%.15s{name}"
     for i in 0..2 do
         saved = p
-        p = c"%.15s{name}"
+        p = c
     return saved
 
 let main = (args: str[]) ->

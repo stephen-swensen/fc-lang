@@ -280,6 +280,14 @@ Besides typing, pass2 does:
   value (`break_keeps_iteration`), is rejected. Always test with `prov_is_stack`, never `== PROV_STACK`.
   `PROV_ENCLOSING + n` is the stack of a function around a closure, which outlives
   the closure's call; the larger n, the deeper the function or loop it belongs to.
+- **Code that runs again.** Tags do not follow the order of statements, and what one
+  iteration stores in a variable the next one reads. So when checking a loop's body
+  gives a variable from outside it a tag it did not have, `check_loop_body` puts a
+  fresh copy of the body (`expr_clone`, made before the check) in its place and checks
+  that, until a check changes no tag. What a closure does is judged again in the same
+  way, where it is made and where a function may call it many times (`Rerun`). Anything
+  a check of a body records outside the body has to bear being recorded twice, or be
+  taken back there (`forget_exits`).
 - An element that points into its sequence's frame lasts one iteration of the
   loop over it. A sequence function notes that it yields such
   (`func.yields`, stack at `PROV_FRESH_LEVEL`), and a `seq` value carries it as

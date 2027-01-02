@@ -960,45 +960,6 @@ static RunResult run_unit(Unit *u, int *status) {
  * An input sent from a file
  * ================================================================ */
 
-/* An input may begin with a line `#line N "file"`, as an editor sends a
- * selection: its lines are then the file's, from line N on. Takes the line
- * off *src and sets *file (interned) and *line. False after reporting a
- * `#line` that is not of that form. */
-static bool take_line_directive(const char **src, const char **file, int *line) {
-    const char *p = *src;
-    if (strncmp(p, "#line", 5) != 0 || (p[5] && p[5] != ' ' && p[5] != '\n')) return true;
-    p += 5;
-    while (*p == ' ') p++;
-    long n = 0;
-    while (*p >= '0' && *p <= '9' && n < 100000000) n = n * 10 + (*p++ - '0');
-    while (*p == ' ') p++;
-    char *path = NULL;
-    if (n > 0 && *p == '"') {
-        size_t len = 0, cap = 64;
-        path = xmalloc(cap);
-        for (p++; *p && *p != '"' && *p != '\n'; p++) {
-            if (*p == '\\' && (p[1] == '"' || p[1] == '\\')) p++;
-            if (len + 2 > cap) path = xrealloc(path, cap *= 2);
-            path[len++] = *p;
-        }
-        path[len] = 0;
-        if (*p == '"' && len > 0) p++;
-        else { free(path); path = NULL; }
-    }
-    while (*p == ' ') p++;
-    if (!path || (*p && *p != '\n')) {
-        free(path);
-        diag_error((SrcLoc){ .line = 1, .col = 1 }, "a #line directive is written "
-                   "#line N \"file\": the input's lines are the file's, from line N");
-        return false;
-    }
-    *file = intern_cstr(&S.intern, path);
-    *line = (int)n;
-    *src = *p ? p + 1 : p;
-    free(path);
-    return true;
-}
-
 /* The top-level declarations of the file an input came from (#line), so
  * that a name it uses but the session does not have yet is shown where the
  * file declares it. */
@@ -1178,7 +1139,7 @@ static RunResult run_input(const char *src, const char *filename, int *code) {
     diag_set_filename(filename);
     const char *from = NULL;
     int first_line = 1;
-    if (!take_line_directive(&src, &from, &first_line)) return RUN_COMPILE_ERROR;
+    if (!session_line_directive(&S.intern, &src, &from, &first_line)) return RUN_COMPILE_ERROR;
     if (!from) return run_lines(src, filename, 1, code);
     read_file_decls(from);
     if (g_from.n > 0) diag_set_sink(from_file_diag, NULL);

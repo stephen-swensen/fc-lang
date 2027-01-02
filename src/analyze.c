@@ -305,8 +305,14 @@ static AnalysisResult *analyze_impl(const char *source, int source_len, const ch
         if (script) {
             /* A script indented as a whole is read at the left margin, as the
              * session reads an input, and its tokens put back in their columns. */
-            int indent = session_common_indent(r->source);
-            const char *text = indent ? session_dedent(&r->arena, r->source, indent) : r->source;
+            char *lines = arena_strdup(&r->arena, r->source, source_len);
+            const char *rest = lines, *from = NULL;
+            int first_line = 1;
+            /* A #line says where the script was copied from; here it is a blank line. */
+            if (!session_line_directive(&r->intern, &rest, &from, &first_line) || from)
+                memset(lines, ' ', strcspn(lines, "\n"));
+            int indent = session_common_indent(lines);
+            const char *text = indent ? session_dedent(&r->arena, lines, indent) : lines;
             toks[0] = lex_one(r, text, r->filename, flags, flag_count, &tcs[0]);
             for (int i = 0; i < tcs[0]; i++) toks[0][i].col += indent;
         } else {

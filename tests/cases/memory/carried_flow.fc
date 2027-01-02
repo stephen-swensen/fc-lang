@@ -1,0 +1,104 @@
+// Loops that carry strings and pointers from one iteration to the next, all sound. The
+// compiler checks such a body more than once; what runs must be one body, whole.
+struct node =
+    val: i32
+    next: node*?
+struct holder =
+    s: const str
+let set = (h: holder*, s: const str) -> h.s = s
+let words = (n: i32) ->
+    for i in 0..n do yield i * 10
+let parse = (n: i32) -> if n < 0 then err(i32, 7) else ok(n + 1)
+
+// a pointer moved along a list, in place
+let reverse = (list: node*?) ->
+    let mut done = none(node*)
+    let mut rest = list
+    loop
+        match rest with
+        | none -> break done
+        | some(n) ->
+            rest = n.next
+            n.next = done
+            done = some(n)
+
+// returns, `?`, defers and breaks in a body that is checked again
+let find = (xs: (const str)[], n: i32, log: i32*) ->
+    let mut last = (const str) "none"
+    for x at i in xs do
+        defer *log = *log + 1
+        if i == (i64) n then return last
+        last = x
+    "end"
+let sum_to = (n: i32, bad: i32) ->
+    let mut best = (const str) "start"
+    let mut sum = 0
+    for w in words(5) do
+        if w == n then return ok({ sum, best })
+        let v = parse(if w == bad then 0 - 1 else w)?
+        sum = sum + v
+        best = if v > 20 then "big" else "small"
+    ok({ sum, "all" })
+let nested = (xs: (const str)[]) ->
+    let mut h = holder { s = "" }
+    let mut total = 0i64
+    for x in xs do
+        let mut inner = holder { s = h.s }
+        for y in xs do
+            total = total + inner.s.len
+            set(&inner, y)
+            if y.len == 3 then continue
+            set(&h, inner.s)
+        let add = (n: i64) -> total = total + n
+        add(h.s.len)
+    total
+
+// what is kept lasts as long as what keeps it
+let longest = (a: const str, b: const str) ->
+    let mut best = (const str) ""
+    let take = (s: const str) -> if s.len > best.len then best = s
+    for i in 0..2 do
+        take(a)
+        take(b)
+    best
+let heap_chain = (n: i32) ->
+    let mut prev = none(node*)
+    for i in 0..n do prev = some(alloc(node { val = i, next = prev })!)
+    prev
+let through = (n: node*) ->
+    let mut at = some(n)
+    let p = &at
+    for i in 0..1 do
+        match atomic_load_acquire(p) with
+        | some(m) -> at = m.next
+        | none -> break
+    *p
+
+let main = (args: str[]) ->
+    let list = reverse(heap_chain(4))!
+    assert(list.val == 0 && list.next!.val == 1 && list.next!.next!.next!.val == 3)
+    assert(through(list)!.val == 1)
+    let mut log = 0
+    let xs = (const str)[] { "a", "bcd", "ef" }
+    assert(find(xs, 2, &log) == "bcd" && log == 3)
+    assert(find(xs, 0, &log) == "none" && find(xs, 9, &log) == "end" && log == 7)
+    match sum_to(30, 100) with
+    | ok({ sum, best }) -> assert(sum == 33 && best == "big")
+    | err(_) -> assert(false)
+    match sum_to(99, 20) with
+    | ok(_) -> assert(false)
+    | err(c) -> assert(c == 7)
+    match sum_to(99, 100) with
+    | ok({ sum, best }) -> assert(sum == 105 && best == "all")
+    | err(_) -> assert(false)
+    assert(nested(xs) == 22)
+    let t = "local %d{args.len}"
+    assert(longest("ab", t) == t)
+    let mut at = some(list)
+    loop
+        match at with
+        | none -> break
+        | some(n) ->
+            at = n.next
+            free(n)
+    0

@@ -3,6 +3,7 @@
 #include "diag.h"
 #include "facts.h"
 #include <inttypes.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
@@ -609,482 +610,6 @@ static void check_returned_value(struct CheckCtx *ctx, Expr *fn, Expr *value, Sr
                    type_name(value->type));
 }
 
-/* ---- Loop-carried escape pre-taint ----
- * Escape analysis is flow-insensitive and runs in a single textual pass, so a
- * read of a `let mut` binding that comes textually before its stack-tainting
- * reassignment is checked while the binding still looks safe, yet in a loop
- * that read runs after the assignment on a later iteration:
- *     let mut p = ...
- *     for _ in 0..2
- *         saved = p      // iteration 2 observes &x from iteration 1
- *         let mut x = 5
- *         p = &x
- * So before a loop body is checked, any in-scope mut binding that is assigned a
- * (transitively) stack-derived value anywhere in the body is marked PROV_STACK
- * up front, and every read inside and after the loop sees it. The taint is
- * monotone (never cleared), so this can only add rejections. */
-
-/* A set of interned names (compared by pointer). */
-typedef struct {
-    const char **names;
-    int count;
-    int cap;
-} NameSet;
-
-static bool name_set_has(const NameSet *set, const char *name) {
-    for (int i = 0; i < set->count; i++)
-        if (set->names[i] == name) return true;
-    return false;
-}
-
-/* Add a name; returns whether it was new. */
-static bool name_set_add(NameSet *set, const char *name) {
-    if (name_set_has(set, name)) return false;
-    DA_APPEND(set->names, set->count, set->cap, name);
-    return true;
-}
-
-/* One pre-taint pass state. The loop body has not been checked yet, so its own
- * bindings are in no scope. `body_names` collects every name the body binds
- * (by a let, a destructuring let, or a match or for pattern), and
- * `stack_names` those bound or assigned a may-be-stack value. Both are
- * flow-insensitive: a name bound twice counts as stack if either binding is. */
-typedef struct {
-    struct CheckCtx *ctx;   /* to resolve field types (path_type) */
-    Scope *scope;
-    NameSet body_names;
-    NameSet stack_names;
-    bool changed;   /* a binding or name newly became stack-tainted this sweep */
-} Pretaint;
-
-static bool pretaint_has_name(const Pretaint *pt, const char *name) {
-    return name_set_has(&pt->stack_names, name);
-}
-
-static void pretaint_add_name(Pretaint *pt, const char *name) {
-    if (name_set_add(&pt->stack_names, name)) pt->changed = true;
-}
-
-static bool expr_may_yield_stack(const Pretaint *pt, Expr *e);
-static Type *resolve_type(struct CheckCtx *ctx, Type *t);
-
-/* The type of a path of fields, elements and dereferences from a binding in
- * scope, or NULL when it is not known before the body is checked: the root is
- * a name the body binds, or not a binding at all. An inline array has its
- * TYPE_FIXED_ARRAY here, not the slice that reading it gives. */
-static Type *path_type(const Pretaint *pt, Expr *e) {
-    Type *t = NULL;
-    switch (e->kind) {
-    case EXPR_IDENT:
-        if (name_set_has(&pt->body_names, e->ident.name)) return NULL;
-        t = scope_lookup_capture(pt->scope, e->ident.name, NULL, NULL, NULL, NULL, NULL, NULL);
-        break;
-    case EXPR_FIELD: case EXPR_DEREF_FIELD:
-        t = path_type(pt, e->field.object);
-        if (t && t->kind == TYPE_POINTER) t = resolve_type(pt->ctx, t->pointer.pointee);
-        t = struct_field_type(t, e->field.name);
-        break;
-    case EXPR_INDEX:
-        t = path_type(pt, e->index.object);
-        if (!t) return NULL;
-        if (t->kind == TYPE_SLICE) t = t->slice.elem;
-        else if (t->kind == TYPE_POINTER) t = t->pointer.pointee;
-        else if (t->kind == TYPE_FIXED_ARRAY) t = t->fixed_array.elem;
-        else if (t->kind == TYPE_STRUCT && t->struc.is_tuple &&
-                 e->index.index->kind == EXPR_INT_LIT &&
-                 e->index.index->int_lit.value < (uint64_t)t->struc.field_count)
-            t = t->struc.fields[e->index.index->int_lit.value].type;
-        else return NULL;
-        break;
-    case EXPR_UNARY_PREFIX:
-        if (e->unary_prefix.op != TOK_STAR) return NULL;
-        t = path_type(pt, e->unary_prefix.operand);
-        t = t && t->kind == TYPE_POINTER ? t->pointer.pointee : NULL;
-        break;
-    default:
-        return NULL;
-    }
-    return t ? resolve_type(pt->ctx, t) : NULL;
-}
-
-/* Is `e` a path whose type is known to hold no pointer, such as a number read
- * out of a stack buffer? An inline array is not: reading it gives a view. */
-static bool path_is_plain_data(const Pretaint *pt, Expr *e) {
-    Type *t = path_type(pt, e);
-    return t && t->kind != TYPE_FIXED_ARRAY && !type_has_provenance(t);
-}
-
-/* Could the values held by `e` (its elements) be stack-derived? Tracked one
- * level deep, as Expr.elem_prov is. */
-static bool elems_may_yield_stack(const Pretaint *pt, Expr *e) {
-    if (e->kind == EXPR_IDENT)
-        return pretaint_has_name(pt, e->ident.name) ||
-               prov_is_stack(scope_lookup_prov(pt->scope, e->ident.name)) ||
-               prov_is_stack(scope_lookup_elem_prov(pt->scope, e->ident.name));
-    if (e->kind == EXPR_ARRAY_LIT) {
-        for (int i = 0; i < e->array_lit.elem_count; i++)
-            if (expr_may_yield_stack(pt, e->array_lit.elems[i])) return true;
-        return false;
-    }
-    /* A view holds what its pointer points to, and xs.ptr what xs does. */
-    if (e->kind == EXPR_SLICE_LIT) return elems_may_yield_stack(pt, e->slice_lit.ptr_expr);
-    if (e->kind == EXPR_CAST) return elems_may_yield_stack(pt, e->cast.operand);
-    if ((e->kind == EXPR_FIELD || e->kind == EXPR_DEREF_FIELD) &&
-        strcmp(e->field.name, "ptr") == 0)
-        return elems_may_yield_stack(pt, e->field.object);
-    return expr_may_yield_stack(pt, e);
-}
-
-typedef struct {
-    const Pretaint *pt;
-    bool found;
-} PretaintSearch;
-
-/* A `break v` of the loop being judged whose value may be stack-derived.
- * Breaks inside a nested loop belong to that loop, and a lambda's body is a
- * separate function. */
-static void find_stack_break(Expr *e, void *search) {
-    PretaintSearch *ps = search;
-    if (ps->found || e->kind == EXPR_FUNC || e->kind == EXPR_LOOP || e->kind == EXPR_FOR)
-        return;
-    if (e->kind == EXPR_BREAK && e->break_expr.value &&
-        expr_may_yield_stack(ps->pt, e->break_expr.value)) {
-        ps->found = true;
-        return;
-    }
-    expr_for_each_child(e, find_stack_break, search);
-}
-
-/* A name used inside a lambda that is a local of the enclosing function (or a
- * name the loop body binds), so the lambda may capture it. Over-approximate: a
- * lambda parameter that shadows the local still counts. */
-static void find_local_use(Expr *e, void *search) {
-    PretaintSearch *ps = search;
-    if (ps->found) return;
-    if (e->kind == EXPR_IDENT) {
-        bool is_global = false;
-        if (name_set_has(&ps->pt->body_names, e->ident.name) ||
-            (scope_lookup_capture(ps->pt->scope, e->ident.name, NULL, NULL, NULL,
-                                  &is_global, NULL, NULL) && !is_global)) {
-            ps->found = true;
-            return;
-        }
-    }
-    expr_for_each_child(e, find_local_use, search);
-}
-
-static bool expr_may_yield_stack(const Pretaint *pt, Expr *e);
-
-/* Could the storage lvalue `lv` names be on the stack? A binding declared at
- * global scope is not; a field or element reached through a pointer or slice
- * binding lives where that binding points; anything else is assumed to be. A
- * name the loop body binds is the body's local, whatever an outer scope holds
- * under it. */
-static bool lvalue_may_be_stack(const Pretaint *pt, Expr *lv) {
-    switch (lv->kind) {
-    case EXPR_IDENT: {
-        if (name_set_has(&pt->body_names, lv->ident.name)) return true;
-        bool global = false;
-        Type *t = scope_lookup_capture(pt->scope, lv->ident.name, NULL, NULL, NULL,
-                                       &global, NULL, NULL);
-        return !(t && global);
-    }
-    case EXPR_FIELD: case EXPR_DEREF_FIELD: case EXPR_INDEX: {
-        Expr *o = lv->kind == EXPR_INDEX ? lv->index.object : lv->field.object;
-        if (o->kind != EXPR_IDENT || name_set_has(&pt->body_names, o->ident.name)) return true;
-        Type *t = scope_lookup_capture(pt->scope, o->ident.name, NULL, NULL, NULL,
-                                       NULL, NULL, NULL);
-        if (!t) return true;
-        if (t->kind == TYPE_POINTER || t->kind == TYPE_SLICE) return expr_may_yield_stack(pt, o);
-        return lvalue_may_be_stack(pt, o);
-    }
-    case EXPR_UNARY_PREFIX:
-        if (lv->unary_prefix.op == TOK_STAR)
-            return expr_may_yield_stack(pt, lv->unary_prefix.operand);
-        return true;
-    default:
-        return true;
-    }
-}
-
-/* Could the cell an atomic reaches through `p` hold a stack address? Only a
- * cell on the stack can: an atomic write, like an assignment, never puts a
- * stack address in heap or static memory. */
-static bool atomic_cell_may_hold_stack(const Pretaint *pt, Expr *p) {
-    if (p->kind == EXPR_UNARY_PREFIX && p->unary_prefix.op == TOK_AMP)
-        return lvalue_may_be_stack(pt, p->unary_prefix.operand);
-    return expr_may_yield_stack(pt, p);
-}
-
-/* Could evaluating `e` produce a value with stack provenance? A syntactic
- * over-approximation, used only by the pre-taint, so it must not depend on
- * type information pass2 has not computed yet. Every kind is listed, so a new
- * one has to be classified here. */
-static bool expr_may_yield_stack(const Pretaint *pt, Expr *e) {
-    if (!e) return false;
-    PretaintSearch search = { pt, false };
-    switch (e->kind) {
-    /* Stack-backed temporaries. */
-    case EXPR_ARRAY_LIT:
-        return !e->array_lit.is_const;   /* a `const` one is static data */
-    case EXPR_INTERP_STRING:
-        return true;
-    case EXPR_ALLOC:
-        return e->alloc_expr.is_stack;   /* alloca; alloc is heap */
-    case EXPR_CAST:
-        /* A cast keeps the operand's provenance. */
-        return expr_may_yield_stack(pt, e->cast.operand);
-
-    case EXPR_IDENT:
-        return pretaint_has_name(pt, e->ident.name) ||
-               prov_is_stack(scope_lookup_prov(pt->scope, e->ident.name));
-    case EXPR_UNARY_PREFIX:
-        if (e->unary_prefix.op == TOK_AMP) {
-            /* An address lives where its operand does. A static function's
-             * is a constant, wherever the function is declared. */
-            Expr *operand = e->unary_prefix.operand;
-            return !(operand->kind == EXPR_IDENT &&
-                     scope_lookup_static_fn(pt->scope, operand->ident.name)) &&
-                   lvalue_may_be_stack(pt, operand);
-        }
-        if (e->unary_prefix.op == TOK_STAR)
-            return !path_is_plain_data(pt, e) &&
-                   expr_may_yield_stack(pt, e->unary_prefix.operand);
-        return false;
-    case EXPR_ATOMIC_LOAD:
-        return atomic_cell_may_hold_stack(pt, e->atomic_load.ptr);
-    case EXPR_ATOMIC_RMW:       /* yields the cell's old value, as a load does */
-        return atomic_cell_may_hold_stack(pt, e->atomic_rmw.ptr);
-    case EXPR_BINARY:
-        /* Pointer arithmetic stays in its operand's buffer. */
-        if (e->binary.op == TOK_PLUS || e->binary.op == TOK_MINUS)
-            return expr_may_yield_stack(pt, e->binary.left) ||
-                   expr_may_yield_stack(pt, e->binary.right);
-        return false;
-
-    /* Pass a value through. */
-    case EXPR_SLICE_LIT:        /* a view of what its pointer points to */
-        return expr_may_yield_stack(pt, e->slice_lit.ptr_expr);
-    case EXPR_UNARY_POSTFIX:
-        return expr_may_yield_stack(pt, e->unary_postfix.operand);
-    case EXPR_GUARD:
-        return expr_may_yield_stack(pt, e->guard.body);
-    case EXPR_SOME:
-        return expr_may_yield_stack(pt, e->some_expr.value);
-    case EXPR_OK:
-        return expr_may_yield_stack(pt, e->ok_expr.value);
-    case EXPR_FIELD:
-    case EXPR_DEREF_FIELD:
-        return !path_is_plain_data(pt, e) && expr_may_yield_stack(pt, e->field.object);
-    case EXPR_INDEX:
-        return !path_is_plain_data(pt, e) && elems_may_yield_stack(pt, e->index.object);
-    case EXPR_SLICE:
-        return expr_may_yield_stack(pt, e->slice.object);
-    case EXPR_STRUCT_LIT:
-        for (int i = 0; i < e->struct_lit.field_count; i++)
-            if (expr_may_yield_stack(pt, e->struct_lit.fields[i].value)) return true;
-        return false;
-    case EXPR_TUPLE_LIT:
-        for (int i = 0; i < e->tuple_lit.elem_count; i++)
-            if (expr_may_yield_stack(pt, e->tuple_lit.elems[i])) return true;
-        return false;
-
-    /* Yield the value of a branch, a block's last statement or a break. */
-    case EXPR_IF:
-        return expr_may_yield_stack(pt, e->if_expr.then_body) ||
-               expr_may_yield_stack(pt, e->if_expr.else_body);
-    case EXPR_MATCH:
-        for (int i = 0; i < e->match_expr.arm_count; i++) {
-            int bc = e->match_expr.arms[i].body_count;
-            if (bc > 0 && expr_may_yield_stack(pt, e->match_expr.arms[i].body[bc - 1]))
-                return true;
-        }
-        return false;
-    case EXPR_BLOCK:
-        return e->block.count > 0 &&
-               expr_may_yield_stack(pt, e->block.stmts[e->block.count - 1]);
-    case EXPR_LOOP:
-        for (int i = 0; i < e->loop_expr.body_count && !search.found; i++)
-            if (e->loop_expr.body[i]) find_stack_break(e->loop_expr.body[i], &search);
-        return search.found;
-
-    /* A capturing lambda's context lives in the enclosing frame. */
-    case EXPR_FUNC:
-        for (int i = 0; i < e->func.body_count && !search.found; i++)
-            if (e->func.body[i]) find_local_use(e->func.body[i], &search);
-        return search.found;
-
-    /* Static storage, heap results, scalars, and forms that yield no value. A
-     * call cannot return a stack pointer: the return check rejects that. */
-    case EXPR_INT_LIT:
-    case EXPR_FLOAT_LIT:
-    case EXPR_BOOL_LIT:
-    case EXPR_CHAR_LIT:
-    case EXPR_STRING_LIT:
-    case EXPR_CSTRING_LIT:
-    case EXPR_VOID_LIT:
-    case EXPR_CALL:
-    case EXPR_FOR:
-    case EXPR_BREAK:
-    case EXPR_CONTINUE:
-    case EXPR_RETURN:
-    case EXPR_FREE:
-    case EXPR_SIZE_OF:
-    case EXPR_ALIGN_OF:
-    case EXPR_BIT_CAST:
-    case EXPR_HASH:
-    case EXPR_ENUM_OF:
-    case EXPR_DEFAULT:
-    case EXPR_ASSIGN:
-    case EXPR_ERR:
-    case EXPR_ERROR_NAME:
-    case EXPR_LET:
-    case EXPR_LET_DESTRUCT:
-    case EXPR_TYPE_VAR_REF:
-    case EXPR_FN_INST:
-    case EXPR_ASSERT:
-    case EXPR_STATIC_ASSERT:
-    case EXPR_DEFER:
-    case EXPR_IGNORE:
-    case EXPR_YIELD:
-    case EXPR_YIELD_ALL:
-    case EXPR_ATOMIC_STORE:
-    case EXPR_ERROR:
-        return false;
-    /* An asm output's provenance is unknown, as a call's result is. */
-    case EXPR_ASM:
-        return false;
-    }
-    return false;
-}
-
-/* Record the names a pattern binds, as body names and, when `stack`, as
- * stack-derived. */
-typedef struct {
-    Pretaint *pt;
-    bool stack;
-} PatternNames;
-
-static void add_pattern_names_rec(Pattern *p, void *names) {
-    PatternNames *pn = names;
-    if (p->kind == PAT_BINDING) {
-        name_set_add(&pn->pt->body_names, p->binding.name);
-        if (pn->stack) pretaint_add_name(pn->pt, p->binding.name);
-    }
-    pattern_for_each_child(p, add_pattern_names_rec, names);
-}
-
-static void pretaint_add_pattern_names(Pretaint *pt, Pattern *p, bool stack) {
-    PatternNames pn = { pt, stack };
-    add_pattern_names_rec(p, &pn);
-}
-
-/* Pre-taint the binding a store of `value` into `target` changes, as
- * taint_stored_binding does once the types are known: a later iteration reads
- * back what an earlier one stored, so the tag has to be in place before the
- * body is checked. */
-static void pretaint_store(Pretaint *pt, Expr *target, Expr *value) {
-    if (!expr_may_yield_stack(pt, value) || path_is_plain_data(pt, target)) return;
-    Type *tt = path_type(pt, target);
-    if (tt && tt->kind == TYPE_FIXED_ARRAY &&      /* copies the elements in */
-        !(type_has_provenance(tt) && elems_may_yield_stack(pt, value))) return;
-    Expr *root = target;
-    bool contents = false;
-    while (root->kind != EXPR_IDENT) {
-        if (root->kind == EXPR_GUARD) { root = root->guard.body; continue; }
-        bool index = root->kind == EXPR_INDEX;
-        if (!index && root->kind != EXPR_FIELD && root->kind != EXPR_DEREF_FIELD) return;
-        root = index ? root->index.object : root->field.object;
-        Type *ot = path_type(pt, root);
-        bool ref = ot && (ot->kind == TYPE_POINTER || ot->kind == TYPE_SLICE);
-        if (ref && !index) return;                 /* a field through a pointer */
-        if (ref) contents = true;
-    }
-    LocalBinding *b = scope_find(pt->scope, root->ident.name, false);
-    if (!b) {
-        pretaint_add_name(pt, root->ident.name);   /* a body-local binding */
-        return;
-    }
-    /* What a `let` container holds can change; the binding itself cannot. */
-    Provenance *tag = contents ? &b->elem_prov : &b->prov;
-    if ((contents || b->is_mut) && !prov_is_stack(*tag) && type_has_provenance(b->type)) {
-        *tag = PROV_STACK;
-        pt->changed = true;
-    }
-}
-
-/* An atomic write to a named cell, `&lv`, is an assignment to lv. */
-static void pretaint_atomic_store(Pretaint *pt, Expr *p, Expr *value) {
-    if (p->kind == EXPR_UNARY_PREFIX && p->unary_prefix.op == TOK_AMP)
-        pretaint_store(pt, p->unary_prefix.operand, value);
-}
-
-/* One pre-taint sweep over a loop-body expression tree: taint any in-scope mut
- * binding assigned a may-be-stack value, and collect the body's own names
- * bound to one. The caller repeats sweeps until nothing changes, which covers
- * p = q; q = &x chains in any textual order. A lambda's assignments to what it
- * captured count as the body's: any call may make them. */
-static void pretaint_walk(Expr *e, void *pretaint) {
-    Pretaint *pt = pretaint;
-    switch (e->kind) {
-    case EXPR_FUNC:
-        for (int i = 0; i < e->func.param_count; i++)
-            name_set_add(&pt->body_names, e->func.params[i].name);
-        break;
-    case EXPR_LET:
-        name_set_add(&pt->body_names, e->let_expr.let_name);
-        if (expr_may_yield_stack(pt, e->let_expr.let_init))
-            pretaint_add_name(pt, e->let_expr.let_name);
-        break;
-    case EXPR_LET_DESTRUCT:
-        pretaint_add_pattern_names(pt, e->let_destruct.pattern,
-                                   expr_may_yield_stack(pt, e->let_destruct.init));
-        break;
-    case EXPR_MATCH: {
-        bool stack = expr_may_yield_stack(pt, e->match_expr.subject);
-        for (int i = 0; i < e->match_expr.arm_count; i++)
-            pretaint_add_pattern_names(pt, e->match_expr.arms[i].pattern, stack);
-        break;
-    }
-    case EXPR_FOR: {
-        bool stack = !e->for_expr.range_end && elems_may_yield_stack(pt, e->for_expr.iter);
-        if (e->for_expr.var_pattern)
-            pretaint_add_pattern_names(pt, e->for_expr.var_pattern, stack);
-        else {
-            name_set_add(&pt->body_names, e->for_expr.var);
-            if (stack) pretaint_add_name(pt, e->for_expr.var);
-        }
-        if (e->for_expr.index_var) name_set_add(&pt->body_names, e->for_expr.index_var);
-        break;
-    }
-    case EXPR_ASSIGN:
-        pretaint_store(pt, e->assign.target, e->assign.value);
-        break;
-    case EXPR_ATOMIC_STORE:
-        pretaint_atomic_store(pt, e->atomic_store.ptr, e->atomic_store.value);
-        break;
-    case EXPR_ATOMIC_RMW:
-        pretaint_atomic_store(pt, e->atomic_rmw.ptr,
-            e->atomic_rmw.desired ? e->atomic_rmw.desired : e->atomic_rmw.value);
-        break;
-    default:
-        break;
-    }
-    expr_for_each_child(e, pretaint_walk, pretaint);
-}
-
-/* Pre-taint a loop body to a fixpoint before it is type-checked. */
-static void pretaint_loop_body(struct CheckCtx *ctx, Scope *scope, Expr **body, int count) {
-    Pretaint pt = { .ctx = ctx, .scope = scope, .changed = true };
-    while (pt.changed) {
-        pt.changed = false;
-        for (int i = 0; i < count; i++)
-            if (body[i]) pretaint_walk(body[i], &pt);
-    }
-    free(pt.body_names.names);
-    free(pt.stack_names.names);
-}
-
 /* ---- Type checking ---- */
 
 typedef struct ImportScope {
@@ -1129,6 +654,8 @@ typedef struct CheckCtx {
                                    the break values, so a loop is a provenance join like
                                    if/match rather than laundering `break &x` */
     bool in_for;             /* true when inside a for loop (break value forbidden) */
+    int retagged_level;      /* the lowest loop level whose variables were given a tag they
+                                did not have (Rerun); -1: a captured one was */
     /* Provenance a binding introduced by a pattern / for-loop header inherits
      * from the value it is destructured out of. Set (and restored) around the
      * pattern checkers by their callers; unknown everywhere else. Without it
@@ -2188,6 +1715,59 @@ static Type *check_block(CheckCtx *ctx, Expr **stmts, int count, bool tail_used)
         }
     }
     return last;
+}
+
+/* Drop the exits and propagations noted for a function since it was as in `was`. */
+static void forget_exits(LambdaCtx *lc, const LambdaCtx *was) {
+    lc->return_count = was->return_count;
+    lc->prop_count = was->prop_count;
+    lc->seq_exits = was->seq_exits;
+    lc->seq_fails = was->seq_fails;
+}
+
+/* ---- Code that runs again ----
+ * What a loop's body or a closure stores in a variable that outlives the run, the next run
+ * reads, also where the code reads it before the store. Tags do not tell in what order
+ * things happen, so such code is judged again with the tags as it left them, until it
+ * changes none. They are only ever added to, so that comes. */
+
+typedef struct {
+    int level;      /* variables of loops outside this one outlive a run */
+    int outer, errors;
+} Rerun;
+
+static Rerun rerun_from(CheckCtx *ctx, int level) {
+    Rerun r = { level, ctx->retagged_level, diag_error_count() };
+    ctx->retagged_level = level;
+    return r;
+}
+
+/* Whether to judge the code again. Not after an error, which would be repeated. */
+static bool rerun(CheckCtx *ctx, Rerun *r) {
+    bool again = ctx->retagged_level < r->level && diag_error_count() == r->errors;
+    if (ctx->retagged_level < r->outer) r->outer = ctx->retagged_level;
+    ctx->retagged_level = again ? r->level : r->outer;
+    return again;
+}
+
+/* Check the body of a loop, in its scope. Checking changes it, so to check it again a copy
+ * made before takes its place. */
+static Type *check_loop_body(CheckCtx *ctx, Expr **body, int count) {
+    LambdaCtx *lc = ctx->lambda_ctx, *owner = owner_fn(lc);
+    if (ctx->inferring || !owner) return check_block(ctx, body, count, /*tail_used=*/false);
+    int header = ctx->scope->local_count;
+    LambdaCtx lc_was = *lc, owner_was = *owner;
+    Rerun r = rerun_from(ctx, ctx->scope->loop_level);
+    for (;;) {
+        Expr **fresh = arena_alloc(ctx->arena, sizeof(Expr *) * (size_t)count);
+        for (int i = 0; i < count; i++) fresh[i] = expr_clone(ctx->arena, body[i]);
+        Type *t = check_block(ctx, body, count, /*tail_used=*/false);
+        if (!rerun(ctx, &r)) return t;
+        memcpy(body, fresh, sizeof(Expr *) * (size_t)count);
+        ctx->scope->local_count = header;
+        forget_exits(lc, &lc_was);
+        forget_exits(owner, &owner_was);
+    }
 }
 
 /* Can the code being checked name `sym`, a member of a module? A private
@@ -3755,6 +3335,14 @@ static void atomic_operand_fit(CheckCtx *ctx, Expr **slot, Type *vt, Type *cell,
     else diag_error(loc, "%s %s type mismatch: %s vs %s", op, what, type_name(cell), type_name(vt));
 }
 
+/* The tags of `e`, the value read out of the memory that `p` points at. */
+static void load_through(Expr *e, const Expr *p) {
+    if (!type_has_provenance(e->type)) return;
+    if (prov_is_given(p->prov)) e->prov = prov_through(prov_with_known(p->prov, PROV_UNKNOWN));
+    else if (prov_is_followed(p->elem_prov)) e->prov = p->elem_prov;
+    e->elem_prov = p->elem_prov;
+}
+
 /* A use of a captured `let mut` as the variable it is, not the `*ref` it became. */
 static const Expr *captured_variable(const Expr *e) {
     return e->kind == EXPR_UNARY_PREFIX && e->unary_prefix.op == TOK_STAR &&
@@ -3862,6 +3450,7 @@ static Type *check_atomic_rmw(CheckCtx *ctx, Expr *e) {
     atomic_store_escape(ctx, e->atomic_rmw.ptr, dt ? e->atomic_rmw.desired : e->atomic_rmw.value,
                         op, e->loc);
     e->type = cell;
+    load_through(e, e->atomic_rmw.ptr);
     return e->type;
 }
 
@@ -7331,9 +6920,21 @@ static Provenance prov_of_variable(CheckCtx *ctx, Variable v) {
  * called; it is the closure's own code that has to see it here. */
 static void note_captured_change(CheckCtx *ctx, Variable v, ProvPair p) {
     CapturedVar *c = captured_var(ctx, v, NULL);
+    ProvPair was = { c->stored, c->held };
     c->stored = c->stored_in ? merge_prov(c->stored, p.prov) : p.prov;
     c->held = c->stored_in ? merge_prov(c->held, p.elem_prov) : p.elem_prov;
+    if (!c->stored_in || c->stored != was.prov || c->held != was.elem_prov)
+        ctx->retagged_level = -1;
     c->stored_in = true;
+}
+
+/* Add `p` to the tags of `v`, a variable of the function being checked. */
+static void add_tags(CheckCtx *ctx, Variable v, ProvPair p) {
+    ProvPair was = { v.b->prov, v.b->elem_prov };
+    v.b->prov = merge_prov(v.b->prov, p.prov);
+    v.b->elem_prov = merge_prov(v.b->elem_prov, p.elem_prov);
+    if ((v.b->prov != was.prov || v.b->elem_prov != was.elem_prov) &&
+        v.b->decl_level < ctx->retagged_level) ctx->retagged_level = v.b->decl_level;
 }
 
 /* A value tagged `p` was stored in variable `v`, the `whole` of it or a part.
@@ -7349,15 +6950,14 @@ static void taint_variable(CheckCtx *ctx, Variable v, ProvPair p, bool whole) {
         note_captured_change(ctx, v, p);
         return;
     }
-    v.b->prov = merge_prov(v.b->prov, p.prov);
-    v.b->elem_prov = merge_prov(v.b->elem_prov, p.elem_prov);
+    add_tags(ctx, v, p);
 }
 
 /* The same for one stored in what `v` points at. */
 static void taint_contents(CheckCtx *ctx, Variable v, Provenance p) {
     if (!v.b) return;
     if (v.captured) note_captured_change(ctx, v, (ProvPair){ prov_of_value(ctx, v, false), p });
-    else v.b->elem_prov = merge_prov(v.b->elem_prov, p);
+    else add_tags(ctx, v, (ProvPair){ PROV_UNKNOWN, p });
 }
 
 static Applied *find_applied(const FnFlow *flow, int item) {
@@ -8058,8 +7658,12 @@ static void check_call_flow(CheckCtx *ctx, Expr *e, const Expr *fn) {
             report_kept_element(e->loc);
             return;
         }
-    for (int i = 0; i < given_count(flow); i++)
-        if (!check_applied(ctx, e, fn, i)) return;
+    bool ok = true;
+    Rerun r = rerun_from(ctx, INT_MAX);     /* it may call what it is given many times */
+    do
+        for (int i = 0; i < given_count(flow) && ok; i++) ok = check_applied(ctx, e, fn, i);
+    while (rerun(ctx, &r) && ok);
+    if (!ok) return;
     judge_stores(ctx, e, fn);
     if (type_has_provenance(e->type)) {
         e->prov = prov_at_call(ctx, e, fn, flow->result);
@@ -8072,8 +7676,11 @@ static void check_call_flow(CheckCtx *ctx, Expr *e, const Expr *fn) {
 static void check_made_closure(CheckCtx *ctx, const Expr *fn) {
     const FnFlow *flow = fn->func.flow;
     if (!flow) return;
-    for (int i = flow->param_count; i < given_count(flow); i++) check_applied(ctx, NULL, fn, i);
-    judge_stores(ctx, NULL, fn);
+    Rerun r = rerun_from(ctx, INT_MAX);
+    do {
+        for (int i = flow->param_count; i < given_count(flow); i++) check_applied(ctx, NULL, fn, i);
+        judge_stores(ctx, NULL, fn);
+    } while (rerun(ctx, &r));
 }
 
 /* A call: a variant constructor, a generic call (inferring its type
@@ -8942,8 +8549,9 @@ static Type *check_alloc_operand(CheckCtx *ctx, Expr *e) {
  * would write a return type the source never spells (spec: Propagation:
  * `x?`). Propagation never converts: err's code is i32 on both sides and
  * none carries nothing, so any T!'s failure propagates unchanged through
- * any U!-returning function. */
-static void check_propagations(LambdaCtx *lc, Type *ret) {
+ * any U!-returning function. Returns false if it reported an error. */
+static bool check_propagations(LambdaCtx *lc, Type *ret) {
+    int errors = diag_error_count();
     for (int i = 0; i < lc->prop_count; i++) {
         Expr *pe = lc->props[i];
         Type *pt = pe->unary_postfix.operand->type;
@@ -8967,6 +8575,7 @@ static void check_propagations(LambdaCtx *lc, Type *ret) {
            early-return failure value at this type. */
         pe->unary_postfix.prop_fn_ret = ret;
     }
+    return diag_error_count() == errors;
 }
 
 /* A valued `return` against its function's return type `ret`. */
@@ -9689,7 +9298,7 @@ static Type *check_seq_for(CheckCtx *ctx, Expr *e, Type *elem) {
     ctx->pending = handoff;
 
     /* `checked` and `unguarded` reach a loop's body, and do not reach a function's. */
-    Expr *inner = body;
+    Expr *inner = body = lam->func.body[k - 1];     /* check_loop_body may have put a copy there */
     for (int axis = 0; axis < 2; axis++) {
         if (!(axis ? ctx->overflow_checked : ctx->guards_suppressed)) continue;
         Expr *copy = arena_dup(ctx->arena, inner, 1, sizeof *inner);
@@ -10160,7 +9769,6 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
             if (type_holds_provenance(ptypes[i])) b->elem_prov = prov_item(i, true);
         }
     }
-    if (e->func.for_body) pretaint_loop_body(ctx, inner, e->func.body, e->func.body_count);
 
     if (elem) {
         Param *params = arena_alloc(ctx->arena, sizeof(Param) * (size_t)(pc + 1));
@@ -10225,6 +9833,7 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     Type **saved_break = ctx->loop_break_type;
     ProvPair *saved_break_prov = ctx->loop_break_prov;
     bool saved_in_for = ctx->in_for;
+    int saved_retagged = ctx->retagged_level;
     lctx.in_loop = saved_break || (lctx.parent && lctx.parent->for_body);
     ctx->loop_break_type = NULL;
     ctx->loop_break_prov = NULL;
@@ -10233,7 +9842,8 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     Scope *saved = ctx->scope;
     ctx->scope = inner;
     bool runs = e->func.is_seq || e->func.for_body;     /* its last value is dropped */
-    Type *ret = check_block(ctx, e->func.body, e->func.body_count, /*tail_used=*/!runs);
+    Type *ret = e->func.for_body ? check_loop_body(ctx, e->func.body, e->func.body_count)
+              : check_block(ctx, e->func.body, e->func.body_count, /*tail_used=*/!runs);
     if (runs && !ctx->inferring) {
         Expr **body = arena_alloc(ctx->arena, sizeof(Expr *) * (size_t)(e->func.body_count + 1));
         memcpy(body, e->func.body, sizeof(Expr *) * (size_t)e->func.body_count);
@@ -10245,6 +9855,8 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     ctx->loop_break_type = saved_break;
     ctx->loop_break_prov = saved_break_prov;
     ctx->in_for = saved_in_for;
+    /* What a closure does to a variable around it is judged where it is made and called. */
+    if (!e->func.for_body) ctx->retagged_level = saved_retagged;
     if (is_top) {
         ctx->active_type_vars = saved_atv;
         ctx->active_type_var_count = saved_atvc;
@@ -10269,7 +9881,9 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
                 "path with no base case; use 'loop' for an intentional infinite loop");
             ret = type_error();
         }
-        if (lctx.prop_count > 0 && !type_is_error(ret)) check_propagations(&lctx, ret);
+        /* What it was meant to return is not known, so its callers say nothing of it. */
+        if (lctx.prop_count > 0 && !type_is_error(ret) && !check_propagations(&lctx, ret))
+            ret = type_error();
         if (!type_is_error(ret)) check_returns(&lctx, ret);
     }
 
@@ -10542,11 +10156,7 @@ static Type *check_unary_prefix(CheckCtx *ctx, Expr *e) {
             return poison(e);
         }
         e->type = ot->pointer.pointee;
-        const Expr *p = e->unary_prefix.operand;
-        if (prov_is_given(p->prov) && type_has_provenance(e->type)) {
-            e->prov = prov_through(prov_with_known(p->prov, PROV_UNKNOWN));
-            e->elem_prov = p->elem_prov;
-        }
+        load_through(e, e->unary_prefix.operand);
     } else {
         diag_error(e->loc, "unsupported unary operator");
         return poison(e);
@@ -11535,8 +11145,7 @@ static Type *check_for(CheckCtx *ctx, Expr *e) {
     ctx->loop_break_prov = &break_prov;
     ctx->in_for = true;
 
-    pretaint_loop_body(ctx, ctx->scope, e->for_expr.body, e->for_expr.body_count);
-    check_block(ctx, e->for_expr.body, e->for_expr.body_count, /*tail_used=*/false);
+    check_loop_body(ctx, e->for_expr.body, e->for_expr.body_count);
 
     ctx->scope = saved;
     ctx->loop_break_type = saved_break;
@@ -12797,8 +12406,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
         ctx->loop_break_prov = &break_prov;
         ctx->in_for = false;
 
-        pretaint_loop_body(ctx, ctx->scope, e->loop_expr.body, e->loop_expr.body_count);
-        check_block(ctx, e->loop_expr.body, e->loop_expr.body_count, /*tail_used=*/false);
+        check_loop_body(ctx, e->loop_expr.body, e->loop_expr.body_count);
 
         ctx->scope = saved;
         ctx->loop_break_type = saved_break;
@@ -12965,6 +12573,7 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
             return poison(e);
         }
         e->type = pt->pointer.pointee;
+        load_through(e, e->atomic_load.ptr);
         return e->type;
     }
 

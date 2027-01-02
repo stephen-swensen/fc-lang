@@ -1,5 +1,5 @@
 // A heap accumulator reassigned each iteration must NOT be over-tainted by the
-// loop pre-taint — heap/unknown values never taint.
+// check of the body again — heap/unknown values never taint.
 let pick = (n: i32) ->
     let mut best = alloc(i32)!
     *best = 0

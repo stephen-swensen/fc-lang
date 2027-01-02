@@ -13,6 +13,7 @@
 # from what gdb prints, to review as a diff). Run it from the repository
 # root; `make test-debug` runs it.
 set -u
+source tests/limit.sh
 
 FCC="${FCC:-$(make -s print-bin)}"
 GDB="${GDB:-gdb}"
@@ -52,13 +53,13 @@ for dir in "$CASES"/*/; do
     if [ -n "${FILTER:-}" ] && ! [[ "$name" =~ $FILTER ]]; then continue; fi
     log="$W/$name.log"
     cp "$dir/main.fc" "$W/main.fc"
-    if ! (cd "$W" && "$FCC" --native -g main.fc "$STDLIB"/*.fc -o "$W/$name") 2>"$log"; then
+    if ! (cd "$W" && limited "$FCC" --native -g main.fc "$STDLIB"/*.fc -o "$W/$name") 2>"$log"; then
         echo "  FAIL  $name (fcc -g did not build it)"
         sed 's/^/    /' "$log"
         failed=$((failed + 1))
         continue
     fi
-    (cd "$W" && "$GDB" -q -batch -nx -iex "add-auto-load-safe-path $W" \
+    (cd "$W" && limited "$GDB" -q -batch -nx -iex "add-auto-load-safe-path $W" \
         -iex 'set pagination off' -iex 'set print address off' \
         -x "$OLDPWD/$dir/commands.gdb" "./$name" </dev/null 2>&1) | normalize >"$W/$name.out"
     if [ -n "${UPDATE:-}" ]; then

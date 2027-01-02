@@ -1,0 +1,2 @@
+result propagation (?) requires the enclosing function to return a result type, but it returns i32
+1 error(s)

@@ -6,6 +6,41 @@
 #include "types.h"
 #include <string.h>
 
+bool session_line_directive(InternTable *intern, const char **src, const char **file, int *line) {
+    const char *p = *src;
+    if (strncmp(p, "#line", 5) != 0 || (p[5] && p[5] != ' ' && p[5] != '\n')) return true;
+    p += 5;
+    while (*p == ' ') p++;
+    long n = 0;
+    while (*p >= '0' && *p <= '9' && n < 100000000) n = n * 10 + (*p++ - '0');
+    while (*p == ' ') p++;
+    char *path = NULL;
+    if (n > 0 && *p == '"') {
+        size_t len = 0, cap = 64;
+        path = xmalloc(cap);
+        for (p++; *p && *p != '"' && *p != '\n'; p++) {
+            if (*p == '\\' && (p[1] == '"' || p[1] == '\\')) p++;
+            if (len + 2 > cap) path = xrealloc(path, cap *= 2);
+            path[len++] = *p;
+        }
+        path[len] = 0;
+        if (*p == '"' && len > 0) p++;
+        else { free(path); path = NULL; }
+    }
+    while (*p == ' ') p++;
+    if (!path || (*p && *p != '\n')) {
+        free(path);
+        diag_error((SrcLoc){ .line = 1, .col = 1 }, "a #line directive is written "
+                   "#line N \"file\": the input's lines are the file's, from line N");
+        return false;
+    }
+    *file = intern_cstr(intern, path);
+    *line = (int)n;
+    *src = *p ? p + 1 : p;
+    free(path);
+    return true;
+}
+
 int session_common_indent(const char *s) {
     int least = -1;
     while (*s) {
