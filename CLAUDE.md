@@ -31,7 +31,10 @@ assistant.
   the user approving each step). Before each such action, stop, report where
   things stand, and ask. Never invoke `/commit` on your own. Commit messages
   carry no Claude attribution (no `Co-Authored-By` line).
-- Reading needs no permission: status, log, diff, show, blame. Neither does
+- Reading needs no permission, and neither does any other git command that
+  leaves the user's files, index, branches, tags, stash and remote as they
+  were: status, log, diff, show, blame, fetch, `stash list` and `stash show`,
+  listing tags and branches, dry runs such as `clean -n`. Neither does
   working in an isolated copy of your own, such as a detached
   `git worktree add` in a scratch directory (removed when done) for a clean
   checkout or to build an older compiler, as long as it creates no branch
