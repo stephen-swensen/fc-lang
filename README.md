@@ -22,7 +22,7 @@ This is disclosed up front because FC is also intended as a demonstration of wha
 - **Defined behavior by default** — bounds checks, wrapping signed overflow, masked shifts, left-to-right evaluation, with `unguarded`/`checked` to opt out or in per region
 - **Real C interop** — `extern` functions, structs, unions, and constants bound to actual headers, plus variadics and opaque handles
 - **Fast development loop** — `fcc --native` compiles straight to x86-64 machine code and links the executable itself, in a fraction of a second (Linux x86-64), with `fcc --interactive` sessions built on it, and with `-g` source-level debugging in gdb and VS Code
-- **Batteries and tooling** — nine stdlib modules, an in-process language server (`fcc --lsp`) with a VSCode extension that is fairly robust on Linux and debugs programs on it, and opt-in FC-level backtraces
+- **Batteries and tooling** — ten stdlib modules, an in-process language server (`fcc --lsp`) with a VSCode extension that is fairly robust on Linux and debugs programs on it, and opt-in FC-level backtraces
 
 See [FEATURES.md](FEATURES.md) for the complete inventory.
 
@@ -30,7 +30,7 @@ See [FEATURES.md](FEATURES.md) for the complete inventory.
 
 FC is at version 1.0.0-rc.12. The compiler implements the features in the language specification and has robust test coverage, passing with gcc and clang on Linux, gcc on Windows (MSYS2/UCRT64) and clang on macOS. Breaking changes are still possible during the release-candidate phase as the surface settles.
 
-Beyond the test suite, a few real programs exercise the language and stdlib in practice. The largest is **[wolf-fc](https://github.com/stephen-swensen/wolf-fc)**, a ~20,000-line port of id Software's *Wolfenstein 3D* written in FC. It uses a game loop, SDL bindings via `extern`, manual `alloc`/`free` with `defer`, modules and namespaces, structs and unions, slices, options, string interpolation, closures, and five of the nine stdlib modules (`io`, `sys`, `math`, `random`, `text`). It runs on Linux and Windows.
+Beyond the test suite, a few real programs exercise the language and stdlib in practice. The largest is **[wolf-fc](https://github.com/stephen-swensen/wolf-fc)**, a ~20,000-line port of id Software's *Wolfenstein 3D* written in FC. It uses a game loop, SDL bindings via `extern`, manual `alloc`/`free` with `defer`, modules and namespaces, structs and unions, slices, options, string interpolation, closures, and six of the ten stdlib modules (`io`, `sys`, `math`, `random`, `text`, `memory`). It runs on Linux and Windows.
 
 Smaller programs in [`demos/`](demos/) round out the surface:
 

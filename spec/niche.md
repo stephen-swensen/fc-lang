@@ -1,166 +1,22 @@
-# FC's Niche: A Modern Language for 1992's Toolchains
+# What FC Is For
 
-*Strategy document — 2026-07-18. This is positioning analysis, not language spec. The
-language rules live in `fc-spec.html`; nothing here constrains them.*
+*A positioning document, not language spec. The language rules live in `fc-spec.html`;
+nothing here constrains them. First written 2026-07-18 as a case for retro platforms as
+FC's niche; reframed 2027-01-01, with retro as one strength among several.*
 
-## The positioning question
+FC is a general systems language for people who like C's level and want ML's expressions
+and pattern matching. Because it emits plain C for GCC toolchains, it also reaches
+machines most modern languages don't: wolf-fc, a Wolfenstein 3D port, is playable in
+DOSBox from the same generated C as on Linux. That is a strength of the design, not a
+limit on its scope.
 
-Language adoption has almost nothing to do with design quality. Languages get adopted
-through platform lock-in (Swift, JS), corporate backing (Go, Kotlin), or one killer
-capability nobody else has (Rust's borrow checker, Zig's cross-compilation). The
-"better C" space is the most crowded graveyard in language design — Zig, Odin, C3,
-Hare, Nim all fight over it with years of head start and real communities. Choosing a
-language means choosing its ecosystem, and a rational outsider comparing FC to Zig on
-general-purpose merits picks Zig every time.
+Features are judged mainly by what systems programs in general need. Old and small
+targets are one consideration among others, and a good reason to keep the emitted C
+portable.
 
-So FC does not compete on general-purpose merits. It needs a niche where its one
-structurally unique property — **emitting warning-clean, UB-defined, int-width-agnostic
-C11** — is load-bearing rather than decorative, and where the usual adoption blockers
-(bus factor, ecosystem depth, hiring) don't apply.
+## What FC is to write in
 
-## Candidate niches, ranked honestly
-
-- **ML-academic crowd — skip.** Academics engage with languages that have something to
-  *study*: novel type theory, effects, verification. FC's design ethos is
-  "conservative, complete, no magic" — a virtue for users, a void for researchers. The
-  adjacent teaching angle (readable C output shows students what their code becomes) is
-  real but is a years-long institutional grind with no community payoff in between.
-- **Professional embedded — not yet, maybe never directly.** Commercial shops cannot
-  adopt a bus-factor-1 language regardless of merit (certification, MISRA, hiring). The
-  embedded *discipline* — int-width-agnostic C, no runtime — is kept because it is free
-  to maintain and compounds with the niche below.
-- **General hobby — too diffuse.** Python owns casual hobby. The performance-aware
-  recreational crowd (Handmade/low-level-jam orbit) is already claimed by Odin and Jai,
-  which came from that community; FC would fight an incumbency battle with an offside
-  rule that crowd will mostly bounce off.
-- **Retro platforms — the niche.** See below.
-
-## Why retro wins
-
-Four structural reasons, each of which the other candidates fail:
-
-1. **The technical wedge is load-bearing here.** Retro targets — DOS, Amiga, Genesis,
-   GBA — are reached through C toolchains (djgpp, gcc-ia16, m68k-gcc, devkitARM, SDCC).
-   Zig and Rust genuinely cannot follow: LLVM has no 65816 and no serious Z80 story and
-   never will. "Emits clean C" stops being a mushy portability claim and becomes the
-   entire reason FC can exist on the platform at all.
-2. **This community demonstrably adopts bespoke languages.** NESFab and Millfork are
-   single-author niche languages that attracted real users and shipped games. Retro
-   homebrew people are exactly the enthusiasts who will try a weird new tool for fun.
-   No other candidate niche has that precedent.
-3. **Bus factor doesn't matter.** Nothing is commercial; nothing needs a five-year
-   support promise. The objection that kills FC everywhere else is inert here.
-4. **The proof artifact already exists.** wolf-fc proves FC is *usable*. The same
-   project running on period hardware proves FC is *for this* — and "Wolfenstein
-   reimplemented in a new ML-flavored language, running on a 486" is a story that
-   carries itself to the retro forums and Hacker News without a marketing budget.
-
-## Beyond restoration: retro as a living medium
-
-The deeper thesis is that these platforms have **eternal life** — not merely as
-subjects of emulation and restoration, but as targets for *new* game development,
-indefinitely.
-
-The generation that grew up on the NES, SNES, and early-90s PC loved those games,
-then lived through a roughly twenty-year desert before Minecraft and Stardew Valley
-revived the retro *craft* — but on modern hardware. That revival proved the appetite
-is permanent. The next step of the argument: there is no reason the *actual platforms*
-can't thrive as creative media indefinitely, the way people still compose for piano or
-shoot on film. The hardware is fully documented, emulated everywhere, manufactured as
-FPGA clones, and small enough for one person to hold entirely in their head — which is
-precisely what modern platforms have lost.
-
-New development for living retro platforms is a *larger* ambition than restoration,
-and FC serves both with the same machinery: modern ergonomics — `match`, options,
-result types, generics, string interpolation, bounds checks, defined overflow —
-delivered through the C toolchain the platform already trusts. The pitch in one line:
-
-> **FC — a modern language for 1992's toolchains.**
-
-## Technical reach (honest scope)
-
-FC emits C11: `<stdint.h>`, `_Static_assert`, anonymous unions. That draws a hard line
-through the retro world:
-
-**Reachable now (16/32-bit era):**
-- DOS protected mode — djgpp (gcc)
-- DOS real mode / 8086–286 — gcc-ia16
-- Amiga, Atari ST, Genesis/Mega Drive — m68k-gcc
-- GBA, DS — devkitARM (gcc)
-- Z80/8080-family (Game Boy-adjacent, MSX, CP/M) — SDCC (mostly C11-capable; verify
-  per-construct, especially anonymous unions)
-
-**Out of reach without a C89/C90 emission mode:**
-- NES, C64 (6502 — cc65 is C99-ish at best)
-- SNES (65816 — no C11 compiler exists)
-
-The NES and SNES are the emotional heart of the era, and they are exactly the targets
-FC cannot reach today. Per the completeness-over-partiality principle: do **not** build
-a speculative C89 mode. Prove the niche on the reachable platforms first; a C89
-emission mode is the *earned* second act, undertaken only once real users on reachable
-platforms exist to justify it. (It is also a well-bounded project: the C11 dependencies
-are few and enumerable — typedefs for `stdint`, struct-wrapped unions or mangled
-members for anonymous unions, runtime or build-time asserts for `_Static_assert`.)
-
-**Expected first-port fractures:** anything POSIX-flavored in `std::io`, `alloca`,
-the `execinfo` backtrace machinery (already stubbed on Windows — the same gating
-generalizes), heap assumptions in `alloc`, and `abort()`-based checks on targets
-without a meaningful `abort`. These are stdlib-layering problems, not language
-problems, and surfacing them is a goal of the experiment, not a blocker to it.
-
-## The falsifiable experiment
-
-Sequenced so each step is cheap and informative:
-
-1. **Build wolf-fc's emitted C with djgpp (and/or gcc-ia16).** One afternoon; measures
-   the true distance between "emits C11" and "runs on a 1992 toolchain."
-2. **Fix what breaks until wolf-fc runs in DOSBox**, then on real hardware.
-   *Stage 1 PASSED 2026-08-22:* the exact `build/linux/wolf-fc.c` (17.5k lines of FC,
-   unmodified) cross-compiled under djgpp gcc 12.2 into a 617 KB `WOLF.EXE`, loaded the
-   real WL6 data in DOSBox (CWSDPMI), ran 35 deterministic engine ticks, and produced
-   **byte-identical** screenshots (all three PNG variants + game-state text) to the same
-   C compiled by host gcc. Nothing broke in fcc, the FC source, or the generated C — the
-   entire port surface was external: an inert SDL stub, a ~30-line DJGPP libc shim
-   (`timespec_get`/`nanosleep`/`fmin`/`fmax`/`__errno_location`), `-std=gnu11` (DJGPP's
-   strict-ANSI hides POSIX errno constants — empirical confirmation of the "GCC's C11,
-   not ISO C11" finding below), and CWSDPMI. Kit lives in `wolf-fc/dos/` (build-dos.sh).
-   Caveats owned: DOSBox's FPU emulation computes at 64-bit precision, so real 80-bit
-   x87 hardware may still diverge in the f64 raycaster (the real-hardware stage will
-   tell); DJGPP's `int32_t` is `long int` (extern-decl typing must say `int32_t`, never
-   `int`). *Stage 2 PASSED 2026-08-23 — **wolf-fc is playable in DOSBox**:* rather than
-   porting the FC platform layer, the SDL2 API surface itself was implemented as a DOS
-   backend (`wolf-fc/dos/sdl_dos.c`, ~450 lines of C): VGA mode 13h with dynamic palette
-   allocation + 15-bit nearest-color cache, raw INT 9 keyboard → SDLK translation with
-   typematic-repeat tagging, uclock/PIT timing, vsync-paced present. Verified by driving
-   DOSBox with synthesized keystrokes: full menu flow, in-game raycast rendering with
-   correct palette, movement, firing (HUD ammo decrements), and the engine's own PNG
-   screenshot written to `C:\.WOL\SCREENSH\`. Audio deliberately absent (game's no-driver
-   path runs silent); SB-DMA backend and a native 320×200 render path (skip the minimum
-   2× supersample) are the known follow-ups. The FC source and generated C remained
-   untouched through both stages. The fixes
-   (stdlib layering, target profiles) are the actual product work.
-3. **Write the positioning piece** — "a modern language for 1992's toolchains" — with
-   the running demo as the headline, aimed where this crowd lives: r/retrogamedev, the
-   gbadev Discord, nesdev-adjacent forums.
-4. **Signal: ten interested strangers.** If the post can't attract ten people who want
-   to try it, the niche hypothesis is falsified cheaply and FC continues as a personal
-   instrument with nothing lost.
-
-## Compounding
-
-Everything the DOS port forces — int-width agnosticism, runtime-free codegen, stdlib
-layering, target profiles — is exactly the discipline the (deferred) embedded wedge
-needs later. Investing in retro doesn't foreclose embedded; it quietly builds it.
-
-## The practitioner's view: what FC is to write in (2026-11-14)
-
-Everything above is about adoption. This section answers a different question: what
-the language is like to *write in*, judged from real code (wolf-fc, ~20k lines). It
-does not revise the adoption analysis. A language can serve its users well and still
-lose on ecosystem; the two questions are separate.
-
-> **FC is what you'd get if the C-with-a-little-C++ crowd had taken their little from
-> ML instead of C++.**
+This is judged from real code (wolf-fc, ~20k lines), as of 2026-11-14.
 
 ### Readable at C's level
 
@@ -264,6 +120,108 @@ is thinly populated.
   named. With the comments stripped the structure still holds, because indented
   `match`/`if` blocks carry the shape, but a fair comparison against C should use
   equally careful C.
+
+## Adoption, honestly
+
+Language adoption has little to do with design quality. Languages spread through
+platform lock-in (Swift, JS), corporate backing (Go, Kotlin), or one capability nobody
+else has (Rust's borrow checker, Zig's cross-compilation). The "better C" space is
+crowded: Zig, Odin, C3, Hare and Nim have years of head start and real communities.
+Choosing a language means choosing its ecosystem, and on ecosystem FC does not beat Zig
+and is not trying to. The reason to use FC is that you like writing in it.
+
+Some audiences fit better than others. Hobbyists and people writing their own tools and
+games can pick a language because they enjoy it. Commercial shops, embedded ones
+included, mostly cannot adopt a language with one maintainer, whatever its merits
+(certification, MISRA, hiring). Language researchers will find little to study, since
+FC's design is deliberately conservative.
+
+## Retro platforms: one strength
+
+DOS, Amiga, Genesis and GBA are reached through GCC toolchains (djgpp, gcc-ia16,
+m68k-gcc, devkitARM). FC's emitted C is written for that family of compilers, and its
+indifference to the width of `int` matters on such machines. DOS is the one that has
+been tried, in DOSBox; the others, and real hardware, have not. It is also a friendly
+audience: single-author languages such as NESFab and Millfork have found users among
+homebrew developers, and a single maintainer is no obstacle to a hobby project.
+
+People still write new games for these machines, not only restorations of old ones, and
+FC brings them `match`, options, results, generics, string interpolation and bounds
+checks through the toolchain they already use. Whether they want it is untested.
+
+### Technical reach (honest scope)
+
+FC emits C11: `<stdint.h>`, `_Static_assert`, anonymous unions. That draws a hard line
+through the retro world:
+
+**Reachable through a GCC-style toolchain (16/32-bit era; only djgpp has been tried):**
+- DOS protected mode — djgpp (gcc)
+- DOS real mode / 8086–286 — gcc-ia16
+- Amiga, Atari ST, Genesis/Mega Drive — m68k-gcc
+- GBA, DS — devkitARM (gcc)
+- Z80/8080-family (Game Boy-adjacent, MSX, CP/M) — SDCC (mostly C11-capable; verify
+  per-construct, especially anonymous unions)
+
+**Out of reach without a C89/C90 emission mode:**
+- NES, C64 (6502 — cc65 is C99-ish at best)
+- SNES (65816 — no C11 compiler exists)
+
+The NES and SNES are the best-loved machines of the era, and they are exactly the
+targets FC cannot reach today. Per the completeness-over-partiality principle: do
+**not** build a speculative C89 mode. It is worth considering only once real users on
+the reachable platforms exist to justify it. (The C11 dependencies are few and
+enumerable — typedefs for `stdint`, struct-wrapped unions or mangled members for
+anonymous unions, runtime or build-time asserts for `_Static_assert` — but the GNU
+extensions are the larger part; see the addendum.)
+
+**Expected first-port fractures:** anything POSIX-flavored in `std::io`, `alloca`,
+the `execinfo` backtrace machinery (already stubbed on Windows — the same gating
+generalizes), heap assumptions in `alloc`, and `abort()`-based checks on targets
+without a meaningful `abort`. These are stdlib-layering problems, not language
+problems, and surfacing them is a goal of the experiment, not a blocker to it.
+
+### The falsifiable experiment
+
+The technical half of the retro case holds for DOS, in DOSBox; real hardware is still to
+come. The audience half is untested: steps 3 and 4 have not been done.
+
+1. **Build wolf-fc's emitted C with djgpp (and/or gcc-ia16).** One afternoon; measures
+   the true distance between "emits C11" and "runs on a 1992 toolchain."
+2. **Fix what breaks until wolf-fc runs in DOSBox**, then on real hardware.
+   *Stage 1 PASSED 2026-08-22:* the exact `build/linux/wolf-fc.c` (17.5k lines of FC,
+   unmodified) cross-compiled under djgpp gcc 12.2 into a 617 KB `WOLF.EXE`, loaded the
+   real WL6 data in DOSBox (CWSDPMI), ran 35 deterministic engine ticks, and produced
+   **byte-identical** screenshots (all three PNG variants + game-state text) to the same
+   C compiled by host gcc. Nothing broke in fcc, the FC source, or the generated C — the
+   entire port surface was external: an inert SDL stub, a ~30-line DJGPP libc shim
+   (`timespec_get`/`nanosleep`/`fmin`/`fmax`/`__errno_location`), `-std=gnu11` (DJGPP's
+   strict-ANSI hides POSIX errno constants — empirical confirmation of the "GCC's C11,
+   not ISO C11" finding below), and CWSDPMI. Kit lives in `wolf-fc/dos/` (build-dos.sh).
+   Caveats owned: DOSBox's FPU emulation computes at 64-bit precision, so real 80-bit
+   x87 hardware may still diverge in the f64 raycaster (the real-hardware stage will
+   tell); DJGPP's `int32_t` is `long int` (extern-decl typing must say `int32_t`, never
+   `int`). *Stage 2 PASSED 2026-08-23 — **wolf-fc is playable in DOSBox**:* rather than
+   porting the FC platform layer, the SDL2 API surface itself was implemented as a DOS
+   backend (`wolf-fc/dos/sdl_dos.c`, ~450 lines of C): VGA mode 13h with dynamic palette
+   allocation + 15-bit nearest-color cache, raw INT 9 keyboard → SDLK translation with
+   typematic-repeat tagging, uclock/PIT timing, vsync-paced present. Verified by driving
+   DOSBox with synthesized keystrokes: full menu flow, in-game raycast rendering with
+   correct palette, movement, firing (HUD ammo decrements), and the engine's own PNG
+   screenshot written to `C:\.WOL\SCREENSH\`. Sound Blaster 16 audio and a
+   native 320×200 render followed (`wolf-fc/dos/README.md`). The FC source and generated
+   C remained untouched through both stages. The remaining work (stdlib layering, target
+   profiles) is worth doing when a target needs it.
+3. **Write a piece for the retro crowd**, with the running demo as the headline, aimed
+   where they gather: r/retrogamedev, the gbadev Discord, nesdev-adjacent forums.
+4. **Signal: ten interested strangers.** If the post can't attract ten people who want
+   to try it, retro is a thing FC can do rather than an audience it has, and nothing
+   else about the language changes.
+
+### What it shares with embedded
+
+What the DOS port asks for (int-width agnosticism, runtime-free codegen, stdlib
+layering, target profiles) is the same discipline small embedded targets need, so work
+on either helps the other.
 
 ---
 
