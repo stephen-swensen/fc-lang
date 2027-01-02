@@ -50,15 +50,23 @@ let pushed = (q: queue*) ->
     n
 
 // Each call's node has to last for the calls after it, so this tail call keeps
-// a frame of its own.
+// a frame of its own. The last of them lets go of all the nodes.
 let linked = (q: queue*, id: i32) ->
     let mut me = waiter { id = id, next = q.head }
     q.head = &me
-    if id == 0 then wake(q) else linked(q, id - 1)
+    if id == 0 then
+        let n = wake(q)
+        q.head = default(waiter*)
+        n
+    else linked(q, id - 1)
 let pushed_all = (q: queue*, id: i32) ->
     let mut me = waiter { id = id, next = default(waiter*) }
     push(q, &me)
-    if id == 0 then wake(q) else pushed_all(q, id - 1)
+    if id == 0 then
+        let n = wake(q)
+        q.head = default(waiter*)
+        n
+    else pushed_all(q, id - 1)
 
 // Through an option, and with an atomic.
 struct link =
@@ -78,7 +86,11 @@ let total = (c: chain*) ->
 let chained = (c: chain*, id: i32) ->
     let mut me = link { id = id, next = c.head }
     c.head = some(&me)
-    if id == 0 then total(c) else chained(c, id - 1)
+    if id == 0 then
+        let n = total(c)
+        c.head = none(link*)
+        n
+    else chained(c, id - 1)
 let swapped = (pp: i32**) ->
     let mut c = 9
     let was = atomic_exchange(pp, &c)
@@ -96,10 +108,12 @@ let main = (args: str[]) ->
     assert(pushed(&q) == 4)
     assert(q.head == default(waiter*))
     assert(linked(&q, 10) == 55)
-    q.head = default(waiter*)
+    assert(q.head == default(waiter*))
     assert(pushed_all(&q, 10) == 55)
+    assert(q.head == default(waiter*))
     let mut c = chain { head = none(link*) }
     assert(chained(&c, 10) == 55)
+    assert(c.head == none(link*))
     let mut at = &x
     assert(swapped(&at) == 9 && *at == 2)
     0

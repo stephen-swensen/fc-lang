@@ -1,0 +1,1 @@
+this function is given memory in the frame of the function that calls it, and stores it in a place that outlives that call

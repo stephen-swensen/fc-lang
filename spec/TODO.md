@@ -222,8 +222,11 @@ A call is judged by what the function does with its arguments, inferred from its
 Allocation), with no lifetimes to write. These still leave a dangling pointer and are accepted:
 
 - A store through a pointer to a local (`let q = &h`, then `q.p = &x`), then returning `h`.
+- A value carried from one iteration to the next by a call: `for i in 0..2 do (gs.s = h.s; set(&h, t))`,
+  where `gs` is global and `t` is a string of this call. Written out, `h.s = t` is caught.
 - What an `extern` or a function value does with its arguments, unless the function value is a
-  parameter and the call gives a lambda or a function's name for it; and what a recursive call does.
+  parameter or a captured variable and the call gives a lambda or a function's name for it; and
+  what a recursive call does.
   Following recursive calls was tried: a scope on the stack that links to the caller's, passed
   down as `demos/fq` does, was taken to end up in the values found through it. One tag for all
   a struct holds cannot tell the two apart.

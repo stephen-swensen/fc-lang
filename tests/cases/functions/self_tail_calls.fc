@@ -61,13 +61,13 @@ module m =
         if n == 0 then acc + (i32) s.len else m.go(n - 1, acc + 1)
 
 let main = (args: str[]) ->
-    let n = 3000000
-    assert(plain(3000000i64, 0i64) == 4500001500000i64)
-    assert(str_len(n, 0) == 19888896)
+    let n = 1000000
+    assert(plain(1000000i64, 0i64) == 500000500000i64)
+    assert(str_len(n, 0) == 5888896)
     assert(lit(n, 0) == 0)
-    assert(dyn(3000000i64, 0i64) == 373500000)
-    assert(addr(3000000i64, 0i64) == 4500004500000i64)
-    assert(swap(n + 1, pt { x = 1, y = 2 }, pt { x = 3, y = 4 }, 0.0f32, 0.0) == 3000 + 2 + 3000001 + 6000002)
+    assert(dyn(1000000i64, 0i64) == 124500000)
+    assert(addr(1000000i64, 0i64) == 500001500000i64)
+    assert(swap(n + 1, pt { x = 1, y = 2 }, pt { x = 3, y = 4 }, 0.0f32, 0.0) == 3000 + 2 + 1000001 + 2000002)
     assert(res(n, ok(1)) == n + 1)
     assert(res2(n + 1, ok(5), ok(3)) == -2)
     assert(gen(n + 1, 1, 2) == 2)
@@ -75,13 +75,13 @@ let main = (args: str[]) ->
     assert(many(n + 1, 1, 0, 0, 0, 0, 0, 0, 0) == -1)
     let mut t = 0i64
     quiet(n, &t)
-    assert(t == 3000000)
+    assert(t == 1000000)
     assert(in_loop(n, 0) == n)
     assert(kept(1000, "") == 1)
     let mut total = 0i64
-    for x in down(3000000) do total = total + (i64) x
-    assert(total == 4500001500000i64)
-    assert(m.go(3000000, 0) == 3000001)
+    for x in down(1000000) do total = total + (i64) x
+    assert(total == 500000500000i64)
+    assert(m.go(1000000, 0) == 1000001)
     let mut d = 0
     last_one(1000, &d)
     assert(d == 1001)

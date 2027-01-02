@@ -1,0 +1,6 @@
+// apply gives its own string to a function that keeps it.
+let apply = (f: (const str) -> void, n: i32) -> f("value %d{n}")
+let main = (args: str[]) ->
+    let mut kept = (const str) ""
+    apply((s: const str) -> kept = s, 3)
+    0

@@ -1,0 +1,7 @@
+// The closure's own string, through a pointer it captured.
+struct holder =
+    s: const str
+let fill = (h: holder*, n: i32) ->
+    let put = () -> h.s = "value %d{n}"
+    put()
+let main = (args: str[]) -> 0

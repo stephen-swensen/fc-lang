@@ -6811,10 +6811,28 @@ let l = seq.last(seq.map(labels(3), (s: str) -> s[0..4]))                   // c
 let n = seq.last(seq.map(labels(3), (s: str) -> s.len))                     // ok: a number
 ```
 
+A closure is judged the same way for the variables it uses of the functions around it: what it stores in one, or takes from one and stores elsewhere, is an assignment to that variable or from it. It is judged at each call, for what the call gives it, and where it is made, for what it captured, so a closure that keeps a captured value too long is an error even if nothing calls it:
+
+```fc
+let mut last = (const str) ""
+let keep = (s: const str) -> last = s
+keep("total %d{n}")                             // ok: the string lasts as long as last
+for i in 0..3 do
+    let t = "item %d{i}"
+    keep(t)                                     // compile error: cannot keep str past the loop iteration
+    let keep_t = () -> last = t                 // compile error: the same, whoever calls it
+    keep(alloc_copy(t)!)                        // ok: on the heap
+
+let fill = (h: holder*) ->
+    let x = 1
+    let mut y = 2
+    let put_x = () -> h.p = &x                  // compile error: the address of the closure's copy of x
+    let put_y = () -> h.p = &y                  // ok: y itself, and written here
+```
+
 These are not followed, and the caller is responsible for them:
 
 - a call of a function value that could be any function (one held in a `let mut`, a field or an element, or returned by a call), or of an `extern` function;
-- a call of a parameter from inside a lambda, which has captured it;
 - a call a function makes of itself, or of another function that calls it back.
 
 `alloc_copy(stack_data)` produces heap provenance — the copy promotes stack data to the heap, which is the intended escape hatch:
@@ -8099,7 +8117,7 @@ thread.wait(&c, &m)                // c: thread.cond; releases m while asleep
 thread.signal(&c)                  // wakes one waiter
 thread.broadcast(&c)               // wakes them all
 let n = thread.cpu_count()         // processors available, at least 1
-thread.yield()                     // gives up the rest of the time slice
+thread.yield_now()                 // gives up the rest of the time slice
 ```
 
 **Starting, joining and detaching.** `spawn(f: ('a) -> void, arg: 'a, opts: thread.options = default(thread.options))` runs `f(arg)` on a new thread and returns a `thread.handle!`; a failure carries the platform's code, passed through raw (`EAGAIN` when out of threads or memory). `spawn` copies `arg` into storage the new thread owns, so a value argument — an index, a small struct — is the thread's own whatever the spawning code does next. A pointer argument is a pointer: what it points at must stay live while the thread uses it, which for the address of a local means joining before the local's function returns. `f` is normally a declared function, with the state a thread needs in `arg`: a capturing lambda's context lives on the stack of the function that made it, in storage a loop body reuses every iteration (§Closures & Capture), and the compiler does not report a thread that outlives it (§Escape analysis). A heap closure (§Heap closures) has no such limit, and passed as `arg` to a function that calls it and frees it, it belongs to the thread. Every spawned thread is joined or detached, exactly once, and its handle is used no further.

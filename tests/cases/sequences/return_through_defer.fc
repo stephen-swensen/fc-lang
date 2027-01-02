@@ -1,0 +1,79 @@
+// A return that ends a block with a defer, where the block is the last thing in its own
+// block: out of a loop over a sequence, and out of a match whose arms all leave.
+let mut trail = 0
+let note = (n: i32) -> trail = trail * 10 + n
+let taken = () ->
+    let t = trail
+    trail = 0
+    t
+let xs = () ->
+    yield 1
+    yield 2
+    yield 3
+
+let plain = (n: i32) ->
+    for x in xs() do
+        if x == n then
+            defer note(9)
+            return
+        note(x)
+let valued = (n: i32) ->
+    for x in xs() do
+        if x == n then
+            defer note(8)
+            defer note(9)
+            return x * 10
+    0
+let in_match = (n: i32) ->
+    for x in xs() do
+        match x == n with
+        | true ->
+            defer note(x)
+            return some(x)
+        | false -> note(0)
+    none(i32)
+let skipped = (n: i32) ->
+    for x in xs() do
+        if x == n then
+            defer note(9)
+            return
+        yield x
+let nested = (n: i32) ->
+    for x in xs() do
+        for y in xs() do
+            if x * y == n then
+                defer note(x)
+                if y > 1 then
+                    defer note(y)
+                    return x * 10 + y
+    0
+let all_arms_leave = (n: i32) ->
+    for i in 0..3 do
+        if i == n then
+            defer note(9)
+            match n with
+            | 1 -> return 5
+            | _ -> return 6
+        note(i)
+    0
+let breaks = (n: i32) ->
+    for x in xs() do
+        if x == n then
+            defer note(9)
+            break
+        note(x)
+    trail
+
+let main = (args: str[]) ->
+    plain(3)
+    assert(taken() == 129)
+    assert(valued(2) == 20 && taken() == 98 && valued(7) == 0 && taken() == 0)
+    assert(in_match(2) == some(2) && taken() == 2 && in_match(7) == none(i32))
+    ignore taken()
+    for y in skipped(3) do note(y)
+    assert(taken() == 129)
+    assert(nested(6) == 23 && taken() == 32 && nested(50) == 0)
+    assert(all_arms_leave(1) == 5 && taken() == 9 && all_arms_leave(2) == 6)
+    assert(taken() == 19)
+    assert(breaks(2) == 19)
+    0

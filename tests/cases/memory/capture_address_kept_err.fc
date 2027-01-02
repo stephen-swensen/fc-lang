@@ -1,0 +1,9 @@
+struct holder =
+    p: const i32*
+let fill = (h: holder*, n: i32) ->
+    let mut x = n
+    let put = () ->
+        let q = &x
+        h.p = q
+    put()
+let main = (args: str[]) -> 0

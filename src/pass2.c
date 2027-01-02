@@ -250,91 +250,178 @@ static Provenance scope_lookup_elem_prov(Scope *s, const char *name) {
     return b ? b->elem_prov : PROV_UNKNOWN;
 }
 
-/* The sets of parameters that tags name (PROV_PARAMS). Each set is kept once, so
- * equal sets have equal tags, and for as long as the process runs: a set says
- * nothing about the program it came from. */
+/* ---- Provenance tags ---- */
+
+enum {
+    PROV_FRESH_LEVEL = 1 << 16,     /* the loop level of an element in its sequence's own
+                                     * frame, until the loop that receives it is known */
+    ENCLOSING_LEVELS = 1 << 12,     /* of loops, in each function around a closure */
+};
+
+/* The sets that tags name (PROV_GIVEN), of bits for the things a function is given:
+ * its parameters, then two for each variable a closure captured, what the variable has
+ * and the variable itself, as a pointer to it. Thing i has bit 4i for what it points into,
+ * and bit 4i + 1 for what is reached through that: the elements of a slice or sequence,
+ * the pointers in a struct behind a pointer. Bits 4i + 2 and 4i + 3 are the same two for
+ * what it returned, if it is a function. A captured variable is known where the closure
+ * is made, so its tags carry that too: `known`, never the closure's own stack.
+ *
+ * Each set is kept once, so equal sets have equal tags, and for as long as the process
+ * runs: a set says nothing about the program it came from. */
 typedef struct {
     uint64_t *words;        /* the last is not 0 */
     int count;
-} ParamSet;
+    Provenance known;
+} GivenSet;
 
-static ParamSet *param_sets;
-static int param_set_count, param_set_cap;
+static GivenSet *given_sets;
+static int given_set_count, given_set_cap;
+
+static bool prov_is_given(Provenance p) { return p >= PROV_GIVEN; }
+
+/* What is known of a tag besides the set. */
+static Provenance prov_known(Provenance p) {
+    return prov_is_given(p) ? given_sets[p - PROV_GIVEN].known : p;
+}
+
+/* Stack storage of the function being checked. */
+static bool prov_is_own_stack(Provenance p) { return p >= PROV_STACK && p < PROV_ENCLOSING; }
+
+/* Stack storage of a function around the closure being checked. */
+static bool prov_is_enclosing(Provenance p) { return prov_known(p) >= PROV_ENCLOSING; }
+
+static bool prov_is_stack(Provenance p) { return prov_known(p) >= PROV_STACK; }
+
+/* Memory alloc made, from the heap or an allocator. */
+static bool prov_is_alloc(Provenance p) {
+    p = prov_known(p);
+    return p == PROV_HEAP || p == PROV_ALLOCATOR || p == PROV_ALLOC;
+}
+
+/* The loop depth a stack value's storage is reused at (0: the whole call). */
+static int prov_loop_level(Provenance p) {
+    return prov_is_own_stack(p) ? (int)(p - PROV_STACK) : 0;
+}
+
+static Provenance prov_stack_at(int loop_level) {
+    return (Provenance)(PROV_STACK + (loop_level > 0 ? loop_level : 0));
+}
+
+/* What a closure sees as the stack storage of a function around it that has `depth` more
+ * around itself, good for loop `level` there. */
+static Provenance prov_enclosing_at(int depth, int level) {
+    const int depths = (PROV_GIVEN - PROV_ENCLOSING) / ENCLOSING_LEVELS;
+    if (depth >= depths) depth = depths - 1;
+    if (level >= ENCLOSING_LEVELS) level = ENCLOSING_LEVELS - 1;
+    return (Provenance)(PROV_ENCLOSING + depth * ENCLOSING_LEVELS + level);
+}
+
+/* An order on how soon memory is gone, for what is on the stack. Anything else counts
+ * as lasting for the whole call. */
+static int prov_rank(Provenance p) {
+    return prov_is_enclosing(p) ? (int)(prov_known(p) - PROV_GIVEN) : prov_loop_level(p);
+}
+
+/* Whether two tags of stack storage are of the same function's. */
+static bool prov_same_frame(Provenance p, Provenance q) {
+    if (!prov_is_enclosing(p) || !prov_is_enclosing(q)) return !prov_is_enclosing(p);
+    return (prov_known(p) - PROV_ENCLOSING) / ENCLOSING_LEVELS ==
+           (prov_known(q) - PROV_ENCLOSING) / ENCLOSING_LEVELS;
+}
 
 /* The tag of the set in `words`, which this takes over. */
-static Provenance param_set_tag(uint64_t *words, int count) {
+static Provenance given_set_tag(uint64_t *words, int count, Provenance known) {
     while (count > 0 && !words[count - 1]) count--;
     size_t size = sizeof *words * (size_t)count;
-    for (int i = 0; i < param_set_count; i++)
-        if (param_sets[i].count == count && memcmp(param_sets[i].words, words, size) == 0) {
+    for (int i = 0; i < given_set_count; i++)
+        if (given_sets[i].count == count && given_sets[i].known == known &&
+            memcmp(given_sets[i].words, words, size) == 0) {
             free(words);
-            return (Provenance)(PROV_PARAMS + i);
+            return (Provenance)(PROV_GIVEN + i);
         }
-    ParamSet set = { words, count };
-    DA_APPEND(param_sets, param_set_count, param_set_cap, set);
-    return (Provenance)(PROV_PARAMS + param_set_count - 1);
+    GivenSet set = { words, count, known };
+    DA_APPEND(given_sets, given_set_count, given_set_cap, set);
+    return (Provenance)(PROV_GIVEN + given_set_count - 1);
 }
 
-static bool param_set_has(Provenance p, int bit) {
-    const ParamSet *s = &param_sets[p - PROV_PARAMS];
-    return bit / 64 < s->count && (s->words[bit / 64] >> (bit % 64) & 1);
-}
-
-static Provenance param_set_union(Provenance a, Provenance b) {
-    ParamSet x = param_sets[a - PROV_PARAMS], y = param_sets[b - PROV_PARAMS];
-    int count = x.count > y.count ? x.count : y.count;
+/* The set of one bit. */
+static Provenance given_bit(int bit, Provenance known) {
+    int count = bit / 64 + 1;
     uint64_t *words = xcalloc((size_t)count, sizeof *words);
-    for (int i = 0; i < count; i++)
-        words[i] = (i < x.count ? x.words[i] : 0) | (i < y.count ? y.words[i] : 0);
-    return param_set_tag(words, count);
+    words[bit / 64] = (uint64_t)1 << (bit % 64);
+    return given_set_tag(words, count, known);
 }
 
-/* Conservative merge: if any branch is stack, the result is stack, reused at
- * the deepest loop level either side is (the shortest lifetime). */
+/* One past the last bit that the set of `p` may have: 0 for a tag without one. */
+static int given_bits(Provenance p) {
+    return prov_is_given(p) ? 64 * given_sets[p - PROV_GIVEN].count : 0;
+}
+
+static bool prov_has(Provenance p, int bit) {
+    return bit < given_bits(p) &&
+           (given_sets[p - PROV_GIVEN].words[bit / 64] >> (bit % 64) & 1);
+}
+
+/* The tag `p` with something else known of it. */
+static Provenance prov_with_known(Provenance p, Provenance known) {
+    if (!prov_is_given(p)) return known;
+    GivenSet s = given_sets[p - PROV_GIVEN];
+    uint64_t *words = xmalloc((size_t)s.count * sizeof *words);
+    memcpy(words, s.words, (size_t)s.count * sizeof *words);
+    return given_set_tag(words, s.count, known);
+}
+
+/* Conservative merge: if any branch is stack, the result is stack, as soon gone as the
+ * sooner gone of the two. What may be the function's own stack is that, whatever else
+ * it may be: no memory that outlives the call can keep it. */
 static Provenance merge_prov(Provenance a, Provenance b) {
     if (a == b) return a;
-    if ((a == PROV_ENCLOSING && !prov_is_stack(b)) || (b == PROV_ENCLOSING && !prov_is_stack(a)))
-        return PROV_ENCLOSING;
-    if (prov_is_stack(a) || prov_is_stack(b)) {
-        int la = prov_is_stack(a) ? prov_loop_level(a) : 0;
-        int lb = prov_is_stack(b) ? prov_loop_level(b) : 0;
-        return prov_stack_at(la > lb ? la : lb);
-    }
-    if (prov_is_params(a) && prov_is_params(b)) return param_set_union(a, b);
-    if (prov_is_params(a)) return a;
-    if (prov_is_params(b)) return b;
-    return prov_is_alloc(a) && prov_is_alloc(b) ? PROV_ALLOC : PROV_UNKNOWN;
+    Provenance x = prov_known(a), y = prov_known(b), known;
+    if (!prov_is_stack(x) && !prov_is_stack(y))
+        known = x == y ? x : prov_is_alloc(x) && prov_is_alloc(y) ? PROV_ALLOC : PROV_UNKNOWN;
+    else if (prov_is_stack(x) && prov_is_stack(y))
+        known = prov_rank(x) > prov_rank(y) ? x : y;
+    else
+        known = prov_is_stack(x) ? x : y;
+    if (prov_is_own_stack(known)) return known;
+    if (!prov_is_given(a)) return prov_with_known(b, known);
+    if (!prov_is_given(b)) return prov_with_known(a, known);
+    GivenSet s = given_sets[a - PROV_GIVEN], t = given_sets[b - PROV_GIVEN];
+    int count = s.count > t.count ? s.count : t.count;
+    uint64_t *words = xcalloc((size_t)count, sizeof *words);
+    for (int i = 0; i < count; i++)
+        words[i] = (i < s.count ? s.words[i] : 0) | (i < t.count ? t.words[i] : 0);
+    return given_set_tag(words, count, known);
 }
 
 /* The tag of a pointer loaded from storage tagged `p`. Memory that alloc made
  * may hold pointers from any other alloc, so which one is not known. */
 static Provenance prov_loaded(Provenance p) {
-    return prov_is_alloc(p) ? PROV_ALLOC : p;
+    return prov_is_alloc(p) ? prov_with_known(p, PROV_ALLOC) : p;
 }
 
 /* The tag of a pointer loaded through one tagged `p`. */
 static Provenance prov_through(Provenance p) {
-    if (!prov_is_params(p)) return prov_loaded(p);
+    if (!prov_is_given(p)) return prov_loaded(p);
     const uint64_t points = 0x5555555555555555u;
-    ParamSet from = param_sets[p - PROV_PARAMS];
+    GivenSet from = given_sets[p - PROV_GIVEN];
     uint64_t *words = xcalloc((size_t)from.count, sizeof *words);
     for (int i = 0; i < from.count; i++)
         words[i] = (from.words[i] & points) << 1 | (from.words[i] & ~points);
-    return param_set_tag(words, from.count);
+    return given_set_tag(words, from.count, prov_loaded(from.known));
 }
 
-/* Whether memory so tagged is the caller's: reached through a parameter, and not
- * only through what a function value returned, which may be anywhere. */
-static bool prov_is_callers(Provenance p) {
-    if (!prov_is_params(p)) return false;
-    ParamSet s = param_sets[p - PROV_PARAMS];
-    for (int i = 0; i < s.count; i++)
-        if (s.words[i] & 0x3333333333333333u) return true;
+/* Whether memory so tagged was there before the call: reached through a parameter or a
+ * captured variable, and not only through what a function value returned, which may be
+ * anywhere. */
+static bool prov_is_older(Provenance p) {
+    for (int i = 0; i < given_bits(p) / 64; i++)
+        if (given_sets[p - PROV_GIVEN].words[i] & 0x3333333333333333u) return true;
     return false;
 }
 
-/* Whether a value so tagged is followed: into the frame, or a parameter's. */
-static bool prov_is_followed(Provenance p) { return prov_is_stack(p) || prov_is_params(p); }
+/* Whether a value so tagged is followed: into a frame, or something given. */
+static bool prov_is_followed(Provenance p) { return prov_is_stack(p) || prov_is_given(p); }
 
 /* A node that passes a value through unchanged (an unwrap, a cast, a block, a
  * view of the same buffer) takes both of its provenance tags: where the value
@@ -364,33 +451,24 @@ static void prov_pair_join(ProvPair *j, const Expr *v) {
     j->elem_prov = merge_prov(j->elem_prov, v->elem_prov);
 }
 
-/* Merge a freshly-assigned value's provenance into a mut binding (identified by
- * its unique codegen name). Reassignment of a `let mut` binding can change what
- * it holds, but escape analysis is flow-insensitive: once a binding has held a
- * stack value on any checked path, every later read must treat it as stack so
- * the return/global/heap sinks fire. merge_prov is monotone toward STACK, so the
- * taint is conservative (it can only add rejections, never remove them) and
- * branch-safe (a stack assignment in one arm taints the binding for the join). */
-static void scope_taint_prov(Scope *s, const char *codegen_name, Provenance prov) {
-    if (!codegen_name) return;
-    for (Scope *sc = s; sc; sc = sc->parent) {
-        for (int i = sc->local_count - 1; i >= 0; i--) {
-            if (sc->locals[i].codegen_name &&
-                strcmp(sc->locals[i].codegen_name, codegen_name) == 0) {
-                sc->locals[i].prov = merge_prov(sc->locals[i].prov, prov);
-                return;
-            }
-        }
-    }
-}
+/* A local variable, to the code of `scope`. */
+typedef struct {
+    LocalBinding *b;        /* NULL: not in scope */
+    bool captured;          /* it is of a function around the one being checked */
+    int depth;              /* and that function has so many around it */
+} Variable;
 
-/* Merge a stored value's provenance into a container binding's element
- * provenance (`arr[i] = v`, or a whole-container reassignment). Found by
- * source name, since the write target is an lvalue expression rather than a
- * fresh binding. Same monotone-toward-STACK conservatism as scope_taint_prov. */
-static void scope_taint_elem_prov(Scope *s, const char *name, Provenance prov) {
-    LocalBinding *b = name ? scope_find(s, name, false) : NULL;
-    if (b) b->elem_prov = merge_prov(b->elem_prov, prov);
+/* The variable with the unique name `name`. */
+static Variable find_variable(Scope *scope, const char *name) {
+    Variable v = {0};
+    for (Scope *s = scope; s; s = s->parent) {
+        for (int i = s->local_count - 1; i >= 0 && !v.b; i--)
+            if (s->locals[i].codegen_name == name) v.b = &s->locals[i];
+        if (!s->is_lambda_boundary || s->is_loop_body) continue;
+        if (v.b) v.depth++;
+        else v.captured = true;
+    }
+    return v;
 }
 
 /* Unify two if-branch / match-arm result types. A `never` (return/break/continue)
@@ -486,45 +564,37 @@ static bool type_holds_provenance(Type *t) {
     return t->kind != TYPE_ANY_PTR && type_has_provenance(t);
 }
 
-/* Add the parameters in `p` to `*set`. */
+/* Add what `p` says the function was given to `*set`. */
 static void note_flow(Provenance *set, Provenance p) {
-    if (prov_is_params(p)) *set = merge_prov(*set, p);
+    if (prov_is_given(p)) *set = merge_prov(*set, p);
 }
 
 struct CheckCtx;
 static FnFlow *flow_of(struct CheckCtx *ctx, Expr *fn);
 
-/* The set of one bit. */
-static Provenance param_bit(int bit) {
-    int count = bit / 64 + 1;
-    uint64_t *words = xcalloc((size_t)count, sizeof *words);
-    words[bit / 64] = (uint64_t)1 << (bit % 64);
-    return param_set_tag(words, count);
+/* What thing `i` of those a function was given points into, or what is reached through
+ * that. */
+static Provenance prov_item(int i, bool held) { return given_bit(4 * i + held, PROV_UNKNOWN); }
+
+/* What thing `i`, a function, returned, or what that holds. */
+static Provenance prov_returned(int i, bool held) {
+    return given_bit(4 * i + 2 + held, PROV_UNKNOWN);
 }
-
-/* What parameter `i` points into, or what is reached through that. */
-static Provenance prov_param(int i, bool held) { return param_bit(4 * i + held); }
-
-/* What parameter `i`, a function, returned, or what that holds. */
-static Provenance prov_returned(int i, bool held) { return param_bit(4 * i + 2 + held); }
 
 /* An element in its sequence's own frame, or what holds one: good for one
  * iteration of the loop that receives it. */
-static bool prov_is_fresh(Provenance p) {
-    return p == PROV_ENCLOSING ? false : prov_loop_level(p) == PROV_FRESH_LEVEL;
-}
+static bool prov_is_fresh(Provenance p) { return prov_loop_level(p) == PROV_FRESH_LEVEL; }
 
 /* A value returned from `fn` must not point into its frame. */
 static void check_returned_value(struct CheckCtx *ctx, Expr *fn, Expr *value, SrcLoc loc) {
     if (!type_has_provenance(value->type)) return;
-    if (fn && (prov_is_params(value->prov) || prov_is_params(value->elem_prov))) {
+    if (fn && (prov_is_given(value->prov) || prov_is_given(value->elem_prov))) {
         FnFlow *flow = flow_of(ctx, fn);
         note_flow(&flow->result, value->prov);
         note_flow(&flow->result_held, value->elem_prov);
     }
     if (!prov_is_stack(value->prov)) {
-        if (prov_is_stack(value->elem_prov) && value->elem_prov != PROV_ENCLOSING &&
-            type_holds_provenance(value->type))
+        if (prov_is_own_stack(value->elem_prov) && type_holds_provenance(value->type))
             diag_error(loc, "cannot return this %s from function: it holds pointers to "
                 "stack-allocated memory", type_name(value->type));
         return;
@@ -952,14 +1022,15 @@ static void pretaint_atomic_store(Pretaint *pt, Expr *p, Expr *value) {
 /* One pre-taint sweep over a loop-body expression tree: taint any in-scope mut
  * binding assigned a may-be-stack value, and collect the body's own names
  * bound to one. The caller repeats sweeps until nothing changes, which covers
- * p = q; q = &x chains in any textual order. Nested lambdas are not searched:
- * mut bindings cannot be captured, so an assignment there cannot target an
- * outer mut binding. */
+ * p = q; q = &x chains in any textual order. A lambda's assignments to what it
+ * captured count as the body's: any call may make them. */
 static void pretaint_walk(Expr *e, void *pretaint) {
     Pretaint *pt = pretaint;
     switch (e->kind) {
     case EXPR_FUNC:
-        return;
+        for (int i = 0; i < e->func.param_count; i++)
+            name_set_add(&pt->body_names, e->func.params[i].name);
+        break;
     case EXPR_LET:
         name_set_add(&pt->body_names, e->let_expr.let_name);
         if (expr_may_yield_stack(pt, e->let_expr.let_init))
@@ -1164,7 +1235,9 @@ static bool names_seq_fn(Expr *e);
 static Expr *named_fn(Expr *callee, const Symbol *sym);
 static Type *seq_elem(const Type *t);
 static LambdaCtx *owner_fn(LambdaCtx *lc);
+static Expr *seq_typed(CheckCtx *ctx, ExprKind kind, SrcLoc loc, Type *type);
 static const char *heap_advice(Expr *value, Type *vt);
+static const char *lend_advice(Expr *value, Type *vt);
 static void report_iteration_escape(SrcLoc loc, Expr *value, Type *vt);
 static Type *check_seq_run(CheckCtx *ctx, Expr *e);
 static Type *make_seq(CheckCtx *ctx, Expr *e);
@@ -3682,6 +3755,37 @@ static void atomic_operand_fit(CheckCtx *ctx, Expr **slot, Type *vt, Type *cell,
     else diag_error(loc, "%s %s type mismatch: %s vs %s", op, what, type_name(cell), type_name(vt));
 }
 
+/* A use of a captured `let mut` as the variable it is, not the `*ref` it became. */
+static const Expr *captured_variable(const Expr *e) {
+    return e->kind == EXPR_UNARY_PREFIX && e->unary_prefix.op == TOK_STAR &&
+           e->unary_prefix.operand->kind == EXPR_IDENT &&
+           e->unary_prefix.operand->ident.is_by_ref_capture ? e->unary_prefix.operand : e;
+}
+
+/* A value being stored, for the judgment of where it may go. */
+typedef struct {
+    Expr *from;         /* the value; of a call, the argument it comes from, or the variable
+                         * a closure captured, as a use of it */
+    enum {
+        BY_ASSIGNMENT,
+        BY_CALLEE,      /* the function called stores its argument */
+        BY_CLOSURE,     /* a closure stores what it captured */
+        BY_ARGUMENT,    /* the function that is the argument `from` stores what it is given */
+    } by;
+    ProvPair v;
+    bool whole, lent;   /* as in FlowStore */
+} Stored;
+
+static bool check_store(CheckCtx *ctx, SrcLoc loc, const char *op, const Stored *s, Type *t,
+                        Provenance dest, const char *place);
+static void note_store(CheckCtx *ctx, SrcLoc loc, Provenance dest, const Stored *s);
+static bool is_lent_address(const Expr *e);
+static const Expr *written_address(const Expr *e);
+static bool in_captured_copy(const Expr *lv);
+static void note_frame_link(CheckCtx *ctx);
+static void taint_variable(CheckCtx *ctx, Variable v, ProvPair p, bool whole);
+static void taint_contents(CheckCtx *ctx, Variable v, Provenance p);
+
 /* A store of a value tagged `v` into lvalue `lv` changes what the binding it
  * lies in holds. A whole binding takes the value's tags. A field, tuple
  * element or inline-array element lies in the binding's own bytes, and a
@@ -3704,52 +3808,36 @@ static void taint_stored_binding(CheckCtx *ctx, Expr *lv, ProvPair v) {
                 ((root->kind == EXPR_FIELD || root->kind == EXPR_DEREF_FIELD) &&
                  root->field.fixed_array_type);
             if (!inside) contents = true;
-        } else if (root->kind == EXPR_UNARY_PREFIX && root->unary_prefix.op == TOK_STAR &&
-                   root->unary_prefix.operand->kind == EXPR_IDENT &&
-                   root->unary_prefix.operand->ident.is_by_ref_capture &&
-                   !root->unary_prefix.operand->ident.is_capture) {
-            whole = root == lv;         /* a variable, in a loop over a sequence */
+        } else if (captured_variable(root) != root) {
+            whole = root == lv;
             root = root->unary_prefix.operand;
         } else {
             /* Memory from alloc that a local points at may go on to the caller. */
-            Expr *p = root->kind == EXPR_DEREF_FIELD ? root->field.object
-                    : root->kind == EXPR_UNARY_PREFIX ? root->unary_prefix.operand : NULL;
-            if (p && p->kind == EXPR_IDENT && p->ident.is_local && prov_is_params(v.prov))
-                scope_taint_elem_prov(ctx->scope, p->ident.name, v.prov);
+            const Expr *p = root->kind == EXPR_DEREF_FIELD ? root->field.object
+                          : root->kind == EXPR_UNARY_PREFIX ? root->unary_prefix.operand : NULL;
+            if (p) p = captured_variable(p);
+            if (p && p->kind == EXPR_IDENT && p->ident.is_local && prov_is_given(v.prov))
+                taint_contents(ctx, find_variable(ctx->scope, p->ident.codegen_name), v.prov);
             return;
         }
     }
     if (!root->ident.is_local) return;
-    if (contents) {
-        scope_taint_elem_prov(ctx->scope, root->ident.name, v.prov);
-        return;
-    }
-    if (whole || prov_is_followed(v.prov))
-        scope_taint_prov(ctx->scope, root->ident.codegen_name, v.prov);
-    if (whole || prov_is_followed(v.elem_prov))
-        scope_taint_elem_prov(ctx->scope, root->ident.name, v.elem_prov);
+    Variable var = find_variable(ctx->scope, root->ident.codegen_name);
+    if (contents) taint_contents(ctx, var, v.prov);
+    else taint_variable(ctx, var, v, whole);
 }
 
-static void note_store(CheckCtx *ctx, Provenance dest, ProvPair v);
-static bool lends_local(CheckCtx *ctx, const Expr *value);
-static const char *lend_advice(Expr *value, Type *vt);
-
-/* An atomic write of v into the cell p points at escapes as `*p = v` does: a
- * stack address may not land in heap or static memory, and a local cell, `&lv`,
- * holds it from then on. */
+/* An atomic write of v into the cell p points at escapes as `*p = v` does, and a local
+ * cell, `&lv`, holds it from then on. */
 static void atomic_store_escape(CheckCtx *ctx, Expr *p, Expr *v, const char *op, SrcLoc loc) {
     if (!type_has_provenance(v->type)) return;
-    note_store(ctx, p->prov, prov_of(v));
-    if (p->kind == EXPR_UNARY_PREFIX && p->unary_prefix.op == TOK_AMP)
-        taint_stored_binding(ctx, p->unary_prefix.operand, prov_of(v));
-    if (!prov_is_stack(v->prov)) return;
-    if (prov_is_callers(p->prov) && v->prov != PROV_ENCLOSING && !lends_local(ctx, v))
-        diag_error(loc, "%s cannot store stack-allocated %s made in this call in memory the "
-                   "caller passed in: it dies when the call returns; %s", op, type_name(v->type),
-                   lend_advice(v, v->type));
-    else if (prov_is_alloc(p->prov) || p->prov == PROV_STATIC)
-        diag_error(loc, "%s cannot store stack-allocated %s in %s memory", op,
-                   type_name(v->type), p->prov == PROV_STATIC ? "static" : "heap-allocated");
+    Expr *cell = p->kind == EXPR_UNARY_PREFIX && p->unary_prefix.op == TOK_AMP
+               ? p->unary_prefix.operand : NULL;
+    Stored s = { .from = v, .v = prov_of(v), .lent = is_lent_address(v),
+                 .whole = cell && captured_variable(cell) != cell };
+    if (!check_store(ctx, loc, op, &s, v->type, p->prov, "memory")) return;
+    note_store(ctx, loc, p->prov, &s);
+    if (cell) taint_stored_binding(ctx, cell, s.v);
 }
 
 static Type *check_atomic_rmw(CheckCtx *ctx, Expr *e) {
@@ -7125,15 +7213,20 @@ static Type *check_plain_call(CheckCtx *ctx, Expr *e) {
     return e->type;
 }
 
-/* ---- What a call does with its arguments ----
+/* ---- What a call does with what a function is given ----
  * A call is judged as if what the function does with its arguments were written
- * where the call is. Checking a function's body notes which parameters its result
- * points into and which it stores, and where (FnFlow), as sets that name the
- * parameters. A call puts in the provenance of its arguments: the result takes
+ * where the call is. Checking a function's body notes what its result points into of
+ * the things it is given, and which of them it stores, and where (FnFlow), as sets that
+ * name them. A call puts in the provenance of its arguments: the result takes
  * theirs, and a store is an assignment through the argument it goes to. A call of
  * a function value or an extern says nothing, and neither does one a function
  * makes of itself or of another in its recursive group: what those do is not known
- * until all are checked, and the order they are checked in must not show. */
+ * until all are checked, and the order they are checked in must not show.
+ *
+ * What a closure captured it is given too, by the function around it: each call puts in
+ * what the variables have there and then. A closure may also be called where nothing says
+ * so, by a function value or from C, so what it does with its captures is judged once
+ * more where it is made (check_made_closure). */
 
 /* Whether `from`, a member of group `g`, calls `to` in the end. One whose body is
  * still being checked led here, so it does. */
@@ -7174,11 +7267,9 @@ static bool is_recursive_call(CheckCtx *ctx, const Expr *e, const Expr *fn) {
 
 static FnFlow *flow_of(CheckCtx *ctx, Expr *fn) {
     if (!fn->func.flow) {
-        int params = fn->func.param_count;
-        size_t size = sizeof(FnFlow) + 2 * (size_t)params * sizeof(Provenance);
-        fn->func.flow = arena_alloc(ctx->arena, size);
-        memset(fn->func.flow, 0, size);
-        fn->func.flow->param_count = params;
+        fn->func.flow = arena_alloc(ctx->arena, sizeof(FnFlow));
+        memset(fn->func.flow, 0, sizeof(FnFlow));
+        fn->func.flow->param_count = fn->func.param_count;
     }
     return fn->func.flow;
 }
@@ -7188,51 +7279,143 @@ static FnFlow *enclosing_flow(CheckCtx *ctx) {
     return ctx->lambda_ctx ? flow_of(ctx, owner_fn(ctx->lambda_ctx)->fn) : NULL;
 }
 
-static Applied *find_applied(const FnFlow *flow, int param) {
+/* How many things a function is given: see GivenSet. */
+static int given_count(const FnFlow *flow) {
+    return flow->param_count + 2 * flow->captured_count;
+}
+
+/* The record of `v`, captured by the closure being checked. The variable is thing
+ * `*item` of those it is given, and the address of the variable the next. */
+static CapturedVar *captured_var(CheckCtx *ctx, Variable v, int *item) {
+    FnFlow *flow = enclosing_flow(ctx);
+    int i = 0;
+    while (i < flow->captured_count && flow->captured[i].name != v.b->codegen_name) i++;
+    if (i == flow->captured_cap) {
+        flow->captured_cap = i ? 2 * i : 4;
+        CapturedVar *more = arena_alloc(ctx->arena, sizeof *more * (size_t)flow->captured_cap);
+        if (i) memcpy(more, flow->captured, sizeof *more * (size_t)i);
+        flow->captured = more;
+    }
+    if (i == flow->captured_count)
+        flow->captured[flow->captured_count++] = (CapturedVar){ .name = v.b->codegen_name };
+    if (item) *item = flow->param_count + 2 * i;
+    return &flow->captured[i];
+}
+
+/* What variable `v` points into, or what is reached through that, to the code being
+ * checked. */
+static Provenance prov_of_value(CheckCtx *ctx, Variable v, bool held) {
+    Provenance p = held ? v.b->elem_prov : v.b->prov;
+    if (!v.captured || prov_is_fresh(p)) return p;
+    /* The levels are of the loops around the closure, which cannot outlive one pass of
+     * them: inside it, the value is on a stack that outlives the call. */
+    Provenance known = prov_is_own_stack(p) ? prov_enclosing_at(v.depth, prov_loop_level(p))
+                                            : prov_known(p);
+    if (!(held ? type_holds_provenance(v.b->type) : type_has_provenance(v.b->type))) return known;
+    int item;
+    const CapturedVar *c = captured_var(ctx, v, &item);
+    p = given_bit(4 * item + held, known);
+    return c->stored_in ? merge_prov(p, held ? c->held : c->stored) : p;
+}
+
+/* The tag of a pointer to variable `v`. */
+static Provenance prov_of_variable(CheckCtx *ctx, Variable v) {
+    if (!v.captured) return prov_stack_at(v.b->decl_level);
+    int item;
+    captured_var(ctx, v, &item);
+    return given_bit(4 * (item + 1), prov_enclosing_at(v.depth, v.b->decl_level));
+}
+
+/* The closure being checked stores `p` in the captured variable `v`, or in what that
+ * points at. What this does to the variable is judged where the closure is made and
+ * called; it is the closure's own code that has to see it here. */
+static void note_captured_change(CheckCtx *ctx, Variable v, ProvPair p) {
+    CapturedVar *c = captured_var(ctx, v, NULL);
+    c->stored = c->stored_in ? merge_prov(c->stored, p.prov) : p.prov;
+    c->held = c->stored_in ? merge_prov(c->held, p.elem_prov) : p.elem_prov;
+    c->stored_in = true;
+}
+
+/* A value tagged `p` was stored in variable `v`, the `whole` of it or a part.
+ * The analysis does not follow the order of statements: once a variable has held a
+ * stack value on any checked path, every later read treats it as stack. merge_prov
+ * only adds to that, so a store in one branch counts for the code after both. A part that
+ * is stored somewhere safe says nothing of the rest. */
+static void taint_variable(CheckCtx *ctx, Variable v, ProvPair p, bool whole) {
+    if (!v.b) return;
+    if (!whole && !prov_is_followed(p.prov)) p.prov = prov_of_value(ctx, v, false);
+    if (!whole && !prov_is_followed(p.elem_prov)) p.elem_prov = prov_of_value(ctx, v, true);
+    if (v.captured) {
+        note_captured_change(ctx, v, p);
+        return;
+    }
+    v.b->prov = merge_prov(v.b->prov, p.prov);
+    v.b->elem_prov = merge_prov(v.b->elem_prov, p.elem_prov);
+}
+
+/* The same for one stored in what `v` points at. */
+static void taint_contents(CheckCtx *ctx, Variable v, Provenance p) {
+    if (!v.b) return;
+    if (v.captured) note_captured_change(ctx, v, (ProvPair){ prov_of_value(ctx, v, false), p });
+    else v.b->elem_prov = merge_prov(v.b->elem_prov, p);
+}
+
+static Applied *find_applied(const FnFlow *flow, int item) {
     Applied *a = flow ? flow->applied : NULL;
-    while (a && a->param != param) a = a->next;
+    while (a && a->item != item) a = a->next;
     return a;
 }
 
-/* The record of what the function being checked gives its parameter `param`. */
-static Applied *applied_of(CheckCtx *ctx, int param, int arg_count) {
+/* The record of what the function being checked gives thing `item`, a function. */
+static Applied *applied_of(CheckCtx *ctx, int item, int arg_count) {
     FnFlow *flow = enclosing_flow(ctx);
-    Applied *a = find_applied(flow, param);
+    Applied *a = find_applied(flow, item);
     if (a) return a;
     size_t size = sizeof *a + (size_t)arg_count * sizeof a->args[0];
     a = arena_alloc(ctx->arena, size);
     memset(a, 0, size);
-    a->param = param;
+    a->item = item;
     a->arg_count = arg_count;
     a->next = flow->applied;
     return flow->applied = a;
 }
 
-/* Which parameter of the function being checked `e` names, or -1. */
-static int own_param(CheckCtx *ctx, const Expr *e) {
-    if (e->kind != EXPR_IDENT || !e->ident.is_local || e->ident.is_capture || !ctx->lambda_ctx)
-        return -1;
+/* Which of the things the function being checked is given `v` is: a parameter or a
+ * captured variable. -1 if neither. */
+static int item_of_variable(CheckCtx *ctx, Variable v) {
+    if (!v.b || !ctx->lambda_ctx) return -1;
+    if (v.captured) {
+        int item;
+        captured_var(ctx, v, &item);
+        return item;
+    }
     const Expr *fn = owner_fn(ctx->lambda_ctx)->fn;
     for (int i = 0; i < fn->func.param_count; i++)
-        if (fn->func.params[i].codegen_name == e->ident.codegen_name) return i;
+        if (fn->func.params[i].codegen_name == v.b->codegen_name) return i;
     return -1;
 }
 
-/* The call `e` is of a function value. One that is a parameter is judged where the
- * function that has it is called: note what it is given, and tag what it returns. */
+static int item_of(CheckCtx *ctx, const Expr *e) {
+    if (e->kind != EXPR_IDENT || !e->ident.is_local) return -1;
+    return item_of_variable(ctx, find_variable(ctx->scope, e->ident.codegen_name));
+}
+
+/* The call `e` is of a function value. One that the function being checked was given is
+ * judged where that function is called: note what it is given, and tag what it returns. */
 static void note_applied(CheckCtx *ctx, Expr *e) {
-    int param = own_param(ctx, e->call.func);
-    if (param < 0 || !e->call.func->type || e->call.func->type->kind != TYPE_FUNC) return;
-    Applied *a = applied_of(ctx, param, e->call.arg_count);
+    if (!e->call.func->type || e->call.func->type->kind != TYPE_FUNC) return;
+    int item = item_of(ctx, e->call.func);
+    if (item < 0) return;
+    Applied *a = applied_of(ctx, item, e->call.arg_count);
     for (int i = 0; i < e->call.arg_count; i++) {
         const Expr *arg = e->call.args[i];
         if (!type_has_provenance(arg->type)) continue;
         note_flow(&a->args[i].prov, arg->prov);
         note_flow(&a->args[i].held, arg->elem_prov);
-        a->args[i].own = a->args[i].own || prov_is_stack(arg->prov);
+        a->args[i].own = a->args[i].own || prov_is_own_stack(arg->prov);
     }
-    if (type_has_provenance(e->type)) e->prov = prov_returned(param, false);
-    if (type_holds_provenance(e->type)) e->elem_prov = prov_returned(param, true);
+    if (type_has_provenance(e->type)) e->prov = prov_returned(item, false);
+    if (type_holds_provenance(e->type)) e->elem_prov = prov_returned(item, true);
 }
 
 /* The function that the argument `arg` is known to be, with its symbol in `*sym`
@@ -7245,84 +7428,139 @@ static const Expr *argument_fn(const Expr *arg, const Symbol **sym) {
     return named_fn((Expr *)arg, *sym);
 }
 
-static Provenance prov_from_arg(CheckCtx *ctx, const Expr *call, const Expr *fn, int i,
-                                Provenance p);
+/* The argument of `call` for parameter `param` of `fn`. NULL if it has none, or there is
+ * no call (check_made_closure). */
+static Expr *argument_for(const Expr *call, const Expr *fn, int param) {
+    for (int i = 0; call && i < call->call.arg_count; i++)
+        if (arg_param_index(call, fn, i) == param) return call->call.args[i];
+    return NULL;
+}
 
-/* What the set `p` of the parameters of a function that `fn` calls, one it was given,
- * is for the call: `a` is what `fn` gives that function. */
-static Provenance prov_applied(CheckCtx *ctx, const Expr *call, const Expr *fn, const Applied *a,
-                               Provenance p) {
+/* Which variable thing `item` that the closure `flow` is of is given is, or is the
+ * address of, to the code being checked. */
+static Variable captured_by(CheckCtx *ctx, const FnFlow *flow, int item) {
+    return find_variable(ctx->scope, flow->captured[(item - flow->param_count) / 2].name);
+}
+
+static bool is_captured_address(const FnFlow *flow, int item) {
+    return item >= flow->param_count && (item - flow->param_count) % 2;
+}
+
+static Provenance prov_at_item(CheckCtx *ctx, const Expr *call, const Expr *fn, int item,
+                               Provenance p);
+
+/* What the set `p` of `fn` is where `call` calls it. */
+static Provenance prov_of_set(CheckCtx *ctx, const Expr *call, const Expr *fn, Provenance p) {
     Provenance out = PROV_UNKNOWN;
-    for (int k = 0; prov_is_params(p) && k < a->arg_count; k++)
-        for (int held = 0; held < 2; held++) {
-            if (!param_set_has(p, 4 * k + held)) continue;
-            Provenance given = held ? a->args[k].held : a->args[k].prov;
-            for (int i = 0; i < call->call.arg_count; i++)
-                out = merge_prov(out, prov_from_arg(ctx, call, fn, i, given));
-        }
+    for (int i = 0; fn->func.flow && 4 * i < given_bits(p) && i < given_count(fn->func.flow); i++)
+        out = merge_prov(out, prov_at_item(ctx, call, fn, i, p));
     return out;
 }
 
-/* What the function that is argument `i` of the call returned to `fn`, or what that
- * holds. Unknown if the argument could be any function. */
-static Provenance prov_returned_by(CheckCtx *ctx, const Expr *call, const Expr *fn, int i,
+/* The set `p` of a function that `fn` calls, one it was given, as a set of `fn`: `a` is
+ * what `fn` gives it. */
+static Provenance prov_passed_on(const Applied *a, Provenance p) {
+    Provenance out = PROV_UNKNOWN;
+    for (int k = 0; k < a->arg_count; k++) {
+        if (prov_has(p, 4 * k)) note_flow(&out, a->args[k].prov);
+        if (prov_has(p, 4 * k + 1)) note_flow(&out, a->args[k].held);
+    }
+    return out;
+}
+
+/* What thing `item` of those given to `fn`, a function, returned to it, or what that holds.
+ * Unknown if it could be any function. */
+static Provenance prov_returned_by(CheckCtx *ctx, const Expr *call, const Expr *fn, int item,
                                    bool held) {
-    Applied *a = find_applied(fn->func.flow, arg_param_index(call, fn, i));
-    int param = own_param(ctx, call->call.args[i]);
-    if (a && param >= 0) return prov_returned(param, held);
-    const Symbol *sym;
-    const Expr *given = argument_fn(call->call.args[i], &sym);
-    if (!a || a->resolving[held] || !given || !given->func.flow || is_recursive(ctx, sym, given))
-        return PROV_UNKNOWN;
-    const FnFlow *flow = given->func.flow;
-    a->resolving[held] = true;      /* a fold gives f what f returned */
-    Provenance out = prov_applied(ctx, call, fn, a, held ? flow->result_held : flow->result);
-    a->resolving[held] = false;
-    return out;
+    const FnFlow *flow = fn->func.flow;
+    Applied *a = find_applied(flow, item);
+    if (!a) return PROV_UNKNOWN;
+    int own;
+    if (item < flow->param_count) {
+        const Expr *arg = argument_for(call, fn, item);
+        if (!arg) return PROV_UNKNOWN;
+        const Symbol *sym;
+        const Expr *given = argument_fn(arg, &sym);
+        if (given) {
+            if (a->resolving[held] || !given->func.flow || is_recursive(ctx, sym, given))
+                return PROV_UNKNOWN;
+            Provenance p = held ? given->func.flow->result_held : given->func.flow->result;
+            a->resolving[held] = true;      /* a fold gives f what f returned */
+            Provenance out = prov_of_set(ctx, call, fn, prov_passed_on(a, p));
+            for (int i = given->func.flow->param_count; i < given_count(given->func.flow); i++)
+                out = merge_prov(out, prov_at_item(ctx, NULL, given, i, p));
+            a->resolving[held] = false;
+            return out;
+        }
+        own = item_of(ctx, arg);
+    } else
+        own = item_of_variable(ctx, captured_by(ctx, flow, item));
+    return own >= 0 ? prov_returned(own, held) : PROV_UNKNOWN;
 }
 
-/* What argument `i` gives the set `p` of its function's parameters: where the
- * argument points, what is reached through that, or, of a function, the same for
+/* What thing `item` that `call` gives `fn` adds to the set `p` there: where it
+ * points, what is reached through that, or, of a function, the same for
  * what it returned. */
-static Provenance prov_from_arg(CheckCtx *ctx, const Expr *call, const Expr *fn, int i,
-                                Provenance p) {
-    if (!prov_is_params(p)) return PROV_UNKNOWN;
-    int bit = 4 * arg_param_index(call, fn, i);
-    const Expr *arg = call->call.args[i];
+static Provenance prov_at_item(CheckCtx *ctx, const Expr *call, const Expr *fn, int item,
+                               Provenance p) {
+    const FnFlow *flow = fn->func.flow;
+    bool points = prov_has(p, 4 * item), reached = prov_has(p, 4 * item + 1);
     Provenance out = PROV_UNKNOWN;
-    if (param_set_has(p, bit) && type_has_provenance(arg->type)) out = arg->prov;
-    if (param_set_has(p, bit + 1) && type_holds_provenance(arg->type))
-        out = merge_prov(out, arg->elem_prov);
+    if ((points || reached) && item < flow->param_count) {
+        const Expr *arg = argument_for(call, fn, item);
+        if (arg && points && type_has_provenance(arg->type)) out = arg->prov;
+        if (arg && reached && type_holds_provenance(arg->type))
+            out = merge_prov(out, arg->elem_prov);
+    } else if (points || reached) {
+        Variable v = captured_by(ctx, flow, item);
+        if (v.b && is_captured_address(flow, item)) {
+            if (points) out = prov_of_variable(ctx, v);
+            if (reached) out = merge_prov(out, merge_prov(prov_of_value(ctx, v, false),
+                                                          prov_of_value(ctx, v, true)));
+        } else if (v.b) {
+            if (points) out = prov_of_value(ctx, v, false);
+            if (reached) out = merge_prov(out, prov_of_value(ctx, v, true));
+        }
+    }
     for (int held = 0; held < 2; held++)
-        if (param_set_has(p, bit + 2 + held))
-            out = merge_prov(out, prov_returned_by(ctx, call, fn, i, held));
+        if (prov_has(p, 4 * item + 2 + held))
+            out = merge_prov(out, prov_returned_by(ctx, call, fn, item, held));
     return prov_is_followed(out) ? out : PROV_UNKNOWN;
 }
 
 /* What the tag `p`, of something in the function `fn`, is for the call. */
 static Provenance prov_at_call(CheckCtx *ctx, const Expr *call, const Expr *fn, Provenance p) {
-    if (!prov_is_params(p)) return p;
-    Provenance out = PROV_UNKNOWN;
-    if (is_recursive_call(ctx, call, fn)) return out;
-    for (int i = 0; i < call->call.arg_count; i++)
-        out = merge_prov(out, prov_from_arg(ctx, call, fn, i, p));
-    return out;
+    if (!prov_is_given(p)) return p;
+    return is_recursive_call(ctx, call, fn) ? PROV_UNKNOWN : prov_of_set(ctx, call, fn, p);
 }
 
-/* Note that the function being checked stores a value tagged `v` in memory
- * tagged `dest`. */
-static void note_store(CheckCtx *ctx, Provenance dest, ProvPair v) {
-    Provenance p = PROV_UNKNOWN;
-    note_flow(&p, v.prov);
-    note_flow(&p, v.elem_prov);
-    FnFlow *flow = p == PROV_UNKNOWN ? NULL : enclosing_flow(ctx);
-    if (!flow) return;
-    if (dest == PROV_STATIC) note_flow(&flow->to_static, p);
-    else if (prov_is_alloc(dest)) note_flow(&flow->to_alloc, p);
-    else if (dest == PROV_ENCLOSING || dest == PROV_OUTER) note_flow(&flow->to_outer, p);
-    else if (prov_is_params(dest))
-        for (int i = 0; i < 2 * flow->param_count; i++)
-            if (param_set_has(dest, i / 2 * 4 + i % 2)) note_flow(&flow->to_param[i], p);
+/* What a flow keeps of a tag: nothing of the function's own frame, and a tag that is no set
+ * only for a captured variable's new value. */
+static Provenance prov_kept(Provenance p, bool whole) {
+    if (prov_is_given(p)) return prov_with_known(p, PROV_UNKNOWN);
+    return whole && !prov_is_stack(p) ? p : PROV_UNKNOWN;
+}
+
+/* Note that the function being checked stores `s` in memory tagged `dest`. */
+static void note_store(CheckCtx *ctx, SrcLoc loc, Provenance dest, const Stored *s) {
+    FnFlow *flow = enclosing_flow(ctx);
+    Provenance what = prov_kept(s->v.prov, s->whole), held = prov_kept(s->v.elem_prov, s->whole);
+    Provenance into = prov_is_given(dest) ? prov_with_known(dest, PROV_UNKNOWN)
+                    : prov_is_alloc(dest) ? PROV_ALLOC : dest;
+    if (!flow || !(prov_is_given(into) || into == PROV_ALLOC || into == PROV_STATIC)) return;
+    if (!s->whole && !prov_is_given(what) && !prov_is_given(held)) return;
+    FlowStore **end = &flow->stores;
+    while (*end && ((*end)->into != into || (*end)->whole != s->whole)) end = &(*end)->next;
+    FlowStore *st = *end;
+    if (st) {
+        st->what = merge_prov(st->what, what);
+        st->held = merge_prov(st->held, held);
+        st->lent = st->lent && s->lent;
+        return;
+    }
+    st = *end = arena_alloc(ctx->arena, sizeof *st);
+    *st = (FlowStore){ .loc = loc, .into = into, .what = what, .held = held,
+                       .whole = s->whole, .lent = s->lent };
 }
 
 /* Note a pointer into the frame of the function being checked stored through a
@@ -7331,27 +7569,153 @@ static void note_frame_link(CheckCtx *ctx) {
     for (LambdaCtx *lc = ctx->lambda_ctx; lc; lc = lc->parent) lc->fn->func.links_frame = true;
 }
 
-/* Whether `e` is an address as written: `&x` or `some(&x)`. */
-static bool is_written_address(const Expr *e) {
+/* What `e` is the address of, as written: x in `&x` or `some(&x)`. NULL if it is no such. */
+static const Expr *written_address(const Expr *e) {
     while (e->kind == EXPR_SOME || (e->kind == EXPR_CAST && e->cast.implicit))
         e = e->kind == EXPR_SOME ? e->some_expr.value : e->cast.operand;
-    return e->kind == EXPR_UNARY_PREFIX && e->unary_prefix.op == TOK_AMP;
+    return e->kind == EXPR_UNARY_PREFIX && e->unary_prefix.op == TOK_AMP
+         ? e->unary_prefix.operand : NULL;
 }
 
-/* Whether `value`, stored in memory the caller passed in, is the address of a
- * local written there, which says that the function answers for how long it is
- * kept. Its frame then has to stay for the calls it makes. */
-static bool lends_local(CheckCtx *ctx, const Expr *value) {
-    if (!is_written_address(value)) return false;
+/* Whether lvalue `lv` lies in the copy a closure has of a `let` it captured. */
+static bool in_captured_copy(const Expr *lv) {
+    while (lv->kind == EXPR_FIELD || lv->kind == EXPR_GUARD ||
+           (lv->kind == EXPR_INDEX && lv->index.object->type &&
+            lv->index.object->type->kind == TYPE_STRUCT))
+        lv = lv->kind == EXPR_FIELD ? lv->field.object
+           : lv->kind == EXPR_GUARD ? lv->guard.body : lv->index.object;
+    return lv->kind == EXPR_IDENT && lv->ident.is_capture;
+}
+
+/* The address of a local, written where it is stored in memory that was there before the
+ * call, says that the function answers for how long it is kept. That of a closure's copy
+ * does not: it reads as the address of the variable, which lasts longer. */
+static bool is_lent_address(const Expr *e) {
+    const Expr *lv = written_address(e);
+    return lv && !in_captured_copy(lv);
+}
+
+/* Note that the function lends memory of its frame, which then has to stay for the calls
+ * it makes. */
+static bool lend_frame(CheckCtx *ctx) {
     for (LambdaCtx *lc = ctx->lambda_ctx; lc; lc = lc->parent) lc->fn->func.lends_frame = true;
     return true;
+}
+
+/* ---- Where a stack value may be stored ---- */
+
+typedef enum {
+    LASTS,              /* the store is fine: the value lasts as long */
+    IN_STATIC, IN_ALLOC,
+    IN_OLDER,           /* memory that was there before the call */
+    IN_ENCLOSING,       /* a variable of a function around the closure */
+    PAST_ITERATION,
+} Outlives;
+
+/* Whether memory tagged `dest` outlives the value tagged `p` stored in it, and how. */
+static Outlives outlives(CheckCtx *ctx, Provenance p, bool lent, Provenance dest) {
+    if (!prov_is_stack(p)) return LASTS;
+    if (prov_known(dest) == PROV_STATIC) return IN_STATIC;
+    if (prov_is_alloc(dest)) return IN_ALLOC;
+    if (prov_is_own_stack(p)) {
+        if (prov_is_enclosing(dest)) return IN_ENCLOSING;
+        if (prov_is_older(dest) && !(lent && lend_frame(ctx))) return IN_OLDER;
+    }
+    if (prov_rank(p) <= prov_rank(dest)) return LASTS;
+    return prov_same_frame(p, dest) ? PAST_ITERATION : IN_ENCLOSING;
+}
+
+/* How an error names memory that was there before the call. */
+static const char *older_memory(CheckCtx *ctx, Provenance dest) {
+    const FnFlow *flow = enclosing_flow(ctx);
+    for (int i = 0; i < flow->param_count; i++)
+        if (prov_has(dest, 4 * i) || prov_has(dest, 4 * i + 1)) return "memory the caller passed in";
+    return "memory that a captured variable points at";
+}
+
+static void report_kept_element(SrcLoc loc) {
+    diag_error(loc, "this keeps an element the sequence made in its own frame, which it "
+        "reuses for the next one and which is gone when it ends; copy each element first "
+        "with alloc_copy(...), in the sequence or in a seq.map over it");
+}
+
+/* Judge the store of `s`, of type `t`, in memory tagged `dest`, and report one that may not
+ * be. `op` is the atomic operation that does it, if one does, and `place` what an
+ * assignment stores in. */
+static bool check_store(CheckCtx *ctx, SrcLoc loc, const char *op, const Stored *s, Type *t,
+                        Provenance dest, const char *place) {
+    Provenance p = s->v.prov;
+    if (s->by != BY_ASSIGNMENT) p = merge_prov(p, s->v.elem_prov);
+    if (prov_is_fresh(p) && s->by != BY_ASSIGNMENT && !prov_is_fresh(dest)) {
+        report_kept_element(loc);
+        return false;
+    }
+    Outlives how = outlives(ctx, p, s->lent, dest);
+    if (how == LASTS) return true;
+    if ((s->by == BY_CALLEE || s->by == BY_CLOSURE) && t->kind == TYPE_FUNC &&
+        !prov_is_stack(s->from->prov)) {
+        /* what is stored is not the function but what it returned */
+        Type *rt = t->func.return_type;
+        diag_error(loc, "this function returns stack-allocated %s here, which is then "
+            "stored in memory that outlives it; %s", type_name(rt), heap_advice(s->from, rt));
+        return false;
+    }
+    if (how == PAST_ITERATION && s->by != BY_ARGUMENT) {
+        report_iteration_escape(loc, s->from, t);
+        return false;
+    }
+    bool gone = how == IN_OLDER || how == IN_ENCLOSING;
+    const char *made = gone && prov_is_own_stack(p) ? " made in this call" : "";
+    const char *where = how == IN_STATIC ? "static" : how == IN_ALLOC ? "heap-allocated"
+                      : how == IN_OLDER ? older_memory(ctx, dest)
+                      : how == IN_ENCLOSING ? "a variable of the enclosing function"
+                      : "a place that outlives the loop iteration";
+    const char *memory = how == IN_STATIC || how == IN_ALLOC ? " memory" : "";
+    const char *dies = gone ? ", and it dies when the call returns" : "";
+    /* The address of a captured variable is not one written at the store: s->lent is. */
+    Expr *named = s->by == BY_CLOSURE && s->from->kind == EXPR_UNARY_PREFIX
+                ? s->from->unary_prefix.operand : s->from;
+    const char *advice = how == IN_OLDER ? lend_advice(named, t) : heap_advice(named, t);
+    switch (s->by) {
+    case BY_ASSIGNMENT: {
+        const char *sep = op ? " " : "";
+        if (!op) op = "";
+        if (!gone)
+            diag_error(loc, "%s%scannot store stack-allocated %s in %s %s", op, sep, type_name(t),
+                       where, place);
+        else if (t->kind == TYPE_FUNC)
+            diag_error(loc, "%s%scannot store a capturing closure%s in %s: its context dies when "
+                       "the call returns; %s", op, sep, made, where, advice);
+        else
+            diag_error(loc, "%s%scannot store stack-allocated %s%s in %s: it dies when the call "
+                       "returns; %s", op, sep, type_name(t), made, where, advice);
+        break;
+    }
+    case BY_CALLEE:
+        diag_error(loc, "cannot pass stack-allocated %s%s here: this function stores it in %s%s%s; "
+                   "%s", type_name(t), made, where, memory, dies, advice);
+        break;
+    case BY_CLOSURE:
+        if (named == s->from)
+            diag_error(loc, "this closure stores '%s', stack-allocated %s%s, in %s%s%s; %s",
+                       named->ident.name, type_name(t), made, where, memory, dies, advice);
+        else
+            diag_error(loc, "this closure stores the address of '%s'%s in %s%s%s; %s",
+                       named->ident.name, *made ? ", a variable of this call," : "", where, memory, dies, advice);
+        break;
+    case BY_ARGUMENT:
+        diag_error(loc, "this function is given stack-allocated memory here, and stores it in "
+                   "%s%s%s", where, memory, dies);
+        break;
+    }
+    return false;
 }
 
 /* The call stored a value tagged `p` in what `arg` points at, or, when `held`,
  * further in: the binding there holds it from now on. */
 static void taint_argument(CheckCtx *ctx, Expr *arg, bool held, Provenance p) {
     while (arg->kind == EXPR_CAST && arg->cast.implicit) arg = arg->cast.operand;
-    Expr *root = arg;
+    const Expr *root = arg;
     bool address = arg->kind == EXPR_UNARY_PREFIX && arg->unary_prefix.op == TOK_AMP;
     if (address) root = arg->unary_prefix.operand;
     bool contents = held || !address;
@@ -7361,57 +7725,13 @@ static void taint_argument(CheckCtx *ctx, Expr *arg, bool held, Provenance p) {
         else if (root->kind == EXPR_FIELD && !root->field.resolved_member) root = root->field.object;
         else if (root->kind == EXPR_SLICE) root = root->slice.object;
         else if (root->kind == EXPR_INDEX) { root = root->index.object; contents = true; }
-        else if (root->kind == EXPR_UNARY_PREFIX && root->unary_prefix.op == TOK_STAR &&
-                 root->unary_prefix.operand->kind == EXPR_IDENT &&
-                 root->unary_prefix.operand->ident.is_by_ref_capture)
-            root = root->unary_prefix.operand;
+        else if (captured_variable(root) != root) root = captured_variable(root);
         else break;
     }
     if (root->kind != EXPR_IDENT || !root->ident.is_local) return;
-    if (contents) scope_taint_elem_prov(ctx->scope, root->ident.name, p);
-    else scope_taint_prov(ctx->scope, root->ident.codegen_name, p);
-}
-
-/* The function stores argument `from`, tagged `p`, in what `to` points at
- * (NULL: static memory). `itself`: what it stores is the argument, and nothing
- * in this frame that is reached through it. */
-static bool check_kept_argument(CheckCtx *ctx, Expr *from, Provenance p, Expr *to, bool itself) {
-    if (!prov_is_stack(p)) return true;
-    Provenance dest = to ? to->prov : PROV_STATIC;
-    if (from->type->kind == TYPE_FUNC && !prov_is_stack(from->prov)) {
-        /* what is stored is not the function but what it returned */
-        bool lasts = dest != PROV_STATIC && !prov_is_alloc(dest) &&
-            (p == PROV_ENCLOSING || (!prov_is_callers(dest) && dest != PROV_ENCLOSING)) &&
-            prov_loop_level(p) <= (prov_is_stack(dest) ? prov_loop_level(dest) : 0);
-        Type *rt = from->type->func.return_type;
-        if (!lasts)
-            diag_error(from->loc, "this function returns stack-allocated %s here, which is then "
-                "stored in memory that outlives it; %s", type_name(rt), heap_advice(from, rt));
-        return lasts;
-    }
-    if (dest == PROV_STATIC || prov_is_alloc(dest)) {
-        diag_error(from->loc, "cannot pass stack-allocated %s here: this function stores it in "
-            "%s memory; %s", type_name(from->type),
-            dest == PROV_STATIC ? "static" : "heap-allocated", heap_advice(from, from->type));
-        return false;
-    }
-    if (prov_is_callers(dest) && p != PROV_ENCLOSING && !(itself && lends_local(ctx, from))) {
-        diag_error(from->loc, "cannot pass stack-allocated %s made in this call here: this "
-            "function stores it in memory the caller passed in, and it dies when the call "
-            "returns; %s", type_name(from->type), lend_advice(from, from->type));
-        return false;
-    }
-    if (dest == PROV_ENCLOSING && p != PROV_ENCLOSING) {
-        diag_error(from->loc, "cannot pass stack-allocated %s made in this call here: this "
-            "function stores it in a variable of the enclosing function, and it dies when the "
-            "call returns; %s", type_name(from->type), heap_advice(from, from->type));
-        return false;
-    }
-    if (prov_loop_level(p) > (prov_is_stack(dest) ? prov_loop_level(dest) : 0)) {
-        report_iteration_escape(from->loc, from, from->type);
-        return false;
-    }
-    return true;
+    Variable v = find_variable(ctx->scope, root->ident.codegen_name);
+    if (contents) taint_contents(ctx, v, p);
+    else taint_variable(ctx, v, (ProvPair){ p, PROV_UNKNOWN }, false);
 }
 
 /* ---- Tail calls a function makes of itself ----
@@ -7444,10 +7764,9 @@ static void mark_self_tail_block(Expr **stmts, int count, TailWalk w) {
 
 static bool argument_needs_frame(const Expr *arg, const Expr *fn) {
     if (!type_has_provenance(arg->type)) return false;
-    if (prov_is_stack(arg->prov) && arg->prov != PROV_ENCLOSING) return true;
-    if (type_holds_provenance(arg->type) && prov_is_stack(arg->elem_prov) &&
-        arg->elem_prov != PROV_ENCLOSING) return true;
-    if (!fn->func.links_frame || arg->prov == PROV_STATIC) return false;
+    if (prov_is_own_stack(arg->prov)) return true;
+    if (type_holds_provenance(arg->type) && prov_is_own_stack(arg->elem_prov)) return true;
+    if (!fn->func.links_frame || prov_known(arg->prov) == PROV_STATIC) return false;
     for (int i = 0; arg->kind == EXPR_IDENT && i < fn->func.param_count; i++)
         if (fn->func.params[i].codegen_name == arg->ident.codegen_name) return false;
     return true;
@@ -7506,100 +7825,255 @@ static void mark_self_tail(Expr *e, TailWalk w) {
     expr_for_each_child(e, mark_self_tail_child, &w);
 }
 
-static void report_kept_element(SrcLoc loc) {
-    diag_error(loc, "this keeps an element the sequence made in its own frame, which it "
-        "reuses for the next one and which is gone when it ends; copy each element first "
-        "with alloc_copy(...), in the sequence or in a seq.map over it");
+/* ---- Judging what a function stores ---- */
+
+/* A use of variable `v`, or its address, for a message. */
+static Expr *variable_use(CheckCtx *ctx, Variable v, bool address, SrcLoc loc) {
+    Expr *use = seq_typed(ctx, EXPR_IDENT, loc, v.b->type);
+    use->ident.name = v.b->name;
+    use->prov = prov_of_value(ctx, v, false);
+    if (!address) return use;
+    Expr *e = seq_typed(ctx, EXPR_UNARY_PREFIX, loc, type_pointer(ctx->arena, v.b->type));
+    e->unary_prefix.op = TOK_AMP;
+    e->unary_prefix.operand = use;
+    e->prov = prov_of_variable(ctx, v);
+    return e;
 }
 
-/* `fn` calls the function that is argument `i` of the call `e`. Judge what that does
- * with what it is given: it may not keep an element that is in its sequence's own
- * frame, nor put stack memory in static memory. */
-static bool check_applied(CheckCtx *ctx, const Expr *e, const Expr *fn, int i) {
-    const Applied *a = find_applied(fn->func.flow, arg_param_index(e, fn, i));
-    if (!a) return true;
-    const Expr *arg = e->call.args[i];
-    int param = own_param(ctx, arg);
-    if (param >= 0) {       /* handed on: judged at the call of the function being checked */
-        Applied *on = applied_of(ctx, param, a->arg_count);
+/* What thing `item` that `call` gives `fn` adds to the stored sets `what`. False if
+ * nothing that is followed. */
+static bool stored_from(CheckCtx *ctx, const Expr *call, const Expr *fn, int item, ProvPair what,
+                        SrcLoc loc, Stored *s) {
+    const FnFlow *flow = fn->func.flow;
+    s->v.prov = prov_at_item(ctx, call, fn, item, what.prov);
+    s->v.elem_prov = prov_at_item(ctx, call, fn, item, what.elem_prov);
+    if (s->v.prov == PROV_UNKNOWN && s->v.elem_prov == PROV_UNKNOWN) return false;
+    if (item < flow->param_count) {
+        Expr *arg = argument_for(call, fn, item);
+        bool reached = prov_has(what.prov, 4 * item + 1) || prov_has(what.elem_prov, 4 * item + 1);
+        s->by = BY_CALLEE;
+        s->from = arg;
+        s->lent = is_lent_address(arg) && !(reached && prov_is_stack(arg->elem_prov));
+    } else {
+        s->by = BY_CLOSURE;
+        s->from = variable_use(ctx, captured_by(ctx, flow, item), is_captured_address(flow, item),
+                               loc);
+    }
+    return true;
+}
+
+/* Judge the store of `s` in what the set `into` of `fn` is where `call` calls it, or in
+ * static memory or memory from alloc, and let the variables there know. `item` is which
+ * of the things `fn` is given `s` comes from, or -1: nothing is said of a thing stored
+ * in itself. */
+static bool store_into(CheckCtx *ctx, SrcLoc loc, const Expr *call, const Expr *fn,
+                       Provenance into, int item, const Stored *s) {
+    Type *t = s->from ? s->from->type : NULL;
+    Provenance p = merge_prov(s->v.prov, s->v.elem_prov);
+    Stored part = *s;
+    part.v = (ProvPair){ p, PROV_UNKNOWN };
+    part.whole = false;
+    if (!prov_is_given(into)) {
+        /* What a function puts on the heap may be gone before it returns. */
+        if (into == PROV_ALLOC && prov_is_fresh(p)) {
+            report_kept_element(loc);
+            return false;
+        }
+        if (into == PROV_STATIC && !check_store(ctx, loc, NULL, &part, t, into, NULL)) return false;
+        note_store(ctx, loc, into, &part);
+        return true;
+    }
+    const FnFlow *flow = fn->func.flow;
+    for (int i = 0; 4 * i < given_bits(into) && i < given_count(flow); i++) {
+        bool captured = i >= flow->param_count;
+        if (i == item || (captured && item >= flow->param_count &&
+                          (i - flow->param_count) / 2 == (item - flow->param_count) / 2)) continue;
+        for (int held = 0; held < 2; held++) {
+            if (!prov_has(into, 4 * i + held)) continue;
+            Expr *to = captured ? NULL : argument_for(call, fn, i);
+            Variable v = captured ? captured_by(ctx, flow, i) : (Variable){0};
+            if (!to && !v.b) continue;
+            bool itself = captured && is_captured_address(flow, i) && !held;
+            Provenance dest = to ? to->prov
+                            : is_captured_address(flow, i) ? prov_of_variable(ctx, v)
+                            : prov_of_value(ctx, v, false);
+            if (!check_store(ctx, loc, NULL, &part, t, dest, NULL)) return false;
+            /* Further in is still older memory only if the thing itself is: a new
+             * list may hold an allocator of the caller's. */
+            note_store(ctx, loc, held ? prov_through(dest) : dest, itself ? s : &part);
+            if (to) taint_argument(ctx, to, held, p);
+            else if (itself) taint_variable(ctx, v, s->v, s->whole);
+            else {
+                if (prov_is_stack(p)) note_frame_link(ctx);
+                taint_contents(ctx, v, p);
+            }
+        }
+    }
+    return true;
+}
+
+/* What the store `st` leaves in a variable whatever the function was given: as much as is
+ * known of a value that is not followed. */
+static Stored stored_anyway(const FlowStore *st) {
+    return (Stored){ .by = BY_CLOSURE, .whole = true,
+                     .v = { prov_is_given(st->what) ? PROV_UNKNOWN : st->what,
+                            prov_is_given(st->held) ? PROV_UNKNOWN : st->held } };
+}
+
+/* Judge the stores in the flow of `fn` for `call`, or for where it is made if NULL. */
+static void judge_stores(CheckCtx *ctx, const Expr *call, const Expr *fn) {
+    const FnFlow *flow = fn->func.flow;
+    const Expr *bad = NULL;
+    for (FlowStore *st = flow->stores; st; st = st->next) {
+        if (st->whole) {
+            Stored s = stored_anyway(st);
+            store_into(ctx, st->loc, call, fn, st->into, -1, &s);
+        }
+        for (int i = 0; i < given_count(flow); i++) {
+            bool captured = i >= flow->param_count;
+            Stored s = { .whole = st->whole, .lent = st->lent };
+            SrcLoc loc = call ? call->loc : st->loc;
+            if ((captured && st->reported) ||
+                !stored_from(ctx, call, fn, i, (ProvPair){ st->what, st->held }, loc, &s) ||
+                s.from == bad) continue;
+            if (store_into(ctx, captured ? loc : s.from->loc, call, fn, st->into, i, &s)) continue;
+            if (captured) st->reported = true;
+            else bad = s.from;
+        }
+    }
+}
+
+/* `fn`, called by `call`, calls the function `given` that is its argument `arg`, and gives
+ * it what `a` says. Judge a store `s` in the flow of `given`, in `into` there. `item` and `of`:
+ * what `s` comes from, and the function that was given it. */
+static bool store_applied(CheckCtx *ctx, const Expr *call, const Expr *fn, const Applied *a,
+                          const Expr *arg, const Expr *given, Provenance into, int item,
+                          const Expr *of, const Stored *s) {
+    if (!store_into(ctx, arg->loc, NULL, given, into, of == given ? item : -1, s)) return false;
+    for (int k = 0; k < a->arg_count; k++) {
+        if (a->args[k].own) continue;
+        for (int held = 0; held < 2; held++) {
+            if (!prov_has(into, 4 * k + held)) continue;
+            Provenance to = held ? merge_prov(prov_through(a->args[k].prov), a->args[k].held)
+                                 : a->args[k].prov;
+            if (!prov_is_older(to)) {
+                if (!prov_is_fresh(merge_prov(s->v.prov, s->v.elem_prov))) continue;
+                report_kept_element(arg->loc);
+                return false;
+            }
+            if (!store_into(ctx, arg->loc, call, fn, to, of == fn ? item : -1, s)) return false;
+        }
+    }
+    return true;
+}
+
+/* Judge all that `given` stores, for a call of it by `fn` (store_applied). */
+static bool judge_applied(CheckCtx *ctx, const Expr *call, const Expr *fn, const Applied *a,
+                          Expr *arg, const Expr *given) {
+    const FnFlow *flow = given->func.flow;
+    for (FlowStore *st = flow->stores; st; st = st->next) {
+        if (st->whole) {
+            Stored s = stored_anyway(st);
+            store_into(ctx, arg->loc, NULL, given, st->into, -1, &s);
+        }
+        /* What lasts as long as the call of `given`: it may not stay. */
         for (int k = 0; k < a->arg_count; k++) {
-            note_flow(&on->args[k].prov, prov_at_call(ctx, e, fn, a->args[k].prov));
-            note_flow(&on->args[k].held, prov_at_call(ctx, e, fn, a->args[k].held));
+            if (!a->args[k].own || !prov_has(st->what, 4 * k)) continue;
+            bool stays = st->into == PROV_STATIC;
+            for (int i = flow->param_count; i < given_count(flow) && !stays; i++)
+                stays = prov_has(st->into, 4 * i) || prov_has(st->into, 4 * i + 1);
+            for (int i = 0; i < a->arg_count && !stays; i++)
+                stays = (prov_has(st->into, 4 * i) || prov_has(st->into, 4 * i + 1)) &&
+                        !a->args[i].own && prov_is_older(a->args[i].prov);
+            if (!stays) continue;
+            diag_error(arg->loc, "this function is given memory in the frame of the function that "
+                "calls it, and stores it in a place that outlives that call");
+            return false;
+        }
+        ProvPair passed = { prov_passed_on(a, st->what), prov_passed_on(a, st->held) };
+        for (int i = 0; i < given_count(fn->func.flow); i++) {
+            Stored s = { .whole = st->whole };
+            if (!stored_from(ctx, call, fn, i, passed, arg->loc, &s)) continue;
+            s.by = BY_ARGUMENT;
+            s.from = arg;
+            s.lent = false;
+            if (!store_applied(ctx, call, fn, a, arg, given, st->into, i, fn, &s)) return false;
+        }
+        for (int i = flow->param_count; i < given_count(flow) && !st->reported; i++) {
+            Stored s = { .whole = st->whole, .lent = st->lent };
+            if (!stored_from(ctx, NULL, given, i, (ProvPair){ st->what, st->held }, arg->loc, &s) ||
+                store_applied(ctx, call, fn, a, arg, given, st->into, i, given, &s)) continue;
+            st->reported = true;
+            return false;
+        }
+    }
+    return true;
+}
+
+/* If thing `item` that `call` gives `fn` is a function, judge what that does with what `fn`
+ * gives it. */
+static bool check_applied(CheckCtx *ctx, const Expr *call, const Expr *fn, int item) {
+    const FnFlow *flow = fn->func.flow;
+    const Applied *a = find_applied(flow, item);
+    if (!a) return true;
+    Expr *arg = NULL;
+    const Expr *given = NULL;
+    const Symbol *sym = NULL;
+    int own;
+    if (item < flow->param_count) {
+        arg = argument_for(call, fn, item);
+        if (!arg) return true;
+        given = argument_fn(arg, &sym);
+        own = given ? -1 : item_of(ctx, arg);
+    } else
+        own = item_of_variable(ctx, captured_by(ctx, flow, item));
+    if (own >= 0) {     /* handed on: judged at the call of the function being checked */
+        Applied *on = applied_of(ctx, own, a->arg_count);
+        for (int k = 0; k < a->arg_count && k < on->arg_count; k++) {
+            note_flow(&on->args[k].prov, prov_of_set(ctx, call, fn, a->args[k].prov));
+            note_flow(&on->args[k].held, prov_of_set(ctx, call, fn, a->args[k].held));
             on->args[k].own = on->args[k].own || a->args[k].own;
         }
         return true;
     }
-    const Symbol *sym;
-    const Expr *given = argument_fn(arg, &sym);
-    const FnFlow *flow = given ? given->func.flow : NULL;
-    if (!flow || is_recursive(ctx, sym, given)) return true;
-    Provenance to_static = prov_applied(ctx, e, fn, a, flow->to_static);
-    note_store(ctx, PROV_STATIC, (ProvPair){ to_static, PROV_UNKNOWN });
-    note_store(ctx, PROV_ALLOC, (ProvPair){ prov_applied(ctx, e, fn, a, flow->to_alloc),
-                                            PROV_UNKNOWN });
-    if (prov_is_stack(to_static) && !prov_is_fresh(to_static)) {
-        diag_error(arg->loc, "this function is given stack-allocated memory here, and stores it "
-            "in static memory");
-        return false;
-    }
-    Provenance kept = merge_prov(flow->to_static, merge_prov(flow->to_alloc, flow->to_outer));
-    bool keeps = prov_is_fresh(prov_applied(ctx, e, fn, a, kept));
-    for (int k = 0; k < a->arg_count && k < flow->param_count && !keeps; k++)
-        for (int held = 0; held < 2 && !a->args[k].own; held++) {
-            Provenance dest = held ? a->args[k].held : a->args[k].prov;
-            keeps = keeps || (prov_is_fresh(prov_applied(ctx, e, fn, a, flow->to_param[2 * k + held])) &&
-                              !prov_is_fresh(prov_at_call(ctx, e, fn, dest)));
-        }
-    if (keeps) report_kept_element(arg->loc);
-    return !keeps;
+    if (!given || !given->func.flow || is_recursive(ctx, sym, given)) return true;
+    return judge_applied(ctx, call, fn, a, arg, given);
 }
 
-/* Judge the call `e` of `fn` by what `fn` does with its arguments. */
+/* Judge the call `e` of `fn` by what `fn` does with what it is given. */
 static void check_call_flow(CheckCtx *ctx, Expr *e, const Expr *fn) {
     const FnFlow *flow = fn->func.flow;
     if (!flow || is_recursive_call(ctx, e, fn)) return;
-    int n = e->call.arg_count;
     /* An element in its sequence's own frame is gone once the function has
      * moved on, wherever it was kept. */
-    Provenance kept = merge_prov(merge_prov(flow->result, flow->result_held),
-                                 merge_prov(flow->to_static, flow->to_alloc));
-    for (int i = 0; i < 2 * flow->param_count; i++) kept = merge_prov(kept, flow->to_param[i]);
-    for (int i = 0; i < n; i++)
-        if (prov_is_fresh(prov_from_arg(ctx, e, fn, i, kept))) {
+    Provenance kept = PROV_UNKNOWN;
+    note_flow(&kept, flow->result);
+    note_flow(&kept, flow->result_held);
+    for (const FlowStore *st = flow->stores; st; st = st->next) {
+        note_flow(&kept, st->what);
+        note_flow(&kept, st->held);
+    }
+    for (int i = 0; i < flow->param_count; i++)
+        if (prov_is_fresh(prov_at_item(ctx, e, fn, i, kept))) {
             report_kept_element(e->loc);
             return;
         }
-    for (int i = 0; i < n; i++)
+    for (int i = 0; i < given_count(flow); i++)
         if (!check_applied(ctx, e, fn, i)) return;
-    Expr **args = e->call.args;
-    for (int i = 0; i < n; i++) {
-        Provenance p = prov_from_arg(ctx, e, fn, i, flow->to_static);
-        note_store(ctx, PROV_STATIC, (ProvPair){ p, PROV_UNKNOWN });
-        bool ok = check_kept_argument(ctx, args[i], p, NULL, false);
-        note_store(ctx, PROV_ALLOC, (ProvPair){ prov_from_arg(ctx, e, fn, i, flow->to_alloc),
-                                                PROV_UNKNOWN });
-        for (int j = 0; j < n && ok; j++) {
-            int at = arg_param_index(e, fn, j);
-            if (i == j || at >= flow->param_count) continue;
-            for (int held = 0; held < 2 && ok; held++) {
-                p = prov_from_arg(ctx, e, fn, i, flow->to_param[2 * at + held]);
-                if (p == PROV_UNKNOWN) continue;
-                bool deeper = prov_is_stack(args[i]->elem_prov) &&
-                    param_set_has(flow->to_param[2 * at + held], 4 * arg_param_index(e, fn, i) + 1);
-                ok = check_kept_argument(ctx, args[i], p, args[j], !deeper);
-                if (!ok) break;
-                /* Further in is still the caller's memory only if the argument is:
-                 * a new list may hold an allocator of the caller's. */
-                note_store(ctx, held ? prov_through(args[j]->prov) : args[j]->prov,
-                           (ProvPair){ p, PROV_UNKNOWN });
-                taint_argument(ctx, args[j], held, p);
-            }
-        }
-    }
+    judge_stores(ctx, e, fn);
     if (type_has_provenance(e->type)) {
         e->prov = prov_at_call(ctx, e, fn, flow->result);
         e->elem_prov = prov_at_call(ctx, e, fn, flow->result_held);
     }
+}
+
+/* Judge the closure `fn` by what it does with what it captured, where it is made: it may
+ * be called where nothing says so. */
+static void check_made_closure(CheckCtx *ctx, const Expr *fn) {
+    const FnFlow *flow = fn->func.flow;
+    if (!flow) return;
+    for (int i = flow->param_count; i < given_count(flow); i++) check_applied(ctx, NULL, fn, i);
+    judge_stores(ctx, NULL, fn);
 }
 
 /* A call: a variant constructor, a generic call (inferring its type
@@ -8238,7 +8712,7 @@ static Type *alloc_box_value(CheckCtx *ctx, Expr *e, Expr *ie, Type *t) {
     e->type = type_option(ctx->arena, type_pointer(ctx->arena, t));
     e->prov = PROV_HEAP;
     /* The box holds what the value held, with the same provenance. */
-    e->elem_prov = prov_is_params(ie->prov) ? merge_prov(ie->elem_prov, ie->prov) : ie->elem_prov;
+    e->elem_prov = prov_is_given(ie->prov) ? merge_prov(ie->elem_prov, ie->prov) : ie->elem_prov;
     return e->type;
 }
 
@@ -8805,14 +9279,13 @@ static void check_yielded_type(LambdaCtx *owner, SrcLoc loc, Type *t) {
  * value carries the same as its elem_prov. */
 
 /* Note that `fn` yields an element of provenance `p`, which holds `held`. */
-static void note_yields(Expr *fn, Provenance p, Provenance held) {
+static void note_yields(CheckCtx *ctx, Expr *fn, Provenance p, Provenance held) {
+    flow_of(ctx, fn);
     Provenance *to[2] = { &fn->func.yields, &fn->func.yields_held };
     Provenance from[2] = { p, held };
     for (int i = 0; i < 2; i++) {
-        if (prov_is_stack(from[i]) && from[i] != PROV_ENCLOSING)
-            *to[i] = prov_stack_at(PROV_FRESH_LEVEL);
-        else if (prov_is_params(from[i]))
-            *to[i] = merge_prov(*to[i], from[i]);
+        if (prov_is_own_stack(from[i])) *to[i] = prov_stack_at(PROV_FRESH_LEVEL);
+        else note_flow(to[i], from[i]);
     }
 }
 
@@ -8848,7 +9321,7 @@ static Type *check_yield(CheckCtx *ctx, Expr *e) {
     }
     if (type_is_error(t) || type_is_error(owner->elem)) return e->type = type_void();
     check_yielded_type(owner, v->loc, t);
-    if (type_has_provenance(t)) note_yields(owner->fn, v->prov, v->elem_prov);
+    if (type_has_provenance(t)) note_yields(ctx, owner->fn, v->prov, v->elem_prov);
     v->checked = true;
     Expr *call = seq_typed(ctx, EXPR_CALL, e->loc, type_bool());
     call->call.func = seq_use(ctx, SEQ_CONSUMER, e->loc);
@@ -9010,7 +9483,7 @@ static Type *check_yield_all(CheckCtx *ctx, Expr *e) {
     check_yielded_type(owner, src->loc, elem);
     ProvPair ep = seq_element_prov(ctx, src);
     if (type_has_provenance(elem))
-        note_yields(owner->fn, ep.prov, ep.elem_prov);
+        note_yields(ctx, owner->fn, ep.prov, ep.elem_prov);
     Expr *run = seq_run(ctx, src, seq_name(ctx, SEQ_CONSUMER, e->loc));
     check_expr(ctx, run);
     if (e->yield_expr.is_tail) return become_leave(ctx, e, run);    /* a tail call */
@@ -9683,8 +10156,8 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
             b->prov = prov_is_fresh(e->func.yields) ? once : e->func.yields;
             b->elem_prov = prov_is_fresh(e->func.yields_held) ? once : e->func.yields_held;
         } else {
-            if (type_has_provenance(ptypes[i])) b->prov = prov_param(i, false);
-            if (type_holds_provenance(ptypes[i])) b->elem_prov = prov_param(i, true);
+            if (type_has_provenance(ptypes[i])) b->prov = prov_item(i, false);
+            if (type_holds_provenance(ptypes[i])) b->elem_prov = prov_item(i, true);
         }
     }
     if (e->func.for_body) pretaint_loop_body(ctx, inner, e->func.body, e->func.body_count);
@@ -9820,6 +10293,8 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
         e->func.self_codegen_name = self_cg;
         e->func.self_referenced = lctx.self_referenced;
     }
+
+    if (!is_top && !e->func.for_body && !ctx->inferring) check_made_closure(ctx, e);
 
     /* A capturing closure's context has one slot per site in the creating
        frame, reused on each iteration of a loop around the site. */
@@ -10068,8 +10543,8 @@ static Type *check_unary_prefix(CheckCtx *ctx, Expr *e) {
         }
         e->type = ot->pointer.pointee;
         const Expr *p = e->unary_prefix.operand;
-        if (prov_is_params(p->prov) && type_has_provenance(e->type)) {
-            e->prov = prov_through(p->prov);
+        if (prov_is_given(p->prov) && type_has_provenance(e->type)) {
+            e->prov = prov_through(prov_with_known(p->prov, PROV_UNKNOWN));
             e->elem_prov = p->elem_prov;
         }
     } else {
@@ -10266,17 +10741,10 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
         e->type = t;
         e->prov = scope_lookup_prov(ctx->scope, e->ident.name);
         e->elem_prov = scope_lookup_elem_prov(ctx->scope, e->ident.name);
-        /* Across a lambda boundary the loop levels are the creator's; the
-         * closure cannot outlive one pass of them, so inside it the value
-         * is stack storage that outlives the call. */
-        if (foreign) {
-            Provenance *tags[2] = { &e->prov, &e->elem_prov };
-            for (int i = 0; i < 2; i++) {
-                if (prov_is_params(*tags[i]) || *tags[i] == PROV_UNKNOWN)
-                    *tags[i] = PROV_OUTER;      /* not the closure's own */
-                else if (prov_is_stack(*tags[i]) && !prov_is_fresh(*tags[i]))
-                    *tags[i] = PROV_ENCLOSING;
-            }
+        Variable var = boundary_crossings > 0 ? find_variable(ctx->scope, cg_name) : (Variable){0};
+        if (foreign && !e->ident.is_outer_static_fn) {
+            e->prov = prov_of_value(ctx, var, false);
+            e->elem_prov = prov_of_value(ctx, var, true);
         }
         /* A `let mut` used across a lambda boundary is the variable itself:
          * rewrite this use as `*ref`, where `ref` is the pointer the closure
@@ -10288,8 +10756,7 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
             Expr *ref = arena_alloc(ctx->arena, sizeof(Expr));
             *ref = *e;
             ref->type = type_pointer(ctx->arena, t);
-            ref->prov = by_loop ? prov_stack_at(scope_find(ctx->scope, e->ident.name, true)->decl_level)
-                                : PROV_ENCLOSING;
+            ref->prov = prov_of_variable(ctx, var);
             ref->elem_prov = PROV_UNKNOWN;
             ref->ident.is_mut = false;
             ref->ident.is_by_ref_capture = true;
@@ -11192,48 +11659,6 @@ static Type *check_cast(CheckCtx *ctx, Expr *e) {
     return e->type;
 }
 
-/* Does this assignment target lie in an enclosing function's frame, reached
- * from inside a closure through a captured pointer: a `let mut` the closure
- * captured by reference, or a captured pointer or slice to stack storage?
- * Such storage outlives the closure's call. */
-static bool is_captured_value(const Expr *e) {
-    if (e->kind == EXPR_IDENT) return e->ident.is_capture;
-    return e->kind == EXPR_UNARY_PREFIX && e->unary_prefix.op == TOK_STAR &&
-           e->unary_prefix.operand->kind == EXPR_IDENT &&
-           e->unary_prefix.operand->ident.is_by_ref_capture &&
-           e->unary_prefix.operand->ident.is_capture;
-}
-
-static bool target_in_enclosing_frame(Expr *t) {
-    while (t) {
-        switch (t->kind) {
-        case EXPR_FIELD:
-            if (t->field.resolved_member) return false;
-            t = t->field.object;
-            break;
-        case EXPR_GUARD: t = t->guard.body; break;
-        case EXPR_INDEX: {
-            Expr *o = t->index.object;
-            if (o->type && (o->type->kind == TYPE_STRUCT || o->type->kind == TYPE_FIXED_ARRAY)) {
-                t = o;
-                break;
-            }
-            return is_captured_value(o) && prov_is_stack(o->prov);
-        }
-        case EXPR_DEREF_FIELD:
-            t = t->field.object;
-            return is_captured_value(t) && prov_is_stack(t->prov);
-        case EXPR_UNARY_PREFIX:
-            if (t->unary_prefix.op != TOK_STAR) return false;
-            t = t->unary_prefix.operand;
-            return is_captured_value(t) && prov_is_stack(t->prov);
-        default:
-            return false;
-        }
-    }
-    return false;
-}
-
 /* How a program keeps `value`, of type `vt` and about to outlive the stack
  * storage it refers to: on the heap, where alloc builds a literal and
  * alloc_copy copies what exists already. */
@@ -11249,10 +11674,13 @@ static const char *heap_advice(Expr *value, Type *vt) {
         : "copy what it refers to to the heap with alloc_copy(...)";
 }
 
-/* The same for one stored in memory the caller passed in (lends_local). */
+/* The same for one stored in memory the caller passed in (lend_frame). */
 static const char *lend_advice(Expr *value, Type *vt) {
-    if (!is_pointer_value(vt) || is_cstr_type(vt) || is_written_address(value))
-        return heap_advice(value, vt);
+    const Expr *lv = written_address(value);
+    if (lv && in_captured_copy(lv))
+        return "a closure has a copy of a 'let' it captured; declare it with 'let mut' to take "
+               "the address of the variable itself";
+    if (!is_pointer_value(vt) || is_cstr_type(vt) || lv) return heap_advice(value, vt);
     return "if this function takes it out again before it returns, write the address here, as "
            "&x; if not, copy what it points at to the heap with alloc_copy(...)";
 }
@@ -11280,13 +11708,6 @@ static bool break_keeps_iteration(CheckCtx *ctx, const Expr *value) {
     return (type_has_provenance(value->type) && prov_loop_level(value->prov) >= body) ||
            (type_holds_provenance(value->type) && prov_loop_level(value->elem_prov) >= body &&
             !prov_is_fresh(value->elem_prov));
-}
-
-/* A use of a captured `let mut` as the variable it is, not the `*ref` it became. */
-static const Expr *captured_variable(const Expr *e) {
-    return e->kind == EXPR_UNARY_PREFIX && e->unary_prefix.op == TOK_STAR &&
-           e->unary_prefix.operand->kind == EXPR_IDENT &&
-           e->unary_prefix.operand->ident.is_by_ref_capture ? e->unary_prefix.operand : e;
 }
 
 /* An assignment: the target must be writable through its whole path, and
@@ -11377,72 +11798,27 @@ static Type *check_assign(CheckCtx *ctx, Expr *e) {
     Type *carrier = vt;
     bool carries = fixed ? field_init_prov(fixed, e->assign.value, &stored, &carrier)
                          : type_has_provenance(vt);
-    bool stores_stack = carries && prov_is_stack(stored.prov);
-    /* Escape check: storing stack-allocated values where they outlive the stack frame. */
-    if (stores_stack) {
-        Expr *target = e->assign.target;
-        if (target->kind == EXPR_IDENT && !target->ident.is_local) {
-            /* Direct store to a global binding. */
+    if (carries) {
+        Stored v = { .from = e->assign.value, .v = stored,
+                     .whole = target->kind != EXPR_IDENT && captured_variable(target) != target,
+                     .lent = is_lent_address(e->assign.value) };
+        Provenance dest = lvalue_storage_prov(target);
+        bool global = target->kind == EXPR_IDENT && !target->ident.is_local, ok = true;
+        if (global && prov_is_stack(stored.prov)) {
             diag_error(e->loc, "cannot store stack-allocated %s in global '%s'",
                 type_name(carrier), target->ident.name);
-        } else if (target->kind != EXPR_IDENT) {
-            /* Store through a field / index / deref path: reject when the
-             * destination storage outlives the frame (heap or static). A
-             * direct local ident is exempt: its own storage is the frame,
-             * and the taint below tracks the binding instead. */
-            Provenance dest = lvalue_storage_prov(target);
-            if (prov_is_callers(dest) && stored.prov != PROV_ENCLOSING &&
-                !lends_local(ctx, e->assign.value)) {
-                diag_error(e->loc, "cannot store stack-allocated %s made in this call in memory "
-                    "the caller passed in: it dies when the call returns; %s",
-                    type_name(carrier), lend_advice(e->assign.value, carrier));
-                stores_stack = false;       /* reported */
-            } else if (prov_is_alloc(dest) || dest == PROV_STATIC) {
-                bool is_field = (target->kind == EXPR_DEREF_FIELD ||
-                                 target->kind == EXPR_FIELD);
-                diag_error(e->loc,
-                    "cannot store stack-allocated %s in %s %s",
-                    type_name(carrier),
-                    dest == PROV_STATIC ? "static" : "heap-allocated",
-                    is_field ? "struct field" : "memory");
-            }
+            ok = false;
+        } else if (!global)
+            ok = check_store(ctx, e->loc, NULL, &v, carrier, dest,
+                             target->kind == EXPR_FIELD || target->kind == EXPR_DEREF_FIELD
+                             ? "struct field" : "memory");
+        if (ok && prov_is_stack(stored.prov)) {
+            const Expr *root = target;
+            while (root->kind == EXPR_FIELD || root->kind == EXPR_GUARD)
+                root = root->kind == EXPR_FIELD ? root->field.object : root->guard.body;
+            if (root->kind != EXPR_IDENT) note_frame_link(ctx);
         }
-    }
-    if (stores_stack) {
-        const Expr *root = target;
-        while (root->kind == EXPR_FIELD || root->kind == EXPR_GUARD)
-            root = root->kind == EXPR_FIELD ? root->field.object : root->guard.body;
-        if (root->kind != EXPR_IDENT) note_frame_link(ctx);
-    }
-    if (carries && target->kind == EXPR_IDENT ? !target->ident.is_local : carries)
-        note_store(ctx, lvalue_storage_prov(target), stored);
-    /* From inside a closure, the enclosing function's variables outlive the
-     * call: storing the address of the closure's own stack data there would
-     * leave it dangling when the call returns. */
-    if (stores_stack && target_in_enclosing_frame(target)) {
-        if (carrier->kind == TYPE_FUNC)
-            diag_error(e->loc, "cannot store a capturing closure made in this call in a "
-                "variable of the enclosing function: its context dies when the call "
-                "returns; %s", heap_advice(e->assign.value, carrier));
-        else
-            diag_error(e->loc, "cannot store stack-allocated %s made in this call in a "
-                "variable of the enclosing function: it dies when the call returns; "
-                "%s", type_name(carrier), heap_advice(e->assign.value, carrier));
-    }
-    /* Storage the frame reuses on every iteration of a loop (a slice
-     * literal's backing, an interpolated string's buffer, a closure's
-     * context, a variable declared in the loop body) lives for one
-     * iteration: a value pointing into it may not be stored where it would
-     * outlive that iteration. Stores into heap or static memory, and into a
-     * global, were rejected above for any stack value. */
-    if (stores_stack && prov_loop_level(stored.prov) > 0 &&
-        !(target->kind == EXPR_IDENT && !target->ident.is_local)) {
-        Provenance dp = lvalue_storage_prov(target);
-        if (!prov_is_alloc(dp) && dp != PROV_STATIC) {
-            int dl = prov_is_stack(dp) ? prov_loop_level(dp) : 0;
-            if (prov_loop_level(stored.prov) > dl)
-                report_iteration_escape(e->loc, e->assign.value, carrier);
-        }
+        if (ok && (global || target->kind != EXPR_IDENT)) note_store(ctx, e->loc, dest, &v);
     }
     /* Later reads of the binding written to see what it now holds. */
     if (carries) taint_stored_binding(ctx, target, stored);
@@ -12536,18 +12912,19 @@ static Type *check_expr_inner(CheckCtx *ctx, Expr *e) {
                        type_name(ot));
         }
         /* Escape analysis: reject free on non-heap memory */
-        if (e->free_expr.operand->prov == PROV_STATIC) {
+        Provenance freed = prov_known(e->free_expr.operand->prov);
+        if (freed == PROV_STATIC) {
             diag_error(e->loc, "cannot free static memory (string literal)");
-        } else if (prov_is_stack(e->free_expr.operand->prov)) {
+        } else if (prov_is_stack(freed)) {
             if (ot->kind == TYPE_FUNC)
                 diag_error(e->loc, "cannot free a stack closure; its context was "
                     "not heap-allocated; promote with alloc(lambda) first");
             else
                 diag_error(e->loc, "cannot free stack-allocated memory");
-        } else if (e->free_expr.operand->prov == PROV_ALLOCATOR && !custom_allocator(mem)) {
+        } else if (freed == PROV_ALLOCATOR && !custom_allocator(mem)) {
             diag_error(e->loc, "this memory came from an allocator, not the heap; give "
                 "it back to the same one with free(p, mem)");
-        } else if (e->free_expr.operand->prov == PROV_HEAP && custom_allocator(mem)) {
+        } else if (freed == PROV_HEAP && custom_allocator(mem)) {
             diag_error(e->loc, "this memory came from the heap, not an allocator; free "
                 "it with free(p)");
         }

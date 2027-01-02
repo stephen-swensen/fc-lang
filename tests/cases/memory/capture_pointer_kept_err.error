@@ -1,0 +1,1 @@
+cannot store stack-allocated str made in this call in memory that a captured variable points at: it dies when the call returns; build it on the heap with alloc(...)

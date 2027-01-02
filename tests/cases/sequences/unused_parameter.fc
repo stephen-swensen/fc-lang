@@ -1,0 +1,30 @@
+// A sequence function that leaves a parameter unused. The body of each outer loop is too
+// large to copy to both yields and stays a closure, which captured the argument for the
+// inner loop; that one is expanded, and then nothing reads what was captured.
+let pairs = (n: i32, verbose: bool) ->
+    yield n
+    yield n + 1
+let mix = (a: i32, b: i32) -> ((a * 31 + b) * 17 + a) % 1009
+let total = (verbose: bool, n: i32) ->
+    let limit = n * 2 > 5
+    let mut t = 0
+    for a in pairs(1, verbose) do
+        for b in pairs(a, limit) do t = t + b
+        t = t + mix(mix(a, t), mix(t, a)) + mix(mix(t, t), mix(a, a))
+        t = t + mix(mix(a, a), mix(t, a)) + mix(mix(a, t), mix(a, a))
+    t
+let nested = (verbose: bool) ->
+    let sum = (flag: bool) ->
+        let mut t = 0
+        for a in pairs(1, flag) do
+            let inner = (more: bool) ->
+                for b in pairs(a, more) do t = t + b
+            inner(verbose)
+            t = t + mix(mix(a, t), mix(t, a)) + mix(mix(t, t), mix(a, a))
+            t = t + mix(mix(a, a), mix(t, a)) + mix(mix(a, t), mix(a, a))
+        t
+    sum(verbose)
+let main = (args: str[]) ->
+    assert(total(true, 1) == total(false, 9))
+    assert(nested(true) == nested(false) && nested(true) == total(true, 1))
+    0

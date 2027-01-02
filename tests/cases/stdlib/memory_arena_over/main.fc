@@ -7,7 +7,7 @@ let main = (args: str[]) ->
     loop
         match alloc(i64, mem) with
         | some(p) ->
-            assert((usize) p % 8usize == 0usize)
+            assert((usize) p % (usize) align_of(i64) == 0usize)
             *p = (i64) n
             n = n + 1
         | none -> break
@@ -20,7 +20,7 @@ let main = (args: str[]) ->
     for i in 0..9 do
         let b = arena.over(buf[i..])
         let p = alloc(i64, arena.as_allocator(b))!
-        assert((usize) p % 8usize == 0usize && *p == 0i64)
+        assert((usize) p % (usize) align_of(i64) == 0usize && *p == 0i64)
     // an arena in memory from another
     let c = arena.make(2000)
     defer arena.destroy(c)

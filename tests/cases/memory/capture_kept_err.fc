@@ -1,0 +1,7 @@
+// The closure may be called anywhere, so what it captured is judged where it is made.
+struct holder =
+    s: const str
+let fill = (h: holder*, n: i32) ->
+    let t = "value %d{n}"
+    () -> h.s = t
+let main = (args: str[]) -> 0

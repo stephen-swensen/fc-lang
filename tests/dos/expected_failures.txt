@@ -2,9 +2,12 @@
 # name; the comment above a group says why. The runner reports a listed test
 # that passes. A name after ! is not run at all.
 
-# DJGPP's int32_t is long, and signal's handler takes a C int. A program there
-# declares the handler any* (spec/portability-gaps.md); the test is of the typed one.
+# DJGPP's int32_t is long, and signal's handler takes a C int, as qsort's comparator
+# returns one. A program there declares the function any* (spec/portability-gaps.md);
+# the tests are of the typed one.
 extern/c_fn_ptr_signal
+generics/default_lambda
+stdlib/generic_fn_values
 
 # DJGPP's int32_t is long, and the test passes one to printf's %d.
 casts_widening/widen_anchor_sites
@@ -14,6 +17,7 @@ strings/pct_escape_segment
 # 32-bit: the test assumes a 64-bit size_t, so the count aborts here where it is none there.
 memory/alloc_huge_count_none
 memory/alloc_refused_unused
+memory/allocator_none
 
 # 32-bit: the test assumes 64-bit pointers or usize.
 generics/explicit_call_operand_position
@@ -39,6 +43,7 @@ backtraces/unwrap_chain
 # No pthreads.
 atomics/pointer_cells_threads
 atomics/rmw_threads
+stdlib/thread_parallel
 stdlib/thread_basics
 stdlib/thread_first_use
 stdlib/thread_options
@@ -68,6 +73,10 @@ stdlib/io_list_dir
 stdlib/io_mkdir
 stdlib/io_remove_rename
 
+# No /proc, and the tests run in a directory of their own, without the repository's.
+stdlib/io_read_all_no_size
+stdlib/with_allocator_slices
+
 # DJGPP's file system calls differ: "" exists, and another errno for a misused stream.
 io/io_exists
 stdlib/io_read_char
@@ -89,6 +98,7 @@ stdlib/sys_sleep_interrupted
 volatile/signal_flag
 
 # DOSBox 0.74's FPU compares NaN as ordered, in plain C too.
+equality/ordering_types
 stdlib/text_parse
 
 # DOSBox 0.74 has no cmpxchg8b, which 64-bit atomics need.

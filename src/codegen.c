@@ -2272,7 +2272,7 @@ static void emit_block_stmts(Expr **stmts, int count, FILE *out, TailMode tail,
                 fprintf(out, ";\n");
             }
         } else if (!as_return && i == value_idx && s->type &&
-                   !type_is_void(s->type) &&
+                   !type_valueless(s->type) &&
                    g_defer_scope && g_defer_scope->count > 0) {
             /* Last expression in a value-producing block with pending defers
              * in the current scope. Save to temp, emit defers, then produce

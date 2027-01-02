@@ -1,0 +1,1 @@
+this closure stores 't', stack-allocated str made in this call, in memory the caller passed in, and it dies when the call returns; copy it to the heap with alloc_copy(...)

@@ -278,28 +278,38 @@ Besides typing, pass2 does:
   function-level slot, or gives the memory back (an `alloca`). Storing it in a
   variable declared at a lower level, or leaving the loop with it as the `break`
   value (`break_keeps_iteration`), is rejected. Always test with `prov_is_stack`, never `== PROV_STACK`.
-  `PROV_ENCLOSING` is the stack of a function around a closure, which outlives
-  the closure's call.
+  `PROV_ENCLOSING + n` is the stack of a function around a closure, which outlives
+  the closure's call; the larger n, the deeper the function or loop it belongs to.
 - An element that points into its sequence's frame lasts one iteration of the
   loop over it. A sequence function notes that it yields such
   (`func.yields`, stack at `PROV_FRESH_LEVEL`), and a `seq` value carries it as
   its `elem_prov`; the loop gives its variable the level of its body.
-- **What a call does with its arguments.** Inside a function, what a parameter
-  points into is `PROV_PARAMS` with a set of bits: for each parameter, one for
-  what it points into and one for what is reached through that. Checking the
-  body gathers, in `func.flow`, the sets its result carries and those it stores,
-  and in what. `check_call_flow` puts in the arguments' provenance, gives the
-  result its own, and judges each store as an assignment through the argument.
+- **What a call does with what a function is given.** A function is given its
+  arguments and, a closure, the variables it captured. Inside it, what those
+  point into is `PROV_GIVEN` with a set of bits (`GivenSet`): for each parameter,
+  one for what it points into and one for what is reached through that; for each
+  captured variable, the same for its value and for the variable itself, seen as
+  a pointer. A set also keeps what is known of the memory where the closure is
+  made (`known`), so a captured stack value is still a stack value inside.
+  Checking the body gathers, in `func.flow`, the sets its result carries and each
+  store of them, with where it goes (`FlowStore`). `check_call_flow` puts in the
+  provenance of the arguments and of the captured variables, gives the result its
+  own, and judges each store as an assignment made at the call. A closure that is
+  called where the compiler does not follow it is judged for its captures where
+  it is made (`check_made_closure`).
+  Every store, written or made by a call, goes through one test: `outlives`
+  compares the value with its destination and `check_store` reports.
   A named callee is always checked before a call of it is judged, except a
   recursive one, which says nothing, so the order of declarations never shows.
-  Stack memory stored in what a parameter points into is an error unless the
-  address is written there (`lends_local`), which sets `func.lends_frame`.
-  A parameter that is a function is followed through its calls: `func.flow` records
-  what each is given (`Applied`), and two more bits stand for what it returned.
-  At the call, if the argument is a lambda or names a function, that function's own
-  flow says what becomes of those (`prov_returned_by`, `check_applied`); any other
-  function value says nothing. What a closure stores in what it captured is only
-  known as `PROV_OUTER`, enough to report an element of a sequence kept there.
+  Stack memory stored in memory from before the call is an error unless the
+  address is written there (`is_lent_address`), which sets `func.lends_frame`
+  (`lend_frame`). The address of a captured `let` does not count as written: it is
+  that of the closure's copy.
+  A function that was given, as an argument or by capture, is followed through its
+  calls: `func.flow` records what each is given (`Applied`), and two more bits stand
+  for what it returned. At the call, if it is a lambda or names a function, that
+  function's own flow says what becomes of those (`prov_returned_by`,
+  `check_applied`); any other function value says nothing.
   A new kind of expression that passes a value on must pass on both tags.
 - **Visibility.** `member_visible` is the one test of whether a private
   module member can be named from the code being checked. `m.x` in an

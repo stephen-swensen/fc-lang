@@ -447,7 +447,7 @@ help:
 	@echo "                    test-debug, test-lsp and test-repl, side by side"
 	@echo "  make check-full   The check-* targets, test-all, test-all-len16, test-native,"
 	@echo "                    test-native-len16, test-debug, test-lsp and test-repl"
-	@echo "                    (CI runs this and test-vscode)"
+	@echo "                    (CI runs this, test-all-O2 and test-vscode)"
 	@echo "  make check-ascii  Fail on non-ASCII bytes in src/*.c and src/*.h"
 	@echo "  make check-warnings  Compile src/ with -Werror under gcc and clang"
 	@echo "  make check-keywords  Check every keyword list against the lexer's table"

@@ -529,6 +529,17 @@ static void lift_list(Ex *x, Expr ***list, int *count) {
     free(stmts);
 }
 
+/* A closure may have captured what only a call that was expanded was given. */
+static void drop_unused_captures(Expr *fn) {
+    int kept = 0;
+    for (int i = 0; i < fn->func.capture_count; i++) {
+        Capture cap = fn->func.captures[i];
+        if (uses_of(fn->func.body, fn->func.body_count, cap.codegen_name))
+            fn->func.captures[kept++] = cap;
+    }
+    fn->func.capture_count = kept;
+}
+
 static void walk(Expr *e, void *ex) {
     Ex *x = ex;
     diag_stack_check(e->loc);
@@ -556,6 +567,7 @@ static void walk(Expr *e, void *ex) {
         lift_list(&inner, &e->func.body, &e->func.body_count);
         expr_for_each_child(e, walk, &inner);
         free(inner.known);
+        drop_unused_captures(e);
         return;
     }
     case EXPR_LET:

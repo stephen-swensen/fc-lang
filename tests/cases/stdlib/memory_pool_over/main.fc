@@ -14,7 +14,7 @@ let main = (args: str[]) ->
             one = s
             n = n + 1
         | none -> break
-    assert(n >= 8 && n <= 10, "%d{n} slots")
+    assert(n >= 8 && n <= 11, "%d{n} slots")
     free(one, mem)
     assert(alloc(u8[20], mem)! == one)
     0

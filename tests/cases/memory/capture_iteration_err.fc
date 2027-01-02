@@ -1,0 +1,10 @@
+// A captured string of one iteration, in a captured variable from before the loop.
+let twice = (f: () -> void) ->
+    f()
+    f()
+let main = (args: str[]) ->
+    let mut kept = (const str) ""
+    for i in 0..3 do
+        let t = "item %d{i}"
+        twice(() -> kept = t)
+    0

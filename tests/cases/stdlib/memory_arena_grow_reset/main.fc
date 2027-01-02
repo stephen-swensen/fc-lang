@@ -15,7 +15,8 @@ module counting =
             s.live = s.live + 1
             let p = (u8*) allocator.request(heap, size + 64usize, align)!
             for i in 0..((i64) size + 64) do p[i] = 0xa5u8
-            assert(((usize) p + 64usize) % align == 0usize)
+            // the heap aligns for any type, which may be less than align
+            assert((usize) p % (usize) align_of(i64) == 0usize)
             some((any*) (p + 64))
     private let release = (ctx: any*, p: any*) ->
         let s = (counting.state*) ctx

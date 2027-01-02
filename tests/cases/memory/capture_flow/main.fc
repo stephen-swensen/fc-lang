@@ -1,0 +1,188 @@
+// Closures that store and read what they captured, and keep nothing they should not: all
+// sound, and must stay accepted.
+import * from std::data
+struct holder =
+    s: const str
+struct ptr =
+    p: const i32*
+let labels = (n: i32) ->
+    for i in 0..n do yield "item %d{i}"
+let set = (h: holder*, s: const str) -> h.s = s
+let apply = (f: ('a) -> void, x: 'a) -> f(x)
+let twice = (f: () -> void) ->
+    f()
+    f()
+
+// what is stored lasts as long as what it is stored in
+let same_level = (n: i32) ->
+    let mut h = (const str) ""
+    let t = "a%d{n}"
+    let keep = (s: const str) -> h = s
+    let keep_t = () -> h = t
+    keep("bb%d{n}")
+    let a = h.len
+    twice(keep_t)
+    a * 10 + h.len
+let in_loop = () ->
+    let t = "outer %d{1}"
+    let mut total = 0i64
+    for i in 0..3 do
+        let mut h = (const str) ""
+        let mut g = holder { s = "" }
+        let u = "item %d{i}"
+        let keep = (s: const str) ->
+            h = s
+            set(&g, s)
+        keep("abc%d{i}")
+        total = total + h.len + g.s.len
+        twice(() -> h = u)
+        twice(() -> g.s = t)
+        total = total + h.len + g.s.len
+    total
+let two_deep = (n: i32) ->
+    let mut h = (const str) ""
+    let t = "x%d{n}"
+    let outer = () ->
+        let inner = () -> h = t
+        inner()
+    outer()
+    h == "x%d{n}"
+let swapped = () ->
+    let mut a = (const str) "a%d{1}"
+    let mut b = (const str) "b"
+    let swap = () ->
+        let t = a
+        a = b
+        b = t
+    swap()
+    a == "b" && b == "a1"
+
+// of the caller's: what the caller gave, and a lent address
+let keep_given = (h: holder*, s: const str) ->
+    let put = (q: const str) -> h.s = q
+    let put_s = () -> h.s = s
+    put(s)
+    put_s()
+let back = (s: const str) ->
+    let mut h = (const str) ""
+    let keep = (q: const str) -> h = q
+    keep(s)
+    h
+let only_second = (a: const str, b: const str) ->
+    let mut h = (const str) ""
+    let keep = (q: const str) -> h = q
+    keep(b)
+    if a.len > 0 then h else b
+let passes_local = (n: i32) -> only_second("gone %d{n}", "kept")
+let lent = (h: ptr*) ->
+    let mut x = 3
+    let was = h.p
+    let put = () -> h.p = &x
+    put()
+    let n = *h.p
+    h.p = was
+    n
+let scratch = (h: holder*) ->
+    let show = () ->
+        let mut mine = *h
+        mine.s = "mine %d{1}"
+        mine.s.len
+    show()
+
+// Each call's node has to last for the calls after it, though a closure links it.
+struct node =
+    id: i32
+    next: node*
+struct list =
+    head: node*
+let sum = (l: list*) ->
+    let mut n = 0
+    let mut at = l.head
+    loop
+        if at == default(node*) then break n
+        n = n + at.id
+        at = at.next
+let linked = (l: list*, id: i32) ->
+    let mut me = node { id = id, next = l.head }
+    let link = () -> l.head = &me
+    link()
+    if id == 0 then
+        let n = sum(l)
+        l.head = default(node*)
+        n
+    else linked(l, id - 1)
+
+// heap memory and literals may go anywhere
+let collect = (l: array_list<str>*, n: i32) ->
+    let add = (s: const str) -> array_list.add(l, alloc_copy(s)!)
+    for i in 0..n do add("item %d{i}")
+let changed_to_heap = () ->
+    let mut s = (str) "literal"
+    let fill = () -> s = alloc("heap %d{1}")!
+    fill()
+    let n = s.len
+    free(s)
+    n
+let freed_inside = () ->
+    let mut s = (str) "literal"
+    let mut n = 0i64
+    let once = () ->
+        s = alloc("heap %d{12}")!
+        n = s.len
+        free(s)
+    once()
+    n
+
+// a captured variable read later, yielded, and given to a function
+let read_later = (n: i32) ->
+    let mut h = (const str) ""
+    let get = () -> h
+    h = "value %d{n}"
+    get().len
+let yielded = () ->
+    let mut total = 0i64
+    for i in 0..3 do
+        let t = "item %d{i}"
+        let one = () -> yield t[1..]
+        for x in one() do total = total + x.len
+    total
+let given = (g: (const str) -> void, s: const str) ->
+    let go = () -> g(s)
+    go()
+let fills = (g: (holder*, const str) -> void, n: i32) ->
+    let mut h = holder { s = "" }
+    g(&h, "value %d{n}")
+    h.s.len
+let last_of = (xs: 'a[], was: 'a) ->
+    let mut last = was
+    let put = (x: 'a) -> last = x
+    for x in xs do put(x)
+    last
+
+let main = (args: str[]) ->
+    assert(same_level(5) == 32 && in_loop() == 63 && two_deep(4) && swapped())
+    let mut h = holder { s = "" }
+    keep_given(&h, "abc")
+    assert(h.s == "abc" && back("xyz") == "xyz" && passes_local(1) == "kept")
+    let y = 1
+    let mut p = ptr { p = &y }
+    assert(lent(&p) == 3 && *p.p == 1 && scratch(&h) == 6)
+    let mut l = list { head = default(node*) }
+    assert(linked(&l, 10) == 55)
+    let names = array_list.make<str>()
+    collect(names, 3)
+    assert(names.len == 3 && names.data[2] == "item 2")
+    for s in array_list.to_slice(names) do free(s)
+    array_list.destroy(names)
+    assert(changed_to_heap() == 6 && freed_inside() == 7)
+    assert(read_later(7) == 7 && yielded() == 15)
+    let mut kept = (const str) ""
+    let mut count = 0i64
+    given((s: const str) -> kept = s, "kept %d{1}")
+    for i in 0..3 do
+        given((s: const str) -> count = count + s.len, "item %d{i}")
+        apply((s: const str) -> count = count + s.len, (const str) "x%d{i}")
+    seq.iter(labels(3), (s: str) -> count = count + s.len)
+    assert(kept == "kept 1" && count == 42 && fills(set, 3) == 7)
+    assert(last_of((const str)[] { "a%d{3}", "b" }, "z") == "b" && last_of(i32[] { 1, 2 }, 0) == 2)
+    0
