@@ -1119,7 +1119,7 @@ Overflow detection does not depend on the optimization level, and FC has no buil
 
 ## let and let mut
 
-**The keyword decides whether the variable's own bytes can change.** `let` makes them read-only and `let mut` makes them writable: every field of a struct, every element of a tuple or an inline (fixed) array, at any depth (§What a `let` freezes). **It stops at a reference.** What a pointer or slice points at is not stored in the variable, and whether it can be written is part of the reference's type, whatever keyword bound the variable: `T*` and `T[]` can be written through, `const T*` and `const T[]` cannot (§The const qualifier).
+**The keyword decides whether the variable's own bytes can change.** `let` makes them read-only and `let mut` makes them writable: every field of a struct, every element of a tuple or an inline (fixed) array, at any depth (§What a `let` freezes). **It stops at a reference.** What a pointer or slice points at is not stored in the variable, and whether it can be written is part of the reference's type, whatever keyword bound the variable: `T*` and `T[]` can be written through, `const T*` and `const T[]` cannot (§The const qualifier). §Memory Management puts this together with copying and lifetime.
 
 | Keyword | Terminology | Its value | What a reference in it points at | Its address (`&x`, `&x.f`) | In a closure |
 |---------|-------------|-----------|----------------------------------|----------------------------|--------------|
@@ -5825,11 +5825,40 @@ The generated C includes few headers.
 
 ## Memory Management
 
-Memory is managed by hand: there is no garbage collector and no borrow checker. A value lives in one of three places.
+Memory is managed by hand: there is no garbage collector and no borrow checker. Three rules cover it, and the sections on bindings, `const`, pointers, closures and allocation apply them.
 
-- **The stack** holds a function's locals and what its expressions build (§Stack Allocation).
-- **The heap** holds what `alloc` and `alloc_copy` make, until `free` (§Heap Allocation).
-- **Static storage** is laid out by the compiler and lasts for the whole program. It holds globals, the elements of slice literals in their initializers, `const` slice literals wherever they are written, and string literals. What cannot be written is *read-only* (`.rodata`, or ROM where the target has one): a constant's own bytes, the elements of `const` slice literals, and string literals (§Constants). A `let mut` global, and the elements of a plain slice literal in a global's initializer, are writable.
+**1. A reference is a value that points at memory stored elsewhere.** A pointer, a slice, a string and a closure that captures are references. Any other value is stored whole where it is: a number, a tuple, a struct with its fields and inline arrays. Binding, passing or assigning a value copies its own bytes, so a copied reference points at the same memory as the original.
+
+**2. Whether memory can be written is decided separately for a variable and for what it points at.** `let` or `let mut` decides for the variable's own bytes, and the reference's type, with or without `const`, for the memory it points at. Each stops at the next reference (§What a `let` freezes, §How far `const` reaches).
+
+**3. Memory lasts as long as the place it is in, and no reference to it may be used after that.** There are three places:
+
+| Place | What is there | How long it lasts |
+|-------|---------------|-------------------|
+| The stack | A function's locals, and what its expressions build: slice literals, interpolated strings, closures, `alloca` (§Stack Allocation) | Until the function returns or, made in a loop body, the iteration ends (§Stack frames and lifetime) |
+| The heap | What `alloc` and `alloc_copy` make (§Heap Allocation) | Until `free`, or until the arena or pool it came from is destroyed (§Allocators) |
+| Static storage | Globals, the elements of slice literals in their initializers, `const` slice literals wherever they are written, and string literals | The whole program |
+
+```fc
+let f = () ->
+    let p = point { x = 1, y = 2 }
+    p.x = 3                 // compile error, rule 2: the fields are p's own bytes
+    let mut q = p
+    q.x = 3                 // ok, and p.x is still 1: q is a copy (rule 1)
+
+    let xs = i32[] { 1, 2 }
+    let ys = xs
+    ys[0] = 9               // ok, and xs[0] is 9 too: both point at the same elements (rules 1 and 2)
+    xs                      // compile error, rule 3: the elements are on f's stack
+```
+
+With `alloc_copy(xs)!` as the last line, `f` may return it: those elements are on the heap, and the caller frees them.
+
+The compiler rejects stack memory that is kept too long wherever it can see it (§Escape analysis). Freeing heap memory once, and not using it afterwards, is up to the program.
+
+**A few operations act on what a reference points at**, not on the reference. `alloc_copy` of a slice, string or closure copies what it points at, one level deep, and `free` gives it back. `==` compares slices and strings by their elements, but pointers by address (§Structural Equality).
+
+**Some static storage is read-only** (`.rodata`, or ROM where the target has one): a constant's own bytes, the elements of `const` slice literals, and string literals (§Constants). A `let mut` global, and the elements of a plain slice literal in a global's initializer, are writable.
 
 These operators are built into the language:
 
@@ -5961,13 +5990,9 @@ Nothing else in FC takes a run-time amount of stack, except `main`'s `args` (§E
 
 **Cost.** However an iteration ends, what it allocated is given back. So a loop needs the stack its largest iteration does, however often it runs, and so does a function that starts over by a tail call of itself (§Tail calls). Memory to be kept between iterations, or to be the loop's value, is allocated before the loop, or with `alloc`.
 
-#### Lifetime of stack memory
-
-A pointer or slice into stack memory is valid until the function returns, and one into storage that a loop body makes until the iteration ends (§Stack frames and lifetime). What has to last longer goes on the heap.
-
 #### Escape analysis
 
-Stack memory must not outlive the function that made it or, made in a loop body, the iteration. The compiler rejects the cases it can see, and `alloc_copy` puts on the heap what has to last longer. What it cannot see, such as a pointer that goes through an `extern` function, is the program's to get right, as in C.
+No reference to stack memory may outlive the function that made it or, made in a loop body, the iteration. The compiler rejects the cases it can see, and `alloc_copy` puts on the heap what has to last longer. What it cannot see, such as a pointer that goes through an `extern` function, is the program's to get right, as in C.
 
 The compiler tracks the **provenance** of every pointer and slice: stack, heap, static, or unknown, as for a function's parameter. These are compile errors:
 
