@@ -1,6 +1,6 @@
 # FC
 
-FC is a systems and embedded programming language that transpiles to C11. Its syntax and feature set are drawn from the ML family — lexical scoping, option types, tuples, tagged unions, pattern matching, structural equality, type inference, generics, and first-class functions — but deliberately pared to fit C's low-level execution model: manual memory management, unrestricted side effects, zero runtime, and no garbage collector or borrow checker. C is the grounding constraint, not a foundation to escape. Where that model carries footguns, FC smooths the sharpest ones — bounds-checked access, defined integer arithmetic, deterministic left-to-right evaluation, fat-pointer strings — keeping ML's ergonomics while staying close to the machine. The development loop is quick too. On Linux x86-64, `fcc --native` skips C entirely: it writes x86-64 machine code and links the executable itself, so [wolf-fc](https://github.com/stephen-swensen/wolf-fc) builds in about 0.15 s, against about 2.5 s through a C compiler at `-O0`. Release builds and other targets still go through C. The language server, `fcc --lsp`, comes with a VS Code extension and is fairly robust on Linux. It runs the compiler's own front end, so the editor reports the same errors as the command line.
+FC is a systems and embedded programming language that transpiles to C11. Its syntax and feature set are drawn from the ML family — lexical scoping, option types, tuples, tagged unions, pattern matching, structural equality, type inference, generics, and first-class functions — but deliberately pared to fit C's low-level execution model: manual memory management, unrestricted side effects, zero runtime, and no garbage collector or borrow checker. C is the grounding constraint, not a foundation to escape. Where that model carries footguns, FC smooths the sharpest ones — bounds-checked access, defined integer arithmetic, deterministic left-to-right evaluation, fat-pointer strings — keeping ML's ergonomics while staying close to the machine. The development loop is quick too. On Linux x86-64, `fcc --native` skips the C compile: it writes x86-64 machine code and links the executable itself, and consults `cc` only for what the headers of `extern` declarations define. Those answers are cached, and with the cache filled [wolf-fc](https://github.com/stephen-swensen/wolf-fc) builds in about 0.15 s, against about 2.5 s through a C compiler at `-O0`. Release builds and other targets still go through C. The language server, `fcc --lsp`, comes with a VS Code extension and is fairly robust on Linux. It runs the compiler's own front end, so the editor reports the same errors as the command line.
 
 https://fc-lang.dev
 
@@ -16,7 +16,7 @@ This is disclosed up front because FC is also intended as a demonstration of wha
 - **Indentation-based syntax** — offside rule, spaces only
 - **Type inference** — directional (bottom-up, inside-out), no global unification
 - **Monomorphized generics** — zero runtime cost, including const parameters (`wide<256>`) that parameterize layout
-- **Manual memory management** — follows C's philosophy; escape analysis rejects a function that returns a pointer into its own stack or stores one on the heap, but it does not follow pointers through calls, and use after free, double frees and data races are the programmer's to avoid, as in C
+- **Manual memory management** — follows C's philosophy; escape analysis rejects stack memory kept past its function or loop iteration, through calls too, but it does not see into `extern` functions, recursive calls, or calls of a function value that could be any function, and use after free, double frees and data races are the programmer's to avoid, as in C
 - **No null** — option types (`T?`) replace nullable values, and result types (`T!`) carry errors that can't be silently discarded
 - **Expressions everywhere** — `if`, `match`, and `loop` produce values; `match` is exhaustive
 - **Defined behavior by default** — bounds checks, wrapping signed overflow, masked shifts, left-to-right evaluation, with `unguarded`/`checked` to opt out or in per region
@@ -71,10 +71,11 @@ Smaller programs in [`demos/`](demos/) round out the surface:
 any program?" — [`demos/fello/stats.txt`](demos/fello/stats.txt) measures its
 `-O2` build on disk and in memory against hello world as a C programmer would
 actually write it (`printf`), against the same libc call FC makes (`fwrite`),
-and against an empty `main`. Stripped, all four binaries are the same size;
-PSS and private dirty are identical; FC's entire measurable cost is 176 bytes
-of `.text`, the wrapper that turns `argv` into the `str[]` that `main` takes.
-There is no FC runtime to link.
+and against an empty `main`. Stripped, `fello` and both C versions are the same
+size, 136 bytes more than the empty `main`, and their PSS and private dirty
+agree to within one 4 KB page. What FC adds to the `printf` version is 176 bytes
+of `.text`, the wrapper that turns `argv` into the `str[]` that `main` takes,
+and 29 bytes of `.rodata`. There is no FC runtime to link.
 
 **[euler-fc](https://github.com/stephen-swensen/euler-fc)** picks up the stdlib module no demo reaches, `std::wideint` — Project Euler problems solved in FC, using its const-generic `uwide<'n>` big integers. It is also the one FC codebase written **100% by hand, with no AI assistance**. Given that the specification and compiler were developed with heavy AI involvement, solving real problems in the language unaided is the deliberate counterweight — and the honest read on whether FC is actually pleasant for a human to write.
 
@@ -100,6 +101,7 @@ This produces the `fcc` binary at `./build/<os>/fcc` (where `<os>` is `linux`, `
 sudo make install                       # installs to /usr/local by default
 make install PREFIX=$HOME/.local        # user-local install (no sudo)
 make uninstall                          # remove
+make install-vscode                     # the VS Code extension (Linux only, no sudo)
 ```
 
 The default install layout (with `PREFIX=/usr/local`):
@@ -113,7 +115,7 @@ The default install layout (with `PREFIX=/usr/local`):
 
 The language server (`fcc --lsp`) looks for the standard library under `$datadir/fcc/stdlib`, a path compiled into `fcc` (the `FCC_STDLIB_DIR` environment variable overrides it). `make install` with a different `PREFIX` or `datadir` from the build rebuilds the two objects that embed it, so the installed binary always points at the installed stdlib.
 
-> **Caveat:** until `fcc` grows automatic stdlib path resolution, you currently need to pass stdlib files explicitly on the command line (e.g. `fcc /usr/local/share/fcc/stdlib/*.fc your-program.fc`).
+> **Caveat:** until `fcc` grows automatic stdlib path resolution, you currently need to pass stdlib files explicitly on the command line (e.g. `fcc your-program.fc /usr/local/share/fcc/stdlib/*.fc -o your-program.c`). Without `-o`, the output is named after the first input.
 
 ## Usage
 
@@ -126,13 +128,15 @@ fcc --version               # or -V — print version and build info
 fcc --help                  # or -h — list every option
 ```
 
-The compiler transpiles `.fc` source to a `.c` file. To build and run the result:
+The compiler transpiles `.fc` source to a `.c` file. To build and run a program that uses the standard library:
 
 ```sh
-fcc hello.fc -o hello.c
-cc -std=c11 -o hello hello.c
+fcc hello.fc /usr/local/share/fcc/stdlib/*.fc -o hello.c
+cc -std=c11 -o hello hello.c -lm
 ./hello
 ```
+
+`-lm` is for `std::math`. A program that imports nothing from `std::` needs neither the stdlib files nor `-lm`.
 
 From the source tree before installing, run the just-built binary with `$(make -s print-bin) input.fc`, or use `./run.sh` to compile and execute in one shot (see Quick Run below).
 
@@ -185,7 +189,9 @@ The test scripts need bash 4 or later; on macOS, which ships bash 3.2, `brew ins
 - **`src/`** — The compiler, written in C11. Pipeline: lexer → parser → pass1 (declaration collection) → pass2 (type checking) → monomorphization → codegen (C11 emission). [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how it fits together.
 - **`stdlib/`** — Standard library modules (`std::io`, `std::sys`, etc.), written in FC.
 - **`spec/`** — The language specification (`fc-spec.html`, best viewed in a browser), `examples.fc` (a runnable tour of the language), open work in `TODO.md`, and design records. `spec/hist/` holds historical notes.
-- **`tests/`** — The compiler test suite (`tests/cases/`) and the language server tests (`tests/lsp/`).
+- **`tests/`** — The compiler test suite (`tests/cases/`), and the tests for the language server (`lsp/`), interactive session (`repl/`), debug information (`debug/`), native linker (`link/`), DOS target (`dos/`) and VS Code extension (`vscode/`).
+- **`tools/`** — Scripts for working on the compiler: consistency checks, a watchdog for long test runs, source migrations.
+- **`docs/`** — [`ARCHITECTURE.md`](docs/ARCHITECTURE.md), the compiler's internals.
 - **`editors/`** — The VSCode extension and a Vim syntax file.
 - **`demos/`** — Example programs and games written in FC.
 - **[`FEATURES.md`](FEATURES.md)** — Complete inventory of language and tooling features.
