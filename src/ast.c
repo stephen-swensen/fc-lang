@@ -222,11 +222,6 @@ void expr_for_each_child(Expr *e, ExprVisitFn fn, void *ctx) {
     expr_any_child(e, visit_and_continue, &f);
 }
 
-Type *fn_front_type(Type *t, const Expr *fn) {
-    return fn && fn->kind == EXPR_FUNC && fn->func.is_seq && fn->func.seq_type
-         ? fn->func.seq_type : t;
-}
-
 void expr_for_each_written_child(Expr *e, ExprVisitFn fn, void *ctx) {
     if (e->kind == EXPR_FUNC)
         for (int i = 0; i < e->func.param_count; i++)

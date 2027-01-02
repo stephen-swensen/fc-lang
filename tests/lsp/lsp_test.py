@@ -348,6 +348,7 @@ SEQUENCE = (
     "    let mut t = 0\n"
     "    for item at pos in numbers do t = t + item\n"   # line 5: 'item' cols 8 and 42, 'pos' col 16
     "    t - 3\n"
+    "let all = (f: (i32) -> seq<i32>) -> yield_all f(2)\n"     # line 7: 'f' cols 11 and 46
 )
 sqresp, sqdiags, _, _, _ = run_session([
     req(1, "initialize", {"capabilities": {}}),
@@ -356,7 +357,7 @@ sqresp, sqdiags, _, _, _ = run_session([
          "version": 1, "text": SEQUENCE}}),
 ] + [req(i, "textDocument/hover", {"textDocument": {"uri": squri},
          "position": {"line": l, "character": c}})
-     for i, l, c in [(2, 0, 4), (3, 1, 21), (4, 3, 8), (5, 5, 8), (6, 5, 16), (7, 5, 42)]] + [
+     for i, l, c in [(2, 0, 4), (3, 1, 21), (4, 3, 8), (5, 5, 8), (6, 5, 16), (7, 5, 42), (11, 7, 11), (12, 7, 46)]] + [
     req(8, "textDocument/definition",
         {"textDocument": {"uri": squri}, "position": {"line": 5, "character": 42}}),
     req(9, "textDocument/inlayHint", {"textDocument": {"uri": squri},
@@ -375,11 +376,15 @@ check("hover on a sequence, and on the element and index of a loop over it",
       "pos: i64\n" in hover_text(sqresp, 6) and "item: i32\n" in hover_text(sqresp, 7),
       " | ".join(hover_text(sqresp, i) for i in range(4, 8)))
 sqdef = sqresp.get(8, {}).get("result") or {}
+check("hover on a parameter that is a sequence function, and on a call of it, shows its type",
+      all("f: (i32) -> seq<i32>\n" in hover_text(sqresp, i) for i in (11, 12)),
+      " | ".join(hover_text(sqresp, i) for i in (11, 12)))
 check("definition of the element of a loop over a sequence finds the loop header",
       sqdef.get("range", {}).get("start") == {"line": 5, "character": 8}, json.dumps(sqdef))
 sqhints = [(h["position"]["line"], h["label"]) for h in sqresp.get(9, {}).get("result") or []]
 check("inlay hints of a program with sequences",
-      sqhints == [(0, ": -> seq<i32>"), (2, ": -> i32"), (3, ": seq<i32>"), (4, ": i32")], str(sqhints))
+      sqhints == [(0, ": -> seq<i32>"), (2, ": -> i32"), (3, ": seq<i32>"), (4, ": i32"),
+                  (7, ": -> seq<i32>")], str(sqhints))
 sqitems = sqresp.get(10, {}).get("result") or []
 sqitems = sqitems["items"] if isinstance(sqitems, dict) else sqitems
 sqlabels = [i["label"] for i in sqitems]

@@ -1,0 +1,127 @@
+// Sequence functions as values, with generics, closures on the heap and early exits.
+import * from std::data
+import io from std::
+
+module gens =
+    let upto = (n: i32) -> for i in 0..n do yield i
+    let all = (xs: 'a[]) -> yield_all xs
+
+error e =
+    | bad
+
+let flat_map = (s: seq<'a>, f: ('a) -> seq<'b>) ->
+    for x in s do yield_all f(x)
+
+let id = (x: 'a) -> x
+struct holder =
+    f: ('a) -> seq<'b>
+    opt: (('a) -> seq<'b>)?
+
+let run = (h: holder<'a, 'b>, x: 'a) ->
+    let mut n = 0
+    for _ in h.f(x) do n = n + 1
+    match h.opt with
+    | some(g) -> for _ in g(x) do n = n + 100
+    | none -> void()
+    n
+
+// the two differ only in being a sequence function: two instances
+let size = (f: 'a) -> size_of('a)
+
+let make_counter = (k: i32) ->
+    alloc((n: i32) -> for i in 0..n do yield i * k)!
+
+let parse = (s: const str) -> if s == "" then err(i32, e.bad) else ok((i32) s.len)
+
+let all_lens = (xs: const (const str)[]) ->
+    let mut t = 0
+    for n in flat_map(seq.of_slice(xs), (s: const str) -> yield parse(s)) do t = t + n?
+    ok(t)
+
+let closes = (log: i32*) ->
+    defer *log = *log + 1
+    yield 1
+    yield 2
+    yield 3
+
+let first_big = (log: i32*) ->
+    for x in flat_map(gens.upto(5), (n: i32) -> yield_all closes(log)) do
+        if x == 2 then return x * 10
+    0
+
+// mutual recursion through a function value
+let even = (n: i32, f: (i32) -> seq<i32>) ->
+    yield_all f(n)
+    if n > 0 then yield_all odd(n - 1, f)
+let odd = (n: i32, f: (i32) -> seq<i32>) ->
+    if n > 0 then yield_all even(n - 1, f)
+
+let lens = (f: () -> seq<const str>) ->
+    let mut t = 0i64
+    for s in f() do t = t + s.len
+    t
+
+let chars = () -> yield_all (str[] { })
+
+let main = (args: str[]) ->
+    let f = make_counter(3)
+    let mut t = 0
+    for x in f(4) do t = t + x
+    assert(t == 18)
+    let s = f(3)
+    for x in s do t = t + x
+    assert(t == 27)
+    free(f)
+
+    let h = holder { f = gens.upto, opt = some(gens.upto) }
+    assert(run(h, 3) == 303)
+    assert(run(holder { f = (n: i32) -> yield "a", opt = none((i32) -> seq<const str>) }, 3) == 1)
+    assert(size(gens.upto) == size((n: i32, k: (i32) -> bool) -> true))
+    assert(id(gens.upto) == gens.upto)
+    for x in id(gens.upto)(3) do t = t + x
+    assert(t == 30)
+    for x in id(gens.upto(3)) do t = t + x
+    assert(t == 33)
+    let ga = gens.all<i32>
+    for x in ga(i32[] { 1, 2 }) do t = t + x
+    assert(t == 36)
+    for x in flat_map(seq.of_slice((i32[])[] { i32[] { 1, 2 }, i32[] { 3 } }), gens.all<i32>) do t = t + x
+    assert(t == 42)
+
+    assert(all_lens((const str)[] { "ab", "cde" })! == 5)
+    match all_lens((const str)[] { "ab", "", "cde" }) with
+    | ok(_) -> assert(false)
+    | err(c) -> assert(c == e.bad)
+    let mut log = 0
+    assert(first_big(&log) == 20 && log == 1)
+    t = 0
+    for x in even(4, (n: i32) -> yield n) do t = t * 10 + x
+    assert(t == 420)
+    assert(lens(() -> yield "abc") == 3)
+    assert(lens(chars) == 0)
+
+    // captures: changed while the sequence runs
+    let mut total = 0
+    for x in flat_map(gens.upto(4), (n: i32) ->
+        total = total + 1
+        yield n
+        total = total + 1) do void()
+    assert(total == 8)
+    // nested
+    t = 0
+    for x in flat_map(gens.upto(3), (a: i32) ->
+        yield_all flat_map(gens.upto(3), (b: i32) ->
+            for c in gens.upto(2) do yield a * 100 + b * 10 + c)) do t = t + x
+    assert(t == 18 * 100 + 18 * 10 + 9)
+    let fs = hash_dict.make<i32, (i32) -> seq<i32>>()
+    hash_dict.put(fs, 1, gens.upto)
+    t = 0
+    for x in hash_dict.get(fs, 1)(4) do t = t + x
+    assert(t == 6)
+    hash_dict.destroy(fs)
+    let labels = (n: i32) -> for i in 0..n do yield "item %d{i}"
+    for s in flat_map(gens.upto(3), labels) do t = t + (i32) s.len
+    assert(t == 6 + 18)
+    for s in flat_map(gens.upto(3), (n: i32) -> yield "item %d{n}") do t = t + (i32) s.len
+    assert(t == 24 + 18)
+    0

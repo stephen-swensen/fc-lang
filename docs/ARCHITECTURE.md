@@ -219,9 +219,13 @@ a loop's body becomes a lambda (`func.for_body`) passed as that consumer; and
 `return`, `break` and `x?` in it become an assignment to variables around the
 loop and a `return false`. What follows from that:
 
-- Such a function has two types: `func.seq_type`, `(params) -> seq<T>`, which
-  its symbol and binding carry and callers see, and `Expr.type`, that of the
-  function emitted, which the backends read. `fn_front_type` picks the first.
+- The type `(A) -> seq<T>` is that of the function emitted, from the parser on: a
+  `TYPE_FUNC` with the consumer as its last parameter, a `bool` result and
+  `func.is_seq` set (`type_seq_func`). So a sequence function is an ordinary
+  function value to everything after pass2. Only what speaks of the type as written
+  asks for the flag: `type_name`, `type_written_params`, and in pass2 `fn_result`,
+  the type of a call. The flag makes it a type apart, which `'b` in `('a) -> 'b`
+  does not unify with, since a call of `f` there would return a `seq`.
 - The consumer's type needs the element type before the body is checked, so
   `infer_seq_elem` checks a copy of the body first, as `infer_group` does.
 - A rewritten node is made with its type and marked `Expr.checked`, so that
@@ -240,8 +244,8 @@ the checked tree, after monomorphization, so a copy of a generic's body has its
 types substituted and every copy gets its own names. A `return` in what was
 copied becomes a break with a label, out of an `EXPR_LOOP` with that label, which
 runs once: a `goto` in C. What a `let` or parameter is bound to is known when it
-is a lambda or a `seq` literal, so `seq.take(seq.map(...))` expands all the way
-down. An ordinary function given a known sequence, such as `seq.fold_left`, is
+is a lambda, a `seq` literal or the name of a sequence function, so
+`seq.take(seq.map(...))` and `seq.flat_map(s, f)` expand all the way down. An ordinary function given a known sequence, such as `seq.fold_left`, is
 expanded too, and what a `let` of a sequence binds is moved out to the statements
 around it (`lift_list`) so that loops over it see it. Recursive functions and
 larger bodies given to several yields stay calls. A copy that uses `alloca` is a

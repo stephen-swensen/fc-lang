@@ -164,20 +164,20 @@ in the spec. Left out, each to be added when a program needs it:
 
 ## Sequences: open questions
 
-- **Functions that return sequences cannot be passed.** A sequence function is not a value,
-  and a lambda cannot return a sequence, so there is no `seq.flat_map`. Written as a loop
-  (`for x in xs do yield_all f(x)`) it works.
-- **Pausing.** A sequence runs on its reader's stack, so two cannot be read in step
-  (`zip`), nor one kept half read. That needs the body's state in a struct, as Rust and C#
-  make, whose size a recursive sequence does not have.
+- **No pausing, by design.** A sequence runs on its reader's stack, so two cannot be read in
+  step (`zip`), nor one kept half read. That needs the body's state kept somewhere: in a struct,
+  as Rust makes, whose size a recursive sequence does not have; on the heap, as in C# and F#;
+  or on a second stack, as Go's `iter.Pull` has. Each gives up something sequences promise. One
+  side can be in a slice, and a reader that must stop half way is a struct with a `next`.
 - **Failures cost a little.** A sequence that can fail yields `T!`. In emitted C a function
   takes one as two arguments, the code and the payload. Against callbacks that return the
   failure on the side, `demos/fq` is as fast or up to 1.15 times as slow. The native
   backend passes one struct, and two arguments might gain it a little.
 - **What is not expanded.** The compiler puts a sequence's code in the loop when the loop names
-  the call, a `let` bound to it, or a function such as `seq.fold_left` that is given it. One
-  that is a parameter of a function not itself expanded, one that recurses, and a larger body
-  given to several yields go through a call for each element.
+  the call, a `let` bound to it, or a function such as `seq.fold_left` that is given it, and
+  the function given to one such as `seq.flat_map`. One that is a parameter of a function not
+  itself expanded, one that recurses, and a larger body given to several yields go through a
+  call for each element.
 
 ## Not doing: interfaces
 

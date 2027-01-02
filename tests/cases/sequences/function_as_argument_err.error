@@ -1,1 +1,1 @@
-a sequence function is not a value
+it gives a sequence, so the parameter's type must say that it returns a seq<...>

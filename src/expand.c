@@ -300,9 +300,26 @@ static bool is_seq_lit(const Expr *e) {
            e->struct_lit.fields[0].value->kind == EXPR_FUNC;
 }
 
-/* The function or seq literal that `e` is certain to be, or NULL. */
+/* The sequence function that `e` names, where it is used as a value, with its symbol in
+ * `*sym` and the types of its instance in `*types`, both NULL if it has none. Else NULL. */
+static Expr *named_seq_fn(const Expr *e, Symbol **sym, Type ***types) {
+    const Expr *t = fn_static_target(e);
+    *sym = !t ? NULL : t->kind == EXPR_FN_INST ? t->fn_inst.sym
+         : t->kind == EXPR_IDENT ? t->ident.resolved_sym
+         : t->kind == EXPR_FIELD ? t->field.resolved_member : NULL;
+    *types = t && t->kind == EXPR_FN_INST ? t->fn_inst.type_args : NULL;
+    if (!t || t->kind == EXPR_FUNC) return t && t->func.is_seq ? (Expr *)t : NULL;
+    const Decl *d = *sym ? (*sym)->decl : NULL;
+    return d && d->kind == DECL_LET && d->let.init && d->let.init->kind == EXPR_FUNC &&
+           d->let.init->func.is_seq ? d->let.init : NULL;
+}
+
+/* The function or seq literal that `e` is certain to be, or the name of a sequence
+ * function (named_seq_fn), or NULL. */
 static Expr *known_value(Ex *x, Expr *e) {
-    if (e->kind == EXPR_FUNC || is_seq_lit(e)) return e;
+    Symbol *sym;
+    Type **types;
+    if (e->kind == EXPR_FUNC || is_seq_lit(e) || named_seq_fn(e, &sym, &types)) return e;
     if (e->kind == EXPR_IDENT && e->ident.is_local && !e->ident.is_by_ref_capture) {
         for (int i = x->known_count - 1; e->ident.codegen_name && i >= 0; i--)
             if (strcmp(x->known[i].name, e->ident.codegen_name) == 0) return x->known[i].value;
@@ -346,7 +363,7 @@ static Expr *node(Ex *x, ExprKind kind, SrcLoc loc, Type *type) {
 
 static bool only_names(const Expr *e) {
     return e->kind == EXPR_FUNC || is_seq_lit(e) || e->kind == EXPR_IDENT ||
-           e->kind == EXPR_INT_LIT || e->kind == EXPR_BOOL_LIT;
+           fn_static_target(e) || e->kind == EXPR_INT_LIT || e->kind == EXPR_BOOL_LIT;
 }
 
 /* Whether `e` is a sequence made by a call: a block of the call's arguments,
@@ -371,15 +388,16 @@ static Expr *lift_lets(Ex *x, Expr *arg, Expr ***stmts, int *n, int *cap) {
     return arg->block.stmts[arg->block.count - 1];
 }
 
-/* Make the call `e` of `fn` a block with a copy of fn's body. */
-static void expand_call(Ex *x, Expr *e, Expr *fn, Symbol *sym) {
+/* Make the call `e` of `fn`, for `types` if it is generic, a block with a copy of fn's
+ * body. */
+static void expand_call(Ex *x, Expr *e, Expr *fn, Symbol *sym, Type **types) {
     Arena *a = x->arena;
     SrcLoc loc = e->loc;
     Copy c = { .x = x, .own = fn->func.captures, .own_count = fn->func.capture_count,
                .leave = ++g_copies };
     if (sym && sym->is_generic) {
         c.vars = sym->type_params;
-        c.types = e->call.type_args;
+        c.types = types;
         c.var_count = sym->type_param_count;
     }
     int argc = e->call.arg_count, n = 0, cap = 0;
@@ -479,10 +497,17 @@ static bool given_known_seq(Ex *x, const Expr *e) {
 static bool try_expand(Ex *x, Expr *e) {
     if (e->call.is_extern_call || x->depth >= MAX_DEPTH) return false;
     Symbol *sym = NULL;
+    Type **types = e->call.type_args;
     Expr *fn = e->call.is_indirect ? known_value(x, e->call.func) : seq_function(e, &sym);
+    if (fn && e->call.is_indirect && fn->kind != EXPR_FUNC) fn = named_seq_fn(fn, &sym, &types);
     if (!fn || fn->kind != EXPR_FUNC || fn->func.param_count != e->call.arg_count) return false;
-    if (sym && sym->is_generic && e->call.type_arg_count != sym->type_param_count) return false;
-    for (int i = 0; i < x->depth; i++)
+    if (sym && sym->is_generic &&
+        (!types || (types == e->call.type_args && e->call.type_arg_count != sym->type_param_count)))
+        return false;
+    /* One that cannot call itself may be met again all the same, in a function it was
+     * given: flat_map(upto(9), (n) -> yield_all upto(n)). */
+    bool may_recur = !sym || sym->decl->let.rec_group;
+    for (int i = 0; i < x->depth && may_recur; i++)
         if (x->active[i] == fn) return false;
     bool runs_seq = e->call.func->kind == EXPR_FIELD;    /* s.run, of a known s */
     if (!fn->func.is_seq &&
@@ -503,7 +528,7 @@ static bool try_expand(Ex *x, Expr *e) {
             if (propagates(fn->func.body[i], NULL)) return false;
     }
     x->budget -= size;
-    expand_call(x, e, fn, sym);
+    expand_call(x, e, fn, sym, types);
     return true;
 }
 

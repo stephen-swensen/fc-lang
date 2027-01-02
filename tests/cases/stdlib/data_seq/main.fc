@@ -28,6 +28,8 @@ let main = (args: str[]) ->
     assert(seq.any(naturals(), even) && !seq.all(naturals(), even) && seq.count(upto(5), even) == 3)
     assert(seq.last(seq.scan(upto(5), 0i64, (a: i64, b: i64) -> a + b)) == 10)
     assert(seq.len(seq.concat(upto(2), seq.of_slice(xs))) == 6)
+    assert(seq.len(seq.flat_map(upto(5), upto)) == 10)
+    assert(seq.last(seq.flat_map(upto(5), (n: i64) -> yield n * 2)) == 8)
     assert(seq.len(seq.take_while(naturals(), (n: i64) -> n < 9)) == 9)
     assert(seq.last(seq.mapi(seq.of_slice(xs), (x: i64, i: i64) -> x * i)) == 108)
     let d = hash_dict.make<i32, i32>()

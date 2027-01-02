@@ -1,0 +1,37 @@
+// A name bound to a function stands for it: a call by that name is judged by what the
+// function does, as a call by its own is.
+struct holder =
+    p: const i32*
+let keep = (h: holder*, v: const i32*) -> h.p = v
+let same = (v: const i32*) -> v
+let labels = (n: i32) -> for i in 0..n do yield "item %d{i}"
+let calls = (f: (holder*, const i32*) -> void, h: holder*, v: const i32*) -> f(h, v)
+
+let f1 = (h: holder*) ->
+    let n = 1
+    let p = &n
+    let k = keep
+    k(h, p)                                 // 1
+let f2 = () ->
+    let n = 1
+    let s = same
+    let t = s
+    t(&n)                                   // 2
+let f3 = (h: holder*) ->
+    let n = 1
+    let p = &n
+    let k = keep
+    calls(k, h, p)                          // 3
+let f4 = (first: str) ->
+    let mut l = first
+    let g = labels
+    for s in g(3) do l = s                  // 4
+    0
+// Recursive by another name: not followed, as a call by its own name is not.
+let down = (v: const i32*, n: i32) ->
+    let again = down
+    if n == 0 then v else again(v, n - 1)
+
+let main = (args: str[]) ->
+    let n = 1
+    *down(&n, 3) - 1

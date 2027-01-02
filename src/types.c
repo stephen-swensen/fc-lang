@@ -319,6 +319,30 @@ Type *type_option(Arena *a, Type *inner) {
     return t;
 }
 
+Type *type_seq_func(Arena *a, Type **params, int count, Type *elem) {
+    Type *consumer = arena_alloc(a, sizeof(Type));
+    *consumer = (Type){ .kind = TYPE_FUNC };
+    consumer->func.param_types = arena_dup(a, &elem, 1, sizeof(Type *));
+    consumer->func.param_count = 1;
+    consumer->func.return_type = type_bool();
+    Type *t = arena_alloc(a, sizeof(Type));
+    *t = (Type){ .kind = TYPE_FUNC };
+    t->func.param_types = arena_alloc(a, sizeof(Type *) * (size_t)(count + 1));
+    if (count) memcpy(t->func.param_types, params, sizeof(Type *) * (size_t)count);
+    t->func.param_types[count] = consumer;
+    t->func.param_count = count + 1;
+    t->func.return_type = type_bool();
+    t->func.is_seq = true;
+    return t;
+}
+
+Type *type_seq_func_elem(const Type *t) {
+    if (!t || (t->kind != TYPE_FUNC && t->kind != TYPE_C_FUNC) || !t->func.is_seq) return NULL;
+    return t->func.param_types[t->func.param_count - 1]->func.param_types[0];
+}
+
+int type_written_params(const Type *t) { return t->func.param_count - t->func.is_seq; }
+
 Type *type_result(Arena *a, Type *inner) {
     Type *t = arena_alloc(a, sizeof(Type));
     t->kind = TYPE_RESULT;
@@ -490,6 +514,7 @@ static bool types_equal(Type *a, Type *b, bool with_const) {
         for (int i = 0; i < a->func.param_count; i++)
             if (!types_equal(a->func.param_types[i], b->func.param_types[i], with_const))
                 return false;
+        if (a->func.is_seq != b->func.is_seq) return false;
         return types_equal(a->func.return_type, b->func.return_type, with_const);
     CASE_TYPE_PRIMITIVES:
     case TYPE_ERROR:
@@ -650,12 +675,15 @@ const char *type_name(Type *t) {
             buf = str_appendf(buf, ">");
         }
         buf = str_appendf(buf, "(");
-        for (int i = 0; i < t->func.param_count; i++)
+        for (int i = 0; i < type_written_params(t); i++)
             buf = str_appendf(buf, "%s%s", i ? ", " : "",
                               type_name(t->func.param_types[i]));
         if (t->func.is_variadic)
             buf = str_appendf(buf, "%s...", t->func.param_count > 0 ? ", " : "");
-        buf = str_appendf(buf, ") -> %s", type_name(t->func.return_type));
+        if (t->func.is_seq)
+            buf = str_appendf(buf, ") -> seq<%s>", type_name(type_seq_func_elem(t)));
+        else
+            buf = str_appendf(buf, ") -> %s", type_name(t->func.return_type));
         TN_PUBLISH(2, buf);
     }
     case TYPE_STRUCT: {
@@ -738,6 +766,7 @@ static bool widens_in_place(Type *from, Type *to, bool to_any);
 static bool func_widens_in_place(Type *from, Type *to) {
     if (from->func.param_count != to->func.param_count ||
         from->func.is_variadic != to->func.is_variadic ||
+        from->func.is_seq != to->func.is_seq ||
         from->func.type_param_count != to->func.type_param_count) return false;
     for (int i = 0; i < from->func.param_count; i++)
         if (!widens_in_place(to->func.param_types[i], from->func.param_types[i], false))
@@ -1704,6 +1733,7 @@ Type *type_substitute(Arena *a, Type *t, const char **var_names, Type **concrete
         nf->func.param_count = t->func.param_count;
         nf->func.return_type = ret;
         nf->func.is_variadic = t->func.is_variadic;
+        nf->func.is_seq = t->func.is_seq;
         nf->func.type_params = t->func.type_params;
         nf->func.type_param_count = t->func.type_param_count;
         return nf;
@@ -1979,7 +2009,7 @@ char *mangle_type_name(Type *t) {
     case TYPE_FUNC:
     case TYPE_C_FUNC: {
         /* "__f" ("__h" for a C function pointer) <nparams> "_"
-         * lp(param)* lp(ret) [ "_v" if variadic ]. The
+         * lp(param)* lp(ret) [ "_v" if variadic ] [ "_y" if it yields ]. The
          * param count tells the join where the params end and the return type
          * begins; each param/return is length-prefixed (mangle_append_piece). */
         char *r = str_sprintf(t->kind == TYPE_C_FUNC ? "__h%d_" : "__f%d_",
@@ -1988,6 +2018,7 @@ char *mangle_type_name(Type *t) {
             r = mangle_append_piece(r, mangle_type_name(t->func.param_types[i]));
         r = mangle_append_piece(r, mangle_type_name(t->func.return_type));
         if (t->func.is_variadic) r = str_appendf(r, "_v");
+        if (t->func.is_seq) r = str_appendf(r, "_y");
         return r;
     }
     case TYPE_UNRESOLVED:

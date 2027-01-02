@@ -553,6 +553,8 @@ static Type *struct_field_type(Type *st, const char *name) {
 }
 
 static Type *seq_elem(const Type *t);
+struct CheckCtx;
+static Type *fn_result(struct CheckCtx *ctx, Type *ft);
 
 /* Whether a value of type `t` can hold pointers one level down, in what it
  * points at. */
@@ -577,7 +579,7 @@ static FnFlow *flow_of(struct CheckCtx *ctx, Expr *fn);
  * that. */
 static Provenance prov_item(int i, bool held) { return given_bit(4 * i + held, PROV_UNKNOWN); }
 
-/* What thing `i`, a function, returned, or what that holds. */
+/* What thing `i`, a function, returned or yielded, or what that holds. */
 static Provenance prov_returned(int i, bool held) {
     return given_bit(4 * i + 2 + held, PROV_UNKNOWN);
 }
@@ -589,6 +591,11 @@ static bool prov_is_fresh(Provenance p) { return prov_loop_level(p) == PROV_FRES
 /* A value returned from `fn` must not point into its frame. */
 static void check_returned_value(struct CheckCtx *ctx, Expr *fn, Expr *value, SrcLoc loc) {
     if (!type_has_provenance(value->type)) return;
+    if (seq_elem(value->type)) {
+        diag_error(loc, "a function cannot return a sequence; 'yield_all' it, which makes this a "
+            "sequence function");
+        return;
+    }
     if (fn && (prov_is_given(value->prov) || prov_is_given(value->elem_prov))) {
         FnFlow *flow = flow_of(ctx, fn);
         note_flow(&flow->result, value->prov);
@@ -602,9 +609,6 @@ static void check_returned_value(struct CheckCtx *ctx, Expr *fn, Expr *value, Sr
     }
     if (value->type->kind == TYPE_FUNC)
         diag_error(loc, "cannot return a capturing closure");
-    else if (seq_elem(value->type))
-        diag_error(loc, "cannot return a sequence, which holds its arguments in the frame of the "
-            "function that made it; 'yield_all' it instead, which makes this a sequence function");
     else
         diag_error(loc, "cannot return stack-allocated %s from function",
                    type_name(value->type));
@@ -758,7 +762,6 @@ typedef struct CheckCtx {
 
 static Type *check_expr(CheckCtx *ctx, Expr *e);
 static Type *check_expr_inner(CheckCtx *ctx, Expr *e);
-static bool names_seq_fn(Expr *e);
 static Expr *named_fn(Expr *callee, const Symbol *sym);
 static Type *seq_elem(const Type *t);
 static LambdaCtx *owner_fn(LambdaCtx *lc);
@@ -1115,10 +1118,17 @@ static bool set_inferring(CheckCtx *ctx, bool on) {
     return was;
 }
 
+/* The part of the function type `t` that is found from the body: what the function
+ * returns, or what it yields. */
+static Type *fn_found_type(const Type *t) {
+    Type *elem = type_seq_func_elem(t);
+    return elem ? elem : t->func.return_type;
+}
+
 /* Is `t` unknown, or a function type whose return type is? No other type is
  * ever built around an unknown one. */
 static bool type_is_unknown(const Type *t) {
-    while (t && t->kind == TYPE_FUNC) t = t->func.return_type;
+    while (t && t->kind == TYPE_FUNC) t = fn_found_type(t);
     return !t || t->kind == TYPE_UNRESOLVED || type_is_error((Type *)t);
 }
 
@@ -1675,7 +1685,7 @@ static void check_statement_acts(Expr *stmt, Type *t) {
          site->kind == EXPR_DEREF_FIELD)) {
         const char *name = site->kind == EXPR_IDENT ? site->ident.name : site->field.name;
         diag_error(site->loc, "statement has no effect: '%s' is named but not called; "
-            "write '%s(%s)' to call it", name, name, t->func.param_count ? "..." : "");
+            "write '%s(%s)' to call it", name, name, type_written_params(t) ? "..." : "");
     } else if (site->kind == EXPR_BINARY && site->binary.op == TOK_EQEQ) {
         diag_error(site->loc, "statement has no effect: '==' compares, and the result "
             "is dropped; write '=' to assign");
@@ -2870,6 +2880,10 @@ static const char *type_not_in_c(CheckCtx *ctx, Type *t);
  * one C has. Reports the first that is not. */
 static bool check_c_func_type(CheckCtx *ctx, Type *t) {
     if (t->kind != TYPE_C_FUNC) return true;
+    if (t->func.is_seq) {
+        diag_error(ctx->type_loc, "a C function pointer cannot return a sequence: C has none");
+        return false;
+    }
     for (int i = 0; i <= t->func.param_count; i++) {
         bool is_ret = i == t->func.param_count;
         Type *pt = is_ret ? t->func.return_type : t->func.param_types[i];
@@ -3619,7 +3633,8 @@ static bool unify(Arena *arena, Type *param_type, Type *arg_type,
                      var_names, bindings, var_count);
     }
     case TYPE_FUNC: case TYPE_C_FUNC:
-        if (param_type->func.param_count != arg_type->func.param_count) return false;
+        if (param_type->func.param_count != arg_type->func.param_count ||
+            param_type->func.is_seq != arg_type->func.is_seq) return false;
         for (int i = 0; i < param_type->func.param_count; i++)
             if (!unify(arena, param_type->func.param_types[i], arg_type->func.param_types[i],
                        var_names, bindings, var_count))
@@ -4361,7 +4376,7 @@ static const char *fmt_generic_inst(const char *func_name, Arena *arena,
     }
     FGI_APPEND("(");
     if (func_type && func_type->kind == TYPE_FUNC) {
-        for (int i = 0; i < func_type->func.param_count; i++) {
+        for (int i = 0; i < type_written_params(func_type); i++) {
             if (i > 0) FGI_APPEND(", ");
             Type *pt = type_substitute(arena, func_type->func.param_types[i],
                 type_params, bindings, ntp);
@@ -5737,14 +5752,6 @@ static char *fn_inst_example(const Symbol *sym, const char *name) {
 
 static Type *type_despite_unknown(CheckCtx *ctx, Expr *e);
 
-/* Whether `e` names a sequence function. */
-static bool names_seq_fn(Expr *e) {
-    const Symbol *sym = e->kind == EXPR_FN_INST ? e->fn_inst.sym : expr_symbol(e);
-    const Expr *fn = e->kind == EXPR_IDENT || e->kind == EXPR_FIELD || e->kind == EXPR_FN_INST
-                   ? named_fn(e, sym) : NULL;
-    return fn && fn->func.is_seq;
-}
-
 /* Wrapper around the per-kind type checker. Consumes the one-shot
  * `in_callee_position` / `in_reflection_position` flags and rejects a generic
  * or extern function used as a value (anywhere other than directly in call
@@ -5802,12 +5809,6 @@ static Type *check_expr(CheckCtx *ctx, Expr *e) {
         diag_error(e->loc, "generic function '%s' as a value needs its types written, e.g. %s",
             value_ref_display(ctx->arena, e), eg);
         free(eg);
-        return poison(e);
-    }
-    if (in_value_position && t->kind == TYPE_FUNC && !ctx->inferring &&
-        seq_elem(t->func.return_type) && names_seq_fn(e)) {
-        diag_error(e->loc, "a sequence function is not a value: call it, which makes a sequence "
-            "and runs nothing yet");
         return poison(e);
     }
     /* An extern function is a value like any function: codegen reaches it
@@ -5976,7 +5977,7 @@ static Expr *named_fn(Expr *callee, const Symbol *sym) {
 
 /* How many parameters the source gives `fn`. */
 static int written_params(const Expr *fn) {
-    return fn->func.param_count - (fn->func.is_seq && fn->func.seq_type);
+    return fn->func.param_count - fn->func.has_consumer;
 }
 
 /* How many arguments a call that names `fn` must write. */
@@ -6064,7 +6065,7 @@ static int arg_param_index(const Expr *e, const Expr *fn, int i) {
 /* Judge the number of arguments the call `e` writes against `ft`, given the
  * function it names (named_fn). */
 static bool check_arg_count(CheckCtx *ctx, Expr *e, Type *ft, Expr *fn) {
-    int most = ft->func.param_count, least = fn ? required_params(fn) : most;
+    int most = type_written_params(ft), least = fn ? required_params(fn) : most;
     int got = e->call.arg_count;
     if (got >= least && got <= most) return true;
     if (least < most) {
@@ -6106,16 +6107,18 @@ static char *c_pointer_hint(Type *from, Type *want) {
                        fn->kind == TYPE_FUNC ? "extern " : "", type_name(fn));
 }
 
-/* For argument `arg`, which does not fit the function type `want`: when it
- * names a function whose defaults would make it fit, how to say so (malloc'd),
- * else NULL. */
+/* For argument `arg`, which does not fit the function type `want`: how to say
+ * what would fit (malloc'd), when it is known, as for a function whose defaults
+ * would make it fit. Else NULL. */
 static char *defaults_hint(CheckCtx *ctx, Expr *arg, Type *want) {
     char *c_hint = c_pointer_hint(arg->type, want);
     if (c_hint) return c_hint;
-    if (want->kind != TYPE_FUNC || arg->kind == EXPR_FUNC || !arg->type || arg->type->kind != TYPE_FUNC) return NULL;
+    if (want->kind != TYPE_FUNC || !arg->type || arg->type->kind != TYPE_FUNC) return NULL;
+    if (arg->type->func.is_seq && !want->func.is_seq)
+        return str_dup("; it gives a sequence, so the parameter's type must say that it returns a seq<...>");
     Expr *fn = defaults_dropped_by(ctx, arg);
-    int n = want->func.param_count;
-    if (!fn || n < required_params(fn) || n >= fn->func.param_count) return NULL;
+    int n = type_written_params(want);
+    if (!fn || n < required_params(fn) || n >= written_params(fn)) return NULL;
     char *params = str_sprintf(""), *args = str_sprintf("");
     for (int i = 0; i < n; i++) {
         Param *p = &fn->func.params[i];
@@ -6342,7 +6345,8 @@ static bool unify_function_part(CheckCtx *ctx, Type *slot, Type *value, bool inw
 static bool unify_function(CheckCtx *ctx, Expr **slot, Type *t, const char **names,
                            Type **bindings, int count) {
     Type *from = (*slot)->type;
-    if (from->kind != TYPE_FUNC || from->func.param_count != t->func.param_count) return false;
+    if (from->kind != TYPE_FUNC || from->func.param_count != t->func.param_count ||
+        from->func.is_seq != t->func.is_seq) return false;
     Type **trial = arena_dup(ctx->arena, bindings, count, sizeof(Type *));
     for (int i = 0; i < t->func.param_count; i++)
         if (!unify_function_part(ctx, t->func.param_types[i], from->func.param_types[i], true,
@@ -6450,7 +6454,7 @@ static Type *check_fn_inst(CheckCtx *ctx, Expr *e, Symbol *sym, Type *ft) {
  * it. Only for inference. */
 static Type *known_return(CheckCtx *ctx, Type *ft, const char **names, Type **bindings,
                           int count) {
-    Type *ret = ft->func.return_type;
+    Type *ret = fn_result(ctx, ft);
     if (type_is_unknown(ret)) return NULL;
     const char **vars = NULL, **bound = arena_alloc(ctx->arena, sizeof(char *) * (size_t)count);
     Type **types = arena_alloc(ctx->arena, sizeof(Type *) * (size_t)count);
@@ -6599,7 +6603,7 @@ static Type *check_generic_call(CheckCtx *ctx, Expr *e, Type *ft, Symbol *callee
     if (!check_fn_instance(ctx, callee_sym, bindings, ft, e->loc)) return poison(e);
 
     /* Substitute to get concrete return type */
-    Type *concrete_ret = type_substitute(ctx->arena, ft->func.return_type,
+    Type *concrete_ret = type_substitute(ctx->arena, fn_result(ctx, ft),
         callee_sym->type_params, bindings, ntp);
 
     /* Register mono instances for any generic struct/union in the return type */
@@ -6798,7 +6802,7 @@ static Type *check_plain_call(CheckCtx *ctx, Expr *e) {
         e->call.is_extern_call = true;
     }
 
-    e->type = ft->func.return_type;
+    e->type = fn_result(ctx, ft);
     return e->type;
 }
 
@@ -6850,8 +6854,28 @@ static bool is_recursive(CheckCtx *ctx, const Symbol *callee, const Expr *fn) {
     return group_reaches(g, to, from);
 }
 
+/* The function that the value `e`, whose symbol is `*sym`, is known to be: the one it names,
+ * or the static one that a `let` it names stands for, whose symbol `*sym` then is. NULL if
+ * it could be any. */
+static const Expr *followed_fn(CheckCtx *ctx, Expr *e, const Symbol **sym) {
+    const Expr *fn = named_fn(e, *sym);
+    if (fn) return fn;
+    Expr *target = (Expr *)static_fn_of(ctx, e);
+    if (!target || target->kind == EXPR_FUNC) return target;
+    *sym = target->kind == EXPR_FN_INST ? target->fn_inst.sym : expr_symbol(target);
+    return named_fn(target, *sym);
+}
+
+/* The function the call `e` is known to call, or NULL. */
+static const Expr *called_fn(CheckCtx *ctx, const Expr *e) {
+    const Symbol *sym = e->call.resolved_callee;
+    return followed_fn(ctx, e->call.func, &sym);
+}
+
 static bool is_recursive_call(CheckCtx *ctx, const Expr *e, const Expr *fn) {
-    return is_recursive(ctx, e->call.resolved_callee, fn);
+    const Symbol *sym = e->call.resolved_callee;
+    followed_fn(ctx, e->call.func, &sym);
+    return is_recursive(ctx, sym, fn);
 }
 
 static FnFlow *flow_of(CheckCtx *ctx, Expr *fn) {
@@ -7020,12 +7044,12 @@ static void note_applied(CheckCtx *ctx, Expr *e) {
 
 /* The function that the argument `arg` is known to be, with its symbol in `*sym`
  * unless it is a local one: a lambda, or the name of a function. */
-static const Expr *argument_fn(const Expr *arg, const Symbol **sym) {
+static const Expr *argument_fn(CheckCtx *ctx, const Expr *arg, const Symbol **sym) {
     *sym = NULL;
     while (arg->kind == EXPR_CAST && arg->cast.implicit) arg = arg->cast.operand;
     if (arg->kind == EXPR_FUNC) return arg;
     *sym = arg->kind == EXPR_FN_INST ? arg->fn_inst.sym : expr_symbol((Expr *)arg);
-    return named_fn((Expr *)arg, *sym);
+    return followed_fn(ctx, (Expr *)arg, sym);
 }
 
 /* The argument of `call` for parameter `param` of `fn`. NULL if it has none, or there is
@@ -7080,11 +7104,14 @@ static Provenance prov_returned_by(CheckCtx *ctx, const Expr *call, const Expr *
         const Expr *arg = argument_for(call, fn, item);
         if (!arg) return PROV_UNKNOWN;
         const Symbol *sym;
-        const Expr *given = argument_fn(arg, &sym);
+        const Expr *given = argument_fn(ctx, arg, &sym);
         if (given) {
             if (a->resolving[held] || !given->func.flow || is_recursive(ctx, sym, given))
                 return PROV_UNKNOWN;
-            Provenance p = held ? given->func.flow->result_held : given->func.flow->result;
+            Provenance p = given->func.is_seq
+                ? (held ? given->func.yields_held : given->func.yields)
+                : held ? given->func.flow->result_held : given->func.flow->result;
+            if (prov_is_fresh(p)) return p;
             a->resolving[held] = true;      /* a fold gives f what f returned */
             Provenance out = prov_of_set(ctx, call, fn, prov_passed_on(a, p));
             for (int i = given->func.flow->param_count; i < given_count(given->func.flow); i++)
@@ -7255,7 +7282,7 @@ static bool check_store(CheckCtx *ctx, SrcLoc loc, const char *op, const Stored 
     if ((s->by == BY_CALLEE || s->by == BY_CLOSURE) && t->kind == TYPE_FUNC &&
         !prov_is_stack(s->from->prov)) {
         /* what is stored is not the function but what it returned */
-        Type *rt = t->func.return_type;
+        Type *rt = fn_result(ctx, t);
         diag_error(loc, "this function returns stack-allocated %s here, which is then "
             "stored in memory that outlives it; %s", type_name(rt), heap_advice(s->from, rt));
         return false;
@@ -7623,7 +7650,7 @@ static bool check_applied(CheckCtx *ctx, const Expr *call, const Expr *fn, int i
     if (item < flow->param_count) {
         arg = argument_for(call, fn, item);
         if (!arg) return true;
-        given = argument_fn(arg, &sym);
+        given = argument_fn(ctx, arg, &sym);
         own = given ? -1 : item_of(ctx, arg);
     } else
         own = item_of_variable(ctx, captured_by(ctx, flow, item));
@@ -7693,14 +7720,14 @@ static Type *check_call(CheckCtx *ctx, Expr *e) {
     if (e->call.is_seq_run) return check_seq_run(ctx, e);
     Type *t = check_plain_call(ctx, e);
     if (ctx->inferring || e->kind != EXPR_CALL) return t;
-    const Expr *fn = named_fn(e->call.func, e->call.resolved_callee);
-    if (!fn) {
+    const Expr *fn = called_fn(ctx, e);
+    if (fn) {
+        if (ctx->lambda_ctx && ctx->lambda_ctx->fn == fn) ctx->lambda_ctx->calls_self = true;
+        check_call_flow(ctx, e, fn);
+    } else {
         note_applied(ctx, e);
-        return t;
     }
-    if (ctx->lambda_ctx && ctx->lambda_ctx->fn == fn) ctx->lambda_ctx->calls_self = true;
-    check_call_flow(ctx, e, fn);
-    if (!fn->func.is_seq || !seq_elem(t)) return t;
+    if (!type_seq_func_elem(e->call.func->type) || !seq_elem(t)) return t;
     if (!direct) return make_seq(ctx, e);
     e->call.is_seq_run = true;      /* once seq_run gives it the consumer */
     return t;
@@ -8652,6 +8679,7 @@ static void check_returns(LambdaCtx *lc, Type *ret) {
 #define SEQ_COUNT    " count"
 #define SEQ_ELEM     " elem"
 #define SEQ_VALUE    " value"
+#define SEQ_FUNCTION " function"
 
 static Type *check_func(CheckCtx *ctx, Expr *e);
 static Type *check_ident(CheckCtx *ctx, Expr *e);
@@ -8673,27 +8701,16 @@ static Type *seq_of(CheckCtx *ctx, Type *elem) {
     return resolve_type(ctx, t);
 }
 
-/* What a sequence function hands its elements to: (elem) -> bool. */
-static Type *seq_consumer_type(CheckCtx *ctx, Type *elem) {
-    Type *t = arena_alloc(ctx->arena, sizeof(Type));
-    t->kind = TYPE_FUNC;
-    t->func.param_types = arena_dup(ctx->arena, &elem, 1, sizeof(Type *));
-    t->func.param_count = 1;
-    t->func.return_type = type_bool();
-    return t;
+/* The type a call of a function of type `ft` has. */
+static Type *fn_result(CheckCtx *ctx, Type *ft) {
+    Type *elem = type_seq_func_elem(ft);
+    if (!elem) return ft->func.return_type;
+    return type_is_error(elem) || elem->kind == TYPE_UNRESOLVED ? elem : seq_of(ctx, elem);
 }
 
-/* The type of the function emitted for a sequence function of type `ft`. */
-static Type *seq_run_type(CheckCtx *ctx, const Type *ft) {
-    Type *elem = seq_elem(ft->func.return_type);
-    Type *t = arena_dup(ctx->arena, ft, 1, sizeof *ft);
-    int n = ft->func.param_count;
-    t->func.param_types = arena_alloc(ctx->arena, sizeof(Type *) * (size_t)(n + 1));
-    if (n) memcpy(t->func.param_types, ft->func.param_types, sizeof(Type *) * (size_t)n);
-    t->func.param_types[n] = seq_consumer_type(ctx, elem ? elem : type_error());
-    t->func.param_count = n + 1;
-    t->func.return_type = type_bool();
-    return t;
+/* What the sequence function type `ft` hands its elements to: (elem) -> bool. */
+static Type *seq_consumer_type(const Type *ft) {
+    return ft->func.param_types[ft->func.param_count - 1];
 }
 
 /* The function whose code a loop body over a sequence belongs to. */
@@ -8900,9 +8917,10 @@ static void note_yields(CheckCtx *ctx, Expr *fn, Provenance p, Provenance held) 
 
 /* The provenance of the elements of the checked sequence `src`. */
 static ProvPair seq_element_prov(CheckCtx *ctx, const Expr *src) {
-    const Expr *fn = src->kind == EXPR_CALL && src->call.is_seq_run
-                   ? named_fn(src->call.func, src->call.resolved_callee) : NULL;
-    if (!fn) return (ProvPair){ src->elem_prov, src->elem_prov };
+    if (src->kind != EXPR_CALL || !src->call.is_seq_run)
+        return (ProvPair){ src->elem_prov, src->elem_prov };
+    const Expr *fn = called_fn(ctx, src);
+    if (!fn) return (ProvPair){ src->prov, src->elem_prov };    /* note_applied */
     return (ProvPair){ prov_at_call(ctx, src, fn, fn->func.yields),
                        prov_at_call(ctx, src, fn, fn->func.yields_held) };
 }
@@ -8984,9 +9002,7 @@ static Expr *seq_run(CheckCtx *ctx, Expr *src, Expr *consumer) {
 /* A call seq_run made of a sequence function. */
 static Type *check_seq_run(CheckCtx *ctx, Expr *e) {
     Expr *f = e->call.func = arena_dup(ctx->arena, e->call.func, 1, sizeof(Expr));
-    f->checked = false;
     if (f->kind == EXPR_IDENT) check_ident(ctx, f);     /* a local one may be captured */
-    f->type = seq_run_type(ctx, f->type);
     for (int i = 0; i < e->call.arg_count; i++) check_expr(ctx, e->call.args[i]);
     return e->type = type_bool();
 }
@@ -8998,21 +9014,34 @@ static void note_seq_use(CheckCtx *ctx) {
     if (lc) lc->fn->func.uses_seq = true;
 }
 
+/* Whether `f`, which a call is of, is the same function whenever it is read. */
+static bool names_one_fn(const Expr *f) {
+    return f->kind == EXPR_IDENT && f->ident.is_local && !f->ident.is_mut;
+}
+
 /* The checked call `e` of a sequence function, as a value: a seq holding the
- * arguments. */
+ * function, if it is a value, and the arguments. */
 static Type *make_seq(CheckCtx *ctx, Expr *e) {
     SrcLoc loc = e->loc;
     note_seq_use(ctx);
     Expr *call = arena_dup(ctx->arena, e, 1, sizeof *e);
     int n = call->call.arg_count;
     call->call.args = arena_dup(ctx->arena, e->call.args, n, sizeof(Expr *));
-    Expr **stmts = arena_alloc(ctx->arena, sizeof(Expr *) * (size_t)(n + 1));
+    Expr **stmts = arena_alloc(ctx->arena, sizeof(Expr *) * (size_t)(n + 2));
+    int lets = 0;
     Scope *saved = ctx->scope;
     ctx->scope = scope_new(ctx->arena, saved);
+    Type *consumer = type_substitute(ctx->arena, seq_consumer_type(e->call.func->type),
+        e->call.type_arg_count ? e->call.resolved_callee->type_params : NULL,
+        e->call.type_args, e->call.type_arg_count);
+    if (e->call.is_indirect && !names_one_fn(e->call.func)) {
+        stmts[lets++] = seq_let(ctx, SEQ_FUNCTION, e->call.func, false);
+        call->call.func = seq_name(ctx, SEQ_FUNCTION, loc);
+    }
     for (int k = 0; k < n; k++) {
         int i = call_eval_arg(e, k);
         const char *name = arena_sprintf(ctx->arena, " arg%d", i);
-        stmts[k] = seq_let(ctx, name, e->call.args[i], false);
+        stmts[lets++] = seq_let(ctx, name, e->call.args[i], false);
         call->call.args[i] = seq_name(ctx, name, loc);
     }
     call->call.eval_order = NULL;
@@ -9022,7 +9051,7 @@ static Type *make_seq(CheckCtx *ctx, Expr *e) {
 
     Param *p = arena_alloc(ctx->arena, sizeof *p);
     p->name = intern_cstr(ctx->intern, SEQ_CONSUMER);
-    p->type = seq_consumer_type(ctx, seq_elem(e->type));
+    p->type = consumer;
     p->loc = loc;
     Expr *body = seq_run(ctx, call, seq_name(ctx, SEQ_CONSUMER, loc));
     for (int i = 0; i < n; i++) call->call.args[i]->checked = false;    /* captured there */
@@ -9039,8 +9068,8 @@ static Type *make_seq(CheckCtx *ctx, Expr *e) {
     lit->struct_lit.field_count = 1;
     Type *t = check_expr(ctx, lit);
     ctx->scope = saved;
-    stmts[n] = lit;
-    become_block(ctx, e, stmts, n + 1, t);
+    stmts[lets++] = lit;
+    become_block(ctx, e, stmts, lets, t);
     e->prov = lit->prov;
     e->elem_prov = merge_prov(elements.prov, elements.elem_prov);
     return t;
@@ -9066,8 +9095,6 @@ static Type *check_yield_all(CheckCtx *ctx, Expr *e) {
         return e->type = type_void();
     }
     if (type_is_error(t)) return e->type = type_void();
-    if (!elem && src->kind == EXPR_CALL && names_seq_fn(src->call.func))
-        return e->type = type_void();       /* its elements have no type, which it reported */
     if (end || t->kind == TYPE_SLICE) {
         /* for x in xs do yield x */
         SrcLoc loc = e->loc;
@@ -9362,8 +9389,8 @@ static void settle_seq_exits(LambdaCtx *lc, Type *ret) {
  * what checking a copy of the body finds. */
 static Type *infer_seq_elem(CheckCtx *ctx, Expr *e) {
     Type *known = ctx->pending.fn_sym ? ctx->pending.fn_sym->type : ctx->pending.self_type;
-    Type *elem = known && known->kind == TYPE_FUNC ? seq_elem(known->func.return_type) : NULL;
-    if (elem) return elem;
+    Type *elem = type_seq_func_elem(known);
+    if (elem && !type_is_unknown(elem) && elem->kind != TYPE_VOID) return elem;
     LetToFunc handoff = ctx->pending;
     bool top = ctx->is_top_level_init, saved_static = ctx->in_static_init;
     set_inferring(ctx, true);
@@ -9375,8 +9402,8 @@ static Type *infer_seq_elem(CheckCtx *ctx, Expr *e) {
     ctx->pending = handoff;
     ctx->is_top_level_init = top;
     ctx->in_static_init = saved_static;
-    elem = t->kind == TYPE_FUNC ? seq_elem(t->func.return_type) : NULL;
-    if (elem) return elem;
+    elem = type_seq_func_elem(t);
+    if (elem && !type_is_unknown(elem)) return elem;
     if (!explained)
         diag_error(e->loc, "cannot tell what this sequence yields: every element comes from "
             "the sequence itself, so there is none to start from");
@@ -9478,7 +9505,7 @@ static Type *type_despite_unknown(CheckCtx *ctx, Expr *e) {
             t = f->type;        /* a variant's constructor */
         } else if (f->type && (f->type->kind == TYPE_FUNC || f->type->kind == TYPE_C_FUNC) &&
                    !type_contains_type_var(f->type)) {
-            t = f->type->func.return_type;
+            t = fn_result(ctx, f->type);
         }
         break;
     }
@@ -9646,11 +9673,7 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     /* If this function was already type-checked (e.g., during on-demand
      * checking of a forward-referenced function), return the cached result.
      * Re-checking would assign different codegen names from a new scope. */
-    if (e->type) return e->func.is_seq ? e->func.seq_type : e->type;
-    if (e->func.is_seq && !ctx->is_top_level_init && !ctx->pending.self_name) {
-        diag_error(e->loc, "a sequence function needs a name to be called by: bind it with 'let'");
-        return poison(e);
-    }
+    if (e->type) return e->type;
     Type *elem = e->func.is_seq && !ctx->inferring ? infer_seq_elem(ctx, e) : NULL;
     bool is_top = ctx->is_top_level_init;
     ctx->is_top_level_init = false;
@@ -9770,14 +9793,16 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
         }
     }
 
+    Type *ft = NULL;
     if (elem) {
+        ft = type_seq_func(ctx->arena, ptypes, pc, elem);
         Param *params = arena_alloc(ctx->arena, sizeof(Param) * (size_t)(pc + 1));
         memset(params, 0, sizeof(Param) * (size_t)(pc + 1));
         if (pc) memcpy(params, e->func.params, sizeof(Param) * (size_t)pc);
         Param *k = &params[pc];
         k->name = intern_cstr(ctx->intern, SEQ_CONSUMER);
         k->codegen_name = local_c_name(ctx->arena, "consumer");
-        k->type = seq_consumer_type(ctx, elem);
+        k->type = seq_consumer_type(ft);
         k->loc = e->loc;
         scope_add(inner, k->name, k->codegen_name, k->type, false, k->loc)->is_param = true;
         e->func.params = params;
@@ -9864,7 +9889,6 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
         free(atv);
     }
     if (!runs) ret = result_type(ctx, &lctx, ret);
-    else if (ctx->inferring) ret = lctx.elem ? seq_of(ctx, lctx.elem) : type_unresolved();
     settle_seq_exits(&lctx, ret);
 
     /* Reject unconditional infinite self-recursion. If every path through the
@@ -9928,20 +9952,21 @@ static Type *check_func(CheckCtx *ctx, Expr *e) {
     }
 
     /* Build function type */
-    Type *ft = arena_alloc(ctx->arena, sizeof(Type));
-    ft->kind = TYPE_FUNC;
-    ft->func.param_types = ptypes;
-    ft->func.param_count = pc;
-    ft->func.return_type = ret;
+    if (elem) {
+        e->func.param_count++;
+        e->func.has_consumer = true;
+    } else if (e->func.is_seq) {
+        ft = type_seq_func(ctx->arena, ptypes, pc, lctx.elem ? lctx.elem : type_unresolved());
+    } else {
+        ft = arena_alloc(ctx->arena, sizeof(Type));
+        ft->kind = TYPE_FUNC;
+        ft->func.param_types = ptypes;
+        ft->func.param_count = pc;
+        ft->func.return_type = ret;
+    }
     ft->func.type_params = e->func.explicit_type_vars;
     ft->func.type_param_count = e->func.explicit_type_var_count;
     e->type = ft;
-    if (elem) {
-        ft->func.return_type = type_is_error(elem) ? type_error() : seq_of(ctx, elem);
-        e->func.seq_type = ft;
-        e->type = seq_run_type(ctx, ft);
-        e->func.param_count++;
-    }
     if (lctx.calls_self || (elem && !ctx->inferring))
         mark_self_tail_block(e->func.body, e->func.body_count,
                              (TailWalk){ { self_sym, e }, true, false });
@@ -10254,10 +10279,6 @@ static Type *check_ident(CheckCtx *ctx, Expr *e) {
              * its address and each use reads or writes through it. */
             bool by_ref = is_mut && !type_is_error(t);
             Type *cap_type = by_ref ? type_pointer(ctx->arena, t) : t;
-            if (t->kind == TYPE_FUNC && seq_elem(t->func.return_type)) {
-                LocalBinding *b = scope_find(ctx->scope, e->ident.name, true);
-                if (b && b->named_fn && b->named_fn->func.is_seq) cap_type = seq_run_type(ctx, t);
-            }
             /* Add capture to each lambda_ctx level, unless the name is a
              * static function's, which is a constant and not storage, or is
              * used only where it is never evaluated (a `%T` operand). */
@@ -10872,9 +10893,10 @@ static Type *check_array_lit(CheckCtx *ctx, Expr *e) {
 }
 
 /* The type a function under definition has inside its own body, so the body
- * can call itself: its parameter types, and a TYPE_UNRESOLVED return type in
- * its own cell, returned in *placeholder. The caller patches that cell in place
- * once the body's type is known, so every recursive call site sees the result.
+ * can call itself: its parameter types, and a TYPE_UNRESOLVED return type, or
+ * element type of a sequence function, in its own cell, returned in
+ * *placeholder. The caller patches that cell in place once the body's type is
+ * known, so every recursive call site sees the result.
  * Arena-allocated: the function type keeps referring to the cell. */
 static Type *recursive_fn_type(CheckCtx *ctx, Expr *fn, Type **placeholder) {
     int pc = fn->func.param_count;
@@ -10893,11 +10915,16 @@ static Type *recursive_fn_type(CheckCtx *ctx, Expr *fn, Type **placeholder) {
     ctx->type_loc = saved_loc;
     *placeholder = arena_alloc(ctx->arena, sizeof(Type));
     (*placeholder)->kind = TYPE_UNRESOLVED;
-    Type *ft = arena_alloc(ctx->arena, sizeof(Type));
-    ft->kind = TYPE_FUNC;
-    ft->func.param_types = ptypes;
-    ft->func.param_count = pc;
-    ft->func.return_type = *placeholder;
+    Type *ft;
+    if (fn->func.is_seq) {
+        ft = type_seq_func(ctx->arena, ptypes, pc, *placeholder);
+    } else {
+        ft = arena_alloc(ctx->arena, sizeof(Type));
+        ft->kind = TYPE_FUNC;
+        ft->func.param_types = ptypes;
+        ft->func.param_count = pc;
+        ft->func.return_type = *placeholder;
+    }
     ft->func.type_params = fn->func.explicit_type_vars;
     ft->func.type_param_count = fn->func.explicit_type_var_count;
     return ft;
@@ -10945,11 +10972,12 @@ static void infer_local(CheckCtx *ctx, Expr *fn, const char *name, Type *cell);
  * built around the cell (`h` returns `h`, or `some(h)`), so that writing it
  * would make a type that contains itself. */
 static void settle_recursive_ret(Type *t, Type *cell) {
-    Type *ret = t->kind == TYPE_FUNC ? t->func.return_type : t;
+    Type *ret = t->kind == TYPE_FUNC ? fn_found_type(t) : t;
     if (type_is_error(ret) && cell->kind == TYPE_UNRESOLVED) *cell = *ret;
     if (type_is_error(ret) || type_is_error(cell)) {
         /* After an error in the body, its uses still have the type inferred. */
-        if (t->kind == TYPE_FUNC) t->func.return_type = cell;
+        if (type_seq_func_elem(t)) seq_consumer_type(t)->func.param_types[0] = cell;
+        else if (t->kind == TYPE_FUNC) t->func.return_type = cell;
         return;
     }
     if (type_is_unknown(ret)) return;   /* the enclosing inference goes on */
@@ -11008,7 +11036,7 @@ static Type *check_let(CheckCtx *ctx, Expr *e) {
     if (self_placeholder) settle_recursive_ret(t, self_placeholder);
 
     Expr *init = e->let_expr.let_init;
-    e->let_expr.let_type = init->kind == EXPR_FUNC ? init->type : t;
+    e->let_expr.let_type = t;
     LocalBinding *b = scope_add(ctx->scope, e->let_expr.let_name, cg, t,
                                 e->let_expr.let_is_mut, e->let_expr.let_name_loc);
     b->prov = init->prov;
@@ -15514,7 +15542,7 @@ static Type *infer_once(CheckCtx *ctx, Symbol *sym, Expr *init, bool *explained)
     ctx->pending = saved_handoff;
     ctx->is_top_level_init = saved_top;
     ctx->in_static_init = saved_static;
-    return fn && t->kind == TYPE_FUNC ? t->func.return_type : t;
+    return fn && t->kind == TYPE_FUNC ? fn_found_type(t) : t;
 }
 
 /* Find the return type of the local function `fn`, whose hand-off to its lambda
@@ -15609,8 +15637,12 @@ static void infer_group(CheckCtx *ctx, RecGroup *g) {
     for (int i = 0; i < n; i++) {
         if (g->members[i]->decl->let.inferred) g->members[i]->type = NULL;
         if (known[i]) continue;
-        *cells[i] = all_pure && !any_explained ? *type_void() : *type_error();
-        if (!decl_is_function(g->members[i]->decl)) continue;
+        const Decl *d = g->members[i]->decl;
+        /* One that only ever calls itself returns nothing; a sequence function that only
+         * yields itself yields no type (infer_seq_elem reports it). */
+        bool no_value = all_pure && !any_explained && !(decl_is_function(d) && d->let.init->func.is_seq);
+        *cells[i] = no_value ? *type_void() : *type_error();
+        if (!decl_is_function(d)) continue;
         const char *name = g->members[i]->decl->let.name;
         if (listed++ == 0) {
             loc = g->members[i]->decl->loc;
@@ -15647,7 +15679,7 @@ static void check_decl_let(CheckCtx *ctx, Decl *d) {
     Type *recursive_ret = NULL;
     if (decl_is_function(d) && sym && !sym->type) {
         sym->type = d->let.inferred;
-        if (sym->type) recursive_ret = sym->type->func.return_type;
+        if (sym->type) recursive_ret = fn_found_type(sym->type);
         else sym->type = recursive_fn_type(ctx, d->let.init, &recursive_ret);
     }
 
@@ -15683,7 +15715,7 @@ static void check_decl_let(CheckCtx *ctx, Decl *d) {
     /* If we pre-registered a recursive function type, patch the return type */
     if (recursive_ret) settle_recursive_ret(t, recursive_ret);
 
-    d->let.resolved_type = decl_is_function(d) && d->let.init->func.is_seq ? d->let.init->type : t;
+    d->let.resolved_type = t;
     if (sym) sym->type = t;
     /* An immutable binding to a static function stands for that function. */
     if (!d->let.is_mut && !decl_is_function(d) && d->let.init && t->kind == TYPE_FUNC)
@@ -15854,6 +15886,10 @@ static const char *type_not_in_c(CheckCtx *ctx, Type *t) {
  * is the type of an extern constant. */
 static void check_extern_signature(CheckCtx *ctx, Type *ft, SrcLoc loc, const char *name) {
     const char *why;
+    if (ft->func.is_seq) {
+        diag_error(loc, "extern function '%s' cannot return a sequence: C has none", name);
+        return;
+    }
     for (int i = 0; i < ft->func.param_count; i++) {
         Type *pt = ft->func.param_types[i];
         if ((why = type_not_in_c(ctx, pt)))
@@ -17225,12 +17261,12 @@ void pass2_check(Program *prog, SymbolTable *symtab, InternTable *intern_tbl, Mo
         if (!ft || ft->kind != TYPE_FUNC) break;
         if (type_is_error(ft)) break;
         /* Check the return type is i32 */
-        if (ft->func.return_type && !type_is_error(ft->func.return_type) &&
-            !type_eq(ft->func.return_type, type_int32())) {
+        if (ft->func.is_seq || (ft->func.return_type && !type_is_error(ft->func.return_type) &&
+            !type_eq(ft->func.return_type, type_int32()))) {
             diag_error(d->loc, "main must return i32");
         }
         /* Check for exactly one parameter, of type str[] (a slice of u8[]) */
-        if (fn->func.param_count != 1) {
+        if (type_written_params(ft) != 1) {
             diag_error(d->loc, "main must take exactly one parameter of type str[]");
         } else {
             Type *pt = fn->func.params[0].type;

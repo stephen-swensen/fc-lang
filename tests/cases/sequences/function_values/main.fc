@@ -1,0 +1,114 @@
+// Sequence functions as values: passed, kept in fields and tables, returned, recursive
+// through one, and a call of one as a sequence kept for later.
+import * from std::data
+
+let upto = (n: i32) -> for i in 0..n do yield i
+let twice = (n: i32) ->
+    yield n
+    yield n
+
+let flat_map = (s: seq<'a>, f: ('a) -> seq<'b>) ->
+    for x in s do yield_all f(x)
+
+// Not a sequence function itself.
+let sum_of = (f: (i32) -> seq<i32>, n: i32) ->
+    let mut t = 0
+    for x in f(n) do t = t + x
+    t
+
+struct gen =
+    make: (i32) -> seq<i32>
+    scale: i32
+
+let gens = const gen[] { gen { make = upto, scale = 1 }, gen { make = twice, scale = 10 } }
+
+// A function value made into a seq, and the seq read later.
+let later = (f: (i32) -> seq<i32>, n: i32) ->
+    let s = f(n)
+    let mut t = 0
+    for x in s do t = t + x
+    for x in s do t = t + x
+    t
+
+let pick = (b: bool) -> if b then upto else twice
+
+let compose = (f: ('a) -> seq<'b>, g: ('b) -> seq<'c>, x: 'a) ->
+    for y in f(x) do yield_all g(y)
+
+struct tree =
+    value: i32
+    kids: tree*[]
+
+let walk = (t: tree*, order: (tree*) -> seq<tree*>) ->
+    yield t.value
+    for k in order(t) do yield_all walk(k, order)
+
+let call_mut = () ->
+    let mut f = upto
+    let s = f(4)            // holds the function f was here
+    f = twice
+    let mut t = 0
+    for x in s do t = t + x
+    for x in f(100) do t = t + x
+    t
+
+let counted = (f: () -> seq<'a>) ->
+    let mut n = 0
+    for _ in f() do n = n + 1
+    n
+
+let with_default = (n: i32, f: (i32) -> seq<i32> = upto) ->
+    let mut t = 0
+    for x in f(n) do t = t + x
+    t
+
+let main = (args: str[]) ->
+    assert(sum_of(upto, 5) == 10)
+    assert(sum_of(twice, 5) == 10)
+    assert(sum_of((n: i32) -> yield n * 3, 5) == 15)
+    let k = 7
+    assert(sum_of((n: i32) ->
+        yield k
+        yield_all upto(n), 3) == 10)
+    let local = (n: i32) -> yield n + k
+    assert(sum_of(local, 1) == 8)
+
+    let mut t = 0
+    for x in flat_map(upto(4), upto) do t = t + x
+    assert(t == 4)
+    for x at i in flat_map(upto(3), (n: i32) -> yield_all twice(n * k)) do t = t + x * (i32) i
+    assert(t == 4 + 7 * 2 + 7 * 3 + 14 * 4 + 14 * 5)
+    for s in flat_map(seq.of_slice((const str)[] { "ab", "c" }), (w: const str) -> yield_all w) do t = t + 1
+    assert(t == 4 + 35 + 126 + 3)
+
+    t = 0
+    for g in gens do
+        for x in g.make(4) do t = t + x * g.scale
+    assert(t == 6 + 80)
+    assert(later(upto, 4) == 12)
+    assert(later((n: i32) -> yield n * k, 4) == 56)
+    t = 0
+    for x in pick(true)(4) do t = t + x
+    let s = pick(false)(4)
+    for x in s do t = t + x
+    assert(t == 14)
+    t = 0
+    for x in compose(upto, twice, 4) do t = t + x
+    assert(t == 12)
+    for x in compose(upto, (n: i32) -> yield_all upto(n), 4) do t = t + x
+    assert(t == 16)
+
+    let mut a = tree { value = 1, kids = tree*[] { } }
+    let mut b = tree { value = 2, kids = tree*[] { } }
+    let mut r = tree { value = 3, kids = tree*[] { &a, &b } }
+    t = 0
+    for v in walk(&r, (n: tree*) -> yield_all n.kids) do t = t * 10 + v
+    assert(t == 312)
+    for v in walk(&r, (n: tree*) -> for i in 0..n.kids.len do yield n.kids[n.kids.len - 1 - i]) do t = t * 10 + v
+    assert(t == 312321)
+    assert(call_mut() == 206)
+    assert(counted(() -> yield "x") == 1)
+    assert(counted(() -> yield_all 0..9) == 9)
+    assert(with_default(4) == 6)
+    assert(with_default(4, twice) == 8)
+    0

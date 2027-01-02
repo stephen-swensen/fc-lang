@@ -1622,6 +1622,11 @@ module data =
         let mapi = (s: seq<'a>, f: ('a, i64) -> 'b) ->
             for x at i in s do yield f(x, i)
 
+        // The elements of f of each element, one sequence after the other. f is a
+        // function that yields, such as (u: user) -> yield_all u.orders.
+        let flat_map = (s: seq<'a>, f: ('a) -> seq<'b>) ->
+            for x in s do yield_all f(x)
+
         // The elements that match the predicate.
         let filter = (s: seq<'a>, pred: ('a) -> bool) ->
             for x in s do

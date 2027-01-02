@@ -4435,7 +4435,7 @@ for b in bytes("notes.txt") do
     line_length = line_length + 1
 ```
 
-The two sides take turns on one stack: a sequence function is suspended only while the loop's body runs. A sequence cannot be paused by anything else, so two of them cannot be read in step.
+The two sides take turns on one stack: a sequence function is suspended only while the loop's body runs. A sequence cannot be paused by anything else, so two of them cannot be read in step. Put one in a slice, and index that in a loop over the other (`for x at i in s`).
 
 ### Failures in a sequence
 
@@ -4478,21 +4478,11 @@ for n in squares do if n > 100 then break
 
 `std::data` has these in its `seq` module (§std::data).
 
-The arguments of the call are evaluated when the call is, and kept in the frame of the function that makes the call. A sequence therefore has the lifetime of a capturing closure made there (§Stack frames and lifetime): it may be passed down, but not returned, stored in heap or static memory, or kept past the iteration of the loop that made it. Each is a compile error. To return a sequence, make the function a sequence function and `yield_all` it:
+The arguments of the call are evaluated when the call is, and kept in the frame of the function that makes the call. A sequence therefore has the lifetime of a capturing closure made there (§Stack frames and lifetime): it may be passed down, but not stored in heap or static memory, or kept past the iteration of the loop that made it. Each is a compile error. A function cannot return a sequence at all; make it a sequence function, and `yield_all` the sequence:
 
 ```fc
 let evens = () -> filter(naturals(), is_even)               // compile error: cannot return a sequence
 let evens = () -> yield_all filter(naturals(), is_even)     // ok
-```
-
-Only the call of a sequence function gives a value. The function itself, like `naturals` without its `()`, cannot be assigned, passed as an argument or stored; pass the sequence, `naturals()`. For the same reason a lambda with a `yield` is written only as the right side of a `let`, at any scope, and called by that name:
-
-```fc
-let odds = () -> for n in naturals() do if n % 2 == 1 then yield n
-for n in odds() do ...                          // ok
-for n in naturals() do ...                      // ok
-apply(naturals)                                 // compile error: a sequence function is not a value
-apply((n: i32) -> yield n)                      // compile error: needs a name
 ```
 
 The arguments are values as of the call, but what they point at is read when the sequence runs. A sequence over a slice sees elements changed in the meantime, and one given a closure sees the `let mut` variables the closure shares.
@@ -4517,8 +4507,35 @@ This follows an element through the functions it passes: `for s in seq.filter(la
 
 Passing an element to a function that keeps it, as in `array_list.add(list, s)`, is an error in the same way (§Stack Allocation).
 
+### Sequence functions as values
+
+A sequence function is a value like any other function, whether it has a name or is a lambda. Its type says that it gives a sequence, `(A) -> seq<B>`:
+
+```fc
+let flat_map = (s: seq<'a>, f: ('a) -> seq<'b>) ->
+    for x in s do yield_all f(x)
+
+let up_to = (n: i64) -> yield_all 0i64..n
+
+for n in flat_map(up_to(4), up_to) do ...                           // 0 0 1 0 1 2
+for n in flat_map(up_to(4), (n: i64) -> yield n * n) do ...         // 0 1 4 9
+
+struct source =
+    name: const str
+    items: () -> seq<item>                      // each source has its own
+```
+
+A call of such a value makes a sequence as a call by name does, and the sequence holds the function along with the arguments.
+
+Only `seq<...>` in a type stands for what a sequence function gives. A type variable for a function's result does not:
+
+```fc
+let apply = (f: ('a) -> 'b, x: 'a) -> f(x)
+apply(up_to, 3)                                 // compile error: f's type must say that it returns a seq<...>
+```
+
 > **Transpilation**
-> A sequence function takes one more parameter, a function that is given each value and returns `false` to stop, and returns whether it ran to its end. `yield e` calls it, and returns `false` if it does. A `for` over a call of a sequence function calls that function with the loop's body as a closure on the stack; `seq<'a>` is a struct of one closure, made only where a sequence is used as a value. Nothing is allocated on the heap.
+> A sequence function takes one more parameter, a function that is given each value and returns `false` to stop, and returns whether it ran to its end. `(A) -> seq<B>` is the type of that function, so a value of it is an ordinary function value. `yield e` calls it, and returns `false` if it does. A `for` over a call of a sequence function calls that function with the loop's body as a closure on the stack; `seq<'a>` is a struct of one closure, made only where a sequence is used as a value. Nothing is allocated on the heap.
 > ```c
 > // for p in prime_factors(n) do return p == n
 > static bool body(int64_t p, void *ctx) {
@@ -6136,7 +6153,7 @@ for i in 0..3 do
     array_list.add(&names, alloc("item %d{i}")!)    // ok: on the heap
 ```
 
-Nothing is written in a function's declaration for this: it follows from the body, through the functions the body calls in turn. It covers a function called by name, and the sequence functions a loop reads.
+Nothing is written in a function's declaration for this: it follows from the body, through the functions the body calls in turn. It covers a function called by its name or by that of a `let` bound to it, and the sequence functions a loop reads.
 
 It also covers a function given to another, when the call gives a lambda, a local name bound to one by `let`, or the name of a function. What that returns or stores of what it is given counts as done by the function that calls it. So passing a function that is given each element is judged as a `for` loop with the same body is (`labels` is the sequence function of §Sequences, whose strings last one iteration):
 
@@ -7369,7 +7386,7 @@ Contains:
 - **`linked_list`** — Doubly-linked list with O(1) prepend/append. Pointer-based nodes, each a separate allocation. Supports pop from either end, insert at index, sort, and the same functional operations as array_list.
 - **`hash_dict`** — Hash map with open addressing and linear probing. Keys may be of any type (below). Supports put, get, remove, copy, and iteration over key-value pairs. A removed key's bucket counts towards the load until the table is rebuilt, which `put` does when 70% of the buckets are in use, at twice the size or, where most of those are removed keys, at the same size.
 - **`hash_set`** — Hash set using the same probing strategy as hash_dict. Supports add, has, remove, copy, and filtered iteration.
-- **`seq`** — Functional operations on sequences (§Sequences). `map`, `mapi`, `filter`, `take`, `take_while`, `skip`, `concat`, `scan`, `of_slice` and `range` give a sequence: they allocate nothing, and do nothing until it is read. `fold_left`, `reduce`, `first`, `last`, `find`, `any`, `all`, `count`, `len`, `is_empty`, `iter` and `iteri` read one, no further than they need to, and `to_slice` and `to_list` keep its elements in new memory. `range(start, end, step = 1)` gives the `i64`s from `start` up to but not including `end`, or down to it if `step` is negative; a `step` of 0 aborts when it is read.
+- **`seq`** — Functional operations on sequences (§Sequences). `map`, `mapi`, `flat_map`, `filter`, `take`, `take_while`, `skip`, `concat`, `scan`, `of_slice` and `range` give a sequence: they allocate nothing, and do nothing until it is read. `fold_left`, `reduce`, `first`, `last`, `find`, `any`, `all`, `count`, `len`, `is_empty`, `iter` and `iteri` read one, no further than they need to, and `to_slice` and `to_list` keep its elements in new memory. `range(start, end, step = 1)` gives the `i64`s from `start` up to but not including `end`, or down to it if `step` is negative; a `step` of 0 aborts when it is read.
 - **`slice`** — Functional operations on built-in `'a[]` slices: map, filter, fold, scan, reduce, find, sort, reverse, and more (a heap copy of a slice is `alloc_copy(s)!`). Read-only functions take `const 'a[]`; mutating functions (sort, reverse, retain, apply) take `'a[]`.
 
 **Allocators.** A container's memory comes from the heap unless it is made with an allocator (§Allocators), the last argument of `make`, after the capacity:

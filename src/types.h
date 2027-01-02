@@ -109,6 +109,10 @@ struct Type {
             int param_count;
             Type *return_type;
             bool is_variadic;
+            bool is_seq;                /* (A) -> seq<T>, a function that yields. The type is
+                                           that of its code: a last parameter (T) -> bool takes
+                                           each element, and the result says whether the
+                                           sequence ran to its end (type_seq_func) */
             const char **type_params;   /* explicit type var names (e.g. "'a", "'b"), NULL if none */
             int type_param_count;
         } func;
@@ -203,6 +207,14 @@ bool type_is_const(Type *t);
 Type *type_pointer(Arena *a, Type *pointee);
 Type *type_slice(Arena *a, Type *elem);
 Type *type_option(Arena *a, Type *inner);
+
+/* The type (params) -> seq<elem>, which a function that yields has. */
+Type *type_seq_func(Arena *a, Type **params, int count, Type *elem);
+/* What a function of type `t` yields, or NULL if it is no such type. */
+Type *type_seq_func_elem(const Type *t);
+/* How many parameters of the function type `t` the source writes. */
+int type_written_params(const Type *t);
+
 Type *type_result(Arena *a, Type *inner);
 Type *type_fixed_array(Arena *a, Type *elem, int64_t size);
 

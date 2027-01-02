@@ -458,8 +458,7 @@ struct Expr {
             int explicit_type_var_count;
             bool is_seq;                   /* the body has a yield: a sequence function. pass2
                                               appends the consumer to params */
-            Type *seq_type;                /* a sequence function's type as calls see it, which
-                                              returns seq<T>; `type` is the function emitted */
+            bool has_consumer;             /* set by pass2, with is_seq: it is in params */
             bool for_breaks;              /* set by pass2, with for_body: a `break` leaves that loop */
             bool for_body;                 /* made by pass2: the body of a for over a sequence */
             Provenance yields, yields_held; /* a sequence function: what an element points into,
@@ -802,11 +801,6 @@ void expr_for_each_child(Expr *e, ExprVisitFn fn, void *ctx);
 /* The index in call.args of the k'th argument the call `e` evaluates: the
  * written ones in written order, then the defaults it leaves out. */
 int call_eval_arg(const Expr *e, int k);
-
-/* The type of the function `fn` as its callers see it: a sequence function's
- * (func.seq_type) is not `t`, the type of the function emitted for it. `fn` may
- * be NULL or no function, whose type is `t`. */
-Type *fn_front_type(Type *t, const Expr *fn);
 
 /* The direct subexpressions the source has at e, for a walk that reads the
  * source (editor queries, which module names which): a function's parameter

@@ -472,6 +472,12 @@ static const char *dup_type_name(Arena *a, Type *t) {
     return arena_sprintf(a, "%s", tn ? tn : "?");
 }
 
+/* The name of what a function of type `t` gives. */
+static const char *result_name(Arena *a, const Type *t) {
+    Type *elem = type_seq_func_elem(t);
+    return elem ? arena_sprintf(a, "seq<%s>", type_name(elem)) : type_name(t->func.return_type);
+}
+
 /* The lambda whose `let` declares `sym`, when it is a function. */
 static const Expr *sym_fn(const Symbol *sym) {
     return sym && sym->decl && decl_is_function(sym->decl) ? sym->decl->let.init : NULL;
@@ -481,15 +487,13 @@ static const Expr *sym_fn(const Symbol *sym) {
  * parameter's name and default: `(cap: i64 = 8, mem: allocator = heap) -> ...`.
  * Any other value (`fn` NULL) shows its type alone, which has neither. */
 static const char *decl_type_name(Arena *a, Type *t, const Expr *fn) {
-    t = fn_front_type(t, fn);
-    if (!fn || !t || t->kind != TYPE_FUNC ||
-        t->func.param_count != fn->func.param_count - (t == fn->func.seq_type))
+    if (!fn || !t || t->kind != TYPE_FUNC || t->func.param_count != fn->func.param_count)
         return dup_type_name(a, t);
     char *buf = str_sprintf("");
     for (int i = 0; i < fn->func.explicit_type_var_count; i++)
         buf = str_appendf(buf, "%s%s", i ? ", " : "<", fn->func.explicit_type_vars[i]);
     buf = str_appendf(buf, "%s(", fn->func.explicit_type_var_count ? ">" : "");
-    for (int i = 0; i < t->func.param_count; i++) {
+    for (int i = 0; i < type_written_params(t); i++) {
         const Param *p = &fn->func.params[i];
         buf = str_appendf(buf, "%s%s: %s", i ? ", " : "", p->name,
                           type_name(t->func.param_types[i]));
@@ -506,7 +510,7 @@ static const char *decl_type_name(Arena *a, Type *t, const Expr *fn) {
             }
         }
     }
-    const char *out = arena_sprintf(a, "%s) -> %s", buf, type_name(t->func.return_type));
+    const char *out = arena_sprintf(a, "%s) -> %s", buf, result_name(a, t));
     free(buf);
     return out;
 }
@@ -2459,7 +2463,6 @@ static int name_end_col(const LineIndex *idx, const char *src, int line, int nam
 static void lens_emit(LensCtx *lc, int let_line, int let_col,
                       Type *type, const Expr *init) {
     bool init_is_lambda = init && init->kind == EXPR_FUNC;
-    type = fn_front_type(type, init);
     if (!type) return;
     const char *title;
     /* For a lambda binding the parameter types are written at the definition
@@ -2471,7 +2474,7 @@ static void lens_emit(LensCtx *lc, int let_line, int let_col,
         /* Inline keeps a space after the colon to match the plain `: T` hints
          * (`let f: -> ret`); the standalone CodeLens reads fine tight (`:-> ret`). */
         title = arena_sprintf(lc->a, lc->inlay ? ": -> %s" : ":-> %s",
-                              type_name(type->func.return_type));
+                              result_name(lc->a, type));
     } else {
         title = arena_sprintf(lc->a, ": %s", type_name(type));
     }

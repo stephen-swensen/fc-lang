@@ -1019,6 +1019,13 @@ static Type *parse_type_or_void(Parser *p) {
             free(params);
             return type_error();
         }
+        /* `seq` is a built-in name, which no declaration can take. */
+        if (ret->kind == TYPE_STUB && ret->stub.type_arg_count == 1 && !is_variadic &&
+            strcmp(ret->stub.name, "seq") == 0) {
+            Type *ft = type_seq_func(p->arena, params, pcount, ret->stub.type_args[0]);
+            free(params);
+            return parse_type_suffix(p, ft);
+        }
 
         Type *ft = arena_alloc(p->arena, sizeof(Type));
         ft->kind = TYPE_FUNC;

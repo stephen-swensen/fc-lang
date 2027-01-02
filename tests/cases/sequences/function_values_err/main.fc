@@ -1,0 +1,35 @@
+// What a function value yields may lie in that function's frame, as what a named one yields
+// may; and a function that yields has a type of its own, which only seq<...> names.
+import * from std::data
+
+module c from "stdlib.h" =
+    extern numbers: (i32) -> seq<i32>                                   // 1: C has no sequences
+struct table =
+    f: extern (i32) -> seq<i32>                                         // 2
+
+let upto = (n: i32) -> for i in 0..n do yield i
+let labels = (n: i32) -> for i in 0..n do yield "item %d{i}"
+let last_of = (f: (i32) -> seq<'a>, none_yet: 'a) ->
+    let mut r = none_yet
+    for x in f(3) do r = x
+    r
+let handed_on = (f: (i32) -> seq<'a>, none_yet: 'a) -> last_of(f, none_yet)
+let apply = (f: ('a) -> 'b, x: 'a) -> f(x)
+
+let main = (args: str[]) ->
+    let mut l = args[0]
+    for s in seq.flat_map(upto(3), labels) do l = s                     // 3
+    for s in seq.flat_map(upto(3), (n: i32) -> yield "%d{n}") do l = s  // 4
+    for s in seq.flat_map(upto(3), (n: i32) -> yield alloc("%d{n}")!) do l = s
+    l = last_of(labels, args[0])                                        // 5
+    l = handed_on(labels, args[0])                                      // 6
+    l = handed_on((n: i32) -> yield alloc("%d{n}")!, args[0])
+    let all = seq.to_slice(seq.flat_map(upto(3), labels))               // 7
+    let n = last_of((n: i32) -> n, 3)                                   // 8: yields nothing
+    let m = apply(upto, 3)                                              // 9: 'b cannot be a seq
+    let k = apply((n: i32) -> upto(n), 3)                               // 10
+    for x in upto(1, 2) do void()                                       // 11
+    let f = upto
+    for x in f() do void()                                              // 12
+    let words = last_of((n: i32) -> yield args[n], 3)                   // 13: a str is no i32
+    0

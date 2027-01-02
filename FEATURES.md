@@ -43,7 +43,7 @@ A complete inventory of the language and its tooling. For the rationale behind a
 
 - **`if`, `match`, and `loop` are expressions** — `loop` yields a value via `break value`
 - **`for`** in three forms — `for i in 0..n`, `for x in xs`, `for x at i in xs` (`i` is the element's index), where `xs` is a slice or a sequence
-- **Sequences** — a function that says `yield` is run by the `for` loop that reads it, an element at a time, and `yield_all` hands over a whole slice, range or other sequence (recursively too); `break`, `return` and `?` leave the loop and run the sequence's `defer`s; `seq<'a>` is the type, for generic operations; no heap allocation
+- **Sequences** — a function that says `yield` is run by the `for` loop that reads it, an element at a time, and `yield_all` hands over a whole slice, range or other sequence (recursively too); `break`, `return` and `?` leave the loop and run the sequence's `defer`s; `seq<'a>` is the type, for generic operations; sequence functions are values, of type `(A) -> seq<B>`, named or lambdas; no heap allocation
 - **Exhaustive pattern matching** — wildcards, nested patterns, or-patterns (whose alternatives may bind), `when` guards, struct destructuring
 - **Dead statements are errors** — a statement that only computes a value (`x == 5` for `x = 5`, `flush` for `flush()`) and a statement after a `return`, `break` or `continue`; a call's value may be dropped, and `ignore e` drops any other
 - **`defer`** — block-scoped, LIFO, correctly unwound by `return`/`break`/`continue`
